@@ -1,5 +1,6 @@
 .PHONY: test test-pg web build-agent agents up down demo windows-test windows-publish windows-e2e pwsh-image ansible-e2e k8s-e2e
 PY ?= .venv/bin/python
+DEMO_PORT ?= 8000
 
 test:            ## 전체 테스트(SQLite)
 	$(PY) -m pytest -q
@@ -23,10 +24,15 @@ down:
 agents:          ## 서버가 배포할 에이전트·설치 스크립트 디렉터리 dist/agents (SWINV_AGENT_DIR)
 	$(PY) scripts/prepare_agents.py
 
-demo: agents     ## 가상 데이터로 화면 확인: http://127.0.0.1:8000 (토큰 demo). 서버 등록 화면도 동작한다
-	rm -f demo.db && PYTHONPATH=src $(PY) scripts/seed_demo.py --db sqlite:///demo.db
-	SWINV_AGENT_DIR=dist/agents SWINV_INGEST_TOKENS=demo-ingest SWINV_DB_URL=sqlite:///demo.db SWINV_READ_TOKENS=demo SWINV_ADMIN_TOKENS=demo-admin SWINV_STALE_AFTER_HOURS=12 \
-	  $(PY) -m swinventory.server serve --port 8000
+demo: agents     ## 임시 DB에 가상 인벤토리·승인 시드 생성, 로컬에서만 기동
+	@set -eu; umask 077; \
+	  demo_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/swinventory-demo.XXXXXX"); \
+	  demo_db="sqlite:///$$demo_dir/inventory.db"; \
+	  PYTHONPATH=src $(PY) scripts/seed_demo.py --db "$$demo_db" --approval-demo; \
+	  SWINV_AGENT_DIR=dist/agents SWINV_INGEST_TOKENS=demo-ingest SWINV_DB_URL="$$demo_db" SWINV_SECRET_FILE="$$demo_dir/secret.key" \
+	    SWINV_READ_TOKENS=demo SWINV_ADMIN_TOKENS=demo-admin SWINV_STALE_AFTER_HOURS=12 SWINV_REQUIRE_SCOPED_INGEST=false \
+	    SWINV_ADMIN_USERNAME= SWINV_ADMIN_PASSWORD= SWINV_JWT_SECRET= OPENAI_API_KEY= \
+	    $(PY) -m swinventory.server serve --host 127.0.0.1 --port $(DEMO_PORT)
 
 windows-test:    ## C# Windows 에이전트 xUnit (Docker 의 .NET SDK 사용, 호스트 SDK 불필요)
 	windows-agent/build.sh test

@@ -6,16 +6,22 @@
 
 호스트 28대(장비 정보·자산 대장·쿠버네티스 노드 2개 클러스터·도커 서버 포함): 커널 분포, 재부팅 필요, 수집 오류, 수집 끊김, IP·MAC·열린 포트(IP 충돌·노출 포트 포함), 두 회차의 변경 이력, 태그, 그리고
 화면이 에이전트 입력을 안전하게 그리는지 보기 위한 XSS 호스트명 1대를 만든다.
+--approval-demo를 지정하면 빈 SQLite DB에 승인 테스트용 Windows 호스트 2대와 개인 계정을 추가한다.
 """
 from __future__ import annotations
 
 import argparse
 import random
+import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Mapping
+
+from sqlalchemy.engine import make_url
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
+from swinventory.server.timeutil import normalize_ts
 
 DEB_PKGS = ["bash", "openssl", "libssl3", "curl", "nginx", "python3", "git", "vim", "sudo", "openssh-server",
             "systemd", "libc6", "zlib1g", "tar", "gzip", "rsyslog", "cron", "postgresql-client-14"]
@@ -128,9 +134,13 @@ def make_snapshot(rng, host_id, hostname, family, at, *, kernel_idx, newest_idx,
         packages=pkgs, interfaces=ifaces, ports=ports, hardware=hardware, containers=containers or [], k8s=k8s, collected=collected, errors=errors or {})
 
 
-def seed(db_url: str, now: datetime) -> int:
+def seed(db_url: str, now: datetime, *, approval_passwords: Mapping[str, str] | None = None) -> int:
+    if approval_passwords is not None and make_url(db_url).get_backend_name() != "sqlite":
+        raise ValueError("승인 데모는 빈 SQLite DB에만 생성할 수 있습니다.")
     rng = random.Random(42)
     repo = SqlInventoryRepository.from_url(db_url)
+    if approval_passwords is not None and (repo.list_users() or repo.list_hosts() or repo.list_assets()):
+        raise ValueError("승인 데모는 빈 SQLite DB에만 생성할 수 있습니다.")
     clock = {"now": now}
     service = IngestService(repo, clock=lambda: clock["now"])
     teams, envs = ["infra", "payments", "data", "web"], ["prod", "stage", "dev"]
@@ -140,6 +150,7 @@ def seed(db_url: str, now: datetime) -> int:
         prefix = ["web", "api", "db", "batch"][i % 4]
         hosts.append((f"{i:032x}", f"{prefix}{i:02d}.corp.example", family))
     hosts[5] = (hosts[5][0], '<img src=x onerror=alert(1)>', "debian")  # XSS 페이로드: 텍스트로만 보여야 한다
+    running_by_host = {}
 
     for round_no, ago in enumerate((timedelta(hours=26), timedelta(hours=1))):
         for idx, (host_id, name, family) in enumerate(hosts):
@@ -149,9 +160,9 @@ def seed(db_url: str, now: datetime) -> int:
             newest = len(DEB_KERNELS if family == "debian" else RPM_KERNELS) - 1
             kernel_idx = rng.choice(range(newest + 1)) if round_no == 0 else None
             if round_no == 1:  # 일부는 재부팅해서 커널이 바뀌고, 일부는 새 커널만 깔린 채 재부팅 미적용
-                prev = seed.running.get(host_id, 0)
+                prev = running_by_host[host_id]
                 kernel_idx = newest if idx % 5 == 0 else prev
-            seed.running[host_id] = kernel_idx
+            running_by_host[host_id] = kernel_idx
             errors = {f"software.{'dpkg' if family == 'debian' else 'rpm'}": "CommandError: dpkg-query exited 2: database locked"} if idx in (3, 11) and round_no == 1 else None
             clock["now"] = at
             service.ingest(make_snapshot(rng, host_id, name, family, at, kernel_idx=kernel_idx, newest_idx=newest, errors=errors,
@@ -160,7 +171,7 @@ def seed(db_url: str, now: datetime) -> int:
     for idx, (host_id, *_rest) in enumerate(hosts):
         repo.set_tags(host_id, {"team": teams[idx % 4], "env": envs[idx % 3]})
     seed_assets(repo, hosts, now)
-    return len(hosts)
+    return len(hosts) + (seed_approval_demo(repo, now, approval_passwords) if approval_passwords is not None else 0)
 
 
 def seed_assets(repo, hosts, now: datetime) -> None:
@@ -187,10 +198,76 @@ def seed_assets(repo, hosts, now: datetime) -> None:
                        "domain": "", "ip": "", "parent_asset_id": None, "host_id": None, "note": "<img src=x onerror=alert(1)>"}, at)
 
 
-seed.running = {}
+def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: Mapping[str, str]) -> int:
+    from fastapi.testclient import TestClient
+    from swinventory.server.app import ApiSettings, create_app
+
+    app_specs = [
+        ("7-Zip", "24.09", "Igor Pavlov"),
+        ("DBeaver Community", "24.3.0", "DBeaver Corp"),
+        ("draw.io Desktop", "24.7.8", "JGraph Ltd"),
+        ("Notepad++", "8.7.5", "Notepad++"),
+    ]
+    items = [dict(source="win_registry", name=name, arch="x64", version=version) for name, version, _ in app_specs]
+    hosts = [("design-workstation-01", "design-ws-01.demo", "V-3100", "design"),
+             ("engineering-workstation-02", "engineering-ws-02.demo", "V-3101", "engineering")]
+    service = IngestService(repo, clock=lambda: now)
+    for index, (host_id, hostname, asset_no, team) in enumerate(hosts):
+        build = "10.0.26100.1742"
+        packages = items if index == 0 else items[:2]
+        service.ingest(Snapshot(host_id=host_id, hostname=hostname, collected_at=normalize_ts(now), agent_version="0.3.0",
+            os=OsInfo("windows", "Windows 11 Enterprise", "24H2"), kernel=KernelInfo(build, (build,), False),
+            packages=[PackageRecord(**item) for item in packages], collected=["os", "kernel", "software.win_registry"]))
+        repo.set_tags(host_id, {"team": team, "env": "demo"})
+        repo.create_asset({"asset_no": asset_no, "kind": "virtual", "host_id": host_id, "hostname": hostname,
+                           "serial": "", "domain": "demo", "ip": "", "parent_asset_id": None,
+                           "primary_owner": team, "note": "승인 흐름 검증용 가상 자산"}, normalize_ts(now))
+
+    bootstrap = secrets.token_urlsafe(32)
+    app = create_app(repo, ApiSettings(admin_tokens=(bootstrap,)), clock=lambda: now,
+                     env={"SWINV_JWT_SECRET": secrets.token_urlsafe(48)})
+    with TestClient(app) as client:
+        def send(method, path, payload=None, token=None):
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            return client.request(method, f"/v1/{path}", json=payload, headers=headers).raise_for_status().json()
+
+        def create_account(username, role):
+            credentials = {"username": username, "password": passwords[username]}
+            account = send("POST", "users", {**credentials, "role": role}, bootstrap)
+            session = send("POST", "auth/login", credentials)
+            return account["id"], session["access_token"]
+
+        _, admin = create_account("demo-policy", "admin")
+        requester_id, requester = create_account("demo-request", "request")
+        try:
+            for item, (_, _, publisher) in zip(items, app_specs):
+                product = {field: item[field] for field in ("source", "name", "arch")}
+                send("PUT", "software-products/classification", {**product, "category": "business_app",
+                     "product_name": item["name"], "publisher": publisher, "evidence": "승인 흐름 검증용 가상 설치 목록"}, admin)
+            send("POST", "software-preapprovals", items[0], admin)
+            send("PUT", f"software-request-scopes/{requester_id}", {"host_ids": [hosts[0][0]]}, admin)
+            send("POST", "software-request-batches", {"host_id": hosts[0][0], "items": [items[-1]],
+                 "purpose": "디자인 문서와 로그를 편집하는 데 사용합니다."}, requester)
+        finally:
+            send("POST", "auth/logout", token=requester)
+            send("POST", "auth/logout", token=admin)
+    return len(hosts)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", default="sqlite:///demo.db")
+    parser.add_argument("--approval-demo", action="store_true", help="호스트별 승인 시나리오와 개인 계정 추가")
+    args = parser.parse_args()
+    passwords = {name: secrets.token_urlsafe(18) for name in ("demo-request", "demo-policy")} if args.approval_demo else None
+    try:
+        count = seed(args.db, datetime.now(timezone.utc), approval_passwords=passwords)
+    except ValueError as error:
+        parser.error(str(error))
+    print(f"데모 호스트 {count}대를 생성했습니다. {args.db}")
+    if passwords is not None:
+        for username, password in passwords.items():
+            print(f"데모 로그인 {username} / {password}")
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default="sqlite:///demo.db")
-    args = ap.parse_args()
-    print(f"{seed(args.db, datetime.now(timezone.utc))} hosts seeded into {args.db}")
+    main()

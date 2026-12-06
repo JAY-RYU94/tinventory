@@ -27,8 +27,16 @@
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[server,postgres,dev]'
-make demo        # http://127.0.0.1:8000  로그인 토큰: demo (조회) / demo-admin (태그 수정·호스트 삭제)
+make demo        # http://127.0.0.1:8000, 다른 포트는 make demo DEMO_PORT=8001
 ```
+
+`make demo`는 매번 새 임시 SQLite DB에 가상 호스트 30대와 승인 테스트 계정을 만들고, 터미널에 이번 실행에서 사용할 비밀번호를 표시합니다. 조회만 하려면 로그인 토큰 `demo`를 쓸 수 있습니다.
+
+1. `demo-request`로 로그인하고 **SW 사용 승인 → 호스트에서 신청**에서 `design-ws-01.demo`를 선택합니다. **DBeaver Community**와 **draw.io Desktop**을 묶거나 따로 신청할 수 있습니다.
+2. `demo-policy`로 로그인하고 **검토 대기**에서 시드에 들어 있는 **Notepad++** 요청 또는 방금 접수한 요청을 배정하고 승인합니다.
+3. **업무용 앱 → 중앙 허용 목록**에서 **7-Zip**을 확인합니다. 같은 버전이 설치된 두 Windows 호스트에서 자동 허용됩니다.
+
+서버를 띄우기 전에 데이터만 만들려면 `python scripts/seed_demo.py --db sqlite:///approval-demo.db --approval-demo`로 빈 SQLite DB를 지정합니다.
 
 ### 서버 배포 (Docker + PostgreSQL)
 
