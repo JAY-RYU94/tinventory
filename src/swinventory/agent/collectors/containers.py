@@ -139,8 +139,17 @@ class HelperContainers(ContainerCollector):
             return None
 
     def _run(self) -> dict[str, str | None] | None:
+        status = self._read("collection_status.txt")
+        runtimes = []
+        if status is not None:
+            fields = status.split()
+            if len(fields) < 3 or fields[1] != "ok" or any(runtime not in {"cri", "docker"} for runtime in fields[2:]):
+                raise RuntimeError("컨테이너 런타임 조회가 완료되지 않았습니다. 헬퍼 상태를 확인하세요.")
+            runtimes = fields[2:]
         stamp = self._read("collected_at.txt")
         if stamp is None:
+            if status is not None:
+                raise RuntimeError("헬퍼 수집 시각이 없습니다.")
             return None                                              # 헬퍼 미설치 — 적용 대상 아님
         try:
             collected = datetime.fromtimestamp(int(stamp.strip()), timezone.utc)
@@ -151,7 +160,16 @@ class HelperContainers(ContainerCollector):
             raise RuntimeError(f"컨테이너 헬퍼 결과가 {int(age.total_seconds() // 3600)}시간 넘게 오래됐다 — swinventory-containers.timer 를 확인한다")
         names = ("crictl_ps.json", "crictl_images.json", "crictl_version.txt", "docker_ps.jsonl", "docker_images.jsonl",
                  "k8s_ca_sha256.txt", "k8s_server.txt", "k8s_version.txt")
-        return {n: self._read(n) for n in names}
+        result = {name: self._read(name) for name in names}
+        if status != self._read("collection_status.txt") or stamp != self._read("collected_at.txt"):
+            raise RuntimeError("컨테이너 헬퍼가 결과를 갱신하고 있습니다.")
+        runtime_files = {"cri": ("crictl_ps.json", "crictl_images.json", "crictl_version.txt"),
+                         "docker": ("docker_ps.jsonl", "docker_images.jsonl")}
+        if any(result[name] is None for runtime in runtimes for name in runtime_files[runtime]):
+            raise RuntimeError("컨테이너 런타임 조회 파일 일부가 누락됐습니다.")
+        if not any(result[files[0]] is not None for files in runtime_files.values()):
+            raise RuntimeError("컨테이너 런타임 조회 결과가 없습니다.")
+        return result
 
     def _parse(self, raw: Any) -> tuple[list[ContainerRecord], K8sNodeInfo | None] | None:
         if raw is None:

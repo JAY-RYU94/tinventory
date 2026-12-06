@@ -7,12 +7,13 @@ from tests.fakes import FakeCommandRunner
 UNAME = ("uname", "-r")
 
 
-def test_dpkg_collects_only_installed_state_ii():
+def test_dpkg_collects_installed_state_including_held_packages():
     out = (
         "bash\t5.1-6ubuntu1\tamd64\tii \n"
         "libc6\t2.35-0ubuntu3.6\tamd64\tii \n"
         "oldpkg\t1.0\tall\trc \n"
-        "half\t2.0\tall\thi \n"
+        "held\t2.0\tall\thi \n"
+        "half\t3.0\tall\tiH \n"
     )
     c = DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: CommandResult(0, out)}))
     res = c.collect()
@@ -21,6 +22,7 @@ def test_dpkg_collects_only_installed_state_ii():
     assert [(p.name, p.version, p.arch, p.source) for p in res.value] == [
         ("bash", "5.1-6ubuntu1", "amd64", "dpkg"),
         ("libc6", "2.35-0ubuntu3.6", "amd64", "dpkg"),
+        ("held", "2.0", "all", "dpkg"),
     ]
 
 
@@ -32,7 +34,7 @@ def test_dpkg_failure_is_reported_not_raised():
 def test_kernel_reboot_required_when_newer_installed():
     out = (
         "linux-image-5.15.0-91-generic\t5.15.0-91.101\tii \n"
-        "linux-image-5.15.0-100-generic\t5.15.0-100.110\tii \n"
+        "linux-image-5.15.0-100-generic\t5.15.0-100.110\thi \n"
         "linux-image-generic\t5.15.0.100.98\tii \n"  # 메타 패키지 제외
         "linux-image-5.4.0-1-generic\t5.4.0-1.1\trc \n"  # 제거된 잔여 설정 제외
     )

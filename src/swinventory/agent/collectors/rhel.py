@@ -8,7 +8,7 @@ from swinventory.agent.runtime.command import CommandError, CommandRunner, run_c
 from swinventory.common.models import PackageRecord
 
 RPM_FORMAT = r"%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"
-RPM_LIST_CMD = ("rpm", "-qa", "--qf", RPM_FORMAT)
+RPM_LIST_CMD = ("rpm", "-qa", "--qf", r"%{NAME}\t%{EVR}\t%{ARCH}\n")
 KERNEL_PACKAGES = ("kernel-core", "kernel")  # RHEL8+ 는 kernel-core, 없으면 kernel
 
 
@@ -41,7 +41,7 @@ class RpmSoftware(SoftwareCollector):
             if name == "gpg-pubkey":
                 continue
             # 같은 (name, arch) 의 다중 버전(kernel-core 등)을 합치지 않고 그대로 보존한다.
-            out.append(PackageRecord(self.source, name, version, arch))
+            out.append(PackageRecord(self.source, name, version.removeprefix("0:"), arch))
         return out
 
 

@@ -134,8 +134,8 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 
 - **명령은 서버가 만든다**(`server/api/enroll.py`). 화면은 받은 문자열을 보여 줄 뿐이다 — 테스트와 e2e 가 **반환된 명령을 그대로 컨테이너에서 실행**한다. 명령 모양을 바꾸면 `tests/server/test_enroll.py` 와 `scripts/e2e_docker.sh` 가 같이 깨져야 정상이다.
 - **`base_url` 은 엄격한 정규식으로만 받는다**(셸 메타문자·공백·인증정보·쿼리·프래그먼트 금지)가 명령에 그대로 들어가기 때문이다. 값을 넣는 곳마다 인용한다: sh 는 `shlex.quote`, PowerShell 은 `ps_quote`(작은따옴표 `'`→`''`). 둘 다 테스트가 인용을 왕복 검증한다.
-- **무결성은 sha256 고정**: 명령에 에이전트 해시가 박히고, 설치 스크립트는 불일치 시 **설치하지 않고 파일도 남기지 않는다**(`install.sh`·`install.ps1` 모두; `--agent-url` 에는 `--sha256` 필수, 평문 http 는 `--allow-insecure-http` 가 있어야 허용). 이 가드는 `tests/test_install_sh.py`(이 맥에서 직접)와 `tests/test_install_ps1.py`(PowerShell 컨테이너)가 지킨다.
-- **토큰 전달**: Linux 는 표준입력(`printf '%s' … | sudo sh … --token-stdin` — 셸 내장이라 ps 에 안 남는다; `sudo VAR=값` 은 설치가 끝날 때까지 ps 에 보인다), Windows 는 환경변수(`$env:SWINV_TOKEN`). 설치 스크립트는 읽은 뒤 환경변수를 `unset`/`Remove-Item` 해 하위 프로세스로 새지 않게 한다. `--token` 인자는 호환용이며 ps 에 보인다. 토큰 포함(`include_token`)은 **관리자만**.
+- **설치 무결성**: 부트스트랩에서 설치 스크립트의 SHA-256을 검사한 뒤 실행한다. 설치 스크립트는 에이전트를 별도 SHA-256으로 확인한다. Ansible은 컨트롤러의 설치 스크립트를 복사하고, 공개키를 설정하면 서명된 목록으로 두 파일을 검증한다.
+- **토큰 전달**: 생성하는 명령에는 토큰 파일 경로만 넣는다. 공용 토큰 조회(`include_token`)는 관리자만 가능하며 토큰을 별도 응답 필드에 담는다. 수집 토큰의 `host_id`는 서버에서 적재 전에 확인한다. `SWINV_REQUIRE_SCOPED_INGEST`가 활성화되면 호스트 ID 없는 수집 토큰을 거부한다.
 - **배포 파일은 허용 목록(고정 파일명)**(`server/agents.py`): `/download/{pyz,exe,SHA256SUMS}`·`/install/{linux.sh,windows.ps1}` 만, 무인증. 설치 스크립트는 `/download` 로는 나가지 않는다. 허용 목록은 `AgentCatalog` 와 라우트에 **이중으로** 있다(한쪽만 지우면 동작이 같다 — 의도된 방어 중복). 해시는 mtime·크기가 바뀌면 다시 계산한다.
 - **화면의 '방금 등록'은 시계가 아니라 호스트 ID 집합**으로 판정한다(화면을 열 때의 ID 를 기억하고 새로 나타난 것만 표시). 브라우저·서버 시계를 비교하면 시계가 어긋날 때 틀린다.
 - **Dockerfile 은 멀티스테이지**: `winagent`(.NET SDK, `WITH_WINDOWS=0` 으로 건너뜀) → 서버. 서버 이미지는 `.pyz` 를 `scripts/build_agent.py` 로 빌드하고 설치 스크립트를 `/opt/swinventory/agents` 에 둔다. `scripts/prepare_agents.py`(`make agents`)는 개발용 같은 구성이다.
@@ -165,7 +165,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **root 코드는 `deploy/agent/containers-helper.sh` 뿐이다**: 고정된 조회 명령만 실행해 **원본 출력**을 `/var/lib/swinventory-helper`(setgid `root:swinventory 2750`)에 쓴다. **JSON 해석·화이트리스트는 전부 비특권 에이전트**(`agent/collectors/containers.py`)에 둔다. 헬퍼에 파싱·분기를 늘리지 않는다. 컨테이너 환경변수·라벨·마운트는 가져오지 않고 kubeconfig 는 `server:` 줄만 뽑는다.
 - 헬퍼는 **해시로 고정된 `.pyz` 안**에 들어 있고 `install.sh` 가 거기서 꺼낸다(별도 다운로드 = 무결성 구멍). `scripts/build_agent.py` 가 읽는 파일은 `Dockerfile` 이 COPY 해야 한다 — 어기면 서버 이미지 빌드가 깨진다(`tests/test_build_agent.py` 가 COPY 원본 경로를 해석해 강제한다. 최상위 디렉터리만 비교하는 첫 구현은 `COPY` 를 지워도 통과했다 — 가드는 주입해서 확인한다).
 - **클러스터 키는 CA 인증서 해시**다(API 주소 X — k3s 는 전부 127.0.0.1). 해시는 공개 정보다. 읽지 못하면 `cluster_id=""`(클러스터 미확인).
-- **'적용 대상 아님'은 성공도 실패도 아니다**: `ContainerCollector.optional` + 값 `None` → 오케스트레이터가 collected·errors 어디에도 넣지 않는다(헬퍼 없는 호스트에 수집 오류가 쏟아지거나 서버가 '전부 삭제'로 오해하면 안 된다). 결과가 3시간 넘게 오래되면 오류(마지막 값을 현재로 믿지 않는다).
+- **컨테이너 수집 상태**: 헬퍼 미설치는 `None`으로 적용 대상에서 제외한다. 조회 실패·갱신 중·오래된 파일은 오류로 보고한다. 런타임이 성공적으로 반환한 빈 목록만 현재 컨테이너가 0개라는 의미다. 에이전트는 헬퍼가 게시한 회차의 상태가 결과를 읽는 도중 바뀌었는지 확인한다.
 - **변경 이력은 이미지(저장소) 단위만**(`ImageDiffer`): 파드 이름·컨테이너 ID 는 재시작마다 바뀐다. 종료(exited)된 컨테이너는 실행 중 이미지가 아니다. 처음 성공한 회차는 기준선, 수집 실패 회차는 이전 값을 건드리지 않는다.
 - 테스트 데이터는 **진짜 k3s·Docker 에서 헬퍼를 돌려 얻은 출력**이다(`tests/fixtures/containers/`). 최신 containerd 는 `image.image` 에 sha 를, 읽을 수 있는 이름은 `userSpecifiedImage` 에 둔다(옛 버전은 반대). 고정 데이터에 이미지 목록 파일이 있어서 `userSpecifiedImage` 를 안 읽어도 통과했다 — 목록이 없는 경우를 따로 시험한다.
 - 파드 수 ≠ 컨테이너 수(사이드카). 테스트 데이터가 파드당 1컨테이너이면 둘을 섞는 결함이 살아남는다.

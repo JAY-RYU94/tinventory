@@ -132,7 +132,8 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
       setBusy(true);
       setMessage({});
       try {
-        const result = await submit({ name: draft.name.trim(), role: draft.role, user_id: ingest ? null : draft.owner, expires_hours: duration });
+        const result = await submit({ name: draft.name.trim(), role: draft.role, user_id: ingest ? null : draft.owner,
+          host_id: ingest ? (draft.hostId || "").trim() : null, expires_hours: duration });
         setSecret(result.access_token);
       } catch (failure) { setMessage({ error: errorMessage(failure) }); }
       finally { setBusy(false); }
@@ -146,8 +147,11 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
       <FormField label="발급 권한"><select value={draft.role} onChange={(event) => change({ role: event.target.value })}>
         {["read", "ingest", "admin"].map((role) => <option key={role} value={role} disabled={role === "admin" && !canAdmin}>{roleLabel(role)}</option>)}
       </select></FormField>
+      {ingest && <FormField label="호스트 ID" hint="호스트 상세의 ID를 입력하세요. 새 호스트는 Linux machine-id 또는 Windows MachineGuid를 사용합니다.">
+        <input type="text" required maxLength={128} value={draft.hostId || ""} onChange={(event) => change({ hostId: event.target.value })} />
+      </FormField>}
       <p className="hint full">{{ read: "서버·소프트웨어·네트워크 정보를 조회합니다.",
-        admin: "사용자·권한·설정 변경과 데이터 삭제를 포함한 관리 작업을 허용합니다.", ingest: "수집 정보 전송만 허용합니다. 사용자 없이 발급합니다." }[draft.role]}</p>
+        admin: "사용자·권한·설정 변경과 데이터 삭제를 포함한 관리 작업을 허용합니다.", ingest: "지정한 호스트의 수집 정보만 전송할 수 있습니다." }[draft.role]}</p>
       <FormField label="만료 기간"><select value={draft.hours} onChange={(event) => change({ hours: event.target.value })}>
         {[["24", "1일"], ["168", "7일"], ["720", "30일"], ["custom", "직접 입력"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></FormField>

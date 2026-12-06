@@ -22,7 +22,8 @@ param(
     [string]$ServerUrl, [string]$TokenFile, [string]$Token, [string]$CaFile, [string]$ClientCert, [string]$ClientKey,
     [string]$ExePath, [int]$IntervalMinutes = 60, [switch]$AllowInsecureHttp, [switch]$NoTask,
     [switch]$Uninstall, [switch]$Purge,
-    [string]$AgentUrl, [string]$Sha256, [switch]$DownloadOnly, [string]$OutFile
+    [string]$AgentUrl, [string]$Sha256, [switch]$DownloadOnly, [string]$OutFile,
+    [string]$SignerThumbprint, [switch]$CheckCertificateRevocation
 )
 
 Set-StrictMode -Version Latest
@@ -40,7 +41,7 @@ function Get-VerifiedAgent {
     if ($AgentUrl -match '^http://' -and -not $AllowInsecureHttp) { Fail '에이전트 URL 은 https 만 허용한다(실험실은 -AllowInsecureHttp)' 2 }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('swinv-agent-' + [Guid]::NewGuid().ToString('N') + '.exe')
-    try { Invoke-WebRequest -UseBasicParsing -Uri $AgentUrl -OutFile $tmp }
+    try { Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri $AgentUrl -OutFile $tmp }
     catch { Remove-Item $tmp -Force -ErrorAction SilentlyContinue; Fail ("에이전트를 내려받지 못했다: $AgentUrl (" + $_.Exception.GetType().Name + ')') 1 }
     $actual = (Get-FileHash -Path $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $Sha256.ToLowerInvariant()) {
@@ -111,6 +112,13 @@ if ($AgentUrl) {
 }
 if (-not $ExePath) { $ExePath = Join-Path $PSScriptRoot 'swinventory-agent.exe' }
 if (-not (Test-Path $ExePath)) { Fail "swinventory-agent.exe 를 찾지 못했다(-ExePath 로 지정, 빌드: windows-agent/build.sh publish): $ExePath" 2 }
+if ($SignerThumbprint) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $ExePath
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint) {
+        if ($Downloaded) { Remove-Item -LiteralPath $Downloaded -Force -ErrorAction SilentlyContinue }
+        Fail '에이전트의 Authenticode 서명 또는 지정한 서명자 지문을 확인하지 못했다.' 1
+    }
+}
 
 # --- ACL: 토큰·설정은 관리자만 쓰고 에이전트 계정은 읽기만, 스풀만 쓰기 ---------------
 function Set-PrivateAcl([string]$Path, [string[]]$Modify = @(), [string[]]$Read = @()) {
@@ -154,6 +162,7 @@ foreach ($pair in @(@('ca_file', $CaFile, 'ca.pem'), @('client_cert', $ClientCer
     }
 }
 if ($AllowInsecureHttp) { $config['allow_insecure_http'] = $true }
+if ($CheckCertificateRevocation) { $config['tls_check_revocation'] = $true }
 $ConfigPath = Join-Path $DataDir 'agent.json'
 [IO.File]::WriteAllText($ConfigPath, ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 Set-PrivateAcl -Path $ConfigPath -Read @($AgentAccount)
@@ -180,14 +189,21 @@ if ($printExitCode -ne 0) { Fail "수집이 실패했다(종료 코드 $printExi
 
 if (-not $NoTask) {
     Info '예약 작업을 지금 실행해 서버 전송 확인(저권한 계정으로)'
+    $previousRun = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
     Start-ScheduledTask -TaskName $TaskName
     $deadline = (Get-Date).AddSeconds(180)
-    do { Start-Sleep -Seconds 2 } while ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running' -and (Get-Date) -lt $deadline)
-    $result = (Get-ScheduledTaskInfo -TaskName $TaskName).LastTaskResult
+    do {
+        Start-Sleep -Seconds 2
+        $taskInfo = Get-ScheduledTaskInfo -TaskName $TaskName
+        $inProgress = $taskInfo.LastRunTime -le $previousRun -or (Get-ScheduledTask -TaskName $TaskName).State -in @('Running', 'Queued')
+    } while ($inProgress -and (Get-Date) -lt $deadline)
+    if ($inProgress) { Fail '이번 예약 작업의 첫 전송을 확인하지 못했다. 작업 상태를 확인하세요.' 3 }
+    $result = $taskInfo.LastTaskResult
     if ($result -ne 0) { Fail "예약 작업이 실패했다(결과 코드 $result — 1=수집/전송 실패, 2=설정 오류, 4=서버 거절). 이벤트 뷰어/설정을 확인한다." 1 }
     $pending = @(Get-ChildItem -Path $SpoolDir -Filter '*.json' -ErrorAction SilentlyContinue).Count
     if ($pending -gt 0) {
         Fail '설치는 끝났지만 서버에 전송하지 못해 스풀에 보관됐다 — 서버 주소·토큰·방화벽·CA 를 확인한다(복구 후 자동 재전송됨).' 3
     }
 }
-Info '설치 완료. 서버에 첫 스냅샷을 전달했다.'
+if ($NoTask) { Info '설치 및 로컬 수집 검증 완료. 서버 전송은 예약 작업을 설치한 뒤 확인한다.' }
+else { Info '설치 완료. 서버에 첫 스냅샷을 전달했다.' }

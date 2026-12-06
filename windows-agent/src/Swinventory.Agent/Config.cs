@@ -11,7 +11,7 @@ public sealed class AgentConfig
     private static readonly string[] Keys =
     {
         "server_url", "token", "token_file", "ca_file", "client_cert", "client_key", "json_dir", "spool_path",
-        "spool_max_items", "timeout", "allow_insecure_http",
+        "spool_max_items", "timeout", "allow_insecure_http", "tls_check_revocation",
     };
 
     public string? ServerUrl { get; private set; }
@@ -25,6 +25,7 @@ public sealed class AgentConfig
     public int SpoolMaxItems { get; private set; } = 200;
     public double Timeout { get; private set; } = 30;
     public bool AllowInsecureHttp { get; private set; }
+    public bool TlsCheckRevocation { get; private set; }
 
     public static string DefaultSpoolPath() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "swinventory", "spool");
@@ -51,6 +52,7 @@ public sealed class AgentConfig
         cfg.SpoolMaxItems = Get("spool_max_items") is { } n ? ParseNumber(n, "spool_max_items", int.Parse) : 200;
         cfg.Timeout = Get("timeout") is { } t ? ParseNumber(t, "timeout", s => double.Parse(s, CultureInfo.InvariantCulture)) : 30;
         cfg.AllowInsecureHttp = Get("allow_insecure_http") is { } b && b.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
+        cfg.TlsCheckRevocation = Get("tls_check_revocation") is { } revocation && revocation.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
         if (cfg.TokenFile is not null && cfg.Token is null)
         {
             try { cfg.Token = File.ReadAllText(cfg.TokenFile).Trim().TrimStart('﻿').Trim(); }   // 메모장이 붙인 BOM·CRLF 를 제거한다
@@ -99,6 +101,6 @@ public sealed class AgentConfig
             throw new ConfigException("server_url 은 https 여야 한다(개발용은 allow_insecure_http)");
         if (string.IsNullOrEmpty(Token)) throw new ConfigException("token 또는 token_file 이 필요하다");
         if (SpoolMaxItems < 1) throw new ConfigException("spool_max_items 는 1 이상이어야 한다");
-        if (Timeout <= 0) throw new ConfigException("timeout 은 0 보다 커야 한다");
+        if (!double.IsFinite(Timeout) || Timeout <= 0) throw new ConfigException("timeout 은 유한한 양수여야 한다");
     }
 }

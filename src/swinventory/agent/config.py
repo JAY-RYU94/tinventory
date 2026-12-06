@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Mapping
@@ -53,8 +54,13 @@ class AgentConfig:
         data.update({k: v for k, v in overrides.items() if v is not None})
 
         cfg = cls(**data)
-        cfg.spool_max_items = int(cfg.spool_max_items)
-        cfg.timeout = float(cfg.timeout)
+        try:
+            cfg.spool_max_items = int(cfg.spool_max_items)
+            cfg.timeout = float(cfg.timeout)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ConfigError("spool_max_items와 timeout은 숫자여야 한다") from exc
+        if cfg.spool_max_items < 1 or not math.isfinite(cfg.timeout) or cfg.timeout <= 0:
+            raise ConfigError("spool_max_items는 1 이상, timeout은 유한한 양수여야 한다")
         cfg.allow_insecure_http = _as_bool(cfg.allow_insecure_http)
         cfg.spool_path = cfg.spool_path or _default_spool_path(env)
         if cfg.token_file and not cfg.token:

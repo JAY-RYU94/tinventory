@@ -30,8 +30,12 @@ class ApiSettings:
     max_body_bytes: int = 32 * 1024 * 1024  # 패키지 10만 건 ≈ 15MB 를 수용
     public_url: str | None = None  # 프록시 뒤에서 설치 명령에 넣을 서버 주소(SWINV_PUBLIC_URL)
     ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 제한 없음(링크 로컬·메타데이터 주소는 항상 거부)
+    require_scoped_ingest: bool = False
+    max_future_seconds: int | None = None
 
     def __post_init__(self) -> None:
+        if self.max_future_seconds is not None and not 0 <= self.max_future_seconds <= 86400:
+            raise ValueError("수집 시각 허용 편차는 0~86400초여야 합니다.")
         for group in (self.ingest_tokens, self.read_tokens, self.admin_tokens):
             if any(not t for t in group):
                 raise ValueError("빈 토큰은 허용하지 않는다")
@@ -40,6 +44,7 @@ class ApiSettings:
 class Authenticator:
     def __init__(self, settings: ApiSettings, accounts=None):
         self.accounts = accounts
+        self.require_scoped_ingest = settings.require_scoped_ingest
         self._groups = (("ingest", settings.ingest_tokens), ("read", settings.read_tokens),
                         ("admin", settings.admin_tokens))
 
@@ -59,13 +64,16 @@ class Authenticator:
         static = self.static_roles_of(token)
         return static if static else self.accounts.roles(token) if self.accounts else set()
 
-    def _caller_roles(self, authorization: str | None) -> set[str]:
-        """Authorization 헤더의 토큰이 가진 역할. 헤더가 없거나 Bearer 형식이 아니거나 모르는 토큰이면 401(토큰은 에러에 싣지 않는다)."""
+    @staticmethod
+    def _token(authorization: str | None) -> str:
         scheme, _, token = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not token:
+        if scheme.lower() != "bearer" or not token.strip():
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing bearer token",
                                 headers={"WWW-Authenticate": "Bearer"})
-        roles = self.roles_of(token.strip())
+        return token.strip()
+
+    def _caller_roles(self, authorization: str | None) -> set[str]:
+        roles = self.roles_of(self._token(authorization))
         if not roles:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid token",
                                 headers={"WWW-Authenticate": "Bearer"})
@@ -81,6 +89,23 @@ class Authenticator:
             self.check(authorization, role)
 
         dependency.required_role = role
+        return dependency
+
+    def ingest_credential(self) -> Callable[..., str | None]:
+        def dependency(authorization: str | None = Depends(bearer_header)) -> str | None:
+            token = self._token(authorization)
+            roles = self.static_roles_of(token)
+            principal = self.accounts.principal(token) if not roles and self.accounts else None
+            if not roles and principal is None:
+                raise HTTPException(401, "invalid token", headers={"WWW-Authenticate": "Bearer"})
+            if "ingest" not in roles and (principal is None or principal["role"] != "ingest" or principal["kind"] != "api"):
+                raise HTTPException(403, "insufficient role")
+            host_id = principal["host_id"] if principal else None
+            if self.require_scoped_ingest and host_id is None:
+                raise HTTPException(403, "호스트별 수집 토큰이 필요합니다.")
+            return host_id
+
+        dependency.required_role = "ingest"
         return dependency
 
     def caller_role(self) -> Callable[..., str]:

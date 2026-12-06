@@ -46,6 +46,7 @@ def test_agent_files_and_installers_are_downloadable_without_auth(client):
     assert "windows installer" in client.get("/install/windows.ps1").text
     sums = client.get("/download/SHA256SUMS").text.splitlines()
     assert f"{sha(PYZ)}  swinventory-agent.pyz" in sums and f"{sha(EXE)}  swinventory-agent-win-x64.exe" in sums
+    assert f"{sha(client.get('/install/linux.sh').content)}  install.sh" in sums
 
 
 def test_downloads_are_attachments_and_scripts_are_not_cached(client):
@@ -93,16 +94,19 @@ def test_enrollment_requires_auth_and_describes_both_platforms(client):
     assert b["base_url"] == "https://inv.example.com" and b["insecure"] is False and b["token_included"] is False
     assert b["agents"]["linux"] == {"available": True, "file": "swinventory-agent.pyz", "size": len(PYZ), "sha256": sha(PYZ),
                                     "url": "https://inv.example.com/download/swinventory-agent.pyz",
-                                    "installer_url": "https://inv.example.com/install/linux.sh"}
+                                    "installer_url": "https://inv.example.com/install/linux.sh",
+                                    "installer_sha256": sha(client.get("/install/linux.sh").content)}
     assert b["agents"]["windows"]["sha256"] == sha(EXE) and b["agents"]["windows"]["installer_url"].endswith("/install/windows.ps1")
 
 
 def test_linux_command_pins_the_hash_and_masks_the_token_by_default(client):
     cmd = enroll(client, base_url="https://inv.example.com").json()["commands"]["linux"]
-    assert "ing-secret" not in cmd and "<수집 토큰>" in cmd
+    assert "ing-secret" not in cmd
     parts = shlex.split(cmd.replace("&&", " && ").replace("|", " | "))
     assert "https://inv.example.com/install/linux.sh" in parts
     assert parts[parts.index("--sha256") + 1] == sha(PYZ)
+    assert sha(client.get("/install/linux.sh").content) in parts and "sha256sum" in parts
+    assert "--token-file" in parts and "--token-stdin" not in parts
     assert parts[parts.index("--agent-url") + 1] == "https://inv.example.com/download/swinventory-agent.pyz"
     assert parts[parts.index("--server-url") + 1] == "https://inv.example.com"
     assert "--allow-insecure-http" not in parts
@@ -110,35 +114,26 @@ def test_linux_command_pins_the_hash_and_masks_the_token_by_default(client):
 
 def test_windows_command_pins_the_hash_and_masks_the_token_by_default(client):
     cmd = enroll(client, base_url="https://inv.example.com").json()["commands"]["windows"]
-    assert "ing-secret" not in cmd and "<수집 토큰>" in cmd
+    assert "ing-secret" not in cmd
     assert sha(EXE) in cmd and "-AgentUrl 'https://inv.example.com/download/swinventory-agent-win-x64.exe'" in cmd
     assert "-ServerUrl 'https://inv.example.com'" in cmd and "-AllowInsecureHttp" not in cmd
+    assert "Get-FileHash" in cmd and sha(client.get("/install/windows.ps1").content) in cmd
+    assert "-TokenFile" in cmd and "SWINV_TOKEN" not in cmd
 
 
-def test_include_token_is_admin_only_and_linux_passes_it_via_stdin_not_argv(client):
+def test_legacy_credential_is_admin_only_and_never_added_to_shell_commands(client):
     assert enroll(client, headers=RD, base_url="https://x.example.com", include_token="true").status_code == 403
-    b = enroll(client, headers=AD, base_url="https://x.example.com", include_token="true").json()
-    assert b["token_included"] is True
-    parts = shlex.split(b["commands"]["linux"].replace("&&", " && ").replace("|", " | "))
-    i = parts.index("printf")
-    assert parts[i + 1] == "%s" and parts[i + 2] == "ing-secret" and parts[i + 3] == "|"        # printf 는 셸 내장이라 ps 에 인자가 남지 않는다
-    assert "--token-stdin" in parts and "--token" not in parts
-    assert parts.count("ing-secret") == 1                                                     # 토큰은 한 곳(표준입력)에만
-    assert "$env:SWINV_TOKEN='ing-secret'" in b["commands"]["windows"] and "-Token " not in b["commands"]["windows"]
+    response = enroll(client, headers=AD, base_url="https://x.example.com", include_token="true")
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["token_included"] is False and data["ingest_token"] == "ing-secret"
+    assert all("ing-secret" not in command for command in data["commands"].values())
 
 
-def test_token_is_quoted_for_both_shells(repo, clock, agents):
-    c = make(repo, clock, agents, ingest=("it's a \"tricky\" $token;rm -rf",))
-    b = enroll(c, headers=AD, base_url="https://x.example.com", include_token="true").json()
-    parts = shlex.split(b["commands"]["linux"].replace("&&", " && ").replace("|", " | "))
-    assert parts[parts.index("printf") + 2] == "it's a \"tricky\" $token;rm -rf"       # 셸이 해석해도 토큰 문자열 그대로
-    assert "$env:SWINV_TOKEN='it''s a \"tricky\" $token;rm -rf'" in b["commands"]["windows"]
-
-
-def test_include_token_without_configured_ingest_token_keeps_the_placeholder(repo, clock, agents):
-    c = make(repo, clock, agents, ingest=())
-    b = enroll(c, headers=AD, base_url="https://x.example.com", include_token="true").json()
-    assert b["token_included"] is False and "<수집 토큰>" in b["commands"]["linux"]
+def test_enrollment_without_legacy_credential_still_provides_token_file_commands(repo, clock, agents):
+    client = make(repo, clock, agents, ingest=())
+    data = enroll(client, headers=AD, base_url="https://x.example.com", include_token="true").json()
+    assert data["ingest_token"] is None and "--token-file" in data["commands"]["linux"]
 
 
 def test_plain_http_adds_the_insecure_flag_and_a_warning(client):

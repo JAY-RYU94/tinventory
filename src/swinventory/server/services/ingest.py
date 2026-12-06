@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from swinventory.common.models import OsInfo, Snapshot
@@ -21,6 +21,10 @@ class IngestResult:
     event_count: int = 0
 
 
+class FutureSnapshotError(ValueError):
+    """정상 수집 시각보다 크게 앞선 스냅샷은 최신 상태로 기록하지 않는다."""
+
+
 class IngestService:
     """스냅샷 1건 = 트랜잭션 1건. diff 규칙:
 
@@ -30,9 +34,11 @@ class IngestService:
     """
 
     def __init__(self, repo: InventoryRepository,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
+                 max_future_seconds: int | None = None):
         self._repo = repo
         self._clock = clock
+        self._max_future_seconds = max_future_seconds
 
     def ingest(self, snap: Snapshot) -> IngestResult:
         """동시 요청(재전송·같은 호스트 중복 기동)이 유니크 제약에 부딪히면 롤백 후 한 번 재시도한다.
@@ -44,9 +50,12 @@ class IngestService:
 
     def _ingest_once(self, snap: Snapshot) -> IngestResult:
         repo = self._repo
-        received = normalize_ts(self._clock())
+        now = self._clock()
+        received = normalize_ts(now)
         collected_at = normalize_ts(snap.collected_at)
-        with repo.transaction():
+        if self._max_future_seconds is not None and collected_at > normalize_ts(now + timedelta(seconds=self._max_future_seconds)):
+            raise FutureSnapshotError
+        with repo.ingest_transaction(snap.host_id):
             host = repo.get_host(snap.host_id)
             if repo.snapshot_exists(snap.host_id, collected_at):
                 return IngestResult("duplicate")

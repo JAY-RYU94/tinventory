@@ -1542,7 +1542,7 @@ export function startApp(workspace) {
     return <Enrollment initialHosts={known} baseUrl={location.origin} getHosts={getHosts} columns={columns}
       disabledReason={isAdmin() ? undefined : ADMIN_ONLY}
       load={(options) => api(`/v1/enrollment?${new URLSearchParams(options)}`)}
-      errorMessage={(err) => err.status === 403 ? `'토큰 포함'은 ${ADMIN_ONLY}.` : `명령을 만들지 못했습니다: ${err.message}`} />;
+      errorMessage={(err) => err.status === 403 ? `공용 수집 토큰을 조회하려면 ${ADMIN_ONLY}.` : `명령을 만들지 못했습니다: ${err.message}`} />;
   }
 
   // ---------- AI 리포트 ----------
@@ -1678,10 +1678,11 @@ export function startApp(workspace) {
     if (!isAdmin()) return <div><h1>API 토큰</h1><div className="panel">{ADMIN_ONLY}</div></div>;
     const loadRows = () => api("/v1/tokens");
     const [users, tokens] = await Promise.all([api("/v1/users"), loadRows()]);
-    const ownerName = (row) => users.find((user) => user.id === row.user_id)?.username || "수집기";
+    const ownerName = (row) => row.role === "ingest" ? row.host_id || "공용 수집"
+      : users.find((user) => user.id === row.user_id)?.username || "—";
     const columns = (refresh, notice) => [
       { title: "이름", sort: (row) => row.name, render: (row) => row.name },
-      { title: "사용자", icon: "accounts", sort: ownerName, render: ownerName },
+      { title: "사용자·호스트", icon: "accounts", sort: ownerName, render: ownerName },
       { title: "권한", sort: (row) => roleLabel(row.role), render: (row) => roleLabel(row.role) },
       { title: "만료", icon: "events", sort: (row) => row.expires_at, render: (row) => timeEl(new Date(row.expires_at * 1000).toISOString()) },
       { title: "상태", sort: (row) => row.status, render: (row) => <span className={`badge ${row.status === "유효" ? "ok" : "neutral"}`}>{row.status}</span> },
@@ -1711,7 +1712,7 @@ export function startApp(workspace) {
     return <AccountGrid frame={{ title: "API 토큰", icon: "tokens", actions: (refresh, notice) =>
       <button className="primary" type="button" onClick={(event) => issue(event.currentTarget, refresh, notice)}>API 토큰 발급</button> }}
       initialRows={tokens} initialQuery={q.get("q") || ""} initialStatus={q.get("status") || "전체"}
-      loadRows={loadRows} columns={columns} search={{ label: "토큰 검색", placeholder: "이름·사용자 검색" }}
+      loadRows={loadRows} columns={columns} search={{ label: "토큰 검색", placeholder: "이름·사용자·호스트 검색" }}
       statusOptions={statusOptions} matches={(row, term, status) => (status === "전체" || row.status === status)
         && `${row.name} ${ownerName(row)}`.toLowerCase().includes(term)}
       sync={({ q: term, status }) => replaceQuery("#/tokens", { q: term, status: status === "전체" ? "" : status })}

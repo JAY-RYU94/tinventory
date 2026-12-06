@@ -37,7 +37,7 @@ class DpkgSoftware(SoftwareCollector):
             if not line.strip():
                 continue
             name, version, arch, status = _split(line, 4)
-            if status.strip() != "ii":  # 설치 완료 상태만
+            if status[1:2] != "i":  # 두 번째 문자가 실제 설치 상태다. 첫 문자는 보류 등 요청 상태다.
                 continue
             out.append(PackageRecord(self.source, name, version, arch))
         return out
@@ -56,6 +56,6 @@ class DebianKernel(LinuxKernelCollector):
                 continue
             name, _version, status = _split(line, 3)
             m = _KERNEL_PKG.match(name)
-            if m and status.strip() == "ii":
+            if m and status[1:2] == "i":
                 out.append(m.group(1))
         return out

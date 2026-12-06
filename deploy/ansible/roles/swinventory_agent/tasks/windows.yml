@@ -11,12 +11,15 @@
   register: swinventory_agent_sums
   changed_when: false
   check_mode: false
-  when: swinv_state == 'present' and (swinv_agent_sha256_windows | length == 0)
+  when: swinv_state == 'present' and not swinv_release_manifest and (swinv_agent_sha256_windows | length == 0)
 
 - name: 에이전트 sha256 확정
   ansible.builtin.set_fact:
     swinventory_agent_sha256_windows: >-
-      {{ swinv_agent_sha256_windows | lower if swinv_agent_sha256_windows | length > 0
+      {{ (swinventory_release_sums.content | b64decode
+          | regex_findall('(?m)^([0-9a-f]{64})  swinventory-agent-win-x64[.]exe$') | first | default(''))
+         if swinv_release_manifest
+         else swinv_agent_sha256_windows | lower if swinv_agent_sha256_windows | length > 0
          else (swinventory_agent_sums.content | regex_search('([0-9a-f]{64})  swinventory-agent-win-x64\.exe', '\1') | first | default('')) }}
   when: swinv_state == 'present'
 
@@ -34,11 +37,31 @@
     checksum_algorithm: sha256
   register: swinventory_agent_installed_win
 
+- name: 원하는 Windows 수집 설정의 지문 계산
+  ansible.builtin.set_fact:
+    swinventory_windows_config_fingerprint: >-
+      {{ [swinv_server_url, swinv_ingest_token, swinv_interval_minutes, swinv_allow_insecure_http,
+          swinv_windows_signer_thumbprint, swinv_windows_check_revocation,
+          (lookup('ansible.builtin.file', swinv_ca_file, rstrip=false) | hash('sha256')) if swinv_ca_file else '',
+          lookup('ansible.builtin.file', role_path ~ '/../../../windows/install.ps1', rstrip=false) | hash('sha256')]
+         | to_json | hash('sha256') }}
+  when: swinv_state == 'present'
+  no_log: true
+
+- name: 적용한 Windows 수집 설정 지문 확인
+  ansible.windows.win_stat:
+    path: C:\ProgramData\swinventory\ansible-fingerprint
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: swinventory_windows_config
+  when: swinv_state == 'present'
+
 - name: 설치 필요 여부
   ansible.builtin.set_fact:
     swinventory_agent_needs_install: >-
       {{ (swinv_force | bool) or not swinventory_agent_installed_win.stat.exists
-         or swinventory_agent_installed_win.stat.checksum != swinventory_agent_sha256_windows }}
+         or swinventory_agent_installed_win.stat.checksum != swinventory_agent_sha256_windows
+         or (swinventory_windows_config.stat.checksum | default('')) != (swinventory_windows_config_fingerprint | hash('sha256')) }}
   when: swinv_state == 'present'
 
 - name: "[check 모드] 설치·갱신이 필요하다(실제로는 아무것도 바꾸지 않음)"
@@ -64,11 +87,10 @@
         checksum_algorithm: sha256
         validate_certs: "{{ swinv_validate_certs }}"
 
-    - name: 설치 스크립트 내려받기
-      ansible.windows.win_get_url:
-        url: "{{ swinv_server_url }}/install/windows.ps1"
+    - name: 배포 담당자가 관리하는 설치 스크립트 배치
+      ansible.windows.win_copy:
+        src: "{{ role_path }}/../../../windows/install.ps1"
         dest: "{{ swinventory_agent_tmp_win.path }}\\install.ps1"
-        validate_certs: "{{ swinv_validate_certs }}"
 
     - name: 수집 토큰을 임시 파일로 전달(명령 인자·로그에 남기지 않음)
       ansible.windows.win_copy:
@@ -90,11 +112,19 @@
         -TokenFile '{{ swinventory_agent_tmp_win.path }}\token'
         -IntervalMinutes {{ swinv_interval_minutes | int }}
         {{ "-CaFile '" ~ swinventory_agent_tmp_win.path ~ "\ca.pem'" if swinv_ca_file | length > 0 else "" }}
+        {{ "-SignerThumbprint '" ~ (swinv_windows_signer_thumbprint | replace("'", "''")) ~ "'" if swinv_windows_signer_thumbprint else "" }}
+        {{ "-CheckCertificateRevocation" if swinv_windows_check_revocation | bool else "" }}
         {{ "-AllowInsecureHttp" if swinv_allow_insecure_http | bool else "" }};
         exit $LASTEXITCODE
       register: swinventory_agent_install_win
       changed_when: true
       failed_when: swinventory_agent_install_win.rc != 0
+
+    - name: 검증된 Windows 수집 설정 지문 저장
+      ansible.windows.win_copy:
+        dest: C:\ProgramData\swinventory\ansible-fingerprint
+        content: "{{ swinventory_windows_config_fingerprint }}"
+      no_log: true
 
   always:
     - name: 임시 파일(토큰 포함) 삭제
@@ -125,11 +155,10 @@
         prefix: swinv-
       register: swinventory_agent_tmp_win_rm
 
-    - name: 설치 스크립트 내려받기
-      ansible.windows.win_get_url:
-        url: "{{ swinv_server_url }}/install/windows.ps1"
+    - name: 배포 담당자가 관리하는 제거 스크립트 배치
+      ansible.windows.win_copy:
+        src: "{{ role_path }}/../../../windows/install.ps1"
         dest: "{{ swinventory_agent_tmp_win_rm.path }}\\install.ps1"
-        validate_certs: "{{ swinv_validate_certs }}"
 
     - name: 에이전트 제거
       ansible.windows.win_shell: >-

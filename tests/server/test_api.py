@@ -50,6 +50,14 @@ def test_ingest_response_and_validation(client):
     assert client.post("/v1/ingest", json={"host_id": "x"}, headers=ING).status_code == 422
 
 
+def test_clock_skew_guard_leaves_host_available_for_normal_snapshots(repo, clock):
+    client = TestClient(create_app(repo, ApiSettings(ingest_tokens=("ing-tok",), max_future_seconds=300), clock=clock))
+    late = push(client, make_snapshot(at=clock.now + timedelta(minutes=6)))
+    assert late.status_code == 422
+    assert repo.get_host("h1") is None
+    assert push(client, make_snapshot(at=clock.now)).json()["status"] == "baseline"
+
+
 def test_hosts_and_host_detail(client):
     seed(client)
     hosts = client.get("/v1/hosts", headers=RD).json()

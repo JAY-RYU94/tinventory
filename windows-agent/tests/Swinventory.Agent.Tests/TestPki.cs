@@ -17,7 +17,7 @@ internal sealed class TestPki : IDisposable
     public X509Certificate2 Server { get; }
     private readonly X509Certificate2 _ca;
 
-    public TestPki()
+    public TestPki(bool serverAuth = true)
     {
         using var caKey = RSA.Create(2048);
         var caReq = new CertificateRequest("CN=test-ca", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -26,7 +26,7 @@ internal sealed class TestPki : IDisposable
         _ca = caReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(2));
         File.WriteAllText(CaPem, _ca.ExportCertificatePem());
 
-        Server = Issue("CN=server", serverAuth: true, san: sb => sb.AddIpAddress(IPAddress.Loopback), keyOut: null);      // SAN 은 IP 127.0.0.1 만(localhost 없음)
+        Server = Issue("CN=server", serverAuth, san: sb => sb.AddIpAddress(IPAddress.Loopback), keyOut: null);      // SAN 은 IP 127.0.0.1 만(localhost 없음)
         var clientCert = Issue("CN=client", serverAuth: false, san: null, keyOut: ClientKey);
         File.WriteAllText(ClientPem, clientCert.ExportCertificatePem());
     }

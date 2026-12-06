@@ -27,6 +27,10 @@ class InventoryRepository(ABC):
 
     # --- 적재(쓰기) -------------------------------------------------------
     @abstractmethod
+    def ingest_transaction(self, host_id: str) -> ContextManager[None]:
+        """최신 상태를 읽기 전에 같은 호스트의 적재를 직렬화한다."""
+
+    @abstractmethod
     def get_host(self, host_id: str) -> HostRecord | None: ...
 
     @abstractmethod

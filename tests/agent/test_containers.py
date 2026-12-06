@@ -85,10 +85,24 @@ def test_stale_helper_result_is_an_error_not_current_truth():
     assert not res.ok and "오래" in res.error
 
 
-def test_fresh_helper_without_any_runtime_files_means_no_containers():
+def test_fresh_helper_without_any_runtime_files_is_an_error():
     files = {f"{HELPER_DIR}/collected_at.txt": "1793961237\n"}
     res = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1793961300, timezone.utc)).collect()
-    assert res.ok and res.value == ([], None)
+    assert not res.ok and res.value is None
+
+
+def test_helper_does_not_send_a_partial_result_when_one_runtime_fails():
+    files = load(DOCKER)
+    files[f"{HELPER_DIR}/collection_status.txt"] = "test failed\n"
+    res = collect(files)
+    assert not res.ok and res.value is None
+
+
+def test_successful_empty_runtime_list_is_still_valid():
+    files = load(DOCKER)
+    files[f"{HELPER_DIR}/collection_status.txt"] = "test ok docker\n"
+    files[f"{HELPER_DIR}/docker_ps.jsonl"] = ""
+    assert collect(files).value == ([], None)
 
 
 def test_corrupt_helper_file_fails_the_collector_without_partial_data():
@@ -129,8 +143,9 @@ def test_unresolvable_sha_image_is_kept_as_the_id_not_dropped():
     assert c.image == "sha256:" + "c" * 64 and c.state == "exited"
 
 
-def test_node_with_only_a_version_file_is_still_a_k8s_node():
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/k8s_version.txt": "Kubernetes v1.29.3\n"}
+def test_node_with_version_and_a_successful_empty_runtime_is_still_a_k8s_node():
+    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/k8s_version.txt": "Kubernetes v1.29.3\n",
+             f"{HELPER_DIR}/crictl_ps.json": '{"containers":[]}'}
     _, k8s = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1700000200, timezone.utc)).collect().value
     assert k8s == K8sNodeInfo(cluster_id="", api_server="", version="v1.29.3", runtime="")
 

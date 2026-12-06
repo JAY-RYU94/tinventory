@@ -108,7 +108,7 @@ class Accounts:
             self.repo.create_user(dict(id=ADMIN_TOKEN_ACTOR_ID, username="관리자 토큰", password_hash=self._dummy,
                 role="read", active=False, generation=1, failed_logins=0, locked_until=0, created_at=at))
 
-    def _issue(self, user: dict | None, role: str, kind: str, name: str, hours: int) -> dict:
+    def _issue(self, user: dict | None, role: str, kind: str, name: str, hours: int, host_id: str | None = None) -> dict:
         now = int(self.clock().timestamp())
         tid = secrets.token_hex(16)
         claims = dict(iss=ISSUER, aud=AUDIENCE, sub=user["id"] if user else "service", jti=tid,
@@ -116,7 +116,7 @@ class Accounts:
         token = jwt.encode(claims, self.signing_key(), algorithm="HS256")
         self.repo.add_token(dict(id=tid, token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=user["id"] if user else None,
             generation=user["generation"] if user else 0, name=name, role=role, kind=kind,
-            created_at=normalize_ts(self.clock()), expires_at=claims["exp"], revoked=False))
+            created_at=normalize_ts(self.clock()), expires_at=claims["exp"], revoked=False, host_id=host_id))
         return dict(id=tid, access_token=token, token_type="bearer", expires_in=hours * 3600, expires_at=claims["exp"], role=role)
 
     def login(self, username: str, password: str, ip: str) -> dict:
@@ -180,14 +180,14 @@ class Accounts:
                 raise HTTPException(403, "관리자 권한이 필요합니다.")
             yield
 
-    def issue_api(self, name: str, role: str, user_id: str | None, hours: int) -> dict:
+    def issue_api(self, name: str, role: str, user_id: str | None, hours: int, host_id: str | None = None) -> dict:
         user = self.repo.get_user(user_id) if user_id else None
         if role != "ingest" and (not user or not user["active"] or (role == "admin" and user["role"] != "admin")
                                   or (role == "request" and user["role"] not in ("request", "admin"))):
             raise HTTPException(422, "활성 사용자를 선택하고 사용자 권한 범위 안에서 발급하세요.")
         if role == "ingest" and user_id:
             raise HTTPException(422, "수집 토큰은 사용자 없이 발급하세요.")
-        return self._issue(user, role, "api", name, hours)
+        return self._issue(user, role, "api", name, hours, host_id)
 
     def change_password(self, token: str, current: str, new: str) -> None:
         check_password(new)

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Security;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Swinventory.Agent.Models;
@@ -32,10 +33,12 @@ public sealed class HttpClientPoster : IHttpPoster, IDisposable
     private readonly HttpClient _client;
     private readonly X509Certificate2Collection? _roots;
     private readonly X509Certificate2? _clientCertificate;
+    private readonly X509RevocationMode _revocationMode;
 
     /// <summary>사설 CA(caFile, PEM)와 mTLS(clientCert/clientKey, PEM)를 지원한다. 파일 문제는 생성 시점에 예외로 드러난다(CLI 가 설정 오류로 보고).</summary>
-    public HttpClientPoster(string? caFile, string? clientCert, string? clientKey)
+    public HttpClientPoster(string? caFile, string? clientCert, string? clientKey, bool checkRevocation = false)
     {
+        _revocationMode = checkRevocation ? X509RevocationMode.Online : X509RevocationMode.NoCheck;
         if (caFile is not null)
         {
             _roots = new X509Certificate2Collection();
@@ -53,6 +56,7 @@ public sealed class HttpClientPoster : IHttpPoster, IDisposable
             SslOptions = new SslClientAuthenticationOptions
             {
                 RemoteCertificateValidationCallback = Validate,
+                CertificateRevocationCheckMode = _revocationMode,
                 ClientCertificates = _clientCertificate is null ? null : new X509CertificateCollection { _clientCertificate },
             },
         };
@@ -68,8 +72,13 @@ public sealed class HttpClientPoster : IHttpPoster, IDisposable
         using var custom = new X509Chain();
         custom.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         custom.ChainPolicy.CustomTrustStore.AddRange(_roots);
-        custom.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;       // 사설 CA 는 보통 CRL/OCSP 가 없다
-        return custom.Build(new X509Certificate2(cert));
+        custom.ChainPolicy.RevocationMode = _revocationMode;
+        custom.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));  // TLS 서버 인증용 인증서만 허용한다.
+        if (chain is not null)
+            foreach (X509ChainElement element in chain.ChainElements)
+                custom.ChainPolicy.ExtraStore.Add(element.Certificate);
+        using var leaf = new X509Certificate2(cert);
+        return custom.Build(leaf);
     }
 
     public HttpResult Post(Uri url, byte[] body, IReadOnlyDictionary<string, string> headers, TimeSpan timeout)
@@ -123,16 +132,22 @@ public sealed record SpoolItem(string Path, Snapshot Snapshot);
 /// 영구 거절·손상 항목은 rejected 폴더로 격리해 큐를 막지 않는다. 쓰기는 임시 파일에 쓴 뒤 이름을 바꿔 반쪽 파일을 남기지 않는다.</summary>
 public sealed class FileSpool
 {
+    private const long MaxDefaultBytes = 128 * 1024 * 1024;
     private readonly string _dir;
     private readonly string _rejected;
     private readonly int _max;
+    private readonly long _maxBytes;
 
-    public FileSpool(string dir, int maxItems)
+    public FileSpool(string dir, int maxItems, long maxBytes = MaxDefaultBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxItems, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxBytes, 1);
         _dir = dir;
         _rejected = Path.Combine(dir, "rejected");
         _max = maxItems;
+        _maxBytes = maxBytes;
         Create(dir);
+        TrimRejected();
     }
 
     // Unix 에서는 소유자만(0700). Windows 는 설치 스크립트가 ACL 로 제한한다.
@@ -156,9 +171,16 @@ public sealed class FileSpool
     {
         var final = Path.Combine(_dir, $"{Stamp(snapshot.CollectedAt)}-{Guid.NewGuid():N}.json");
         var tmp = final + ".tmp";
-        File.WriteAllText(tmp, SnapshotJson.Serialize(snapshot), new UTF8Encoding(false));
-        File.Move(tmp, final);
-        foreach (var old in Files().Take(Math.Max(0, Files().Count() - _max))) File.Delete(old);   // 상한을 넘으면 가장 오래된 것부터 버린다
+        var payload = SnapshotJson.Serialize(snapshot);
+        if (Encoding.UTF8.GetByteCount(payload) > _maxBytes)
+            throw new TransportException("스냅샷이 로컬 스풀 용량 상한을 초과했다");
+        try
+        {
+            File.WriteAllText(tmp, payload, new UTF8Encoding(false));
+            File.Move(tmp, final);
+        }
+        finally { File.Delete(tmp); }
+        Trim(Files().Reverse().Select(path => new FileInfo(path)), rejected: false);
     }
 
     public List<SpoolItem> Oldest(int limit)
@@ -189,6 +211,30 @@ public sealed class FileSpool
         var target = Path.Combine(_rejected, Path.GetFileName(file));
         File.Move(file, target, overwrite: true);
         File.WriteAllText(target + ".reason.txt", reason.Length > 500 ? reason[..500] : reason);
+        File.SetLastWriteTimeUtc(target, DateTime.UtcNow);
+        TrimRejected();
+    }
+
+    private void TrimRejected()
+    {
+        if (Directory.Exists(_rejected))
+            Trim(new DirectoryInfo(_rejected).EnumerateFiles("*.json").OrderByDescending(file => file.LastWriteTimeUtc), rejected: true);
+    }
+
+    private void Trim(IEnumerable<FileInfo> newestFirst, bool rejected)
+    {
+        long bytes = 0;
+        var count = 0;
+        var expiresBefore = DateTime.UtcNow.AddDays(-14);
+        foreach (var file in newestFirst)
+        {
+            var reason = new FileInfo(file.FullName + ".reason.txt");
+            bytes += file.Length + (rejected && reason.Exists ? reason.Length : 0);
+            if (++count <= _max && bytes <= _maxBytes && (!rejected || file.LastWriteTimeUtc >= expiresBefore))
+                continue;
+            file.Delete();
+            if (rejected) reason.Delete();
+        }
     }
 }
 

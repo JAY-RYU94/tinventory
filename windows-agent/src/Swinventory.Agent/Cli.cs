@@ -121,7 +121,7 @@ public static class Cli
     private static ITransport BuildTransport(AgentConfig cfg, CliRuntime rt)
     {
         if (cfg.ServerUrl is null) return new JsonFileTransport(cfg.JsonDir!);   // Validate() 가 json_dir 존재를 보장
-        var poster = rt.Poster ?? new HttpClientPoster(cfg.CaFile, cfg.ClientCert, cfg.ClientKey);
+        var poster = rt.Poster ?? new HttpClientPoster(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation);
         var https = new HttpsTransport(cfg.ServerUrl, cfg.Token!, poster, TimeSpan.FromSeconds(cfg.Timeout));
         return new SpoolingTransport(https, new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems));
     }

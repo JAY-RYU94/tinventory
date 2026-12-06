@@ -115,16 +115,17 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
             raise HTTPException(503, "unhealthy") from None
         return {"status": "ok"}
 
-    include_router(ingest_api.build_router(IngestService(repo, clock), auth.require("ingest")))
+    include_router(ingest_api.build_router(IngestService(repo, clock, max_future_seconds=settings.max_future_seconds), auth.ingest_credential()))
     include_router(whoami_api.build_router(auth.caller_role()))
-    include_router(accounts_api.build_router(accounts, auth.require("read"), auth.require("admin")))
+    include_router(accounts_api.build_router(accounts, auth.require("read"), auth.require("admin"), settings.require_scoped_ingest))
     asset_service = AssetService(repo)
     include_router(read_api.build_router(
         repo, auth.require("read"), auth.require("admin"), clock, settings.stale_after_hours, policy_store.load, asset_service))
     include_router(containers_api.build_router(repo, asset_service, auth.require("read"), auth.require("admin"), clock))
     include_router(assets_api.build_router(repo, asset_service, auth.require("read"), auth.require("admin"), clock))
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
-    include_router(enroll_api.build_router(catalog, settings.ingest_tokens, settings.public_url, auth.require("read"), auth.require("admin")))
+    enroll_tokens = () if settings.require_scoped_ingest else settings.ingest_tokens
+    include_router(enroll_api.build_router(catalog, enroll_tokens, settings.public_url, auth.require("read"), auth.require("admin")))
     include_router(network_api.build_router(repo, auth.require("read"), asset_service))
     include_router(settings_api.build_router(auth.require("read"), auth.require("admin"), policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, auth.require("read"), auth.require("admin"), reports))

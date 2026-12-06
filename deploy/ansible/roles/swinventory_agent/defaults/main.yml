@@ -10,6 +10,11 @@ swinv_ingest_token: ""          # 필수(present). 수집 전용 토큰 — ansi
 # 더 강하게 고정하려면 관리자 화면 "서버 등록"이 보여 주는 해시를 직접 지정한다.
 swinv_agent_sha256_linux: ""
 swinv_agent_sha256_windows: ""
+swinv_release_manifest: ""       # 컨트롤 노드의 검증할 SHA256SUMS
+swinv_release_signature: ""      # SHA256SUMS의 OpenSSL SHA-256 분리 서명
+swinv_release_public_key: ""     # 독립적으로 배포한 서명 검증용 공개키(PEM)
+swinv_windows_signer_thumbprint: ""   # 사내 Authenticode 서명자를 고정할 때 사용
+swinv_windows_check_revocation: false
 
 swinv_validate_certs: true      # 컨트롤 노드의 다운로드 점검에 쓴다
 swinv_ca_file: ""               # 사설 CA(PEM) 경로(컨트롤 노드). 지정하면 대상 서버로 복사해 에이전트의 ca_file 로 설치한다

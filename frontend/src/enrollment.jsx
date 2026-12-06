@@ -34,6 +34,7 @@ function AgentCard({ title, hint, agent, command }) {
     {agent.available && <dl className="kv">
       <dt>파일</dt><dd className="mono">{agent.file} ({sizeLabel(agent.size)})</dd>
       <dt>sha256</dt><dd className="mono" title={agent.sha256}>{agent.sha256}</dd>
+      <dt>설치 스크립트 SHA-256</dt><dd className="mono" title={agent.installer_sha256}>{agent.installer_sha256}</dd>
     </dl>}
     {command ? <>
       <pre className="cmd" ref={commandRef}>{command}</pre>
@@ -86,6 +87,7 @@ export function Enrollment({ initialHosts, baseUrl, load, getHosts, columns, dis
   const [options, setOptions] = useState({ base_url: baseUrl, ca: false, include_token: false });
   const [data, setData] = useState(null);
   const [message, setMessage] = useState({ pending: "불러오는 중…" });
+  const [tokenMessage, setTokenMessage] = useState({});
   useEffect(() => {
     let ignore = false;
     setMessage({ pending: "불러오는 중…" });
@@ -117,18 +119,23 @@ export function Enrollment({ initialHosts, baseUrl, load, getHosts, columns, dis
         onChange={(event) => setBase(event.target.value)} onBlur={() => change({})} />
       <label><input type="checkbox" checked={options.ca} onChange={(event) => change({ ca: event.target.checked })} />사설 CA 사용</label>
       <label><input type="checkbox" checked={options.include_token} disabled={!!disabledReason} title={disabledReason}
-        onChange={(event) => change({ include_token: event.target.checked })} />토큰 포함(관리자)</label>
+        onChange={(event) => { setTokenMessage({}); change({ include_token: event.target.checked }); }} />공용 수집 토큰 조회(관리자)</label>
     </form>
-    {disabledReason && <p className="hint">'토큰 포함'은 {disabledReason}.</p>}
+    {disabledReason && <p className="hint">공용 수집 토큰을 조회하려면 {disabledReason}.</p>}
+    {available && <p className="hint"><a href="#/tokens">API 토큰</a>에서 호스트별 수집 토큰을 발급하세요. 보호된 파일에 저장한 뒤 설치 명령의 토큰 파일 경로를 바꾸세요.</p>}
     <FormMessage message={message} />
     {data && !available && <div className="error" role="alert">이 서버에는 배포용 에이전트 파일이 하나도 없어 서버를 등록할 수 없습니다. 서버 관리자가 에이전트 디렉터리(SWINV_AGENT_DIR)를 확인해야 합니다.</div>}
     {data?.notes.length > 0 && <div className="notice">{data.notes.map((note) => <div key={note}>{note}</div>)}</div>}
     {data && options.include_token && !message.pending &&
-      (data.token_included ? <div className="notice">이 명령에는 수집 전용 토큰이 포함됩니다. 터미널 기록이나 화면 공유에 남지 않도록 주의하세요.</div> :
-        <div className="notice">서버에 설정된 수집 토큰이 없어 자리표시자(&lt;수집 토큰&gt;)로 남겼습니다.</div>)}
+      (data.ingest_token ? <div className="toolbar">
+        <button type="button" onClick={async () => {
+          try { await navigator.clipboard.writeText(data.ingest_token); setTokenMessage({ success: "공용 수집 토큰을 복사했습니다." }); }
+          catch (_) { setTokenMessage({ error: "클립보드를 사용할 수 없습니다. API 토큰에서 호스트별 토큰을 발급하세요." }); }
+        }}>공용 수집 토큰 복사</button><FormMessage message={tokenMessage} />
+      </div> : <div className="notice">이 서버에서 공용 수집 토큰을 사용할 수 없습니다.</div>)}
     {available && <><div className="enroll-grid">
       {platforms.map(([key, title, hint]) => <AgentCard key={key} title={title} hint={hint} agent={data.agents[key]}
-        command={options.include_token === data.token_included || !data.token_included ? data.commands[key] : ""} />)}
+        command={data.commands[key]} />)}
     </div><RegistrationMonitor initialHosts={initialHosts} getHosts={getHosts} columns={columns} /></>}
   </div>;
 }

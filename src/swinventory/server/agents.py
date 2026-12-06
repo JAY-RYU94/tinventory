@@ -47,10 +47,12 @@ class AgentCatalog:
         artifact = self.download(DOWNLOADS[platform])
         installer = self.installer(INSTALLER_OF[platform])
         if artifact is None or installer is None:
-            return {"available": False, "file": DOWNLOADS[platform], "size": 0, "sha256": "", "url": "", "installer_url": ""}
+            return {"available": False, "file": DOWNLOADS[platform], "size": 0, "sha256": "", "url": "", "installer_url": "", "installer_sha256": ""}
         return {"available": True, "file": artifact.name, "size": artifact.stat().st_size, "sha256": self.sha256(artifact),
-                "url": f"{base_url}/download/{artifact.name}", "installer_url": f"{base_url}/install/{INSTALLER_OF[platform]}"}
+                "url": f"{base_url}/download/{artifact.name}", "installer_url": f"{base_url}/install/{INSTALLER_OF[platform]}",
+                "installer_sha256": self.sha256(installer)}
 
     def sums(self) -> str:
-        lines = [f"{self.sha256(p)}  {p.name}" for name in DOWNLOADS.values() if (p := self.download(name)) is not None]
+        paths = [self.download(name) for name in DOWNLOADS.values()] + [self.installer(name) for name in INSTALLERS]
+        lines = [f"{self.sha256(path)}  {path.name}" for path in paths if path is not None]
         return "\n".join(lines) + ("\n" if lines else "")

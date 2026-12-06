@@ -15,7 +15,6 @@ from swinventory.server.agents import DOWNLOADS, INSTALLERS, AgentCatalog
 
 # 명령에 그대로 들어가므로 셸 메타문자·공백·인증정보·쿼리·프래그먼트가 없는 http(s) 주소만 허용한다
 _BASE_URL = re.compile(r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~-]+)*$")
-PLACEHOLDER = "<수집 토큰>"
 
 
 def validate_base_url(url: str) -> str:
@@ -30,24 +29,30 @@ def ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"   # PowerShell 작은따옴표 문자열: ' 는 '' 로
 
 
-def linux_command(info: dict, base_url: str, token: str, ca: bool, insecure: bool) -> str:
+def linux_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
     q = shlex.quote
     curl_ca = f"--cacert {q('/path/to/ca.pem')} " if ca else ""
-    flags = f"--token-stdin --server-url {q(base_url)} --agent-url {q(info['url'])} --sha256 {info['sha256']}"
+    flags = f"--token-file /path/to/ingest-token --server-url {q(base_url)} --agent-url {q(info['url'])} --sha256 {info['sha256']}"
     flags += f" --ca-file {q('/path/to/ca.pem')}" if ca else ""
     flags += " --allow-insecure-http" if insecure else ""
-    # 토큰은 표준입력으로 넘긴다: printf 는 셸 내장이라 ps 인자에 남지 않는다(sudo VAR=값 은 설치가 끝날 때까지 ps 에 보인다)
-    return (f'f=$(mktemp) && curl -fsSL {curl_ca}{q(info["installer_url"])} -o "$f" && '
-            f"printf '%s' {q(token)} | sudo sh \"$f\" {flags}")
+    protocols = "=http,https" if insecure else "=https"
+    return (f'''(f=$(mktemp) && trap 'rm -f "$f"' EXIT && '''
+            f'curl -fsSL --proto {protocols} --proto-redir {protocols} {curl_ca}{q(info["installer_url"])} -o "$f" && '
+            f'''printf '%s  %s\\n' {info['installer_sha256']} "$f" | sha256sum -c - && sudo sh "$f" {flags} )''')
 
 
-def windows_command(info: dict, base_url: str, token: str, ca: bool, insecure: bool) -> str:
+def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
     args = f"-ServerUrl {ps_quote(base_url)} -AgentUrl {ps_quote(info['url'])} -Sha256 {ps_quote(info['sha256'])}"
+    args += " -TokenFile 'C:\\path\\to\\ingest-token'"
     args += f" -CaFile {ps_quote(r'C:\path\to\ca.pem')}" if ca else ""
     args += " -AllowInsecureHttp" if insecure else ""
-    return (f"$env:SWINV_TOKEN={ps_quote(token)}; $f = Join-Path $env:TEMP 'swinv-install.ps1'; "
-            f"Invoke-WebRequest -UseBasicParsing {ps_quote(info['installer_url'])} -OutFile $f; "
-            f"powershell -NoProfile -ExecutionPolicy Bypass -File $f {args}")
+    return ("& { $ErrorActionPreference = 'Stop'; "
+            "$f = Join-Path $env:TEMP ('swinv-' + [Guid]::NewGuid().ToString('N') + '.ps1'); try { "
+            f"Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 {ps_quote(info['installer_url'])} -OutFile $f; "
+            f"if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '{info['installer_sha256']}') "
+            "{ throw '설치 스크립트 SHA-256 불일치' }; "
+            f"powershell -NoProfile -ExecutionPolicy Bypass -File $f {args}"
+            " } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }")
 
 
 def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_url: str | None,
@@ -73,12 +78,12 @@ def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_u
     @router.get("/v1/enrollment", dependencies=[Depends(require_read)])
     def enrollment(request: Request, base_url: str | None = Query(None, max_length=200), ca: bool = False,
                    include_token: bool = False) -> dict:
-        """대상 서버에서 실행할 설치 명령. include_token=true 는 관리자만(수집 전용 토큰이 명령에 들어간다)."""
+        """대상 서버에서 실행할 설치 명령. 관리자는 이전 방식의 공용 토큰을 별도 필드로 조회할 수 있다."""
         if include_token:
             require_admin(request.headers.get("authorization"))
         base = validate_base_url(base_url or public_url or str(request.base_url))
         insecure = base.startswith("http://")
-        token = ingest_tokens[0] if include_token and ingest_tokens else PLACEHOLDER
+        token = ingest_tokens[0] if include_token and ingest_tokens else None
         agents = {p: catalog.info(p, base) for p in ("linux", "windows")}
         notes = []
         if insecure:
@@ -91,13 +96,13 @@ def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_u
         commands: dict[str, str | None] = {}
         for platform, build in (("linux", linux_command), ("windows", windows_command)):
             if agents[platform]["available"]:
-                commands[platform] = build(agents[platform], base, token, ca, insecure)
+                commands[platform] = build(agents[platform], base, ca, insecure)
             else:
                 commands[platform] = None
                 label = "Linux" if platform == "linux" else "Windows"
                 notes.append(f"{label} 에이전트가 이 서버에 포함되어 있지 않습니다(SWINV_AGENT_DIR 의 {DOWNLOADS[platform]}·{INSTALLERS[INSTALLER_OF_NAME[platform]]} 확인).")
-        return {"base_url": base, "insecure": insecure, "token_included": include_token and bool(ingest_tokens),
-                "agents": agents, "commands": commands, "notes": notes}
+        return {"base_url": base, "insecure": insecure, "token_included": False,
+                "ingest_token": token, "agents": agents, "commands": commands, "notes": notes}
 
     return router
 

@@ -120,6 +120,7 @@ fi
 
 [ "$(id -u)" -eq 0 ] || die "root 로 실행해야 한다(설치만 root, 에이전트는 '$USER_NAME' 계정으로 실행된다)" 2
 case "$USER_NAME" in ''|*[!a-z0-9_-]*) die "--user 값이 올바르지 않다" 2 ;; esac
+[ "$USER_NAME" != root ] && [ "$(id -u "$USER_NAME" 2>/dev/null || true)" != 0 ] || die "에이전트에는 비특권 계정이 필요하다" 2
 case "$INTERVAL" in *[!A-Za-z0-9*:.,/\ -]*|'') die "--interval 에 허용되지 않는 문자가 있다" 2 ;; esac
 
 has_systemd() { [ "$NO_SYSTEMD" -eq 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }

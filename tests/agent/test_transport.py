@@ -163,6 +163,18 @@ def test_spool_cap_drops_oldest(tmp_path):
     assert [i.snapshot.collected_at for i in sp.oldest(10)][0].endswith("03+00:00")
 
 
+def test_spool_enforces_both_storage_budgets(tmp_path):
+    size = len(json.dumps(snap(1).to_dict(), ensure_ascii=False).encode())
+    sp = SqliteSpool(tmp_path / "s.db", max_items=10, max_bytes=size * 2 + 10)
+    for index in range(1, 5):
+        sp.put(snap(index))
+    assert [item.snapshot for item in sp.oldest()] == [snap(3), snap(4)]
+    for index in range(5, 10):
+        sp.put(snap(index))
+        sp.reject(sp.oldest()[0].id, "422")
+    assert sp.rejected_count() == 2
+
+
 def test_spool_reject_moves_to_dead_letter_and_corrupt_is_skipped(tmp_path):
     sp = SqliteSpool(tmp_path / "s.db", max_items=10)
     sp.put(snap(1))

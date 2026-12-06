@@ -24,6 +24,24 @@ def login(client, username='alice', password=PASSWORD):
 
 def bearer(token): return {'Authorization': 'Bearer ' + token}
 
+
+def test_scoped_ingest_credentials_cannot_write_a_different_host(client, repo):
+    response = client.post('/v1/tokens', headers=AD, json=dict(name='Linux 에이전트', role='ingest', host_id='node-1'))
+    assert response.status_code == 201, response.text
+    issued = response.json()
+    agent = bearer(issued['access_token'])
+    assert client.post('/v1/ingest', headers=agent, json=make_snapshot(host_id='node-1').to_dict()).status_code == 200
+    assert client.post('/v1/ingest', headers=agent, json=make_snapshot(host_id='node-2').to_dict()).status_code == 403
+    assert repo.get_host('node-2') is None
+    assert client.get('/v1/tokens', headers=AD).json()[0]['host_id'] == 'node-1'
+
+
+def test_strict_ingest_requires_host_scoped_credential(repo, clock):
+    client = TestClient(create_app(repo, ApiSettings(ingest_tokens=('ing-tok',), admin_tokens=('adm-tok',),
+        require_scoped_ingest=True), clock=clock, env={'SWINV_JWT_SECRET': KEY}))
+    assert client.post('/v1/ingest', headers=ING, json=make_snapshot().to_dict()).status_code == 403
+    assert client.post('/v1/tokens', headers=AD, json=dict(name='수집', role='ingest')).status_code == 422
+
 def test_password_login_roles_logout_and_existing_agent(client, repo):
     u = account(client)
     r = login(client); assert r.status_code == 200, r.text

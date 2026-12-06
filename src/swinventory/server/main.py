@@ -32,6 +32,8 @@ def create_app_from_env(env: Mapping[str, str] = os.environ) -> FastAPI:
         admin_tokens=_tokens(env, "SWINV_ADMIN_TOKENS"),
         stale_after_hours=float(env.get("SWINV_STALE_AFTER_HOURS", "48")),
         max_body_bytes=int(env.get("SWINV_MAX_BODY_BYTES", str(32 * 1024 * 1024))),
+        max_future_seconds=int(env.get("SWINV_MAX_FUTURE_SECONDS", "300")),
+        require_scoped_ingest=env.get("SWINV_REQUIRE_SCOPED_INGEST", "").strip().lower() in {"1", "true", "yes", "on"},
         ai_endpoint_allowlist=_tokens(env, "SWINV_AI_ENDPOINT_ALLOWLIST"),
         public_url=env.get("SWINV_PUBLIC_URL") or None,
     )

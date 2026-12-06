@@ -10,12 +10,14 @@
   register: swinventory_agent_sums
   changed_when: false
   check_mode: false
-  when: swinv_state == 'present' and (swinv_agent_sha256_linux | length == 0)
+  when: swinv_state == 'present' and not swinv_release_manifest and (swinv_agent_sha256_linux | length == 0)
 
 - name: 에이전트 sha256 확정
   ansible.builtin.set_fact:
     swinventory_agent_sha256_linux: >-
-      {{ swinv_agent_sha256_linux | lower if swinv_agent_sha256_linux | length > 0
+      {{ (swinventory_release_sums.content | b64decode | regex_findall('(?m)^([0-9a-f]{64})  swinventory-agent[.]pyz$') | first | default(''))
+         if swinv_release_manifest
+         else swinv_agent_sha256_linux | lower if swinv_agent_sha256_linux | length > 0
          else (swinventory_agent_sums.content | regex_search('([0-9a-f]{64})  swinventory-agent\.pyz', '\1') | first | default('')) }}
   when: swinv_state == 'present'
 
@@ -32,11 +34,29 @@
     checksum_algorithm: sha256
   register: swinventory_agent_installed
 
+- name: 원하는 수집 설정의 지문 계산
+  ansible.builtin.set_fact:
+    swinventory_linux_config_fingerprint: >-
+      {{ [swinv_server_url, swinv_ingest_token, swinv_linux_user, swinv_interval, swinv_allow_insecure_http,
+          (lookup('ansible.builtin.file', swinv_ca_file, rstrip=false) | hash('sha256')) if swinv_ca_file else '',
+          lookup('ansible.builtin.file', role_path ~ '/../../../agent/install.sh', rstrip=false) | hash('sha256')]
+         | to_json | hash('sha256') }}
+  when: swinv_state == 'present'
+  no_log: true
+
+- name: 적용한 수집 설정의 지문 확인
+  ansible.builtin.stat:
+    path: /etc/swinventory/ansible-fingerprint
+    checksum_algorithm: sha256
+  register: swinventory_linux_config
+  when: swinv_state == 'present'
+
 - name: 설치 필요 여부
   ansible.builtin.set_fact:
     swinventory_agent_needs_install: >-
       {{ (swinv_force | bool) or not swinventory_agent_installed.stat.exists
-         or swinventory_agent_installed.stat.checksum != swinventory_agent_sha256_linux }}
+         or swinventory_agent_installed.stat.checksum != swinventory_agent_sha256_linux
+         or (swinventory_linux_config.stat.checksum | default('')) != (swinventory_linux_config_fingerprint | hash('sha256')) }}
   when: swinv_state == 'present'
 
 - name: "[check 모드] 설치·갱신이 필요하다(실제로는 아무것도 바꾸지 않음)"
@@ -54,13 +74,11 @@
         prefix: swinv-
       register: swinventory_agent_tmp
 
-    - name: 설치 스크립트 내려받기(서버에서)
-      ansible.builtin.get_url:
-        url: "{{ swinv_server_url }}/install/linux.sh"
+    - name: 배포 담당자가 관리하는 설치 스크립트 배치
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../../../agent/install.sh"
         dest: "{{ swinventory_agent_tmp.path }}/install.sh"
         mode: "0700"
-        validate_certs: "{{ swinv_validate_certs }}"
-        ca_path: "{{ swinv_ca_file | default(omit, true) }}"
 
     - name: 수집 토큰을 임시 파일(0600)로 전달(명령 인자·로그에 남기지 않음)
       ansible.builtin.copy:
@@ -92,6 +110,15 @@
       changed_when: true
       failed_when: swinventory_agent_install.rc != 0
 
+    - name: 검증된 수집 설정 지문 저장
+      ansible.builtin.copy:
+        dest: /etc/swinventory/ansible-fingerprint
+        content: "{{ swinventory_linux_config_fingerprint }}"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
   always:
     - name: 임시 파일(토큰 포함) 삭제
       ansible.builtin.file:
@@ -121,13 +148,11 @@
         prefix: swinv-
       register: swinventory_agent_tmp_rm
 
-    - name: 설치 스크립트 내려받기(서버에서)
-      ansible.builtin.get_url:
-        url: "{{ swinv_server_url }}/install/linux.sh"
+    - name: 배포 담당자가 관리하는 제거 스크립트 배치
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../../../agent/install.sh"
         dest: "{{ swinventory_agent_tmp_rm.path }}/install.sh"
         mode: "0700"
-        validate_certs: "{{ swinv_validate_certs }}"
-        ca_path: "{{ swinv_ca_file | default(omit, true) }}"
 
     - name: 에이전트 제거
       ansible.builtin.command:

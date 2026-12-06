@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from swinventory.server.accounts import Accounts
+from swinventory.server.api.models import has_control
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
 
 
@@ -33,6 +34,7 @@ class NewToken(Input):
     name: str = Field(min_length=1, max_length=100)
     role: Literal["ingest", "read", "request", "admin"] = "read"
     user_id: str | None = Field(None, max_length=32)
+    host_id: str | None = Field(None, min_length=1, max_length=128)
     expires_hours: int = Field(24, ge=1, le=720)
 
 
@@ -46,7 +48,7 @@ def bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def build_router(accounts: Accounts, require_read, require_admin) -> APIRouter:
+def build_router(accounts: Accounts, require_read, require_admin, require_scoped_ingest: bool = False) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
     @router.post("/auth/login")
@@ -115,9 +117,13 @@ def build_router(accounts: Accounts, require_read, require_admin) -> APIRouter:
     def new_token(body: NewToken, response: Response, authorization: str | None = Header(None)):
         if not body.name.strip() or any(ord(c) < 32 for c in body.name):
             raise HTTPException(422, "토큰 이름에 제어문자를 넣을 수 없습니다.")
+        if body.host_id is not None and (body.role != "ingest" or body.host_id != body.host_id.strip() or has_control(body.host_id)):
+            raise HTTPException(422, "수집 토큰에 사용할 정확한 호스트 ID를 입력하세요.")
+        if body.role == "ingest" and require_scoped_ingest and body.host_id is None:
+            raise HTTPException(422, "호스트 ID를 지정해야 수집 토큰을 발급할 수 있습니다.")
         response.headers["Cache-Control"] = "no-store"
         with accounts.admin(bearer(authorization)):
-            return accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours)
+            return accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)
 
     @router.delete("/tokens/{token_id}", dependencies=[Depends(require_admin)])
     def revoke(token_id: str, authorization: str | None = Header(None)):

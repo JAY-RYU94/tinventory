@@ -93,6 +93,21 @@ public class FileSpoolTests : IDisposable
     }
 
     [Fact]
+    public void Pending_and_rejected_payloads_have_separate_size_budgets()
+    {
+        var size = Encoding.UTF8.GetByteCount(SnapshotJson.Serialize(Fx.Snap(1)));
+        var spool = new FileSpool(Path.Combine(_dir, "s"), 10, size * 2 + 10);
+        for (var index = 1; index <= 4; index++) spool.Put(Fx.Snap(index));
+        Assert.Equal(new[] { "03", "04" }, spool.Oldest(10).Select(item => Second(item.Snapshot)));
+        for (var index = 5; index <= 9; index++)
+        {
+            spool.Put(Fx.Snap(index));
+            spool.Reject(spool.Oldest(1)[0], "422");
+        }
+        Assert.Equal(2, spool.RejectedCount);
+    }
+
+    [Fact]
     public void Reject_moves_to_dead_letter_and_corrupt_files_are_quarantined()
     {
         var path = Path.Combine(_dir, "s");

@@ -64,11 +64,17 @@ enroll_cmd() { adm -G --data-urlencode "base_url=http://server:8000" "$@" "$API/
 masked=$(adm -G --data-urlencode "base_url=http://server:8000" "$API/v1/enrollment" | jq_ "d['commands']['linux']")
 case "$masked" in *e2e-ingest*) bad "토큰 미포함 명령에 토큰이 들어 있다" ;; *) pass "토큰 미포함 명령에는 토큰이 없다(자리표시자)" ;; esac
 CMD=$(enroll_cmd -d include_token=true)
-case "$CMD" in *"printf '%s' e2e-ingest |"*) pass "토큰 포함 명령은 토큰을 표준입력으로 넘긴다(ps 에 인자로 남지 않음)" ;; *) bad "토큰 전달 방식: $CMD" ;; esac
+case "$CMD" in *e2e-ingest*) bad "설치 명령에는 수집 토큰이 없어야 한다" ;; *--token-file*) pass "설치 명령은 별도 토큰 파일을 사용한다" ;; *) bad "토큰 파일 인자 누락" ;; esac
+for n in ubuntu debian; do
+  printf '%s\n' e2e-ingest | docker exec -i "swinv-e2e-$n" sh -c 'umask 077; mkdir -p /path/to; cat > /path/to/ingest-token'
+done
 adm "$API/v1/enrollment?base_url=http%3A%2F%2Fserver%3A8000" | jq_ "d['agents']['linux']['sha256']" | grep -qE '^[0-9a-f]{64}$' && pass "서버가 에이전트의 sha256 을 제공" || bad "sha256"
 docker exec swinv-e2e-ubuntu sh -c 'curl -fsS http://server:8000/download/SHA256SUMS' | grep -q 'swinventory-agent.pyz' && pass "에이전트 배포 파일이 서버에서 내려옴(무인증)" || bad "배포 파일"
 
 # 변조 방어: 해시가 다르면 설치하지 않는다(ubuntu 에서 먼저 시도하고 아무것도 설치되지 않았는지 확인)
+BAD_INSTALLER=$(printf '%s' "$CMD" | sed -E 's/([0-9a-f]{64}) "\$f"/0000000000000000000000000000000000000000000000000000000000000000 "$f"/')
+if docker exec swinv-e2e-ubuntu bash -c "$BAD_INSTALLER" >/tmp/swinv-e2e-badhash.log 2>&1; then bad "설치 스크립트 해시 검증 실패를 놓쳤다"
+else grep -q 'FAILED' /tmp/swinv-e2e-badhash.log && pass "설치 스크립트의 해시가 다르면 실행하지 않는다" || bad "설치 스크립트 검증 출력"; fi
 BAD=$(printf '%s' "$CMD" | sed -E 's/--sha256 [0-9a-f]{64}/--sha256 0000000000000000000000000000000000000000000000000000000000000000/')
 if docker exec swinv-e2e-ubuntu bash -c "$BAD" >/tmp/swinv-e2e-badhash.log 2>&1; then bad "해시가 틀린데 설치가 성공했다"; else
   grep -q "해시 불일치" /tmp/swinv-e2e-badhash.log && ! docker exec swinv-e2e-ubuntu test -e /usr/local/lib/swinventory && pass "해시 불일치 → 설치 중단, 아무것도 설치되지 않음" || { bad "해시 불일치 처리"; cat /tmp/swinv-e2e-badhash.log; }
@@ -81,7 +87,7 @@ install() { # name — ubuntu·debian 은 서버가 만든 명령으로, rocky �
     docker exec "swinv-e2e-$1" sh /opt/install.sh --server-url http://server:8000 --allow-insecure-http \
       --token e2e-ingest --pyz /opt/a.pyz --no-systemd --dmi-serial-file /tmp/e2e_serial 2>&1 | sed "s/^/  [$1] /"
   else
-    docker exec "swinv-e2e-$1" bash -c "$CMD --dmi-serial-file /tmp/e2e_serial" 2>&1 | sed "s/^/  [$1] /"
+    docker exec "swinv-e2e-$1" bash -c "${CMD% )} --dmi-serial-file /tmp/e2e_serial )" 2>&1 | sed "s/^/  [$1] /"
   fi
 }
 for n in ubuntu debian rocky; do

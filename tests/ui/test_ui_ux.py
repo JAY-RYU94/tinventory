@@ -366,7 +366,7 @@ def _controls(site: Site):
         (site.route("report"), "리포트 삭제", btn("삭제")),
         ("#/settings", "하한선 저장", lambda p: p.get_by_role("button", name="저장", exact=True).first),
         ("#/settings", "규칙 추가", btn("+ 규칙 추가")),
-        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("토큰 포함(관리자)")),
+        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("공용 수집 토큰 조회(관리자)")),
     ]
 
 
@@ -2186,6 +2186,20 @@ def test_id_password_login_change_password_and_server_logout(site, make_page):
     expect(page.get_by_label('ID',exact=True)).to_be_visible()
     assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+current}).status==401
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_admin_issues_host_scoped_ingest_token(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/tokens")
+    page.get_by_role("button", name="API 토큰 발급", exact=True).click()
+    page.get_by_label("토큰 이름").fill("에이전트 검증")
+    page.get_by_label("발급 권한").select_option("ingest")
+    page.get_by_label("호스트 ID").fill("ui-scoped-agent")
+    page.get_by_role("button", name="JWT 발급", exact=True).click()
+    expect(page.get_by_label("발급된 JWT")).to_be_visible()
+    page.get_by_role("button", name="닫기", exact=True).click()
+    row = page.get_by_role("row").filter(has_text="에이전트 검증")
+    expect(row.get_by_role("cell", name="ui-scoped-agent", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize('width',[390,1360])

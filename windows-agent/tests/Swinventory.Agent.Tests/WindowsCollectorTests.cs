@@ -77,6 +77,7 @@ public class WindowsCollectorTests
     public void Hotfix_failures_are_reported()
     {
         Assert.False(Run(Hotfix(1, "", "denied")).Result.Ok);
+        Assert.False(Run(Hotfix(0, "", "denied")).Result.Ok);
         Assert.False(Run(Hotfix(0, "not json")).Result.Ok);
         Assert.False(Run(new WinHotfixSoftware(new FakeCommandRunner())).Result.Ok);        // powershell 없음
     }

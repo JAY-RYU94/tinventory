@@ -78,7 +78,7 @@ internal static class Doctor
         IHttpPoster poster;
         try
         {
-            poster = rt.Poster ?? new HttpClientPoster(cfg.CaFile, cfg.ClientCert, cfg.ClientKey);
+            poster = rt.Poster ?? new HttpClientPoster(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation);
             add("TLS 파일(CA·클라이언트 인증서)", "PASS", cfg.CaFile is null && cfg.ClientCert is null ? "사설 CA·mTLS 미사용(시스템 신뢰 저장소)" : "로드 성공");
         }
         catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException or ArgumentException or InvalidOperationException)

@@ -23,7 +23,7 @@ public static class WindowsCommands
     public static readonly IReadOnlyList<string> Hotfix = new[]
     {
         "powershell", "-NoProfile", "-NonInteractive", "-Command",
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-HotFix | Select-Object HotFixID | ConvertTo-Json -Compress",
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; ConvertTo-Json -InputObject @(Get-HotFix | Select-Object HotFixID) -Compress",
     };
 }
 
@@ -128,7 +128,8 @@ public sealed class WinHotfixSoftware(ICommandRunner runner) : SoftwareCollector
     protected override object Run()
     {
         var res = runner.Run(WindowsCommands.Hotfix, TimeSpan.FromSeconds(120));
-        if (res.ExitCode != 0) throw new InvalidOperationException($"powershell exited {res.ExitCode}: {(res.Stderr.Length > 0 ? res.Stderr : res.Stdout).Trim()}");
+        if (res.ExitCode != 0 || !string.IsNullOrWhiteSpace(res.Stderr))
+            throw new InvalidOperationException($"핫픽스 조회 실패({res.ExitCode}): {(res.Stderr.Length > 0 ? res.Stderr : res.Stdout).Trim()}");
         return res.Stdout;
     }
 

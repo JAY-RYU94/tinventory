@@ -103,6 +103,15 @@ public class TlsTests
     }
 
     [Fact]
+    public void Private_ca_requires_the_tls_server_certificate_purpose()
+    {
+        using var pki = new TestPki(serverAuth: false);
+        using var server = pki.Serve(false);
+        using var poster = new HttpClientPoster(pki.CaPem, null, null);
+        Assert.Throws<HttpRequestException>(() => Post($"https://127.0.0.1:{server.Port}/", poster));
+    }
+
+    [Fact]
     public void Unknown_ca_is_rejected()
     {
         using var pki = new TestPki();

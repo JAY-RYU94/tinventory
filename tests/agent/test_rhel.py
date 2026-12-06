@@ -10,7 +10,8 @@ OLD, NEW = "5.14.0-362.8.1.el9_3", "5.14.0-427.13.1.el9_4"
 
 def test_rpm_excludes_gpg_pubkey_and_keeps_multi_version_kernel():
     out = (
-        "bash\t5.1.8-6.el9_1\tx86_64\n"
+        "bash\t0:5.1.8-6.el9_1\tx86_64\n"
+        "tool\t2:1.0-1.el9\tx86_64\n"
         f"kernel-core\t{OLD}\tx86_64\n"
         f"kernel-core\t{NEW}\tx86_64\n"
         "gpg-pubkey\t5a6340b3-6229229e\t(none)\n"
@@ -18,7 +19,8 @@ def test_rpm_excludes_gpg_pubkey_and_keeps_multi_version_kernel():
     res = RpmSoftware(FakeCommandRunner({RPM_LIST_CMD: CommandResult(0, out)})).collect()
     assert res.ok
     names = [(p.name, p.version) for p in res.value]
-    assert names == [("bash", "5.1.8-6.el9_1"), ("kernel-core", OLD), ("kernel-core", NEW)]
+    assert "%{EVR}" in RPM_LIST_CMD[-1]
+    assert names == [("bash", "5.1.8-6.el9_1"), ("tool", "2:1.0-1.el9"), ("kernel-core", OLD), ("kernel-core", NEW)]
     assert RpmSoftware(FakeCommandRunner()).name == "software.rpm"
 
 

@@ -11,6 +11,48 @@
     quiet: true
   tags: [always]
 
+- name: 독립 배포 키로 릴리스 승인 확인
+  when: swinv_release_manifest | length > 0 or swinv_release_signature | length > 0 or swinv_release_public_key | length > 0
+  delegate_to: localhost
+  become: false
+  vars:
+    swinventory_release_windows: "{{ hostvars[inventory_hostname].ansible_facts['os_family'] == 'Windows' }}"
+    swinventory_release_installer_src: "{{ 'windows/install.ps1' if swinventory_release_windows else 'agent/install.sh' }}"
+  block:
+    - name: 서명 검증 입력 확인
+      ansible.builtin.assert:
+        that: swinv_release_manifest | length > 0 and swinv_release_signature | length > 0 and swinv_release_public_key | length > 0
+        fail_msg: 릴리스 목록, 분리 서명, 공개키 경로를 모두 지정하세요.
+        quiet: true
+
+    - name: 릴리스 목록 읽기
+      ansible.builtin.slurp:
+        src: "{{ swinv_release_manifest }}"
+      register: swinventory_release_sums
+
+    - name: 배포 서명 검증
+      ansible.builtin.command:
+        argv: [openssl, dgst, -sha256, -verify, "{{ swinv_release_public_key }}", -signature, "{{ swinv_release_signature }}"]
+        stdin: "{{ swinventory_release_sums.content | b64decode }}"
+        stdin_add_newline: false
+      changed_when: false
+      check_mode: false
+
+    - name: 컨트롤러의 설치 스크립트 해시 확인
+      ansible.builtin.stat:
+        path: "{{ role_path }}/../../../{{ swinventory_release_installer_src }}"
+        checksum_algorithm: sha256
+      register: swinventory_release_installer
+
+    - name: 승인된 설치 스크립트와 일치하는지 확인
+      ansible.builtin.assert:
+        that: >-
+          ((swinventory_release_installer.stat.checksum | default('')) ~ '  ' ~
+          (swinventory_release_installer_src | basename)) in
+          (swinventory_release_sums.content | b64decode).splitlines()
+        fail_msg: 설치 스크립트 해시가 승인된 릴리스와 일치하지 않습니다.
+        quiet: true
+
 - name: Linux 대상
   ansible.builtin.include_tasks: linux.yml
   when: ansible_facts['system'] == 'Linux'

@@ -44,23 +44,13 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 
 서버 화면의 **"서버 등록"**(`#/enroll`)이 대상 서버에서 실행할 설치 명령을 만들어 준다. 서버가 에이전트와 설치 스크립트를 직접 내려주므로 파일을 옮길 필요가 없다.
 
-1. 화면에서 서버 주소를 확인한다(기본은 접속한 주소 — 대상 서버가 접근할 수 있는 주소여야 한다. 프록시 뒤라면 `SWINV_PUBLIC_URL`).
-2. 필요하면 "사설 CA 사용"·"토큰 포함(관리자)"을 켜고, **복사**해서 대상 서버에서 실행한다.
-3. 첫 수집이 끝나면 같은 화면의 "방금 등록된 서버"에 5초 안팎으로 나타난다.
+1. 대상 서버에서 Linux `/etc/machine-id` 또는 Windows `HKLM\SOFTWARE\Microsoft\Cryptography`의 `MachineGuid`를 확인한다. 복제 이미지마다 고유한 값이 필요하다.
+2. **API 토큰 → API 토큰 발급 → 수집**에서 호스트 ID를 입력한다. 발급한 토큰은 대상 서버의 보호된 파일에 저장한다.
+3. **서버 등록**에서 대상 서버가 접속할 주소를 지정한다(프록시 뒤에서는 `SWINV_PUBLIC_URL`). 명령의 토큰 파일 경로를 바꿔 실행하면 첫 수집 후 화면에 등록된다.
 
-```bash
-# Linux (생성되는 명령의 모양) — 토큰은 표준입력으로 넘긴다(printf 는 셸 내장이라 ps 에 남지 않는다)
-f=$(mktemp) && curl -fsSL https://inventory.example.com/install/linux.sh -o "$f" && \
-  printf '%s' '<수집 토큰>' | sudo sh "$f" --token-stdin --server-url https://inventory.example.com \
-  --agent-url https://inventory.example.com/download/swinventory-agent.pyz --sha256 <해시>
-```
-```powershell
-# Windows (관리자 PowerShell) — 토큰은 환경변수로 넘긴다
-$env:SWINV_TOKEN='<수집 토큰>'; $f = Join-Path $env:TEMP 'swinv-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://inventory.example.com/install/windows.ps1' -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -ServerUrl 'https://inventory.example.com' -AgentUrl 'https://inventory.example.com/download/swinventory-agent-win-x64.exe' -Sha256 '<해시>'
-```
-
-- **무결성은 sha256 으로 고정된다.** 관리자 화면(인증된 세션)이 만든 명령에 에이전트의 해시가 박혀 있고, 설치 스크립트는 내려받은 파일의 해시가 다르면 **설치하지 않고 파일도 남기지 않는다.** 서버의 파일이 바뀌면 화면에서 명령을 다시 만든다.
-- **토큰**: 기본은 자리표시자(`<수집 토큰>`)다. "토큰 포함"은 **관리자만** 쓸 수 있고 수집 전용(ingest) 토큰이 들어간다(조회·관리 권한 없음). 터미널 기록·화면 공유에 남을 수 있으니 주의한다.
+- 등록 명령은 **설치 스크립트와 에이전트 각각의 SHA-256**을 확인한다. 명령은 토큰 파일 경로만 사용한다. 서버에서 배포 파일이 바뀌면 새로 생성한 명령을 사용한다.
+- SHA-256 값은 배포 서버에서 제공한다. 독립적인 배포 신뢰가 필요하면 검토한 소스의 설치 스크립트를 Ansible로 배치하고, 별도 검증한 배포 파일 SHA-256을 고정한다. 서명된 Windows exe에는 설치 시 `-SignerThumbprint`로 신뢰된 Authenticode 서명자 지문을 고정할 수 있다.
+- 기존 공용 토큰을 쓰던 환경은 대상 호스트를 새 토큰으로 바꾼 뒤 `SWINV_REQUIRE_SCOPED_INGEST=true`로 전환한다. 전환 후 공용 토큰은 수집에 사용할 수 없으며, 토큰이 지정된 호스트의 스냅샷만 적재된다.
 - **에이전트·스크립트 다운로드는 무인증**이다(부트스트랩에 토큰이 필요하면 안 된다). 허용 목록(고정 파일명)만 내보내며 비밀이 들어 있지 않다. 인벤토리 데이터는 여전히 토큰이 필요하다.
 - 대상 서버 요건 — Linux: python3 3.9+, sudo(설치만 root, 에이전트는 전용 비특권 계정), 권장 iproute2; curl·wget 이 없어도 python3 로 내려받는다. Windows: 관리자 PowerShell 5.1+(.NET 설치 불필요).
 - 서버가 배포하는 파일: Docker 이미지가 `swinventory-agent.pyz`·`install.sh`·`install.ps1` 과 Windows exe 를 담는다(`SWINV_AGENT_DIR`, 기본 `/opt/swinventory/agents`). exe 빌드는 .NET SDK 스테이지에서 수 분 걸리며 `WITH_WINDOWS=0 docker compose up -d --build` 로 건너뛸 수 있다(그 경우 화면에 "서버에 없음"). 개발에서는 `make agents` 가 `dist/agents` 를 만든다.
@@ -74,7 +64,7 @@ $env:SWINV_TOKEN='<수집 토큰>'; $f = Join-Path $env:TEMP 'swinv-install.ps1'
 
 서버가 수십~수백 대면 `deploy/ansible/` 의 역할(`swinventory_agent`)로 한 번에 배포한다. 서버 등록 한 줄 명령과 같은 안전 원칙이다 —
 서버가 배포하는 에이전트를 내려받아 **sha256 을 확인**하고(기본은 컨트롤 노드가 `/download/SHA256SUMS` 조회, `swinv_agent_sha256_*` 로 직접 고정 가능),
-토큰은 명령 인자가 아니라 0600 임시 파일로 넘기며 끝나면 지운다.
+설치·제거 스크립트는 컨트롤 노드의 저장소에서 복사한다. 토큰은 보호된 임시 파일로 넘기며 끝나면 지운다.
 
 ```bash
 cd deploy/ansible
@@ -84,8 +74,9 @@ ansible-playbook -i inventory.ini site.yml --ask-vault-pass -e swinv_server_url=
 #   사전 점검:  … --check          제거:  … -e swinv_state=absent [-e swinv_purge=true]
 ```
 
-- **멱등**: 설치된 파일의 해시가 같으면 아무것도 하지 않는다(2회차 `changed=0`). 토큰·서버 주소·CA 를 바꿨다면 `-e swinv_force=true`.
+- **멱등**: 실행 파일과 배포 설정이 모두 같으면 다시 설치하지 않는다. 토큰·서버 주소·CA·주기를 변경하면 동일한 에이전트 버전에도 새 설정이 적용된다. `swinv_force=true`로 재설치를 지시할 수 있다.
 - 사설 CA: `-e swinv_ca_file=/path/ca.pem`(컨트롤 노드 경로 — 대상에 복사해 에이전트의 `ca_file` 로 설치). 평문 http 는 `swinv_allow_insecure_http=true` 일 때만(실험실 전용).
+- **서명된 릴리스 검증**은 컨트롤 노드에 `swinv_release_manifest`, `swinv_release_signature`, `swinv_release_public_key`를 지정한다. 검토한 릴리스의 `SHA256SUMS`를 별도 배포 키로 `openssl dgst -sha256 -sign`으로 서명한다. 역할은 그 공개키로 목록을 검증한 뒤 설치 스크립트와 에이전트가 서명된 목록과 일치할 때만 적용한다. 신뢰 공개키는 배포 서버와 독립적으로 배포한다.
 - Linux 는 SSH + sudo, Windows 는 WinRM(`ansible.windows` 컬렉션 필요: `ansible-galaxy collection install ansible.windows`).
 - 검증: `make ansible-e2e` — ansible-core 컨테이너가 SSH 로 Ubuntu·Rocky 에 배포해 설치·멱등·`--check` 무변경·토큰 비노출(`-vvv`)·해시 불일치 거부·제거를 확인한다.
   **Windows 쪽(`windows.yml`)은 WinRM 대상이 없어 실행하지 못했고 `ansible-lint` 정적 검사까지만 했다.**
@@ -107,7 +98,7 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상_비밀번호
 - 비밀번호: 12~128자, 임의 salt와 PBKDF2-HMAC-SHA256 600,000회로 단방향 저장([OWASP 기준](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)). 계정 로그인 5회 실패 시 15분 잠금, 연결 IP당 15분에 30회까지 시도할 수 있습니다.
 - 로그인 JWT: HS256 서명, 8시간 만료. 서버는 서명·발급자·대상·발급/만료 시각과 DB 회수 상태를 함께 검증합니다. 브라우저는 JWT를 `sessionStorage`에 보관하며, 비밀번호는 저장하지 않습니다. 로그아웃은 사용한 JWT를 서버에서도 회수합니다.
 - 계정 권한·활성 상태·비밀번호 변경: 해당 사용자의 기존 로그인 JWT와 API JWT가 다음 요청부터 무효화됩니다. 마지막 활성 관리자의 권한 하향·비활성화는 거부합니다.
-- API JWT: 관리자가 **API 토큰** 화면에서 **조회 / 관리자 / 수집 전용** 권한과 1~720시간의 유효 기간을 지정해 발급·회수합니다. 조회·관리 토큰은 활성 사용자를 선택하고 그 사용자 권한 안에서 발급합니다. 수집 전용은 사용자 없이 발급하며 `/v1/ingest`에만 사용합니다. JWT 원문은 발급 응답에서 한 번만 표시하고 DB에는 해시만 저장합니다. 회수해도 인벤토리는 삭제하지 않습니다.
+- API JWT는 관리자가 **API 토큰** 화면에서 **조회 / 관리자 / 수집 전용** 권한과 1~720시간의 유효 기간을 지정해 발급·회수합니다. 조회·관리 토큰은 활성 사용자를 선택하고 그 사용자 권한 안에서 발급합니다. 수집 전용은 호스트 ID를 지정하며 `/v1/ingest`에서 그 호스트의 수집에만 사용합니다. JWT 원문은 발급 응답에서 한 번만 표시하고 DB에는 해시만 저장합니다. 회수해도 인벤토리는 유지됩니다.
 - 서명 키: 선택 설정 `SWINV_JWT_SECRET`은 32바이트 이상의 난수입니다. 미설정 시 기존 `SWINV_SECRET_FILE`의 암호화 키에서 용도를 분리해 파생합니다. Docker는 `/data/secret.key`를 볼륨에 보존합니다. 키가 바뀌면 기존 JWT는 사용할 수 없습니다. 여러 서버 인스턴스는 같은 DB와 키를 사용하세요.
 - 기존 `SWINV_INGEST_TOKENS`·`SWINV_READ_TOKENS`·`SWINV_ADMIN_TOKENS`도 유지합니다. 계정 관리와 별개인 배포 자격증명이므로 제거·회전은 환경변수에서 수행합니다. 수집 전용 JWT는 에이전트 `token` 설정에 넣을 수 있으며 만료 전 재발급해야 합니다.
 
@@ -119,7 +110,7 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상_비밀번호
 | POST | `/v1/auth/password` | 계정 로그인. `{current_password,new_password}` → 모든 기존 JWT 무효화 |
 | GET, POST | `/v1/users` | 관리자. 사용자 조회 / `{username,password,role}` 생성 |
 | PATCH | `/v1/users/{id}` | 관리자. `{role?,active?,password?}` 변경 |
-| GET, POST | `/v1/tokens` | 관리자. API JWT 목록 / `{name,role,user_id?,expires_hours}` 발급 |
+| GET, POST | `/v1/tokens` | 관리자. API JWT 목록 / `{name,role,user_id?,host_id?,expires_hours}` 발급 |
 | DELETE | `/v1/tokens/{id}` | 관리자. JWT 회수 |
 
 
@@ -145,6 +136,7 @@ swinventory-agent doctor --config "$env:ProgramData\swinventory\agent.json"     
 
 - **권한**: 설치만 관리자다. 에이전트는 저권한 `NT AUTHORITY\LOCAL SERVICE` 의 **예약 작업**(기본 60분, 무작위 지연)으로 돌고, 토큰·설정은 SYSTEM/Administrators 만 쓰고 에이전트 계정은 읽기만, 스풀 폴더만 쓰기 권한을 준다(ACL).
 - **`doctor`**: 레지스트리 읽기·PowerShell·네트워크 API·JSON·설정·TLS 파일·서버 연결/토큰을 항목별 PASS/FAIL/SKIP 으로 점검한다. 서버 점검은 빈 본문(`{}`)을 POST 해 **422 면 연결·TLS·토큰 정상**, 401 이면 토큰 거부, 403 이면 수집 권한 없음으로 판정하며 서버에 아무것도 저장하지 않는다. 토큰 값은 출력하지 않는다.
+- Windows 사설 CA 검증은 TLS 서버 인증 용도를 확인한다. 서버 인증서 폐기 여부까지 검사하려면 설치 시 `-CheckCertificateRevocation`을 지정한다. 사내 PKI의 폐기 정보에 접근할 수 있어야 한다.
 - 명령·옵션·종료 코드는 Python 에이전트와 같다(`collect`·`print`·`flush`·`run`·`doctor`, 0~5). `server_url` 은 https 만(개발용 `allow_insecure_http`), 사설 CA·mTLS 지원, 호스트명 검증은 사설 CA 를 써도 유지, 리다이렉트는 따르지 않는다.
 - **검증 범위**: Linux 컨테이너에서 — xUnit 88건(레지스트리·PowerShell 은 Fake, 네트워크 API·프로세스 실행·HTTP·TLS/mTLS·스풀은 실제), 결함 주입 27종(`windows-agent/mutation.sh`), Python 서버가 C# 스냅샷을 받아 정확히 기대한 이벤트만 만드는지(`tests/test_csharp_contract.py`),
   실제 서버에 HTTP 업로드와 Linux 트리밍 바이너리의 `doctor`(`scripts/e2e_windows_agent.sh`), `install.ps1` 의 PowerShell 구문 검사, `win-x64` 퍼블리시와 PE 헤더 확인.
@@ -307,7 +299,7 @@ base URL 의 scheme, 호스트 또는 포트를 바꾸면 기존 추가 헤더 �
 
 - `server_url` 은 https 만 허용(실험실 전용 `allow_insecure_http`). 사설 CA(`ca_file`)·mTLS 지원, 호스트명 검증은 항상 켜져 있다.
   ⚠️ Python 3.13+ 는 엄격한 인증서 검증이 기본이라 **basicConstraints/keyUsage 가 없는 대충 만든 사설 CA 는 거부**된다(3.9~3.12 는 통과). CA 를 올바른 확장으로 만든다.
-- **스풀:** 전송 실패(네트워크·5xx·401/403/404/429)는 SQLite 스풀에 보관했다가 다음 실행에서 **오래된 순**으로 재전송. 400/413/422 는 `rejected` 로 격리. 상한 초과 시 가장 오래된 것부터 폐기.
+- **스풀**은 재시도할 스냅샷을 오래된 순서대로 전송한다. 대기·격리 저장 데이터는 각각 기본 200건, 최대 128 MiB다. 격리본은 14일 후 정리한다. 기존 SQLite 스풀은 비워진 페이지를 새 항목에 재사용한다. 400/413/422 응답 항목은 재시도 대기열에서 제외한다.
 - **종료 코드:** 0 성공(스풀 보관 포함) · 1 수집/전송 실패 · 2 설정 오류 · 3 미지원 플랫폼 · 4 서버 영구 거절 · 5 flush 미완료.
 - **수집기 하나가 실패해도 나머지는 계속한다.** 실패는 `snapshot.errors[이름]` 에 기록된다.
 - `host_id` 는 `/etc/machine-id`(비었거나 없으면 `/var/lib/dbus/machine-id`). 둘 다 없으면 `systemd-machine-id-setup` 안내와 함께 실패한다(복제된 이미지·컨테이너에서 실제로 발생).
@@ -316,11 +308,13 @@ base URL 의 scheme, 호스트 또는 포트를 바꾸면 기존 추가 헤더 �
 
 | 플랫폼 | 소프트웨어 | 커널 / 재부팅 필요 |
 |---|---|---|
-| Debian/Ubuntu | `dpkg-query` (상태 `ii` 만) → `software.dpkg` | `uname -r` + `linux-image-<ver>` 패키지(메타 패키지 제외). 설치된 최신 > 실행 중이면 재부팅 필요. 패키지가 없으면(컨테이너) 실패가 아니라 실행 중 커널만 보고 |
-| RHEL 계열 | `rpm -qa` (`gpg-pubkey` 제외) → `software.rpm` | `kernel-core`(RHEL8+) → 없으면 `kernel`. 동일 규칙 |
+| Debian/Ubuntu | `dpkg-query` (보류를 포함한 실제 설치 상태) → `software.dpkg` | `uname -r` + `linux-image-<ver>` 패키지(메타 패키지 제외). 설치된 최신 > 실행 중이면 재부팅 필요. 패키지가 없으면(컨테이너) 실패가 아니라 실행 중 커널만 보고 |
+| RHEL 계열 | `rpm -qa` (EVR, `gpg-pubkey` 제외) → `software.rpm` | `kernel-core`(RHEL8+) → 없으면 `kernel`. 동일 규칙 |
 | Windows | HKLM Uninstall(64/32비트) + `Get-HotFix` → `software.win_registry`, `software.win_hotfix` | `10.0.<CurrentBuildNumber>.<UBR>`, `RebootPending`/`RebootRequired` 키 존재 여부 |
 
 버전 비교는 숫자/문자 토큰 기반 **근사치**다(dpkg·rpm 의 완전한 규칙이 아님).
+
+RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전이 달라진다. 해당 호스트의 중앙 허용 규칙이나 CVE 영향 판정에 정확 버전을 지정했다면 새 EVR과 대조한다.
 
 ## 서버 동작 규칙 (diff)
 
@@ -369,10 +363,11 @@ base URL 의 scheme, 호스트 또는 포트를 바꾸면 기존 추가 헤더 �
 ## 운영
 
 - **보존 정리**: `python -m swinventory.server prune --snapshot-days 30 --event-days 365 --host-days 180` (지정한 항목만 지운다, 기본값 없음). compose: `docker compose --profile maintenance run --rm prune` 를 cron 으로. 스냅샷 기록은 중복·역순 판정용이라 짧게, 이벤트는 길게 둔다.
-- **토큰 로테이션**: `SWINV_*_TOKENS` 는 쉼표로 여러 개 — 새 토큰을 추가하고 에이전트를 교체한 뒤 옛 토큰을 뺀다.
+- **토큰 교체**는 새 호스트별 토큰을 발급해 대상의 토큰 파일을 갱신하고 첫 수신을 확인한 뒤 이전 토큰을 회수한다. 전환 중에 한해 공용 토큰을 함께 사용할 수 있다.
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
 - **입력 정제**: 수집 문자열의 제어문자(특히 PostgreSQL 이 저장하지 못하는 NUL)는 제거하고 받는다. 태그·AI 설정의 제어문자는 422, URL 의 `%00` 은 400. 네트워크 항목은 형식이 틀린 개별 항목(잘못된 IP·포트·프로토콜·MAC)만 걸러내고 나머지는 받는다 — 항목 하나가 호스트 전체 수집을 막지 않게.
-- **스키마 변경**: 아직 마이그레이션 도구가 없다(`create_all`). 컬럼 추가 릴리스 전에 Alembic 도입이 필요하다.
+- **수집 순서**는 서버가 호스트별로 직렬화한다. 서버 수신 시각보다 기본 300초를 넘게 앞선 스냅샷은 거절한다(`SWINV_MAX_FUTURE_SECONDS`).
+- 서버는 시작할 때 기존 수집 토큰에 호스트 ID를 저장할 열을 추가한다. 배포 전에 PostgreSQL과 암호화 키를 백업한다.
 
 ## 에이전트↔서버 계약
 
@@ -410,7 +405,7 @@ tests/       agent/ common/ server/ test_e2e.py(에이전트→서버 층간 계
 - 장비 정보 수집은 Windows(`Win32_BIOS` 시리얼을 LOCAL SERVICE 로 조회, CIM 조회)를 실제 Windows 에서 검증하지 못했다. Linux 는 Docker 컨테이너에서 검증했고 **물리 서버·실제 VM 의 DMI 값(`product_name` 등)은 실제 장비에서 확인하지 못했다**(판정 규칙은 공유 벡터·단위 테스트로만 검증). 첫 배포 때 대표 장비 몇 대에서 '구분'이 맞는지 확인한다.
 - 자산 연결·집계는 서버가 요청마다 파이썬으로 계산한다(수천 대 규모 가정, 호스트 목록 계열 조회마다 대장·호스트·장비 정보를 한 번씩 읽는다).
 - Ansible 역할의 Windows 부분(WinRM, `win_*` 모듈)은 실제 Windows 에서 실행하지 못했다. Linux 부분은 e2e 로 검증했다.
-- 서버 등록 명령의 토큰은 수집 전용 공용 토큰이다(호스트별 토큰·일회용 등록 토큰은 아직 없다). 토큰을 바꾸려면 `SWINV_INGEST_TOKENS` 에 새 토큰을 추가하고 에이전트를 다시 설치한 뒤 옛 토큰을 뺀다.
+- 호스트별 수집 토큰은 발급한 관리자가 만료 전에 교체한다. 자동 교체에는 별도의 자격 증명 배포가 필요하다.
 - Windows 의 한 줄 설치(`install.ps1` 의 실제 실행·예약 작업·ACL)와 사설 CA 로 서버가 서빙될 때의 Windows 다운로드는 실제 Windows 에서 검증하지 못했다(다운로드·해시 검증 로직만 PowerShell 7 에서 검증).
 
 - 에이전트의 **systemd 유닛 파일은 시스템에서 실제로 구동해 보지 못했다**(컨테이너에는 systemd 가 없어 `--no-systemd` 경로로 검증). 첫 배포 때 `systemctl status swinventory.timer` 로 확인한다.

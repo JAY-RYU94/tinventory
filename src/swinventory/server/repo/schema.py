@@ -240,6 +240,7 @@ users = Table("users", metadata,
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=True),
+    Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
     Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
     Column("created_at", _TS, nullable=False), Column("expires_at", Integer, nullable=False),

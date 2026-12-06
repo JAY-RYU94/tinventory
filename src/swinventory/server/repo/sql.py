@@ -1,11 +1,12 @@
 """SQLAlchemy Core 구현. 같은 코드가 SQLite(개발/테스트)와 PostgreSQL 에서 동작한다."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, Iterable, Iterator
 
@@ -56,6 +57,9 @@ class SqlInventoryRepository(InventoryRepository):
             self._migrate_assets(c)
             self._migrate_vulnerability_feed_data_version(c)
             self._migrate_removed_license_evidence(c)
+            if "host_id" not in {column["name"] for column in inspect(c).get_columns("access_tokens")}:
+                suffix = " IF NOT EXISTS" if c.dialect.name == "postgresql" else ""
+                c.execute(text(f"ALTER TABLE access_tokens ADD COLUMN{suffix} host_id VARCHAR(128)"))
         # 첫 행 생성도 여러 프로세스에서 멱등이다. 아래 UPDATE 가 DB 간 공통 쓰기 잠금이다.
         if engine.dialect.name == "postgresql":
             from sqlalchemy.dialects.postgresql import insert as guard_insert
@@ -152,6 +156,19 @@ class SqlInventoryRepository(InventoryRepository):
             c.execute(select(1))
 
     # --- 적재(쓰기) -------------------------------------------------------
+    @contextmanager
+    def ingest_transaction(self, host_id: str) -> Iterator[None]:
+        postgres = self._engine.dialect.name == "postgresql"
+        # SQLite 인메모리 연결은 스레드가 공유한다. 파일 DB에서도 읽기 전에 쓰기 잠금을 건다.
+        with (nullcontext() if postgres else self._auth_thread_lock), self.transaction(), self._conn(write=True) as conn:
+            if postgres:
+                key = int.from_bytes(hashlib.sha256(host_id.encode()).digest()[:8], "big", signed=True)
+                conn.execute(select(func.pg_advisory_xact_lock(key)))
+            else:
+                conn.execute(update(S.hosts).where(S.hosts.c.host_id == host_id)
+                             .values(last_snapshot_at=S.hosts.c.last_snapshot_at))
+            yield
+
     def get_host(self, host_id: str) -> HostRecord | None:
         with self._conn() as c:
             row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()

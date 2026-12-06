@@ -43,8 +43,9 @@ target() { # name image setup-cmd
 target ubuntu ubuntu:22.04 'apt-get update -qq && apt-get install -y -qq python3 util-linux passwd iproute2 curl sudo openssh-server'
 target rocky rockylinux:9 'dnf install -y -q python3 shadow-utils util-linux iproute sudo openssh-server'
 
-docker run -d --name swinv-ans-ctl --network $NET -v "$PWD/deploy/ansible:/ans:ro" -v "$KEYDIR/id:/key:ro" python:3.12-slim sleep 3600 >/dev/null
-docker exec swinv-ans-ctl sh -c "apt-get update -qq && apt-get install -y -qq openssh-client >/dev/null && pip install -q ansible-core ansible-lint >/dev/null 2>&1 && cp /key /root/key && chmod 600 /root/key"
+docker run -d --name swinv-ans-ctl --network $NET -v "$PWD/deploy/ansible:/ans:ro" \
+  -v "$PWD/deploy/agent:/agent:ro" -v "$PWD/deploy/windows:/windows:ro" -v "$KEYDIR/id:/key:ro" python:3.12-slim sleep 3600 >/dev/null
+docker exec swinv-ans-ctl sh -c "apt-get update -qq && apt-get install -y -qq openssh-client openssl >/dev/null && pip install -q ansible-core ansible-lint >/dev/null 2>&1 && cp /key /root/key && chmod 600 /root/key"
 cat > "$KEYDIR/inv.ini" <<INV
 [swinventory_targets]
 swinv-ans-ubuntu
@@ -79,6 +80,20 @@ for n in ubuntu rocky; do docker exec swinv-ans-$n sh -c 'ls /tmp | grep -c "^sw
 
 # 3) 멱등
 play >/tmp/swinv-ans-run2.log && grep -E 'changed=0' /tmp/swinv-ans-run2.log | wc -l | tr -d ' ' | grep -qx 2 && pass "2회차는 changed=0 (멱등)" || { bad "멱등성"; tail -20 /tmp/swinv-ans-run2.log; }
+play -e swinv_interval=daily >/tmp/swinv-ans-settings.log && grep -E 'changed=[1-9]' /tmp/swinv-ans-settings.log | wc -l | tr -d ' ' | grep -qx 2 \
+  && pass "바이너리가 같아도 수집 설정 변경을 적용한다" || { bad "수집 설정 갱신"; tail -20 /tmp/swinv-ans-settings.log; }
+
+# 별도 신뢰 키가 승인한 목록을 사용하고, 승인되지 않은 목록은 배포 전에 차단한다.
+curl -fsS "$API/download/SHA256SUMS" > "$KEYDIR/SHA256SUMS"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$KEYDIR/release.key" 2>/dev/null
+openssl pkey -in "$KEYDIR/release.key" -pubout -out "$KEYDIR/release.pub"
+openssl dgst -sha256 -sign "$KEYDIR/release.key" -out "$KEYDIR/SHA256SUMS.sig" "$KEYDIR/SHA256SUMS"
+for f in SHA256SUMS SHA256SUMS.sig release.pub; do docker cp "$KEYDIR/$f" "swinv-ans-ctl:/root/$f"; done
+SIGNED=(-e swinv_release_manifest=/root/SHA256SUMS -e swinv_release_signature=/root/SHA256SUMS.sig -e swinv_release_public_key=/root/release.pub)
+play "${SIGNED[@]}" >/tmp/swinv-ans-signature.log && pass "서명된 릴리스 목록으로 설치와 스크립트 검증" || { bad "릴리스 서명 검증"; tail -30 /tmp/swinv-ans-signature.log; }
+docker exec swinv-ans-ctl sh -c 'printf "unsigned update\n" >> /root/SHA256SUMS'
+if play "${SIGNED[@]}" >/tmp/swinv-ans-signature-bad.log; then bad "변경된 릴리스 목록을 허용했다"
+else grep -q 'Verification failure' /tmp/swinv-ans-signature-bad.log && pass "릴리스 목록 서명 불일치 거부" || bad "릴리스 서명 불일치 확인"; fi
 
 # 4) 토큰 비노출 — 가장 상세한 -vvv 로그에도, 대상의 프로세스 목록 기록에도 없어야 한다
 play -vvv --extra-vars swinv_force=true >/tmp/swinv-ans-vvv.log || true
