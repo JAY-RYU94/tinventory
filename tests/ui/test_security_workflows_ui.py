@@ -28,6 +28,7 @@ from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapsho
 from swinventory.server.app import ApiSettings, create_app  # noqa: E402
 from swinventory.server.repo.sql import SqlInventoryRepository  # noqa: E402
 from swinventory.server.services.ingest import IngestService  # noqa: E402
+from swinventory.server.vulnerabilities import VulnerabilityFeedService  # noqa: E402
 
 ADMIN_TOKEN = "security-ui-admin-token"
 ADMIN_PASSWORD = "Security-UI-Admin!234"
@@ -167,6 +168,45 @@ def _seed_v4_workflows(app_site):
     return {"asset_id": asset["id"], "host_id": owners_host}
 
 
+def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatch):
+    attempts = []
+
+    def sync(feed_service):
+        attempts.append(True)
+        now = feed_service.clock().isoformat()
+        state = "partial" if len(attempts) == 1 else "ok"
+        feed_service.repo.record_vulnerability_feed("nvd", state, now, None if state == "partial" else now,
+                                                    "", "test-window-2", 200)
+        return {"feeds": [{"source": "cisa_kev", "state": "ok"}, {"source": "nvd", "state": state}]}
+
+    monkeypatch.setattr(VulnerabilityFeedService, "sync", sync)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+        settings_url = f"{app_site['base']}/#/settings"
+        for token in (app_site["request_token"], ADMIN_TOKEN, app_site["admin_token"]):
+            context = browser.new_context()
+            context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
+            page = context.new_page()
+            page.goto(settings_url)
+            section = page.get_by_role("region", name="취약점 피드")
+            expect(section.get_by_text("CISA KEV", exact=True)).to_be_visible()
+            button = section.get_by_role("button", name="피드 동기화")
+            if token != app_site["admin_token"]:
+                expect(button).to_be_disabled()
+                expect(section.get_by_text("개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.")).to_be_visible()
+            else:
+                button.click()
+                expect(section.get_by_role("status")).to_contain_text("다음 NVD 페이지")
+                expect(section.get_by_text("test-window-2", exact=False)).to_be_visible()
+                button.click()
+                expect(section.get_by_role("status")).to_contain_text("동기화했습니다")
+                page.goto(f"{app_site['base']}/#/cves")
+                expect(page.get_by_role("button", name="피드 동기화")).to_be_enabled()
+            context.close()
+        assert len(attempts) == 2
+        browser.close()
+
+
 def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
     """자산 설치 SW 필터와 정확한 제품 범위의 CVE 탐색을 실제 API로 검증한다."""
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
@@ -205,7 +245,8 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         page.evaluate("document.activeElement.blur()")
         expect(page.locator(".asset-context-strip")).to_contain_text("정 담당자")
         expect(page.locator(".asset-context-strip")).to_contain_text("부 담당자")
-        expect(page.locator(".software-grid .data-grid thead th")).to_have_count(7)
+        expect(page.locator(".software-grid .data-grid thead th")).to_have_count(8)
+        expect(page.locator(".software-grid .software-select-column").first).to_be_visible()
         software_count = page.locator(".table-toolbar-result")
         expect(software_count).to_have_text("4개 표시 · 전체 4개")
         capture_widths("software")
@@ -281,6 +322,7 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         page.goto(f"{app_site['base']}/#/business-apps")
         expect(page.get_by_role("heading", name="업무용 앱")).to_be_visible()
         expect(page.get_by_role("link", name="Corp Tool")).to_be_visible()
+        expect(page.get_by_role("link", name="호스트에서 신청")).to_be_visible()
         page.screenshot(path=str(ARTIFACT_DIR / "business-apps-live-desktop.png"), full_page=True)
 
         # 제품의 요청 진입점은 요청 가능 호스트를 보여 주고, 선택 후 호스트 설치표로 이동한다.
@@ -303,6 +345,28 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         admin_context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
         admin_context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
         admin_page = admin_context.new_page()
+        admin_page.goto(f"{app_site['base']}/#/business-apps")
+        admin_page.get_by_role("link", name="호스트에서 신청").click()
+        expect(admin_page.get_by_role("heading", name="신청할 호스트 선택")).to_be_visible()
+        expect(admin_page.get_by_role("link", name="ui01.corp.example")).to_be_visible()
+
+        token_context = browser.new_context()
+        token_context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(ADMIN_TOKEN)})")
+        token_page = token_context.new_page()
+        token_page.goto(f"{app_site['base']}/#/business-apps")
+        expect(token_page.get_by_role("button", name="사용 승인 요청", exact=True)).to_be_visible()
+        token_page.get_by_role("link", name="호스트에서 신청").click()
+        expect(token_page.get_by_role("heading", name="신청할 호스트 선택")).to_be_visible()
+        token_page.get_by_role("link", name="ui01.corp.example").click()
+        token_page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True).check()
+        token_page.get_by_role("button", name="선택 항목 승인 요청", exact=True).click()
+        token_page.get_by_label("요청 사유").fill("관리자 토큰으로 업무용 앱 사용을 신청합니다.")
+        token_page.get_by_role("button", name="승인 요청 제출", exact=True).click()
+        expect(token_page).to_have_url(re.compile(r"#/sw-requests/batches/\d+"))
+        expect(token_page.locator(".batch-detail-context").get_by_text("관리자 토큰", exact=False)).to_be_visible()
+        expect(token_page.get_by_role("button", name="Corp Tool 요청 철회", exact=True)).to_be_visible()
+        token_context.close()
+
         admin_page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}")
         expect(admin_page.get_by_role("heading", name="자산 UI-VM-01")).to_be_visible()
         expect(admin_page.get_by_text("기존 비고", exact=True)).to_be_visible()

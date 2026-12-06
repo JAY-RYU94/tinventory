@@ -79,6 +79,99 @@ def _setup(client):
     return admin_user, requester, admin, request_headers
 
 
+def test_admin_personal_submission_uses_own_identity_on_any_host(client):
+    admin_user, _, admin, requester = _setup(client)
+    endpoint = "/v1/software-request-batches"
+    scope = client.get("/v1/software-request-scopes/me", headers=admin).json()
+    assert scope == {"user_id": admin_user["id"], "host_ids": [], "all_hosts": True}
+
+    body = _batch_body("host-b")
+    for headers in (RD, requester):
+        assert client.post(endpoint, headers=headers, json=body).status_code == 403
+    result = client.post(endpoint, headers=admin, json=body)
+    assert result.status_code == 201, result.text
+    batch = result.json()
+    assert batch["host_id"] == "host-b" and batch["requester_id"] == admin_user["id"]
+    assert {item["status"] for item in batch["items"]} == {"submitted"}
+
+    _user(client, "second-reviewer", "admin")
+    other_admin = _login(client, "second-reviewer")
+    action = {"action": "withdraw", "items": [
+        {"request_id": item["id"], "expected_revision": item["revision"]} for item in batch["items"]
+    ]}
+    actions = f"{endpoint}/{batch['id']}/actions"
+    assert client.post(actions, headers=other_admin, json=action).status_code == 404
+    withdrawn = client.post(actions, headers=admin, json=action)
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert {item["status"] for item in withdrawn.json()["items"]} == {"withdrawn"}
+
+    preapproved = client.post("/v1/software-preapprovals", headers=admin, json=body["items"][0])
+    assert preapproved.status_code == 201
+    assert client.post(endpoint, headers=admin, json=body).status_code == 409
+    legacy = {**body["items"][1], "host_ids": ["host-b"], "purpose": body["purpose"]}
+    result = client.post("/v1/software-requests", headers=admin, json=legacy)
+    assert result.status_code == 201 and result.json()["requester_id"] == admin_user["id"]
+
+
+def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(client):
+    _, _, admin, requester = _setup(client)
+    body = {**_batch_body(), "mode": "individual"}
+    body["items"][1]["purpose"] = "개별 문서 서명을 위해 사용합니다."
+    denied = client.post("/v1/software-request-batches", headers=requester, json={**body, "host_id": "host-b"})
+    assert denied.status_code == 403
+    # A central permission granted after selection conflicts on the second insert.
+    rule = {k: v for k, v in body["items"][1].items() if k != "purpose"}
+    granted = client.post("/v1/software-preapprovals", headers=admin, json=rule)
+    assert granted.status_code == 201
+    result = client.post("/v1/software-request-batches", headers=requester, json=body)
+    assert result.status_code == 409
+    for endpoint in ("software-requests", "software-request-batches"):
+        assert client.get(f"/v1/{endpoint}", headers=admin).json()["total"] == 0
+    assert client.delete(f"/v1/software-preapprovals/{granted.json()['id']}", headers=admin).status_code == 200
+    result = client.post("/v1/software-request-batches", headers=requester, json=body)
+    assert result.status_code == 201
+    receipts = result.json()["batches"]
+    assert len({r["batch_no"] for r in receipts}) == 2
+    for receipt, item in zip(receipts, body["items"], strict=True):
+        detail = client.get(f"/v1/software-request-batches/{receipt['id']}", headers=requester).json()
+        assert detail["host_id"] == body["host_id"] and detail["batch_no"] == receipt["batch_no"]
+        assert [row["name"] for row in detail["items"]] == [item["name"]]
+        assert detail["purpose"] == item.get("purpose", body["purpose"])
+
+
+def test_central_preapproval_applies_to_exact_installs_without_requests(client):
+    _user(client, "policy-admin", "admin")
+    admin = _login(client, "policy-admin")
+    rule = _batch_body()["items"][0]
+    endpoint = "/v1/software-preapprovals"
+    for headers in (RD, AD):
+        assert client.post(endpoint, headers=headers, json=rule).status_code == 403
+    registered = client.post(endpoint, headers=admin, json=rule)
+    assert registered.status_code == 201
+    assert client.post(endpoint, headers=admin, json=rule).status_code == 409
+    assert client.get(endpoint, headers=RD, params={"q": "corpdesk"}).json()["total"] == 1
+    _seed(client)
+    variants = [PackageRecord("dpkg", "CorpDesk", "1.2.4", "amd64"),
+                PackageRecord("rpm", "CorpDesk", "1.2.3", "amd64"),
+                PackageRecord("dpkg", "CorpDesk", "1.2.3", "arm64")]
+    assert client.post("/v1/ingest", headers=ING, json=make_snapshot(host_id="other", sources=("dpkg", "rpm"),
+        packages=variants).to_dict()).status_code == 200
+    def summary(host_id):
+        return client.get(f"/v1/hosts/{host_id}/software-summary", headers=RD).json()["items"]
+    for host_id in ("host-a", "host-b"):
+        allowed = [row for row in summary(host_id) if row["approval_status"] == "active"]
+        assert len(allowed) == 1 and allowed[0]["centrally_allowed"]
+        assert allowed[0]["name"] == rule["name"]
+    assert all(not row["centrally_allowed"] for row in summary("other"))
+    assert client.get("/v1/software-requests", headers=admin).json()["total"] == 0
+    rule_id = registered.json()["id"]
+    assert client.delete(f"{endpoint}/{rule_id}", headers=RD).status_code == 403
+    assert client.delete(f"{endpoint}/{rule_id}", headers=admin).status_code == 200
+    assert client.get(endpoint, headers=RD).json()["total"] == 0
+    assert not any(row["approval_status"] == "active" for row in summary("host-a"))
+    assert client.post(endpoint, headers=admin, json=rule).status_code == 201
+
+
 def test_batch_create_is_host_scoped_private_and_atomic_on_invalid_item(client):
     admin_user, requester, admin, request_headers = _setup(client)
     response = client.post("/v1/software-request-batches", headers=request_headers, json=_batch_body())
@@ -157,7 +250,57 @@ def test_batch_create_is_host_scoped_private_and_atomic_on_invalid_item(client):
     assert client.post("/v1/software-request-batches", headers=request_headers, json=removed_field).status_code == 422
     # Request-role credentials must be a user's personal session, not an API token.
     assert client.post("/v1/software-request-batches", headers=ING, json=_batch_body()).status_code in {401, 403}
-    assert client.post("/v1/software-request-batches", headers=AD, json=_batch_body()).status_code in {401, 403}
+    assert client.post("/v1/software-request-batches", headers=RD, json=_batch_body()).status_code == 403
+
+
+@pytest.mark.parametrize("configured_token", [True, False], ids=["configured-admin", "issued-admin"])
+def test_admin_tokens_submit_and_manage_their_own_requests(client, configured_token):
+    admin_user, _, _, _ = _setup(client)
+    headers = AD
+    if not configured_token:
+        issued = client.post("/v1/tokens", headers=AD, json={
+            "name": "Inventory submissions", "role": "admin", "user_id": admin_user["id"],
+        })
+        assert issued.status_code == 201, issued.text
+        headers = {"Authorization": "Bearer " + issued.json()["access_token"]}
+    actor_id = client.get("/v1/auth/me", headers=headers).json()["user_id"]
+    if configured_token:
+        assert actor_id != admin_user["id"]
+    else:
+        assert actor_id == admin_user["id"]
+    assert client.get("/v1/software-request-scopes/me", headers=headers).json() == {
+        "user_id": actor_id, "all_hosts": True, "host_ids": [],
+    }
+
+    old_form = client.post("/v1/software-requests", headers=headers, json={
+        "source": "dpkg", "name": "CorpWrite", "arch": "amd64", "version": "9.0",
+        "purpose": "기존 양식에서 신청합니다.", "host_ids": ["host-a"],
+    })
+    assert old_form.status_code == 201, old_form.text
+    assert old_form.json()["history"][0]["actor_id"] == actor_id
+
+    endpoint = "/v1/software-request-batches"
+    grouped = client.post(endpoint, headers=headers, json=_batch_body("host-b"))
+    assert grouped.status_code == 201, grouped.text
+    assert grouped.json()["requester_id"] == actor_id
+    assert {item["status"] for item in grouped.json()["items"]} == {"submitted"}
+    separate = client.post(endpoint, headers=headers, json={**_batch_body(), "mode": "individual"})
+    assert separate.status_code == 201, separate.text
+    assert len(separate.json()["batches"]) == 2
+    assert client.get(endpoint, headers=headers, params={"mine": True}).json()["total"] == 3
+
+    item = grouped.json()["items"][0]
+    withdrawn = client.post(f"{endpoint}/{grouped.json()['id']}/actions", headers=headers, json={
+        "action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}],
+        "reason": "신청 내용을 정정합니다.",
+    })
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["items"][0]["status"] == "withdrawn"
+
+    if configured_token:
+        assert grouped.json()["requester_name"] == "관리자 토큰"
+        assert actor_id not in {user["id"] for user in client.get("/v1/users", headers=AD).json()}
+        assert client.patch(f"/v1/users/{actor_id}", headers=AD, json={"active": True}).status_code == 404
 
 
 def test_batch_selected_actions_are_per_item_and_atomic(client):

@@ -100,7 +100,7 @@ body:not(.signed-in) .app-content { min-height: 100vh; padding: 20px 24px; }
 .editor-dialog::backdrop { background: rgb(20 24 29 / 45%); }
 .editor-dialog > h2 { margin: 0 0 18px; font-size: 18px; }
 .editor-dialog .form { grid-template-columns: 130px minmax(0, 1fr); }
-.editor-dialog .form input:not([type=checkbox]), .editor-dialog .form select { width: 100%; }
+.editor-dialog .form input:not([type=checkbox]):not([type=radio]), .editor-dialog .form select { width: 100%; }
 .editor-dialog p { margin: 0 0 12px; }
 .editor-dialog .hint { margin: 4px 0 0; }
 .feedback { position: fixed; right: 24px; bottom: 24px; z-index: 30; max-width: calc(100vw - 48px); padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--ok); background: var(--panel); color: var(--text); }

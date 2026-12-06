@@ -6,6 +6,8 @@ from typing import Any, ContextManager, Iterable
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 
+ADMIN_TOKEN_ACTOR_ID = "static-admin-token"
+
 
 class ConflictError(RuntimeError):
     """동시 요청이 같은 행을 먼저 만들었다(유니크 제약 위반). 트랜잭션은 롤백된 상태다."""
@@ -202,6 +204,15 @@ class InventoryRepository(ABC):
     def delete_asset(self, asset_id: int) -> bool: ...
 
     # --- 업무용 SW 분류·승인 요청 ---------------------------------------
+    @abstractmethod
+    def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
+
+    @abstractmethod
+    def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int: ...
+
+    @abstractmethod
+    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> bool: ...
+
     @abstractmethod
     def list_software_products(self, q: str, category: str | None, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
 

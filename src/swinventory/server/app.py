@@ -128,7 +128,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(network_api.build_router(repo, auth.require("read"), asset_service))
     include_router(settings_api.build_router(auth.require("read"), auth.require("admin"), policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, auth.require("read"), auth.require("admin"), reports))
-    include_router(software_requests_api.build_router(repo, accounts, auth.require("read"), auth.require("request"),
+    include_router(software_requests_api.build_router(repo, accounts, auth.require("read"),
         auth.require("admin"), auth.caller_role(), clock))
     vulnerability_feeds = VulnerabilityFeedService(repo, clock, nvd_api_key=env.get("SWINV_NVD_API_KEY"))
     include_router(vulnerabilities_api.build_router(repo, accounts, vulnerability_feeds,

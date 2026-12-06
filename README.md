@@ -153,13 +153,15 @@ swinventory-agent doctor --config "$env:ProgramData\swinventory\agent.json"     
 
 ## 화면
 
-`/` (ID·비밀번호 로그인 또는 JWT·기존 토큰 접속, 탭을 닫으면 JWT가 지워짐). 빌드 없는 정적 파일을 서버가 직접 서빙한다.
+ID·비밀번호 또는 기존 토큰으로 `/`에서 접속한다. 인증 토큰은 탭의 세션 저장소에 둔다.
 
-화면 코드는 `app.js`가 경로·세션 상태와 API 호출을 맡고, `ui-table.js`가 native HTML 표·페이지 내 정렬을, `ui-workflow.js`가 승인·소프트웨어·CVE 표의 표현을, `ui-batches.js`가 호스트별 SW 승인 요청 큐·상세·개별/일괄 결정을 맡도록 나뉘어 있다. `style.css`는 `tokens.css`, `base.css`, `layout.css`, `components.css`를 불러온다. AdminLTE 4.10.2 CSS는 `/vendor/`에서 자체 호스팅하며 런타임 외부 네트워크 의존성은 없다. AdminLTE와 포함된 Bootstrap의 MIT 라이선스 및 출처·무결성 정보는 `src/swinventory/server/web/vendor/`의 `LICENSE`와 `SOURCES.md`에 보존한다.
+`frontend/src/`에 React 화면 소스가 있다. `workspace.jsx`는 로그인과 앱 셸을, `app.jsx`는 해시 라우팅과 세션·API 요청을 담당한다. 목록과 상세 화면의 표는 `ui-table.jsx`의 제목 영역, 검색·정렬 필터와 표 본문을 공유한다. 호스트별로 펼치는 목록에는 `host-groups.jsx`를 사용한다. 자산 편집, 사용자·토큰 관리, 소프트웨어 신청과 관리자 검토 폼도 React에서 렌더링한다.
+
+`make web`으로 고정된 npm 의존성을 설치하고 브라우저 번들을 다시 만든다. 변경한 소스와 함께 `src/swinventory/server/web/frontend.js` 및 라이선스 파일을 반영한다. `npm --prefix frontend run check`로 번들이 소스와 일치하는지 확인할 수 있다. FastAPI가 번들을 제공하며 서버 실행과 Python 패키지 설치에는 Node.js가 필요 없다. AdminLTE 4.10.2 CSS는 `/vendor/`에서 자체 호스팅하며 런타임 외부 네트워크 의존성은 없다. AdminLTE와 포함된 Bootstrap의 MIT 라이선스 및 출처·무결성 정보는 `src/swinventory/server/web/vendor/`의 `LICENSE`와 `SOURCES.md`에 보존한다.
 
 | 화면 | 내용 |
 |---|---|
-| 개요 | 호스트 수, 수집 정상률, 재부팅 필요, 수집 오류, 수집 끊김, **커널 하한선 미달**, **IP 충돌**, **주의 포트 노출**, 커널 분포, 최근 변경 |
+| 개요 | 호스트 수, 수집 정상률, 재부팅 필요, 수집 오류, 수집 끊김, **커널 하한선 미달**, **IP 충돌**, **주의 포트 노출**, 수집 범위 차트, 실행 중 커널 분포 차트, 최근 변경 |
 | 커널 | 버전별 분포(클릭 = 필터), 호스트별 실행 중/설치된 최신 커널, 하한선·준수/미달, 재부팅 필요, 태그 필터, CSV |
 | 소프트웨어 | 패키지 검색 → 버전 분포 + 설치 호스트 목록, CSV |
 | 호스트 | IP 열·IP 검색, 상태(정상/수집 오류/수집 끊김) 필터, 상세(커널·**인터페이스·열린 포트**·SW 목록·변경 이력), 태그 편집, 폐기 호스트 삭제 |
@@ -167,11 +169,11 @@ swinventory-agent doctor --config "$env:ProgramData\swinventory\agent.json"     
 | 변경 이력 | 유형·호스트·기간 필터, CSV |
 | AI 리포트 | 종합 분석 리포트 생성·조회·마크다운 저장·삭제, 근거 집계(facts) 확인 |
 | 업무용 앱·승인 | source/name/arch 기준 분류, 실제 설치 대상·버전 기준 승인 상태와 요청 흐름 |
-| SW 사용 승인 | 요청자 본인 또는 관리자 권한 범위의 상태·보안 영향·담당자·처리 기한 |
+| SW 사용 승인 | 호스트에서 설치된 업무용 앱을 골라 묶음 또는 SW별로 신청. 관리자가 중앙 사전 허용한 출처·패키지명·아키텍처·버전은 일치하는 모든 호스트의 허용 목록에 자동 반영 |
 | 취약점 | CISA KEV·NVD 자료, exact 제품·버전 필터, 호스트별 설치·자산 담당자 근거와 영향 판정 |
-| 설정 | 커널 하한선 편집, AI 연결(엔드포인트·모델·키·추가 헤더·신뢰 영역·TLS) 설정과 연결 테스트 |
+| 설정 | 커널 하한선 편집, 취약점 피드 상태와 수동 동기화, AI 연결(엔드포인트·모델·키·추가 헤더·신뢰 영역·TLS) 설정과 연결 테스트 |
 
-호스트명·패키지명은 에이전트가 보낸 신뢰할 수 없는 값이라 화면은 `innerHTML` 없이 `textContent` 로만 그리고 CSP 헤더를 붙인다.
+호스트명·패키지명처럼 수집된 값은 React가 텍스트로 렌더링한다. 서버는 CSP 헤더를 제공한다.
 CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는다. 소유팀·환경은 수집이 아니라 **태그**(`team=infra`)로 서버에서 관리한다.
 
 ## 커널 하한선
@@ -193,7 +195,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 
 취약점 화면은 CISA KEV와 NVD CVE 자료를 보여 주고, 설치된 제품·아키텍처·버전과 관리자가 입력한 근거를 연결한다. CISA KEV 등재 여부는 우선 확인 표시이며, 정확한 제품·설치 버전과 검토 근거 없이는 영향이 확정되지 않는다. 판정되지 않은 항목은 영향 없음으로 간주하지 않는다.
 
-관리자 로그인으로 **KEV·NVD 갱신**을 실행하면 CISA KEV 전체와 NVD 2.0의 최근 120일 수정분을 갱신한다. 한 번의 요청은 NVD 200건 페이지 하나를 가져오며, `partial`이면 다시 실행해 다음 페이지를 이어 받는다. 실패해도 마지막 성공 데이터와 NVD 커서는 유지된다.
+개인 관리자 계정으로 로그인한 뒤 **설정 → 취약점 피드 → 피드 동기화** 또는 **취약점 → 피드 동기화**를 실행한다. CISA KEV 전체와 NVD 2.0의 최근 120일 수정분을 갱신한다. 한 번의 요청은 NVD 200건 페이지 하나를 가져오며, `partial`이면 다시 실행해 다음 페이지를 이어 받는다. 실패해도 마지막 성공 데이터와 NVD 커서는 유지된다.
 
 기존 PostgreSQL DB의 `vulnerability_feed_status.data_version`이 `VARCHAR(64)`이면 서버 시작 시 저장된 값을 보존하며 `TEXT`로 확장한다. 이 변경을 배포한 뒤 서버를 재시작해 마이그레이션을 적용한다. NVD의 페이지 커서와 완료 상태는 길이를 자르지 않고 유지한다.
 
@@ -201,7 +203,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 
 분류 키는 수집 출처(`source`), 패키지 이름(`name`), 아키텍처(`arch`)다. 같은 이름이라도 출처나 아키텍처가 다르면 별도 제품으로 다룬다. 설치 요약과 승인 판정은 여기에 호스트와 정확한 버전을 더해 조회한다. 분류되지 않은 제품은 `classification_required`이며, 출처 이름만 보고 업무용·개발용으로 추정하지 않는다. 명시된 OS 패키지와 개발 의존성만 승인 대상이 아닌 `not_required`로 표시한다.
 
-신규 승인 요청은 호스트 하나에서 선택한 업무용 SW 여러 개를 한 번에 제출한다. 각 제품·정확 버전은 독립 요청으로 기록되어 항목별 승인·반려가 가능하고 여러 항목을 한 번에 처리할 수도 있다. 요청 생성과 선택한 항목의 상태 변경은 원자적이다. 설치 버전이나 분류가 요청 뒤 바뀌면 승인은 거절된다. 요청 사유는 한 번 입력하며, 각 항목의 개별 상태와 이력은 승인 요청 상세에서 확인한다.
+호스트별 승인 요청 화면에서 **호스트에서 신청**을 누른 뒤 호스트와 설치된 업무용 SW를 선택한다. 요청자 개인 계정은 지정된 호스트에서 신청한다. 관리자 계정과 관리자 토큰은 전체 호스트에서 신청할 수 있다. 설정으로 등록한 관리자 토큰의 요청 이력에는 ‘관리자 토큰’을, 계정에 발급한 관리자 API 토큰의 요청 이력에는 연결된 계정을 기록한다. 여러 SW를 한 신청서로 묶거나 SW별로 신청할 수 있다. 관리자 본인의 신청도 검토 대기로 접수된다. 각 제품·정확 버전은 독립 요청으로 기록되어 항목별 승인·반려가 가능하고 여러 항목을 한 번에 처리할 수도 있다. 요청 생성과 선택한 항목의 상태 변경은 원자적이다. 설치 버전이나 분류가 요청 뒤 바뀌면 승인은 거절된다. 요청 사유는 한 번 입력하며, 각 항목의 개별 상태와 이력은 승인 요청 상세에서 확인한다.
 
 활성 승인에는 해당 호스트와 source/name/arch/version이 모두 맞는 현재 승인만 포함된다. 철회되었거나 유효 기간이 지난 승인은 `not_active`다. 현재 요청 상태는 승인 여부와 별도 필드로 표시되므로 `needs_changes` 같은 요청이 기존 승인을 지우거나 대신하지 않는다. 설치된 버전이 CVE의 확정 영향 버전과 일치하면 `confirmed`, 검토 대기 매핑이 있으면 `needs_review`, 모든 연결 판정이 명시적으로 `not_affected`이면 `not_affected`, 제품 매핑은 있지만 설치 버전이 확정 영향 버전과 다르면 `no_observed_match`, 연결된 CVE 판정이 없으면 `not_assessed`다. 마지막 두 상태를 안전 판정으로 취급하지 않는다.
 
@@ -345,11 +347,12 @@ base URL 의 scheme, 호스트 또는 포트를 바꾸면 기존 추가 헤더 �
 | GET | `/v1/software?q=` , `/v1/software/{name}?host=&version=&below=&format=csv` | 패키지 검색 / 버전 분포 + 설치 호스트(`version`=정확히 일치, `below`=그 버전 미만 — 분포는 선택한 서버 범위 전체, version·below는 호스트 목록·CSV 만 좁힌다) |
 | GET | `/v1/software-products?q=&category=` , `/v1/hosts/{id}/software-summary` | 업무용 앱 분류 목록 / 호스트의 source/name/arch/version별 분류·승인·CVE 영향 요약(read) |
 | GET | `/v1/software-request-batches?scope=&status=&host=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 호스트별 승인 요청 큐(request는 본인, admin은 전체·담당자 필터) |
-| POST | `/v1/software-request-batches` | `{host_id,items:[{source,name,arch,version}],purpose}` 생성(request 개인 세션) |
+| GET, POST, DELETE | `/v1/software-preapprovals`, `/v1/software-preapprovals/{id}` | 중앙 사전 허용 조회(read), 정확한 패키지·버전 등록 및 해제(admin 개인 세션). 설치 전에 등록 가능 |
+| POST | `/v1/software-request-batches` | `{host_id,items:[{source,name,arch,version}],purpose}`로 묶음 생성(request 개인 세션, admin 개인 세션 또는 admin 토큰). `mode: "individual"`이면 항목마다 독립 신청서를 만들고 `batches` 배열로 접수 번호 반환. 각 항목의 선택적 `purpose`로 공통 사유를 대체 |
 | GET | `/v1/software-request-batches/{id}` | 승인 요청과 호스트·항목별 상세(request 본인/admin) |
 | POST | `/v1/software-request-batches/{id}/actions` | 승인 요청의 선택 항목에 개별 또는 원자적 일괄 배정·보완·승인·반려·철회·승인 취소. 승인 결정은 관리자 개인 세션 필요 |
 | GET | `/v1/software-requests?pending=&assigned_to_me=&security_impact=&sort=&direction=&page=` | SW 승인 요청 큐. 요청자는 본인 요청만, 관리자는 전체 또는 담당자 본인 필터(request/admin) |
-| GET, POST | `/v1/software-requests` , `/v1/software-requests/{id}/actions` | 요청 생성·본인 요청 조회(request) / 배정·보완·승인·반려·철회·승인 취소(권한별) |
+| GET, POST | `/v1/software-requests` , `/v1/software-requests/{id}/actions` | 요청 생성(request 개인 세션, admin 개인 세션 또는 admin 토큰)·본인 요청 조회 / 배정·보완·승인·반려·철회·승인 취소(권한별) |
 | GET | `/v1/events?host=&type=&since=&limit=&format=csv` | 변경 이력 |
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 인벤토리(`duplicate`=IP 충돌) / 충돌 목록 |
 | GET | `/v1/network/ports?host=&proto=&exposure=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트 요약(호스트 수·외부 바인딩 수) / 호스트×포트 평면 목록(감사·내보내기). `exposure`: any·specific·loopback·exposed(루프백 제외) |

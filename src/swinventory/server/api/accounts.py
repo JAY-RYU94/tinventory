@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from swinventory.server.accounts import Accounts
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
 
 
 class Input(BaseModel):
@@ -59,10 +60,12 @@ def build_router(accounts: Accounts, require_read, require_admin) -> APIRouter:
     @router.get("/auth/me", dependencies=[Depends(require_read)])
     def me(authorization: str | None = Header(None)):
         token = bearer(authorization)
+        if "admin" in accounts.legacy_roles(token):
+            return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID}
         p = accounts.principal(token)
         if p:
-            return {"username": p["username"], "kind": p["kind"]}
-        return {"username": None, "kind": "legacy"}
+            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"]}
+        return {"username": None, "kind": "legacy", "user_id": None}
 
     @router.post("/auth/logout", dependencies=[Depends(require_read)])
     def logout(authorization: str | None = Header(None)):

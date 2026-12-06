@@ -21,7 +21,7 @@ from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo
 from swinventory.common.versioning import version_key
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.base import ConflictError, InventoryRepository
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, InventoryRepository
 
 _MEMORY_URLS = {"sqlite://", "sqlite:///:memory:"}
 
@@ -722,6 +722,37 @@ class SqlInventoryRepository(InventoryRepository):
 
     # --- 업무용 SW 분류·승인 요청 ---------------------------------------
     @staticmethod
+    def _central_permission(source, name, arch, version):
+        rules = S.software_preapprovals
+        return exists(select(rules.c.id).where(rules.c.source == source, rules.c.name == name,
+            rules.c.arch == arch, rules.c.version == version, rules.c.revoked_at.is_(None)))
+
+    def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        rules = S.software_preapprovals
+        stmt = select(rules.c.id, rules.c.name, rules.c.source, rules.c.arch, rules.c.version,
+            rules.c.registered_at, S.users.c.username.label("registered_by_name")).select_from(
+                rules.join(S.users, rules.c.registered_by == S.users.c.id)).where(rules.c.revoked_at.is_(None))
+        if q:
+            pattern = f"%{_escape_like(q)}%"
+            stmt = stmt.where(or_(*(col.ilike(pattern, escape="\\") for col in
+                (rules.c.name, rules.c.source, rules.c.arch, rules.c.version))))
+        with self._conn() as c:
+            total = c.scalar(select(func.count()).select_from(stmt.subquery()))
+            rows = c.execute(stmt.order_by(rules.c.name, rules.c.id).offset(offset).limit(limit)).mappings()
+            return total, [dict(row) for row in rows]
+
+    def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int:
+        with self.transaction(), self._conn(write=True) as c:
+            result = c.execute(insert(S.software_preapprovals).values(**item, registered_by=actor_id, registered_at=at))
+            return int(result.inserted_primary_key[0])
+
+    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> bool:
+        rules = S.software_preapprovals
+        with self._conn(write=True) as c:
+            return c.execute(update(rules).where(rules.c.id == rule_id, rules.c.revoked_at.is_(None)).values(
+                revoked_by=actor_id, revoked_at=at)).rowcount == 1
+
+    @staticmethod
     def _software_key(source: str, name: str, arch: str) -> Any:
         p, m = S.installed_packages, S.software_classifications
         return and_(m.c.source == p.c.source, m.c.name == p.c.name, m.c.arch == p.c.arch)
@@ -781,6 +812,7 @@ class SqlInventoryRepository(InventoryRepository):
         values = [p.c.source, p.c.name, p.c.arch, p.c.version, category.label("category"),
                   func.coalesce(S.software_classifications.c.product_name, "").label("product_name"),
                   func.coalesce(S.software_classifications.c.publisher, "").label("publisher"),
+                  self._central_permission(p.c.source, p.c.name, p.c.arch, p.c.version).label("centrally_allowed"),
                   case((category == "business_app", case((active_approval, "active"), else_="not_active")),
                        (category.in_(("os_package", "development_dependency")), "not_required"),
                        else_="classification_required").label("approval_status"), impact, impact_count]
@@ -809,6 +841,8 @@ class SqlInventoryRepository(InventoryRepository):
         with self._conn() as conn:
             rows = [dict(row) for row in conn.execute(stmt).mappings()]
         for row in rows:
+            if row["centrally_allowed"]:
+                row["approval_status"] = "active"
             if "request_id" in row:
                 row["request_no"] = f"SW-{row['request_id']:06d}" if row["request_id"] is not None else None
         rows.sort(key=lambda row: (row["name"].casefold(), row["source"], row["arch"], row["version"]))
@@ -899,6 +933,8 @@ class SqlInventoryRepository(InventoryRepository):
                                      S.software_approvals, S.installed_packages)
         statuses = ("submitted", "reviewing", "needs_changes")
         with self.transaction(), self._conn(write=True) as c:
+            if c.scalar(select(self._central_permission(values["source"], values["name"], values["arch"], values["version"]))):
+                raise ConflictError("centrally allowed")
             duplicate = c.execute(select(t.c.id).select_from(t.join(targets, targets.c.request_id == t.c.id)).where(and_(
                 t.c.source == values["source"], t.c.name == values["name"], t.c.arch == values["arch"],
                 t.c.version == values["version"], t.c.status.in_(statuses), targets.c.host_id.in_(host_ids))).limit(1)).first()
@@ -959,6 +995,8 @@ class SqlInventoryRepository(InventoryRepository):
             # Check every selected product before inserting the batch, so a rejected selection
             # cannot leave a parent or an earlier child behind.
             for item in items:
+                if c.scalar(select(self._central_permission(**item))):
+                    raise ConflictError("centrally allowed")
                 classified = c.execute(select(classification.c.category).where(and_(
                     classification.c.source == item["source"], classification.c.name == item["name"],
                     classification.c.arch == item["arch"]))).scalar_one_or_none()
@@ -1140,6 +1178,8 @@ class SqlInventoryRepository(InventoryRepository):
             item["security_impact"] = {"status": self._software_request_impact(item),
                                          "cve_count": len(item["impact_cves"])}
             with self._conn() as c:
+                item["centrally_allowed"] = c.scalar(select(self._central_permission(
+                    item["source"], item["name"], item["arch"], item["version"])))
                 active_approvals = c.execute(select(S.software_approvals.c.valid_until).where(and_(
                     S.software_approvals.c.host_id == batch["host_id"],
                     S.software_approvals.c.source == item["source"], S.software_approvals.c.name == item["name"],
@@ -1147,7 +1187,7 @@ class SqlInventoryRepository(InventoryRepository):
                     S.software_approvals.c.state == "active", S.software_approvals.c.valid_from <= at,
                     S.software_approvals.c.valid_until >= at, S.software_approvals.c.ended_at.is_(None)))).all()
             approvals = [row[0] for row in active_approvals]
-            item["approval_status"] = "active" if approvals else "not_active"
+            item["approval_status"] = "active" if approvals or item["centrally_allowed"] else "not_active"
             item["current_approval_until"] = max(approvals, default=None)
             items.append(item)
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
@@ -1693,7 +1733,8 @@ class SqlInventoryRepository(InventoryRepository):
     def list_users(self) -> list[dict[str, Any]]:
         with self._conn() as c:
             cols = [v for v in S.users.c if v.name not in {"password_hash", "failed_logins", "locked_until"}]
-            return [dict(row) for row in c.execute(select(*cols).order_by(S.users.c.username)).mappings()]
+            members = select(*cols).where(S.users.c.id != ADMIN_TOKEN_ACTOR_ID).order_by(S.users.c.username)
+            return [dict(row) for row in c.execute(members).mappings()]
 
     def create_user(self, values: dict[str, Any]) -> None:
         with self._conn(write=True) as c:

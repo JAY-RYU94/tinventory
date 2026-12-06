@@ -11,7 +11,7 @@ from typing import Callable, Mapping
 import jwt
 from fastapi import HTTPException
 
-from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, InventoryRepository
 from swinventory.server.secrets import SecretBox
 from swinventory.server.timeutil import normalize_ts
 
@@ -85,6 +85,8 @@ class Accounts:
         return public_user(user)
 
     def update_user(self, user_id: str, changes: dict) -> dict:
+        if user_id == ADMIN_TOKEN_ACTOR_ID:
+            raise HTTPException(404, "사용자를 찾을 수 없습니다.")
         user = self.repo.get_user(user_id)
         if not user:
             raise HTTPException(404, "사용자를 찾을 수 없습니다.")
@@ -99,6 +101,12 @@ class Accounts:
         changes.update(generation=user["generation"] + 1, failed_logins=0, locked_until=0)
         self.repo.update_user(user_id, changes)
         return public_user({**user, **changes})
+
+    def ensure_admin_token_actor(self, at: str) -> None:
+        """Under auth_lock, create the non-login identity used by configured admin tokens."""
+        if self.repo.get_user(ADMIN_TOKEN_ACTOR_ID) is None:
+            self.repo.create_user(dict(id=ADMIN_TOKEN_ACTOR_ID, username="관리자 토큰", password_hash=self._dummy,
+                role="read", active=False, generation=1, failed_logins=0, locked_until=0, created_at=at))
 
     def _issue(self, user: dict | None, role: str, kind: str, name: str, hours: int) -> dict:
         now = int(self.clock().timestamp())
@@ -159,7 +167,7 @@ class Accounts:
         if not principal:
             return set()
         if principal["role"] == "admin":
-            return {"admin", "read"}
+            return {"admin", "request", "read"} if principal["kind"] == "session" else {"admin", "read"}
         if principal["role"] == "request":
             return {"request", "read"}
         return {principal["role"]}

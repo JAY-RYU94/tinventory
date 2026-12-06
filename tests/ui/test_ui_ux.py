@@ -261,7 +261,7 @@ def make_page(chrome):
 
 
 _seq = itertools.count(1)
-READY = "#app table, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
+READY = "#app table, #app .server-groups, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
 
 
 def settle(page) -> None:
@@ -435,7 +435,7 @@ def test_every_403_is_the_same_single_message(site, make_page):
 
 
 def test_source_has_the_admin_message_exactly_once_and_no_old_variants():
-    js = (WEB / "app.js").read_text(encoding="utf-8")
+    js = (REPO_ROOT / "frontend" / "src" / "app.jsx").read_text(encoding="utf-8")
     assert js.count(f'"{ADMIN_ONLY}"') == 1, "관리자 안내 문구는 상수 하나로만 정의한다"
     for old in ("관리자(admin) 토큰", "토큰이 필요합니다"):
         assert old not in js, old
@@ -445,14 +445,22 @@ def test_source_has_the_admin_message_exactly_once_and_no_old_variants():
 
 def test_no_horizontal_overflow_at_390_on_every_route(site, make_page):
     page = make_page(width=390, height=844)
-    offenders, checked = [], 0
+    offenders, checked, table_count = [], 0, 0
     for route in all_routes(site):
         open_route(page, site.base, route)
         width = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth, document.body.scrollWidth]")
         checked += 1
         if max(width) > 390:
             offenders.append((route, width))
+        tables = page.locator("#app table")
+        table_count += tables.count()
+        assert tables.evaluate_all("""tables => tables.every(table =>
+          table.matches('.data-grid') && table.parentElement.matches('.table-wrap > .scroll[data-react-table]') &&
+          table.closest('.list-dataset') && table.caption && table.tHead &&
+          [...table.querySelectorAll('th, td')].every(cell => cell.matches('.grid-cell'))
+        )"""), route
     assert checked == len(all_routes(site)) and checked > 20
+    assert table_count > 20
     assert offenders == [], offenders
     assert page.problems == []
 
@@ -529,6 +537,78 @@ def test_h1_mono_keeps_the_heading_size(site, make_page):
     size = page.locator("h1.mono").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
     assert size >= 18, size
     assert page.locator("td.mono").first.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") <= 14   # 표 안 mono 는 작게 유지
+
+
+def test_asset_filter_bar_keeps_selector_and_header_sort_in_sync(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/assets")
+    sort = page.get_by_role("combobox", name="표 정렬 기준")
+    sort.select_option(label="자산번호 ↓")
+    column = page.get_by_role("columnheader", name=re.compile("자산번호"))
+    expect(column).to_have_attribute("aria-sort", "descending")
+    column.get_by_role("button").click()
+    expect(sort).to_have_value("")
+    page.get_by_label("상태 필터").select_option("mismatch")
+    expect(page.get_by_label("상태 필터")).to_have_value("mismatch")
+    column.get_by_role("button").click()
+    expect(sort.locator("option:checked")).to_have_text("자산번호 ↑")
+
+
+@pytest.mark.parametrize(("route", "column"), [
+    ("#/kernels", "실행 중 커널"), ("#/containers/images", "이미지"), ("#/events", "시각"),
+    ("#/business-apps", "제품"), ("#/business-apps/allowlist", "패키지명"), ("#/cves", "CVE"),
+])
+def test_filtered_grids_share_controls_with_their_headers(site, make_page, route, column):
+    page = make_page()
+    open_route(page, site.base, route)
+    grid = page.locator(".list-dataset").filter(has=page.locator(".grid-filters"))
+    sort = grid.get_by_role("combobox", name="표 정렬 기준")
+    sort.select_option(label=f"{column} ↓")
+    expect(grid.locator(".data-grid th[aria-sort=descending]")).to_contain_text(column)
+    expect(grid.locator(".grid-filters")).to_have_count(1)
+    assert page.locator("table:not(.data-grid)").count() == 0
+
+
+@pytest.mark.parametrize(("route", "heading", "grouped"), [
+    ("#/software", "소프트웨어", True),
+    ("#/kernels", "호스트별 커널", False),
+    ("#/containers", "클러스터", False),
+    ("#/containers/images", "이미지", False),
+    ("#/containers/list", "호스트별 컨테이너", True),
+    ("#/network", "호스트별 IP·MAC", True),
+    ("#/network/ports", "호스트별 열린 포트", True),
+    ("#/business-apps", "업무용 앱", False),
+    ("#/business-apps/allowlist", "중앙 허용 목록", False),
+])
+def test_inventory_lists_keep_heading_toolbar_and_rows_in_one_grid(site, make_page, route, heading, grouped):
+    page = make_page()
+    open_route(page, site.base, route, expand_inventory=False)
+    grid = page.get_by_role("region", name=heading, exact=True)
+    expect(grid.get_by_role("heading", name=heading)).to_be_visible()
+    expect(grid.locator(":scope > .grid-filters").get_by_role("combobox", name="표 정렬 기준")).to_be_visible()
+    if grouped:
+        row = grid.locator(".server-group").first
+        row.locator("summary").click()
+        expect(row.locator(".data-grid")).to_be_visible()
+    else:
+        expect(grid.locator(".data-grid")).to_be_visible()
+    assert page.problems == []
+
+
+def test_group_sort_keeps_expanded_host_and_its_loaded_table(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/software", expand_inventory=False)
+    groups = page.locator("details.server-group")
+    first_id = groups.first.get_attribute("data-host-id")
+    first = page.locator(f'details.server-group[data-host-id="{first_id}"]')
+    first.locator("summary").click()
+    expect(first.locator("table")).to_be_visible()
+    page.locator(".list-dataset > .grid-filters").first.get_by_role("combobox", name="표 정렬 기준").select_option("count-desc")
+    counts = [int(value.replace("개", "")) for value in groups.locator(".server-count").evaluate_all(
+        "nodes => nodes.map(node => node.lastChild.textContent)"
+    )]
+    assert len(counts) > 1 and counts == sorted(counts, reverse=True)
+    expect(first.locator("table")).to_be_visible()
 
 
 def test_sortable_headers_sort_stably_and_expose_aria_sort(site, make_page):
@@ -614,10 +694,12 @@ def test_tables_render_200_rows_then_show_more(site, make_page):
     rows = table.locator("tbody tr")
     expect(rows).to_have_count(200)
     more = section.get_by_role("button", name=re.compile("개 더 보기"))
+    visible_count = section.get_by_role("status").filter(has_text=re.compile(r"^전체 \d+개 중"))
     expect(more).to_have_text("200개 더 보기")
-    expect(section.get_by_role("status")).to_have_text("전체 450개 중 200개 표시")
+    expect(visible_count).to_have_text("전체 450개 중 200개 표시")
     more.click()
     expect(rows).to_have_count(400)
+    expect(visible_count).to_have_text("전체 450개 중 400개 표시")
     expect(more).to_have_text("50개 더 보기")
     more.click()
     expect(rows).to_have_count(450)
@@ -849,7 +931,7 @@ def test_image_tag_links_and_cluster_scope_carry_through(site, make_page):
     expand_groups(page)
     expect(page.locator(".chip", has_text="이미지: nginx:1.25")).to_be_visible()
     images = page.locator(".server-group-body table").evaluate_all("tables => tables.flatMap(table => { const i = [...table.querySelectorAll('thead th')].findIndex(th => th.textContent.includes('이미지')); return [...table.querySelectorAll('tbody tr')].map(row => i < 0 ? '' : row.children[i]?.textContent.trim() || ''); })")
-    assert images and all("nginx:1.25" in i for i in images), {"images": images, "image_col": image_col,
+    assert images and all("nginx:1.25" in i for i in images), {"images": images,
         "headers": page.locator("thead th").all_inner_texts(), "first_row": page.locator("tbody tr").first.locator("td").all_inner_texts()}
     page.locator(".chip", has_text="이미지:").get_by_role("button").click()
     assert hash_query(page) == {"active": ["1"]}
@@ -2037,6 +2119,42 @@ def test_software_loads_only_expanded_server_and_unknown_filter_stays_scoped(sit
     assert page.problems == []
 
 
+@pytest.mark.parametrize("width", [390, 1360])
+def test_expanded_software_inventory_keeps_package_controls_inside_the_host(site, make_page, width):
+    page = make_page(token=RD, width=width)
+    host_path = f"/v1/hosts/{BIG_HOST}"
+
+    def add_second_source(route):
+        response = route.fetch()
+        data = response.json()
+        data["packages"].append({"source": "rpm", "name": "other-tool", "arch": "x86_64", "version": "2.0"})
+        route.fulfill(response=response, json=data)
+
+    page.route("**" + host_path, add_second_source)
+    open_route(page, site.base, f"#/software?host={BIG_HOST}", expand_inventory=False)
+    group = page.locator("details.server-group")
+    group.locator("summary").focus()
+    page.keyboard.press("Enter")
+    panel = group.get_by_role("region", name=re.compile("패키지 목록$"))
+    expect(panel.get_by_role("heading", name="설치 패키지")).to_be_visible()
+    host_cell = group.locator("summary > .grid-value").first
+    package_cell = panel.locator("tbody tr").first.locator(".grid-value").first
+    assert host_cell.evaluate("el => getComputedStyle(el).height") == package_cell.evaluate("el => getComputedStyle(el).height")
+    if width == 1360:
+        assert package_cell.evaluate("el => getComputedStyle(el).height") == "30px"
+    assert panel.locator(".list-dataset > .grid-filters").count() == 1
+    package_sort = panel.get_by_role("combobox", name="패키지 정렬 기준")
+    package_sort.select_option(label="버전 ↓")
+    expect(panel.locator("th[aria-sort=descending]")).to_contain_text("버전")
+    panel.get_by_label("패키지 출처 필터").select_option("rpm")
+    expect(panel.locator("tbody tr")).to_have_count(1)
+    expect(panel.get_by_role("status", name="표시된 패키지 수")).to_have_text("1개")
+    expect(panel.get_by_role("link", name="other-tool")).to_have_attribute("href", f"#/software/other-tool?host={BIG_HOST}")
+    expect(panel.get_by_role("link", name="호스트 상세")).to_have_attribute("href", f"#/hosts/{BIG_HOST}?section=software")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert page.problems == []
+
+
 def test_id_password_login_change_password_and_server_logout(site, make_page):
     username, password = 'ui-personal', 'ui-password-1234'
     call(site.base, '/v1/users', method='POST', body={'username':username,'password':password,'role':'read'})
@@ -2183,6 +2301,14 @@ def test_console_overview_prioritizes_actions_over_distribution(site,make_page):
     changes=page.get_by_role('heading',name='최근 변경',exact=True)
     kernels=page.get_by_role('heading',name='실행 중 커널 분포',exact=True)
     assert attention.bounding_box()['y']<changes.bounding_box()['y']<kernels.bounding_box()['y']
+    expect(page.get_by_role("heading", name="자산 연결 현황")).to_be_visible()
+    expect(page.get_by_role("link", name=re.compile(r"^미수집 \d+대$"))).to_have_attribute("href", "#/assets?status=uncollected")
+    series = page.locator(".kernel-chart-series")
+    expect(series.get_by_role("button")).to_have_count(len(call(site.base, "/v1/kernels")))
+    bar = series.get_by_role("button").first
+    version = bar.locator(".name").inner_text()
+    bar.click()
+    expect(page.get_by_label("실행 중 커널", exact=True)).to_have_value(version)
 
 
 def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):

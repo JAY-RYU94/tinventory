@@ -2,6 +2,7 @@
 import csv
 import io
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -258,8 +259,8 @@ def test_concurrent_identical_ingest_converges_without_errors(repo, clock):
 
 def test_ui_is_served_without_auth_and_api_still_wins(client):
     r = client.get("/")
-    assert r.status_code == 200 and "swinventory" in r.text and "/app.js" in r.text
-    assert client.get("/app.js").status_code == 200 and client.get("/style.css").status_code == 200
+    assert r.status_code == 200 and "swinventory" in r.text and "/frontend.js" in r.text
+    assert client.get("/frontend.js").status_code == 200 and client.get("/style.css").status_code == 200
     assert client.get("/healthz").json() == {"status": "ok"}      # 정적 마운트가 API 를 가리지 않는다
     assert client.get("/v1/hosts").status_code == 401             # 데이터 API 는 여전히 인증 필요
 
@@ -281,12 +282,16 @@ def test_ui_source_never_uses_innerhtml(client):
     html = client.get("/").text
     scripts = re.findall(r"<script\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html, flags=re.I)
     assert scripts
-    assert any(src.endswith("/ui-batches.js") for src in scripts)
+    assert any(src.split("?")[0].endswith("/frontend.js") for src in scripts)
     for src in scripts:
         assert src.startswith("/") and not src.startswith("//"), src
-        response = client.get(src)
-        assert response.status_code == 200, src
-        js = re.sub(r"/\*.*?\*/", "", response.text, flags=re.S)
+        assert client.get(src).status_code == 200, src
+    # React's bundled DOM implementation contains HTML sinks. Check the application sources.
+    source = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    modules = [*source.rglob("*.js"), *source.rglob("*.jsx")]
+    assert modules
+    for module in modules:
+        js = re.sub(r"/\*.*?\*/", "", module.read_text(encoding="utf-8"), flags=re.S)
         js = re.sub(r"(?m)(?<![:\"'])//.*$", "", js)
-        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
-            assert banned not in js, (src, banned)
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "dangerouslySetInnerHTML"):
+            assert banned not in js, (module, banned)

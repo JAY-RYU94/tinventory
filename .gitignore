@@ -10,3 +10,5 @@ demo.db
 windows-agent/artifacts/
 windows-agent/**/bin/
 windows-agent/**/obj/
+
+frontend/node_modules/

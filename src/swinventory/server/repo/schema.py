@@ -248,6 +248,19 @@ login_attempts = Table("login_attempts", metadata,
     Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
 
 # 업무용 소프트웨어 분류는 수집 source 로 추측하지 않는다. 미분류 제품은 needs_review 로 남긴다.
+software_preapprovals = Table("software_preapprovals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
+    Column("arch", String(32), nullable=False), Column("version", String(256), nullable=False),
+    Column("registered_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("registered_at", _TS, nullable=False),
+    Column("revoked_by", String(32), ForeignKey("users.id")), Column("revoked_at", _TS),
+)
+Index("uq_active_software_preapproval", software_preapprovals.c.source, software_preapprovals.c.name,
+      software_preapprovals.c.arch, software_preapprovals.c.version, unique=True,
+      sqlite_where=software_preapprovals.c.revoked_at.is_(None),
+      postgresql_where=software_preapprovals.c.revoked_at.is_(None))
+
 software_classifications = Table("software_classifications", metadata,
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("category", String(32), nullable=False),

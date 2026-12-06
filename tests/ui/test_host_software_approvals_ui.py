@@ -324,6 +324,66 @@ def test_batch_admin_decisions_approve_only_the_selected_product_on_its_host(hos
         assert by_name["inventory-agent"]["approvals"] == []
 
 
+def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_server):
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if not chrome.exists():
+        pytest.skip("Chrome 실행 파일이 없습니다.")
+    base = host_batch_server["base"]
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=str(chrome), headless=True)
+        def page_for(role):
+            context = browser.new_context(viewport={"width": 1366, "height": 820})
+            token = json.dumps(host_batch_server[f"{role}_token"])
+            context.add_init_script(f"sessionStorage.setItem('swinv.token', {token})")
+            return context.new_page()
+        admin = page_for("admin")
+        admin.goto(f"{base}/#/business-apps/allowlist")
+        admin.get_by_role("button", name="사전 허용 등록").click()
+        form = admin.get_by_role("dialog")
+        for label, value in [("패키지명", "nginx"), ("출처", "dpkg"), ("아키텍처", "amd64"), ("버전", "1.24.0")]:
+            form.get_by_label(label, exact=True).fill(value)
+        form.get_by_role("button", name="사전 허용 등록").click()
+        playwright.expect(admin.get_by_role("cell", name="nginx", exact=True)).to_be_visible()
+
+        admin.goto(f"{base}/#/sw-requests")
+        admin.get_by_role("link", name="호스트에서 신청").click()
+        admin.get_by_role("link", name="batch-ui-02.corp.example").click()
+        admin.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True).check()
+        admin.get_by_role("button", name="선택 항목 승인 요청").click()
+        form = admin.get_by_role("dialog")
+        form.get_by_role("textbox", name="요청 사유", exact=True).fill("관리자 호스트 업무에 사용합니다.")
+        form.get_by_role("button", name="승인 요청 제출").click()
+        playwright.expect(admin.locator(".batch-item-table")).to_contain_text("Corp Tool")
+        playwright.expect(admin.get_by_role("button", name="Corp Tool 요청 철회", exact=True)).to_be_visible()
+        playwright.expect(admin.get_by_role("button", name="Corp Tool 담당 배정", exact=True)).to_be_visible()
+
+        page = page_for("request")
+        page.goto(f"{base}/#/sw-requests")
+        page.get_by_role("link", name="호스트에서 신청").click()
+        playwright.expect(page.get_by_role("link", name="batch-ui-02.corp.example")).to_have_count(0)
+        page.get_by_role("link", name="batch-ui-01.corp.example").click()
+        page.get_by_role("button", name="허용 목록").click()
+        nginx = page.get_by_role("row").filter(has_text="Nginx")
+        playwright.expect(nginx).to_contain_text("중앙 사전 허용")
+        playwright.expect(nginx.get_by_role("checkbox")).to_be_disabled()
+        playwright.expect(page.get_by_role("row").filter(has_text="Approved Demo")).to_be_visible()
+        page.get_by_role("button", name="신청 대상").click()
+        page.get_by_role("button", name="현재 화면에 보이는 항목 선택").click()
+        page.get_by_role("button", name="선택 항목 승인 요청").click()
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_role("radio", name="SW별로 신청").check()
+        dialog.get_by_role("textbox", name="요청 사유", exact=True).fill("호스트 운영 업무에 사용합니다.")
+        dialog.get_by_text("SW별 사유 입력 (선택)", exact=True).click()
+        dialog.get_by_role("textbox", name="Corp Tool 1.2.3 개별 사유").fill("고객 문서 열람을 위해 신청합니다.")
+        dialog.get_by_role("button", name="승인 요청 제출").click()
+        receipt = page.get_by_role("dialog", name="SW별 신청 2건 접수")
+        playwright.expect(receipt.get_by_role("link", name="SWB-")).to_have_count(2)
+        receipt.get_by_role("link", name="이 호스트의 신청 목록 보기").click()
+        playwright.expect(page.get_by_role("heading", name="호스트별 승인 요청")).to_be_visible()
+        browser.close()
+
+
 def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_server):
     """호스트별 선택·요청·관리자 혼합 판정을 실제 브라우저/API에서 검증한다."""
     pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
