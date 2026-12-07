@@ -18,6 +18,9 @@ from swinventory.server.timeutil import normalize_ts
 ITERATIONS = 600_000
 ISSUER, AUDIENCE = "swinventory", "swinventory-api"
 _USER = re.compile(r"[a-z0-9][a-z0-9._-]{2,63}\Z")
+MAX_LOGIN_ATTEMPTS_PER_IP = 30
+MAX_LOGIN_ATTEMPTS_PER_USERNAME = 5
+LOGIN_ATTEMPT_WINDOW_SECONDS = 900
 
 
 def password_hash(password: str) -> str:
@@ -29,12 +32,17 @@ def password_hash(password: str) -> str:
 def password_matches(password: str, encoded: str) -> bool:
     try:
         scheme, rounds, salt, expected = encoded.split("$")
-        if scheme != "pbkdf2_sha256" or int(rounds) != ITERATIONS:
-            return False
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(rounds)).hex()
-        return hmac.compare_digest(actual, expected)
+        salt_bytes, expected_bytes = bytes.fromhex(salt), bytes.fromhex(expected)
+        if (scheme == "pbkdf2_sha256" and int(rounds) == ITERATIONS
+                and len(salt_bytes) == 16 and len(expected_bytes) == 32):
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt_bytes, ITERATIONS)
+            return hmac.compare_digest(actual, expected_bytes)
     except (ValueError, TypeError):
-        return False
+        pass
+    # Malformed or obsolete stored hashes still take the normal KDF cost, so a bad
+    # account row cannot become a faster username-existence signal.
+    hashlib.pbkdf2_hmac("sha256", password.encode(), bytes(16), ITERATIONS)
+    return False
 
 
 def check_password(password: str) -> None:
@@ -108,6 +116,20 @@ class Accounts:
             self.repo.create_user(dict(id=ADMIN_TOKEN_ACTOR_ID, username="관리자 토큰", password_hash=self._dummy,
                 role="read", active=False, generation=1, failed_logins=0, locked_until=0, created_at=at))
 
+    def record_login_ip_attempt(self, ip: str) -> None:
+        """Count requests before parsing their bodies so malformed payloads cannot bypass throttling."""
+        with self.repo.auth_lock():
+            now = int(self.clock().timestamp())
+            attempts = self.repo.login_attempt(hashlib.sha256(ip.encode()).hexdigest(), now)
+        if attempts > MAX_LOGIN_ATTEMPTS_PER_IP:
+            raise HTTPException(429, "로그인 시도가 많습니다. 15분 후 다시 시도하세요.",
+                                headers={"Retry-After": str(LOGIN_ATTEMPT_WINDOW_SECONDS)})
+
+    @staticmethod
+    def _username_attempt_key(username: str) -> str:
+        normalized = username.strip().lower()
+        return hashlib.sha256(b"swinventory.login.username\0" + normalized.encode("utf-8")).hexdigest()
+
     def _issue(self, user: dict | None, role: str, kind: str, name: str, hours: int, host_id: str | None = None) -> dict:
         now = int(self.clock().timestamp())
         tid = secrets.token_hex(16)
@@ -119,22 +141,33 @@ class Accounts:
             created_at=normalize_ts(self.clock()), expires_at=claims["exp"], revoked=False, host_id=host_id))
         return dict(id=tid, access_token=token, token_type="bearer", expires_in=hours * 3600, expires_at=claims["exp"], role=role)
 
-    def login(self, username: str, password: str, ip: str) -> dict:
+    def login(self, username: str, password: str, ip: str, *, ip_attempt_recorded: bool = False) -> dict:
         result, error = None, None
         with self.repo.auth_lock():
             now = int(self.clock().timestamp())
-            attempts = self.repo.login_attempt(hashlib.sha256(ip.encode()).hexdigest(), now)
-            user = self.repo.get_user(username.strip().lower(), by_name=True)
-            if attempts > 30 or (user and user["locked_until"] > now):
-                error = HTTPException(429, "로그인 시도가 많습니다. 15분 후 다시 시도하세요.", headers={"Retry-After": "900"})
+            attempts = None
+            if not ip_attempt_recorded:
+                attempts = self.repo.login_attempt(hashlib.sha256(ip.encode()).hexdigest(), now)
+            username_key = self._username_attempt_key(username)
+            username_attempts = self.repo.login_attempt(username_key, now)
+            if attempts is not None and attempts > MAX_LOGIN_ATTEMPTS_PER_IP:
+                error = HTTPException(429, "로그인 시도가 많습니다. 15분 후 다시 시도하세요.",
+                                      headers={"Retry-After": str(LOGIN_ATTEMPT_WINDOW_SECONDS)})
+            elif username_attempts > MAX_LOGIN_ATTEMPTS_PER_USERNAME:
+                error = HTTPException(429, "로그인 시도가 많습니다. 15분 후 다시 시도하세요.",
+                                      headers={"Retry-After": str(LOGIN_ATTEMPT_WINDOW_SECONDS)})
+            elif not 1 <= len(password) <= 128 or any(ord(c) < 32 or ord(c) == 127 for c in username):
+                error = HTTPException(401, "ID 또는 비밀번호가 올바르지 않습니다.")
             else:
+                user = self.repo.get_user(username.strip().lower(), by_name=True)
+                # Run the same expensive KDF for known, unknown, inactive, and previously
+                # locked usernames. Failed attempts use the hashed-name counter above,
+                # avoiding an account-row write that made existing users measurably slower.
                 correct = password_matches(password, user["password_hash"] if user else self._dummy)
                 if not user or not correct or not user["active"]:
-                    if user:
-                        failed = user["failed_logins"] + 1
-                        self.repo.update_user(user["id"], dict(failed_logins=failed, locked_until=now + 900 if failed >= 5 else 0))
                     error = HTTPException(401, "ID 또는 비밀번호가 올바르지 않습니다.")
                 else:
+                    self.repo.clear_login_attempt(username_key)
                     self.repo.update_user(user["id"], dict(failed_logins=0, locked_until=0))
                     result = self._issue(user, user["role"], "session", "웹 로그인", 8)
         # 실패 횟수의 트랜잭션을 먼저 커밋해야 예외가 롤백시키지 않는다.

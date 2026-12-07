@@ -1,6 +1,14 @@
 .venv
 frontend/node_modules
 .git
+.env
+.env.*
+**/.env
+**/.env.*
+**/.aws
+**/.ssh
+**/.codex
+**/.agents
 dist
 **/__pycache__
 .pytest_cache
@@ -10,3 +18,4 @@ windows-agent/artifacts
 windows-agent/tests
 windows-agent/**/bin
 windows-agent/**/obj
+security-lab

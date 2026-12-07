@@ -64,8 +64,10 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 - 서버가 배포하는 파일: Docker 이미지가 `swinventory-agent.pyz`·`install.sh`·`install.ps1` 과 Windows exe 를 담는다(`SWINV_AGENT_DIR`, 기본 `/opt/swinventory/agents`). exe 빌드는 .NET SDK 스테이지에서 수 분 걸리며 `WITH_WINDOWS=0 docker compose up -d --build` 로 건너뛸 수 있다(그 경우 화면에 "서버에 없음"). 개발에서는 `make agents` 가 `dist/agents` 를 만든다.
 - 수동 설치(오프라인·사전 배치): `deploy/agent/install.sh --pyz …`, `deploy/windows/install.ps1 -ExePath …`. 다운로드·해시 검증만 하려면 `--download-only`(Linux)·`-DownloadOnly`(Windows, 관리자 불필요).
 
-설치 스크립트는 전용 비특권 계정(`swinventory`)을 만들고 토큰은 `0640 root:swinventory`, 스풀은 `0600` 으로 두며,
-**root 가 아닌 그 계정으로 첫 수집을 실행해 검증**한다. 멱등이라 다시 실행하면 갱신하고, `--uninstall [--purge]` 로 제거한다.
+Linux 설치 스크립트는 로그인 불가 전용 계정과 그룹(`swinventory`)을 만들고, 그 계정으로 첫 수집을 검증한다.
+`--user 이름`을 지정하면 같은 조건의 전용 계정을 만든다. 기존 계정을 재사용하려면 홈이 `/var/lib/swinventory`이고, 셸이 `nologin` 또는 `false`이며, 같은 이름의 전용 기본 그룹만 사용해야 한다.
+토큰·설정은 `0640 root:swinventory`, 스풀은 `0600`으로 유지한다. systemd는 수집 작업의 Linux capabilities를 비우고, 호스트 파일시스템 쓰기를 상태 디렉터리(`/var/lib/swinventory`)로 제한한다. 컨테이너 조회가 필요 없는 호스트에서는 `--no-containers`로 별도 root 헬퍼를 끈다.
+다시 실행하면 설치를 갱신한다. `--uninstall [--purge]`로 제거한다.
 종료 코드: 0 성공 · 1 설치/수집 실패(해시 불일치 포함) · 2 인자 오류 · 3 설치는 끝났으나 서버에 첫 전송을 못 함(스풀 보관 — 주소·토큰·방화벽·CA 확인).
 
 ### 대량 배포 — Ansible
@@ -142,7 +144,7 @@ swinventory-agent doctor --config "$env:ProgramData\swinventory\agent.json"     
 .\deploy\windows\install.ps1 -Uninstall [-Purge]
 ```
 
-- **권한**: 설치만 관리자다. 에이전트는 저권한 `NT AUTHORITY\LOCAL SERVICE` 의 **예약 작업**(기본 60분, 무작위 지연)으로 돌고, 토큰·설정은 SYSTEM/Administrators 만 쓰고 에이전트 계정은 읽기만, 스풀 폴더만 쓰기 권한을 준다(ACL).
+- **권한**: 관리자 PowerShell은 파일과 ACL을 배치하고 예약 작업을 등록한다. 첫 수집과 정기 수집은 모두 `LOCAL SERVICE` 제한 권한의 **예약 작업**(기본 60분, 무작위 지연)으로 실행한다. 에이전트에 실행 파일·토큰·설정 읽기와 스풀 폴더 쓰기를 허용한다. `-NoTask`는 실행 파일과 설정, ACL만 준비한다.
 - **`doctor`**: 레지스트리 읽기·PowerShell·네트워크 API·JSON·설정·TLS 파일·서버 연결/토큰을 항목별 PASS/FAIL/SKIP 으로 점검한다. 서버 점검은 빈 본문(`{}`)을 POST 해 **422 면 연결·TLS·토큰 정상**, 401 이면 토큰 거부, 403 이면 수집 권한 없음으로 판정하며 서버에 아무것도 저장하지 않는다. 토큰 값은 출력하지 않는다.
 - Windows 사설 CA 검증은 TLS 서버 인증 용도를 확인한다. 서버 인증서 폐기 여부까지 검사하려면 설치 시 `-CheckCertificateRevocation`을 지정한다. 사내 PKI의 폐기 정보에 접근할 수 있어야 한다.
 - 명령·옵션·종료 코드는 Python 에이전트와 같다(`collect`·`print`·`flush`·`run`·`doctor`, 0~5). `server_url` 은 https 만(개발용 `allow_insecure_http`), 사설 CA·mTLS 지원, 호스트명 검증은 사설 CA 를 써도 유지, 리다이렉트는 따르지 않는다.
@@ -428,7 +430,7 @@ tests/       agent/ common/ server/ test_e2e.py(에이전트→서버 층간 계
 
 ## OpenAPI·MCP 연동
 
-서버와 같은 주소에서 다음 경로를 제공합니다.
+문서 경로는 기본적으로 비활성화되어 있습니다. 개발 환경에서만 `SWINV_API_DOCS_ENABLED=true`를 지정하면 서버와 같은 주소에 다음 경로를 제공합니다.
 
 | 경로 | 용도 |
 |---|---|
@@ -437,7 +439,7 @@ tests/       agent/ common/ server/ test_e2e.py(에이전트→서버 층간 계
 | `/openapi.json` | 라우트·입력 모델·Bearer 인증·필요 권한(`x-required-role`) 스키마 |
 | `/mcp` | 인증 필수 MCP Streamable HTTP(끝의 `/`도 지원) |
 
-문서 조회는 공개이며 실제 데이터 API에는 역할 검사가 적용됩니다. `/v1/auth/login`에서
+문서 경로를 켜더라도 실제 데이터 API에는 역할 검사가 적용됩니다. `/v1/auth/login`에서
 받은 `access_token` 또는 관리자 화면의 **API 토큰**에서 활성 조회 사용자에게 발급한
 `read` JWT를 연동에 사용하세요. Swagger는 인증값을 영구 저장하지 않습니다.
 

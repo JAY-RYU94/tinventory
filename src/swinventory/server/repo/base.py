@@ -341,3 +341,6 @@ class InventoryRepository(ABC):
 
     @abstractmethod
     def login_attempt(self, key: str, now: int) -> int: ...
+
+    @abstractmethod
+    def clear_login_attempt(self, key: str) -> None: ...

@@ -2,7 +2,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
@@ -52,12 +52,16 @@ def build_router(accounts: Accounts, require_read, require_admin, require_scoped
     router = APIRouter(prefix="/v1")
 
     @router.post("/auth/login")
-    def login(body: Login, request: Request, response: Response):
+    async def login(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
+        ip = request.client.host if request.client else "unknown"
+        accounts.record_login_ip_attempt(ip)
+        try:
+            body = Login.model_validate(await request.json())
+        except (TypeError, ValueError, ValidationError):
+            raise HTTPException(422, "입력값의 형식과 길이를 확인하세요.") from None
         password = body.password.get_secret_value()
-        if not 1 <= len(password) <= 128 or any(ord(c) < 32 for c in body.username):
-            raise HTTPException(401, "ID 또는 비밀번호가 올바르지 않습니다.")
-        return accounts.login(body.username, password, request.client.host if request.client else "unknown")
+        return accounts.login(body.username, password, ip, ip_attempt_recorded=True)
 
     @router.get("/auth/me", dependencies=[Depends(require_read)])
     def me(authorization: str | None = Header(None)):

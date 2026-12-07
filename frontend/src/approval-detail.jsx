@@ -64,8 +64,16 @@ const success = (action, count) => ({
   resubmit: `보완한 요청 ${count}건을 다시 제출했습니다.`, revoke_approval: `요청 ${count}건의 승인을 취소했습니다.`,
 })[action];
 
+function backLabel(back) {
+  const [path] = back.split("?");
+  if (path.startsWith("#/hosts/")) return "호스트 소프트웨어로 돌아가기";
+  if (path.startsWith("#/assets/")) return "자산 소프트웨어로 돌아가기";
+  if (path.startsWith("#/sw-requests/batches/")) return "묶음 요청 상세";
+  return path === "#/sw-requests" ? "승인 요청 목록" : "이전 화면";
+}
+
 export function BatchDetail({
-  initial, admins, canDecide, canRequest, back, requestLabel, impactLabel, compactTime, cveHref, childHref, submit,
+  initial, admins, callerUserId, canDecide, canRequest, back, requestLabel, impactLabel, compactTime, cveHref, childHref, submit,
 }) {
   const [batch, setBatch] = useState(initial);
   const [selected, setSelected] = useState(() => new Set());
@@ -74,6 +82,7 @@ export function BatchDetail({
   const items = batch.items || [];
   const permitted = (item) => actionsFor(item, canDecide, canRequest, true);
   const canSelect = (item) => permitted(item).length > 0;
+  const hasActions = items.some(canSelect);
   const selectedItems = items.filter((item) => selected.has(String(item.id)));
   const eligible = (chosen, action) => chosen.length > 0 && chosen.every((item) => permitted(item).includes(action));
   const host = batch.host || {};
@@ -139,7 +148,7 @@ export function BatchDetail({
   const selectionTools = <>
     <div className="batch-detail-selection-tools">
       <span className="batch-selection-count" role="status" aria-live="polite">선택 {selectedItems.length}개</span>
-      <button type="button" data-batch-select-all="" disabled={!items.some(canSelect)}
+      <button type="button" data-batch-select-all="" disabled={!hasActions}
         onClick={() => setSelected(new Set(items.filter(canSelect).map((item) => String(item.id))))}>현재 처리할 수 있는 요청 모두 선택</button>
       <button type="button" data-batch-clear-selection="" disabled={!selectedItems.length} onClick={clear}>선택 해제</button>
     </div>
@@ -155,7 +164,7 @@ export function BatchDetail({
     </div>}
   </>;
   return <div className="workflow-page batch-detail-page">
-    <div className="toolbar batch-detail-back"><a href={back}>← 승인 요청 목록</a></div>
+    <div className="toolbar batch-detail-back"><a href={back}>← {backLabel(back)}</a></div>
     <div className="page-heading"><div><h1>{batch.batch_no || `요청 ${batch.id}`}</h1><p className="muted">
       {hostName}{host.asset_no ? ` · 자산 ${host.asset_no}` : ""}</p></div></div>
     <div className="batch-detail-context">
@@ -169,13 +178,14 @@ export function BatchDetail({
     <section className="batch-detail-reasons"><h2>처음 제출한 요청 사유</h2><p>{batch.purpose || "기록 없음"}</p></section>
     <p className="batch-security-summary">요청한 소프트웨어의 보안 영향: {batchSecuritySummary(batch)}</p>
     <SortableGrid frame={{ title: "소프트웨어별 요청 상태", icon: "sw-requests" }} columns={columns} rows={items}
-      beforeRows={() => selectionTools} options={{ fixed: true, wrapClass: "batch-item-grid", tableClass: "batch-item-table",
+      beforeRows={() => selectionTools} options={{ fixed: true, wrapClass: "batch-item-grid",
+        tableClass: hasActions ? "batch-item-table batch-item-table-with-actions" : "batch-item-table",
         ariaLabel: "소프트웨어 승인 요청 항목", caption: "소프트웨어별 요청 상태" }} emptyMessage="요청 항목이 없습니다." />
     <details className="batch-history-details"><summary>각 소프트웨어 요청의 처리 이력</summary>
       <p>요청 번호를 열면 해당 항목의 판정·승인·변경 이력을 확인할 수 있습니다.</p>
     </details>
     {message && <div className="feedback" role="status">{message}<button type="button" aria-label="알림 닫기" onClick={() => setMessage("")}>닫기</button></div>}
-    {dialog && <ApprovalActionDialog {...dialog} label={labels[dialog.action]} admins={admins} batch={batch}
+    {dialog && <ApprovalActionDialog {...dialog} label={labels[dialog.action]} admins={admins} batch={batch} callerUserId={callerUserId}
       onClose={() => setDialog(null)} submit={async (payload) => {
         const updated = await submit(dialog.action, dialog.items, payload);
         setBatch(updated);
@@ -186,7 +196,7 @@ export function BatchDetail({
   </div>;
 }
 
-export function RequestDetail({ initial, back, admins, canDecide, canRequest, requestLabel, time, submit }) {
+export function RequestDetail({ initial, back, admins, callerUserId, canDecide, canRequest, requestLabel, time, submit }) {
   const [item, setItem] = useState(initial);
   const [dialog, setDialog] = useState(null);
   const label = (action) => action === "assign" && item.assignee_id ? "담당 재배정"
@@ -209,7 +219,7 @@ export function RequestDetail({ initial, back, admins, canDecide, canRequest, re
   return <div className="grid-stack">
     <div className="page-heading"><div><h1>{item.request_no}</h1>
       <p className="muted">{item.product_name || item.name} · {item.version || "버전 미기록"}</p></div>
-      <a className="button-link" href={back}>← 요청함</a>
+      <a className="button-link" href={back}>← {backLabel(back)}</a>
     </div>
     <div className="action-bar">
       <span className={`workflow-state request-${item.status}`}>{requestLabel(item.status)}</span>
@@ -235,7 +245,7 @@ export function RequestDetail({ initial, back, admins, canDecide, canRequest, re
     </div>
     <SortableGrid frame={{ title: "변경 이력", icon: "events" }} columns={historyColumns} rows={item.history} emptyMessage="요청 이력이 없습니다." />
     {dialog && <ApprovalActionDialog {...dialog} label={label(dialog.action)} admins={admins} batch={item} items={[item]}
-      defaultAssignee={item.assignee_id || ""} onClose={() => setDialog(null)} submit={async (payload) => {
+      callerUserId={callerUserId} onClose={() => setDialog(null)} submit={async (payload) => {
         const updated = await submit(dialog.action, item, payload);
         if (updated) setItem(updated);
         setDialog(null);

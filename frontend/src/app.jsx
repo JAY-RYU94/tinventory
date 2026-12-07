@@ -1769,8 +1769,13 @@ export function startApp(workspace) {
       onAccepted={(result) => {
         if (result.batches) onClear();
         else {
+          const [path, search] = currentReturn().split("?");
+          const params = new URLSearchParams(search);
+          if (path.startsWith("#/hosts/")) params.set("section", "software");
+          const query = params.toString();
+          const back = query ? `${path}?${query}` : path;
           close();
-          location.hash = `#/sw-requests/batches/${enc(result.id)}?return=${enc(currentReturn())}`;
+          location.hash = hashOf(`#/sw-requests/batches/${enc(result.id)}`, { return: back });
         }
       }} /> });
   }
@@ -1995,7 +2000,7 @@ export function startApp(workspace) {
     const back = returnHash(q) || "#/sw-requests";
     const admin = isAdminSession();
     const [batch, admins] = await Promise.all([api(path), admin ? activeAdmins().catch(() => []) : []]);
-    return <BatchDetail initial={batch} admins={admins} back={back} canDecide={admin} canRequest={ownsSoftwareRequest(batch)}
+    return <BatchDetail initial={batch} admins={admins} back={back} callerUserId={callerUserId} canDecide={admin} canRequest={ownsSoftwareRequest(batch)}
       requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel} compactTime={compactKstTime}
       childHref={(item) => `#/sw-requests/${enc(item.id)}?return=${enc(batchHash)}`}
       cveHref={(item, cve, current) => hashOfExact(`#/cves/${enc(cve.cve_id)}`, {
@@ -2022,7 +2027,7 @@ export function startApp(workspace) {
     const back = returnHash(q) || "#/sw-requests";
     const admin = isAdminSession();
     const [item, admins] = await Promise.all([api(path), admin ? activeAdmins() : []]);
-    return <RequestDetail initial={item} back={back} admins={admins} canDecide={admin} canRequest={ownsSoftwareRequest(item)}
+    return <RequestDetail initial={item} back={back} admins={admins} callerUserId={callerUserId} canDecide={admin} canRequest={ownsSoftwareRequest(item)}
       requestLabel={workflowRequestLabel} time={timeEl}
       submit={async (action, current, payload) => {
         try {

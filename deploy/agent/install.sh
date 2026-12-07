@@ -119,11 +119,26 @@ if [ "$DOWNLOAD_ONLY" -eq 1 ]; then      # root·systemd 없이 다운로드와 
 fi
 
 [ "$(id -u)" -eq 0 ] || die "root 로 실행해야 한다(설치만 root, 에이전트는 '$USER_NAME' 계정으로 실행된다)" 2
-case "$USER_NAME" in ''|*[!a-z0-9_-]*) die "--user 값이 올바르지 않다" 2 ;; esac
+case "$USER_NAME" in ''|[!a-z_]*|*[!a-z0-9_-]*) die "--user 값이 올바르지 않다" 2 ;; esac
 [ "$USER_NAME" != root ] && [ "$(id -u "$USER_NAME" 2>/dev/null || true)" != 0 ] || die "에이전트에는 비특권 계정이 필요하다" 2
 case "$INTERVAL" in *[!A-Za-z0-9*:.,/\ -]*|'') die "--interval 에 허용되지 않는 문자가 있다" 2 ;; esac
 
 has_systemd() { [ "$NO_SYSTEMD" -eq 0 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
+
+is_agent_account() {
+  account=$(getent passwd "$USER_NAME") || return 1
+  case "$account" in
+    "$USER_NAME":*:"$STATE_DIR":*/nologin|"$USER_NAME":*:"$STATE_DIR":*/false) ;;
+    *) return 1 ;;
+  esac
+  gid=$(id -g "$USER_NAME") || return 1
+  [ "$gid" != 0 ] && [ "$(id -gn "$USER_NAME")" = "$USER_NAME" ] && [ "$(id -G "$USER_NAME")" = "$gid" ] || return 1
+  group=$(getent group "$USER_NAME") || return 1
+  case "${group##*:}" in ''|"$USER_NAME") return 0 ;; *) return 1 ;; esac
+}
+require_agent_account() {
+  is_agent_account || die "'$USER_NAME' 계정은 홈이 $STATE_DIR 이고 로그인 셸과 추가 그룹이 없는 전용 서비스 계정이어야 한다. 같은 이름의 전용 기본 그룹을 사용하세요." 2
+}
 
 if [ "$UNINSTALL" -eq 1 ]; then
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -135,11 +150,13 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -rf "$INSTALL_DIR" "$HELPER_DIR"
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$CONF_DIR" "$STATE_DIR"
-    id -u "$USER_NAME" >/dev/null 2>&1 && userdel "$USER_NAME" 2>/dev/null || true
+    if is_agent_account; then userdel "$USER_NAME" 2>/dev/null || true; fi
   fi
   info "제거 완료$([ "$PURGE" -eq 1 ] && echo ' (설정·스풀·계정 포함)' || echo ' (설정과 스풀은 남겼다: --purge 로 삭제)')"
   exit 0
 fi
+
+if id -u "$USER_NAME" >/dev/null 2>&1; then require_agent_account; fi
 
 [ -n "$SERVER_URL" ] || die "--server-url 이 필요하다" 2
 case "$SERVER_URL" in
@@ -178,16 +195,16 @@ if [ -z "$PYZ" ]; then
 fi
 [ -n "$PYZ" ] && [ -f "$PYZ" ] || die "swinventory-agent.pyz 를 찾지 못했다(--pyz 로 지정, 빌드: python3 scripts/build_agent.py)"
 
-info "에이전트 설치: $INSTALL_DIR/swinventory-agent.pyz"
-install -d -m 0755 "$INSTALL_DIR"
-install -m 0755 "$PYZ" "$INSTALL_DIR/swinventory-agent.pyz"
-
 # --- 전용 계정·디렉터리 -----------------------------------------------------
 if ! id -u "$USER_NAME" >/dev/null 2>&1; then
   NOLOGIN=$(command -v nologin || echo /sbin/nologin)
   info "계정 생성: $USER_NAME (시스템 계정, 로그인 불가)"
-  useradd --system --no-create-home --home-dir "$STATE_DIR" --shell "$NOLOGIN" "$USER_NAME"
+  useradd --system --user-group --no-create-home --home-dir "$STATE_DIR" --shell "$NOLOGIN" "$USER_NAME"
 fi
+require_agent_account
+info "에이전트 설치: $INSTALL_DIR/swinventory-agent.pyz"
+install -d -m 0755 -o root -g root "$INSTALL_DIR"
+install -m 0755 -o root -g root "$PYZ" "$INSTALL_DIR/swinventory-agent.pyz"
 install -d -m 0750 -o root -g "$USER_NAME" "$CONF_DIR"
 install -d -m 0750 -o "$USER_NAME" -g "$USER_NAME" "$STATE_DIR"
 
@@ -297,13 +314,19 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 User=$USER_NAME
+Group=$USER_NAME
 ExecStart=$PYTHON $INSTALL_DIR/swinventory-agent.pyz collect --config $CONF_DIR/agent.json
 TimeoutStartSec=300
 Nice=10
 NoNewPrivileges=true
+CapabilityBoundingSet=
+UMask=0077
 PrivateTmp=true
+PrivateDevices=true
 ProtectHome=true
-ProtectSystem=full
+ProtectSystem=strict
+ReadWritePaths=$STATE_DIR
+ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 UNIT

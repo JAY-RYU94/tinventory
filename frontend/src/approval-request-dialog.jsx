@@ -1,5 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
+function canDiscardReasons(dialog) {
+  const changed = [...dialog.querySelectorAll("textarea")].some((field) => field.value !== field.defaultValue);
+  return !changed || window.confirm("작성한 사유를 지우고 닫을까요?");
+}
+
 export function ApprovalRequestDialog({
   items, hostName, assetNo, impactLabel, submit, onAccepted, onClose, opener, receiptLink, queueLink,
 }) {
@@ -44,7 +49,7 @@ export function ApprovalRequestDialog({
   }
 
   return <dialog ref={dialog} className="editor-dialog batch-request-dialog" aria-labelledby={id}
-    onCancel={(event) => { if (busy) event.preventDefault(); }}
+    onCancel={(event) => { if (busy || !canDiscardReasons(event.currentTarget)) event.preventDefault(); }}
     onClose={() => {
       onClose();
       if (receipts && opener.isConnected) location.hash = queueLink;
@@ -88,7 +93,7 @@ export function ApprovalRequestDialog({
       </details>
       {error && <div className="error full" role="alert">{error}</div>}
       <div className="dialog-actions full">
-        <button type="button" disabled={busy} onClick={() => dialog.current.close()}>취소</button>
+        <button type="button" disabled={busy} onClick={() => { if (canDiscardReasons(dialog.current)) dialog.current.close(); }}>취소</button>
         <button type="submit" className="primary" data-batch-submit="" disabled={busy}>승인 요청 제출</button>
       </div>
     </form>}
@@ -112,9 +117,36 @@ function utcDate(value) {
   return Number.isNaN(date.getTime()) ? "" : date.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-export function ApprovalActionDialog({ action, label, admins, items, batch, opener, submit, onClose, defaultAssignee = "" }) {
+function commonValue(items, key) {
+  const value = items[0]?.[key];
+  return value && items.every((item) => item[key] === value) ? value : "";
+}
+
+function DeadlineField({ id, label, name, initial, days, hint, busy }) {
+  const field = useRef(null);
+  function selectDays(count) {
+    const date = new Date();
+    date.setDate(date.getDate() + count);
+    field.current.value = localDateInput(date);
+    field.current.focus();
+  }
+  return <>
+    <label htmlFor={id}>{label}</label>
+    <div>
+      <div className="batch-field-shortcuts" role="group" aria-label={`${label} 빠른 선택`}>
+        {days.map((day) => <button type="button" key={day} disabled={busy} onClick={() => selectDays(day)}>{day}일 후</button>)}
+      </div>
+      <input id={id} ref={field} name={name} type="datetime-local" required aria-describedby={`${id}-hint`}
+        defaultValue={new Date(initial).getTime() > Date.now() ? localDateInput(initial) : ""} />
+      <div className="hint" id={`${id}-hint`}>{hint}</div>
+    </div>
+  </>;
+}
+
+export function ApprovalActionDialog({ action, label, admins, items, batch, opener, submit, onClose, callerUserId }) {
   const id = useId();
   const dialog = useRef(null);
+  const assignee = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useLayoutEffect(() => {
@@ -123,6 +155,8 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
   }, [opener]);
   const oneItem = items.length === 1;
   const reason = reasonLabels[action];
+  const assignedId = commonValue(items, "assignee_id");
+  const canAssignSelf = admins.some((user) => user.id === callerUserId);
 
   async function onSubmit(event) {
     event.preventDefault();
@@ -137,33 +171,35 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
   }
 
   return <dialog ref={dialog} className="editor-dialog batch-action-dialog" aria-labelledby={id}
-    onCancel={(event) => { if (busy) event.preventDefault(); }} onClose={onClose}>
+    onCancel={(event) => { if (busy || !canDiscardReasons(event.currentTarget)) event.preventDefault(); }} onClose={onClose}>
     <h2 id={id}>{label}</h2>
     <form className="form batch-action-form" onSubmit={onSubmit}>
       <p className="batch-action-targets">{items.length}개 소프트웨어 요청 · {items.map((item) =>
         `${item.product_name || item.name} ${item.version || ""}`).join(" · ")}</p>
       {action === "assign" && <>
         <label htmlFor={`${id}-assignee`}>담당자</label>
-        <div><select id={`${id}-assignee`} name="assignee_id" aria-label="담당 관리자" required defaultValue={defaultAssignee}>
-          <option value="">담당 관리자 선택</option>
-          {admins.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
-        </select></div>
-        <label htmlFor={`${id}-due`}>처리 기한</label>
-        <div><input id={`${id}-due`} name="due_at" type="datetime-local" required defaultValue={localDateInput(batch.due_at)} />
-          <div className="hint">입력한 지역 시각을 기준으로 합니다.</div>
+        <div className="batch-assignee-field">
+          <select id={`${id}-assignee`} ref={assignee} name="assignee_id" aria-label="담당 관리자" required
+            defaultValue={admins.some((user) => user.id === assignedId) ? assignedId : ""}>
+            <option value="">담당 관리자 선택</option>
+            {admins.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
+          </select>
+          {canAssignSelf && <button type="button" disabled={busy} onClick={() => {
+            assignee.current.value = callerUserId;
+            assignee.current.focus();
+          }}>나에게 배정</button>}
         </div>
+        <DeadlineField id={`${id}-due`} label="처리 기한" name="due_at" initial={commonValue(items, "due_at")}
+          days={[1, 3, 7]} busy={busy} hint="선택한 기한은 지역 시각으로 표시되며 직접 수정할 수 있습니다." />
       </>}
       {reason && <>
         <label htmlFor={`${id}-reason`}>{reason}</label>
         <div><textarea id={`${id}-reason`} name="reason" required={action !== "withdraw"} maxLength={2000} rows={3}
           placeholder={action !== "approve" ? `${reason}를 구체적으로 입력하세요.` : undefined} /></div>
       </>}
-      {action === "approve" && <>
-        <label htmlFor={`${id}-until`}>승인 유효 기한</label>
-        <div><input id={`${id}-until`} name="approval_until" type="datetime-local" required defaultValue={localDateInput(items[0].approval_until)} />
-          <div className="hint">내부 승인 효력 기한입니다. 입력한 지역 시각을 기준으로 합니다.</div>
-        </div>
-      </>}
+      {action === "approve" && <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
+        initial={commonValue(items, "approval_until")} days={[30, 90]} busy={busy}
+        hint="선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다." />}
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
         <div><textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={3}
@@ -173,7 +209,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
       </>}
       {error && <div className="error full" role="alert">{error}</div>}
       <div className="dialog-actions full">
-        <button type="button" disabled={busy} onClick={() => dialog.current.close()}>취소</button>
+        <button type="button" disabled={busy} onClick={() => { if (canDiscardReasons(dialog.current)) dialog.current.close(); }}>취소</button>
         <button type="submit" className={["reject", "revoke_approval"].includes(action) ? "danger" : "primary"}
           data-batch-action-submit="" disabled={busy}>{label}</button>
       </div>

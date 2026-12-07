@@ -502,6 +502,27 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             dialog.get_by_role("button", name="승인 요청 제출", exact=True).click()
             expect(dialog).to_be_visible()
             purpose.fill("배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다.")
+            confirmations = []
+
+            def keep_draft(warning):
+                confirmations.append(warning.message)
+                warning.dismiss()
+
+            page.once("dialog", keep_draft)
+            purpose.press("Escape")
+            assert confirmations == ["작성한 사유를 지우고 닫을까요?"]
+            expect(purpose).to_have_value("배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다.")
+            page.once("dialog", keep_draft)
+            dialog.get_by_role("button", name="취소", exact=True).click()
+            assert len(confirmations) == 2
+            expect(purpose).to_have_value("배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다.")
+            page.once("dialog", lambda warning: warning.accept())
+            dialog.get_by_role("button", name="취소", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(2)
+            page.get_by_role("button", name="선택 항목 승인 요청", exact=True).click()
+            expect(purpose).to_have_value("")
+            purpose.fill("배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다.")
             page.screenshot(path=str(ARTIFACT_DIR / "product-v5-host-request.png"), animations="disabled")
             with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/v1/software-request-batches")) as request_info:
                 dialog.get_by_role("button", name="승인 요청 제출", exact=True).click()
@@ -520,8 +541,9 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             assert all(item["host_ids"] == [host_batch_server["host_id"]] for item in detail["items"])
 
             # 요청자는 저장된 묶음에서 실제 요청 호스트 화면으로 돌아간다.
-            page.get_by_role("link", name="← 승인 요청 목록", exact=True).click()
-            expect(page).to_have_url(__import__("re").compile(r"#/hosts/" + host_batch_server["host_id"]))
+            page.get_by_role("link", name="← 호스트 소프트웨어로 돌아가기", exact=True).click()
+            expect(page).to_have_url(__import__("re").compile(r"#/hosts/" + host_batch_server["host_id"] + r"\?section=software"))
+            expect(page.locator("#host-software")).to_have_attribute("open", "")
             expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(0)
 
             # 범위 밖 호스트는 요청할 수 없지만, 자산 미등록이어도 허용 범위면 선택할 수 있다.
@@ -541,6 +563,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             admin_context.add_init_script(
                 f"sessionStorage.setItem('swinv.token', {json.dumps(host_batch_server['admin_token'])})")
             admin_page = admin_context.new_page()
+            admin_page.clock.set_fixed_time(host_batch_server["now"])
             admin_page.on("pageerror", lambda error: console_errors.append(str(error)))
             admin_page.goto(f"{host_batch_server['base']}/#/sw-requests")
             expect(admin_page.get_by_role("heading", name="호스트별 승인 요청")).to_be_visible()
@@ -591,8 +614,10 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             bulk_assign.click()
             assign_dialog = admin_page.locator("dialog.batch-action-dialog")
             expect(assign_dialog).to_be_visible()
-            assign_dialog.get_by_label("담당 관리자", exact=True).select_option(str(host_batch_server["admin_user_id"]))
-            assign_dialog.get_by_label("처리 기한", exact=True).fill("2026-11-30T12:00")
+            assign_dialog.get_by_role("button", name="나에게 배정", exact=True).click()
+            expect(assign_dialog.get_by_label("담당 관리자", exact=True)).to_have_value(str(host_batch_server["admin_user_id"]))
+            assign_dialog.get_by_role("button", name="3일 후", exact=True).click()
+            expect(assign_dialog.get_by_label("처리 기한", exact=True)).to_have_value("2026-11-27T12:00")
             with admin_page.expect_response(lambda response: response.request.method == "POST"
                     and response.url.endswith(f"/v1/software-request-batches/{batch_id}/actions")) as assign_response:
                 assign_dialog.get_by_role("button", name="담당 배정", exact=True).click()
@@ -605,7 +630,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             assert status == 200
             assert all(item["status"] == "reviewing" for item in assigned["items"])
             assert all(item["assignee_id"] == host_batch_server["admin_user_id"] for item in assigned["items"])
-            assert all(item["due_at"] for item in assigned["items"])
+            assert all(item["due_at"] == "2026-11-27T03:00:00.000000Z" for item in assigned["items"])
 
             # 보완 요청을 거쳐 요청자 화면에서 업무 사유를 고친 뒤 다시 제출한다.
             admin_page.get_by_role("button", name="Corp Tool 보완 요청", exact=True).click()
@@ -659,15 +684,29 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             expect(reassign_dialog).to_have_count(0)
 
             # 상세 행의 단건 판정 버튼과 사유/유효기한 폼을 사용해 서로 다른 결론을 남긴다.
-            admin_page.get_by_role("button", name="Corp Tool 승인", exact=True).click()
+            admin_page.set_viewport_size({"width": 390, "height": 844})
+            grid_scroll = admin_page.get_by_role("region", name="소프트웨어 승인 요청 항목")
+            approve_button = admin_page.get_by_role("button", name="Corp Tool 승인", exact=True)
+            assert grid_scroll.evaluate("node => node.scrollLeft === 0 && node.scrollWidth > node.clientWidth")
+            assert approve_button.evaluate("""node => {
+                const button = node.getBoundingClientRect();
+                const grid = node.closest('.scroll').getBoundingClientRect();
+                const product = node.closest('tr').querySelector('.batch-item-product').getBoundingClientRect();
+                const actions = node.closest('td').getBoundingClientRect();
+                return product.right <= actions.left && button.left >= grid.left && button.right <= grid.right;
+            }""")
+            approve_button.click()
+            assert grid_scroll.evaluate("node => node.scrollLeft === 0")
             approve_dialog = admin_page.locator("dialog.batch-action-dialog")
             approve_dialog.get_by_label("승인 사유", exact=True).fill("업무 필요와 보안 검토를 확인했습니다.\n호스트별 사용 범위를 기록했습니다.")
-            approve_dialog.get_by_label("승인 유효 기한", exact=True).fill("2026-12-23T12:00")
+            approve_dialog.get_by_role("button", name="30일 후", exact=True).click()
+            expect(approve_dialog.get_by_label("승인 유효 기한", exact=True)).to_have_value("2026-12-24T12:00")
             with admin_page.expect_response(lambda response: response.request.method == "POST"
                     and response.url.endswith(f"/v1/software-request-batches/{batch_id}/actions")) as approve_response:
                 approve_dialog.get_by_role("button", name="승인", exact=True).click()
             assert approve_response.value.status == 200, approve_response.value.text()
             expect(approve_dialog).to_have_count(0)
+            admin_page.set_viewport_size({"width": 1440, "height": 900})
 
             admin_page.get_by_role("button", name="Inventory Agent 반려", exact=True).click()
             reject_dialog = admin_page.locator("dialog.batch-action-dialog")
@@ -683,6 +722,8 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             assert status == 200
             assert final_batch["status"] == "mixed"
             assert final_batch["status_counts"]["approved"] == final_batch["status_counts"]["rejected"] == 1
+            approved_child = next(item for item in final_batch["items"] if item["status"] == "approved")
+            assert approved_child["approval_until"] == "2026-12-24T03:00:00.000000Z"
             final_items = {item["name"]: item for item in final_batch["items"]}
             assert final_items["corp-tool"]["approval_status"] == "active"
             assert final_items["corp-tool"]["approvals"][0]["host_id"] == host_batch_server["host_id"]

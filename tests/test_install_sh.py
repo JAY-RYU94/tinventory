@@ -119,3 +119,34 @@ def test_install_requires_root_but_download_only_does_not():
         pytest.skip("root 로 실행 중")
     r = run("--server-url", "https://x.example.com", "--token", "t")
     assert r.returncode == 2 and "root" in r.stderr
+
+
+@pytest.mark.parametrize("user,override,expected", [
+    ("123", {}, "--user 값이 올바르지 않다"),
+    ("agent", {"FAKE_UID": "0"}, "비특권 계정"),
+    ("agent", {"FAKE_GID": "0"}, "전용 서비스 계정"),
+    ("agent", {"FAKE_SHELL": "/bin/bash"}, "전용 서비스 계정"),
+    ("www-data", {"FAKE_HOME": "/var/www"}, "전용 서비스 계정"),
+    ("agent", {"FAKE_GROUPS": "991 993"}, "전용 서비스 계정"),
+    ("agent", {"FAKE_MEMBERS": "another-user"}, "전용 서비스 계정"),
+    ("agent", {}, "--server-url 이 필요하다"),
+])
+def test_install_requires_a_dedicated_service_account(tmp_path, user, override, expected):
+    commands = {
+        "id": '''case "$1" in
+    -u) if [ "$#" -eq 1 ]; then echo 0; else echo "${FAKE_UID:-991}"; fi ;;
+    -gn) echo "$2" ;;
+    -g) echo "${FAKE_GID:-991}" ;;
+    -G) echo "${FAKE_GROUPS:-991}" ;;
+esac''',
+        "getent": '''case "$1" in
+    passwd) printf '%s:x:991:991::%s:%s\\n' "$2" "${FAKE_HOME:-/var/lib/swinventory}" "${FAKE_SHELL:-/usr/sbin/nologin}" ;;
+    group) printf '%s:x:991:%s\\n' "$2" "${FAKE_MEMBERS:-}" ;;
+esac''',
+    }
+    for name, script in commands.items():
+        command = tmp_path / name
+        command.write_text(f"#!/bin/sh\n{script}\n")
+        command.chmod(0o755)
+    result = run("--user", user, env=override, path=f"{tmp_path}:{os.environ['PATH']}")
+    assert result.returncode == 2 and expected in result.stderr, result.stderr

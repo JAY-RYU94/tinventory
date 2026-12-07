@@ -1785,7 +1785,7 @@ class SqlInventoryRepository(InventoryRepository):
             return c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(revoked=True)).rowcount > 0
 
     def login_attempt(self, key: str, now: int) -> int:
-        """프록시 헤더 대신 연결 IP 의 해시로 15분 창을 센다. 만료 행은 같이 정리한다."""
+        """해시된 IP/사용자 키의 15분 창을 센다. 만료 행은 같이 정리한다."""
         with self._conn(write=True) as c:
             c.execute(delete(S.login_attempts).where(S.login_attempts.c.started_at <= now - 900))
             row = c.execute(select(S.login_attempts).where(S.login_attempts.c.key == key)).mappings().first()
@@ -1796,3 +1796,7 @@ class SqlInventoryRepository(InventoryRepository):
                 count = 1
                 c.execute(insert(S.login_attempts).values(key=key, started_at=now, count=count))
             return count
+
+    def clear_login_attempt(self, key: str) -> None:
+        with self._conn(write=True) as c:
+            c.execute(delete(S.login_attempts).where(S.login_attempts.c.key == key))

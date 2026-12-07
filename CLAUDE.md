@@ -127,7 +127,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **보안**: 리다이렉트 비추종(`AllowAutoRedirect = false`), 사설 CA 를 지정해도 호스트명·인증서 없음 오류는 거부하고 체인만 커스텀 CA 로 재검증, 토큰은 오류 메시지·`doctor` 출력에서 마스킹, 설정 오류 메시지에 토큰·키 내용 금지, 스풀 디렉터리는 Unix 에서 0700(Windows 는 `install.ps1` 의 ACL).
 - **`doctor` 의 서버 점검은 빈 본문 `{}` POST**: 서버가 인증을 본문 검증보다 먼저 하므로 422=정상, 401=토큰 거부, 403=수집 권한 없음. 서버에 저장되지 않는다. 서버의 인증/검증 순서를 바꾸면 이 판정이 깨지므로 `e2e_windows_agent.sh` 로 확인한다.
 - **Windows 실기에서 아직 검증되지 않은 것**: `WindowsRegistryReader`, `Get-HotFix` 실제 출력·LOCAL SERVICE 권한, `install.ps1` 실행(ACL·예약 작업), SChannel 의 PEM 클라이언트 인증서 로딩, 트리밍된 Windows 바이너리 실행. 이 목록이 줄어들기 전에 "검증됨"이라고 쓰지 않는다.
-- `install.ps1` 에 한국어 등 비 ASCII 문자가 있으면 Windows PowerShell 5.1 이 ANSI 로 오해하지 않도록 UTF-8 BOM 을 보존한다. 첫 수집 `print` 의 stdout 폐기·stderr 경고·종료 코드 경로는 PowerShell 7 Linux 컨테이너에서만 검증하며, 이는 Windows PowerShell 5.1 이나 Windows 설치 실행 검증을 뜻하지 않는다.
+- `install.ps1` 에 한국어 등 비 ASCII 문자가 있으면 Windows PowerShell 5.1 이 ANSI 로 오해하지 않도록 UTF-8 BOM 을 보존한다. 첫 수집과 정기 수집은 모두 `LOCAL SERVICE` 제한 권한의 예약 작업으로 실행한다. `-NoTask`는 설치 파일과 설정, ACL만 준비한다. PowerShell 7 Linux 컨테이너는 Windows ACL·예약 작업의 실제 적용을 검증할 수 없다.
 - 이 작업에서 실제로 잡힌 함정: 테스트 헬퍼가 상세 문구의 단어에 걸림(점검 이름 접두로 찾는다), `set -o pipefail` 의 `echo | grep -q` SIGPIPE(here-string 사용), 도달 불가 코드 경고가 변이를 컴파일 오류로 만듦(컴파일되는 형태로 변이를 쓴다), 호스트의 `rm -f dir/*` 가 안전 검사에 막힘(결과 파일은 덮어쓰기로 충분).
 
 ## 서버 등록(에이전트 배포·설치 명령) 규칙

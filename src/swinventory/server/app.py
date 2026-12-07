@@ -74,7 +74,8 @@ def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
 def create_app(repo: InventoryRepository, settings: ApiSettings,
                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
                secret_box: SecretBox | None = None, llm_factory: LlmFactory = default_llm_factory,
-               env: Mapping[str, str] | None = None, agent_dir: Path | str | None = None) -> FastAPI:
+               env: Mapping[str, str] | None = None, agent_dir: Path | str | None = None,
+               api_docs_enabled: bool = True) -> FastAPI:
     """모든 의존성(저장소·설정·시계·비밀 키·LLM)을 주입받는 앱 팩토리."""
     env = os.environ if env is None else env
     box = (lambda: secret_box) if secret_box is not None else _lazy_secret_box(env)
@@ -88,6 +89,9 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         description="서버·소프트웨어·네트워크·컨테이너 인벤토리 API. "
         "로그인은 /v1/auth/login, 인증은 Authorize에 Bearer 토큰을 입력하세요. "
         "MCP 조회 연동 주소는 /mcp 입니다.",
+        docs_url="/docs" if api_docs_enabled else None,
+        redoc_url="/redoc" if api_docs_enabled else None,
+        openapi_url="/openapi.json" if api_docs_enabled else None,
         swagger_ui_parameters={"persistAuthorization": False})
     app.max_body_bytes = settings.max_body_bytes
     app.add_middleware(SecurityHeadersMiddleware)
@@ -135,6 +139,6 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(vulnerabilities_api.build_router(repo, accounts, vulnerability_feeds,
         auth.require("read"), auth.require("admin"), clock))
     install_mcp(app, auth, settings.public_url)
-    # 화면(정적 파일). API 라우트 뒤에 마운트해야 /v1·/healthz·/docs 가 가려지지 않는다.
+    # 화면(정적 파일). API 라우트 뒤에 마운트해야 /v1·/healthz 와 선택적 문서 경로가 가려지지 않는다.
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

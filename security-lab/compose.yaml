@@ -1,0 +1,136 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Create security-lab/.env first}
+      POSTGRES_DB: artex
+    volumes:
+      - artex_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [artex_store]
+    mem_limit: 512m
+    cpus: 1.0
+
+  swinventory:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        WITH_WINDOWS: "0"
+    image: swinventory-security-lab:local
+    restart: "no"
+    environment:
+      SWINV_DB_URL: sqlite:////data/swinventory.db
+      SWINV_SECRET_FILE: /data/secret.key
+      SWINV_AGENT_DIR: /opt/swinventory/agents
+      SWINV_ADMIN_USERNAME: ${SWINV_ADMIN_USERNAME:-lab-admin}
+      SWINV_ADMIN_PASSWORD: ${SWINV_ADMIN_PASSWORD:?Create security-lab/.env first}
+      SWINV_JWT_SECRET: ${SWINV_JWT_SECRET:?Create security-lab/.env first}
+      SWINV_INGEST_TOKENS: ""
+      SWINV_READ_TOKENS: ""
+      SWINV_ADMIN_TOKENS: ""
+      SWINV_REQUIRE_SCOPED_INGEST: "true"
+      OPENAI_API_KEY: ""
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - swinventory_data:/data
+    networks: [lab]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+
+  artex:
+    build:
+      context: ./artex-ko
+      dockerfile: ../Dockerfile.artex-lab
+    image: swinventory-artex-lab:310fbb578933
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+      swinventory:
+        condition: service_healthy
+      ollama-bridge:
+        condition: service_started
+    environment:
+      ARTEX_PG_DSN: postgres://artex:${POSTGRES_PASSWORD}@db:5432/artex?sslmode=disable
+      ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-openai}
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-deepseek-v4.1-flash:cloud}
+      ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-http://ollama-bridge:8080/v1}
+      ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-ollama}
+    command: ["-addr", ":8787", "-proxy", "127.0.0.1:8788"]
+    volumes:
+      - artex_data:/app/data
+      - ./data/jwt.key:/app/jwt.key:ro
+    networks: [lab, artex_store]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+      - /home/artex:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+
+  ollama-bridge:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    restart: "no"
+    user: "101:0"
+    volumes:
+      - ./ollama-bridge.conf:/etc/nginx/nginx.conf:ro
+      - ./data/ollama.sock:/run/ollama.sock:ro
+    networks: [lab]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+  gateway:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    restart: "no"
+    depends_on: [artex, swinventory]
+    ports:
+      - "127.0.0.1:18787:8080"
+      - "127.0.0.1:18000:8081"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    networks: [lab, edge]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=101,gid=101,mode=0700
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+networks:
+  lab:
+    internal: true
+  artex_store:
+    internal: true
+  edge:
+    driver: bridge
+
+volumes:
+  artex_db:
+  artex_data:
+  swinventory_data:
