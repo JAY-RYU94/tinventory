@@ -37,7 +37,7 @@ services:
       SWINV_STALE_AFTER_HOURS: ${SWINV_STALE_AFTER_HOURS:-48}
       SWINV_SECRET_KEY: ${SWINV_SECRET_KEY:-}          # 설정(AI API 키) 암호화 키. 비우면 /data/secret.key 를 만들어 쓴다
       SWINV_PUBLIC_URL: ${SWINV_PUBLIC_URL:-}                # 프록시 뒤라면 설치 명령에 넣을 서버 주소(예: https://inventory.corp.example)
-      SWINV_AI_ENDPOINT_ALLOWLIST: ${SWINV_AI_ENDPOINT_ALLOWLIST:-}   # AI 엔드포인트 호스트 허용 목록(쉼표). 비우면 제한 없음
+      SWINV_AI_ENDPOINT_ALLOWLIST: ${SWINV_AI_ENDPOINT_ALLOWLIST:-}   # AI 엔드포인트 호스트 허용 목록(쉼표). 비우면 공식 OpenAI API만 허용
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}              # 설정에 키가 없을 때의 폴백
     volumes:
       - appdata:/data                                  # 암호화 키 보존(컨테이너를 재생성해도 유지)

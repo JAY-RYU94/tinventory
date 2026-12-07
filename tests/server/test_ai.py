@@ -48,7 +48,7 @@ def box():
     return SecretBox(Fernet.generate_key())
 
 
-def make_client(repo, clock, llm, box, *, env=None, allowlist=()):
+def make_client(repo, clock, llm, box, *, env=None, allowlist=("llm.corp.example",)):
     s = ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("adm",), ai_endpoint_allowlist=allowlist)
     return TestClient(create_app(repo, s, clock=clock, secret_box=box, llm_factory=llm, env=env or {}))
 
@@ -120,7 +120,8 @@ def test_invalid_ai_settings_rejected(client, override, why):
     assert client.get("/v1/settings/ai", headers=AD).json()["configured"] is False   # 저장되지 않음
 
 
-def test_internal_gateway_may_use_http_and_skip_tls_verification(client):
+def test_internal_gateway_may_use_http_and_skip_tls_verification(repo, clock, llm, box):
+    client = make_client(repo, clock, llm, box, allowlist=("10.1.2.3",))
     body = configure(client, base_url="http://10.1.2.3:11434/v1", verify_ssl=False)
     assert body["verify_ssl"] is False and body["trust_zone"] == "internal"
 
@@ -264,7 +265,8 @@ def test_connection_test_and_report_generation_use_the_same_custom_headers(clien
     assert llm.config.extra_headers == (("X-Gateway-Key", "header-secret-91"),)
 
 
-def test_origin_change_requires_replacing_or_removing_existing_custom_headers(client, repo):
+def test_origin_change_requires_replacing_or_removing_existing_custom_headers(repo, clock, llm, box):
+    client = make_client(repo, clock, llm, box, allowlist=("llm.corp.example", "other.corp.example"))
     configure(client, extra_headers=[{"name": "X-Gateway-Key", "value": "header-secret-91"}], auth_header="X-Gateway-Key")
     old = json.loads(repo.get_setting("ai_config"))
     response = client.put("/v1/settings/ai", json={**GOOD, "base_url": "https://other.corp.example/v1",

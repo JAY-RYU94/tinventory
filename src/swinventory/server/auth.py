@@ -29,7 +29,7 @@ class ApiSettings:
     stale_after_hours: float = 48.0
     max_body_bytes: int = 32 * 1024 * 1024  # 패키지 10만 건 ≈ 15MB 를 수용
     public_url: str | None = None  # 프록시 뒤에서 설치 명령에 넣을 서버 주소(SWINV_PUBLIC_URL)
-    ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 제한 없음(링크 로컬·메타데이터 주소는 항상 거부)
+    ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 공식 OpenAI API 외의 AI 대상은 허용하지 않는다
     require_scoped_ingest: bool = False
     max_future_seconds: int | None = None
 

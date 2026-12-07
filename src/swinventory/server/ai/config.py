@@ -115,7 +115,7 @@ def validate_endpoint(s: AiSettingsIn, allowlist: tuple[str, ...]) -> None:
         port = url.port
     except ValueError:
         raise AiConfigError("base_url 주소가 올바르지 않다") from None
-    host = (url.hostname or "").lower()
+    host = _canonical_host(url.hostname or "")
     if url.scheme not in ("http", "https") or not host:
         raise AiConfigError("base_url 은 http(s)://호스트/... 형식이어야 한다")
     if url.username or url.password:
@@ -133,14 +133,42 @@ def validate_endpoint(s: AiSettingsIn, allowlist: tuple[str, ...]) -> None:
         raise AiConfigError("링크 로컬(169.254.x.x) 주소는 허용하지 않는다(클라우드 메타데이터)")
     if host in BLOCKED_HOSTS:
         raise AiConfigError("클라우드 메타데이터 호스트는 허용하지 않는다")
-    if allowlist and host not in {h.lower() for h in allowlist}:
-        raise AiConfigError(f"허용된 엔드포인트 호스트가 아니다(SWINV_AI_ENDPOINT_ALLOWLIST): {host}")
+    allowed_hosts = {normalized for item in allowlist if (normalized := _canonical_host(item))}
+    # Only the fixed official API may be selected without deployment-level approval.
+    # A configurable hostname can receive the saved API key and custom secret headers,
+    # so an empty allowlist must fail closed.
+    if host not in OFFICIAL_HOSTS and host not in allowed_hosts:
+        raise AiConfigError(f"허용된 엔드포인트 호스트가 아니다(SWINV_AI_ENDPOINT_ALLOWLIST에 추가 필요): {host}")
     if host in OFFICIAL_HOSTS and s.trust_zone != "external":
         raise AiConfigError("공식 OpenAI 엔드포인트는 trust_zone 이 external 이어야 한다")
     if s.trust_zone == "external" and url.scheme != "https":
         raise AiConfigError("external 엔드포인트는 https 여야 한다")
     if s.verify_ssl is False and s.trust_zone != "internal":
         raise AiConfigError("TLS 검증 비활성화는 internal 엔드포인트에서만 허용한다(가능하면 ca_file 사용)")
+
+
+def _canonical_host(value: str) -> str | None:
+    """Normalize an exact allowlist hostname or IP without accepting URL syntax."""
+    value = value.strip().rstrip(".")
+    if not value or any(ch in value for ch in "/?#@%"):
+        return None
+    try:
+        return ipaddress.ip_address(value).compressed
+    except ValueError:
+        pass
+    if ":" in value:  # a colon is valid here only for an IPv6 literal
+        return None
+    try:
+        ascii_host = value.encode("idna").decode("ascii").casefold()
+    except UnicodeError:
+        return None
+    if len(ascii_host) > 253:
+        return None
+    labels = ascii_host.split(".")
+    if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+           for label in labels):
+        return None
+    return ascii_host
 
 
 def _origin(base_url: str | None) -> tuple[str, str, int | None] | None:
@@ -257,6 +285,15 @@ class AiConfigStore:
         stored = self._load()
         if not stored:
             raise AiNotConfigured("AI 연결이 설정되지 않았다 — 설정 화면에서 엔드포인트와 모델을 입력한다")
+        # Revalidate persisted values before decrypting any secret. This also protects
+        # connection tests and report generation from legacy or directly altered rows.
+        try:
+            endpoint_settings = AiSettingsIn.model_validate({
+                key: stored.get(key) for key in ("base_url", "model", "trust_zone", "verify_ssl", "ca_file", "timeout", "max_tokens")
+            })
+            validate_endpoint(endpoint_settings, self._allowlist)
+        except (ValueError, TypeError):
+            raise AiNotConfigured("저장된 AI 엔드포인트가 올바르지 않거나 허용되지 않는다 — 엔드포인트 허용 목록과 설정을 확인한다") from None
         key = ""
         if stored.get("api_key_enc"):
             try:

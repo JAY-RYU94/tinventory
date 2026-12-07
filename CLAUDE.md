@@ -70,7 +70,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
   DB 설정(`app_settings`)에 저장하고 요청마다 읽어 **저장 즉시 반영**된다. 정책이 없거나 커널 정보가 없으면 `compliant` 는 `None`(판정 안 함 — False 와 구분한다).
   저장값이 손상되면 "정책 없음"으로 본다(아무도 미달로 표시하지 않음 — 잘못된 경보보다 안전).
 - **AI 연결 설정**(`server/ai/config.py`)은 tclient 의 사내 엔드포인트 규약을 따른다: 신뢰 영역(`internal`/`external`), external 은 https 필수·TLS 검증 해제 불가·API 키 또는 명시적으로 선택한 사용자 인증 헤더 필수,
-  URL 에 자격증명(user:pw@, `?api_key=`) 금지, 링크 로컬(169.254.x.x)·메타데이터 호스트 금지, `SWINV_AI_ENDPOINT_ALLOWLIST`, `OPENAI_API_KEY` 폴백.
+  공식 `api.openai.com` 외 호스트는 `SWINV_AI_ENDPOINT_ALLOWLIST`에 정확히 등록해야 한다. 비우면 공식 OpenAI API만 허용한다. URL 자격증명(user:pw@, `?api_key=`), 링크 로컬(169.254.x.x)·메타데이터 호스트는 항상 금지. `OPENAI_API_KEY` 폴백.
   **API 키는 쓰기 전용**: Fernet 암호문(`enc:v1:`)만 DB 에 저장하고 응답엔 `has_api_key`/출처만. 빈 키로 저장하면 기존 키 유지, 지우려면 `clear_api_key`.
   추가 HTTP 헤더(최대 32개·16 KiB)는 RFC 9110의 헤더 이름 규칙과 HTTP 전송 가능 값 범위를 검증하고 값은 반드시 암호화한다. GET 은 이름과 `has_value`만 반환한다. API 의 `null`/생략 값은 같은 이름(대소문자 무시)의 기존 값만 보존하고, `""`는 빈 값, 행 생략은 삭제다. 새 이름에 `null`/생략을 보내면 값 없는 헤더가 되므로 기존 이름을 바꿀 때는 새 값을 입력해야 한다. 화면에서 기존 값 입력칸을 비우는 동작은 보존이고, 행 삭제는 제거다. 외부 인증은 사용자 지정 헤더를 명시적으로 선택해야 하며 일반 메타데이터 헤더만으로 외부 인증 요건을 만족시키지 않는다. API 키의 Bearer `Authorization`과 사용자 `Authorization`이 겹치면 저장을 거부한다(`OPENAI_API_KEY` 폴백도 포함). scheme/host/port origin 변경 시 남기는 헤더 비밀값을 새로 입력해야 하고 삭제한 행만 제거한다(같은 origin 의 경로 변경은 유지).
   암호화 키는 `SWINV_SECRET_KEY` 또는 키 파일(`SWINV_SECRET_FILE`, 0600, 없으면 생성). **키를 잃으면 저장된 AI 키는 복호화할 수 없다**(재입력) — Docker 는 `/data` 볼륨에 둔다.

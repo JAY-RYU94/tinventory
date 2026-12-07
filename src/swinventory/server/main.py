@@ -2,7 +2,7 @@
 
 환경변수: SWINV_DB_URL(기본 sqlite:///swinventory.db), SWINV_INGEST_TOKENS / SWINV_READ_TOKENS /
 SWINV_ADMIN_TOKENS(쉼표 구분), SWINV_STALE_AFTER_HOURS(기본 48), SWINV_MAX_BODY_BYTES(기본 32MiB),
-SWINV_SECRET_KEY / SWINV_SECRET_FILE(설정 암호화 키), SWINV_AI_ENDPOINT_ALLOWLIST(AI 엔드포인트 호스트 허용 목록), OPENAI_API_KEY(AI 키 폴백),
+SWINV_SECRET_KEY / SWINV_SECRET_FILE(설정 암호화 키), SWINV_AI_ENDPOINT_ALLOWLIST(AI 호스트 허용 목록; 비우면 api.openai.com만 허용), OPENAI_API_KEY(AI 키 폴백),
 SWINV_AGENT_DIR(배포할 에이전트·설치 스크립트 디렉터리), SWINV_PUBLIC_URL(프록시 뒤에서 설치 명령에 넣을 서버 주소),
 SWINV_ADMIN_USERNAME / SWINV_ADMIN_PASSWORD(첫 관리자 생성), SWINV_JWT_SECRET(선택 서명 키),
 SWINV_API_DOCS_ENABLED(기본 비활성; 개발 환경에서만 true 로 명시)
