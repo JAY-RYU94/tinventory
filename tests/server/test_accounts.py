@@ -2,6 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from swinventory.server.app import create_app, ApiSettings
+from swinventory.server.accounts import MAX_LOGIN_ATTEMPTS_PER_IP
 from tests.server.test_api import AD, RD, ING
 from tests.server.conftest import make_snapshot
 
@@ -103,6 +104,15 @@ def test_validation_and_login_lockout(client,clock):
     assert login(client).status_code == 429
     clock.advance(minutes=16)
     assert login(client).status_code == 200
+
+
+def test_malformed_login_json_counts_toward_ip_attempt_limit(client):
+    headers = {"Content-Type": "application/json"}
+    for _ in range(MAX_LOGIN_ATTEMPTS_PER_IP):
+        response = client.post("/v1/auth/login", content="{", headers=headers)
+        assert response.status_code == 422
+    limited = client.post("/v1/auth/login", content="{", headers=headers)
+    assert limited.status_code == 429
 
 def test_bootstrap_is_once_only_and_last_admin_cannot_be_removed(repo,clock):
     env={'SWINV_JWT_SECRET':KEY,'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':PASSWORD}

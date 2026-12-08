@@ -101,6 +101,7 @@ def test_empty_or_missing_key_keeps_existing_and_clear_removes_it(client):
 
 @pytest.mark.parametrize("override,why", [
     ({"trust_zone": "external", "base_url": "http://api.example.com/v1"}, "외부는 https 만"),
+    ({"base_url": "http://172.22.0.3:9998/v1", "trust_zone": "internal"}, "허용 목록에 없는 사설 AI 엔드포인트"),
     ({"trust_zone": "external", "base_url": "https://api.example.com/v1", "verify_ssl": False}, "TLS 검증 해제는 internal 만"),
     ({"base_url": "https://user:pw@llm.corp.example/v1"}, "URL 에 자격증명"),
     ({"base_url": "https://llm.corp.example/v1?api_key=abc"}, "쿼리에 자격증명"),

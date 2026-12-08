@@ -10,7 +10,8 @@ ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
 
 @pytest.fixture
 def client(repo, clock):
-    return TestClient(create_app(repo, ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("adm",)),
+    return TestClient(create_app(repo, ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("adm",),
+                                 ai_endpoint_allowlist=("llm.corp.example",)),
                                  clock=clock, env={}))
 
 
@@ -34,6 +35,12 @@ def test_value_that_is_only_control_characters_fails_validation_not_stored_empty
     body = make_snapshot(packages=[dpkg("\x00", "1")]).to_dict()
     assert client.post("/v1/ingest", json=body, headers=ING).status_code == 422
     assert repo.list_hosts() == []
+
+
+def test_ingest_rejects_control_character_suffix_on_host_id(client, repo):
+    body = make_snapshot(host_id="h1\x00").to_dict()
+    assert client.post("/v1/ingest", json=body, headers=ING).status_code == 422
+    assert repo.get_host("h1") is None
 
 
 def test_ingest_keeps_tabs_and_newlines_in_error_text(client, repo):

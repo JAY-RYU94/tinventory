@@ -160,7 +160,7 @@ def test_base_url_is_validated_to_prevent_command_injection(client, bad):
 
 def test_base_url_defaults_to_the_request_origin_and_public_url_overrides_it(repo, clock, agents):
     c = make(repo, clock, agents)
-    assert enroll(c).json()["base_url"] == "http://testserver"
+    assert enroll(c).status_code == 422  # HTTP request origin is no longer safe for token-bearing agents.
     c2 = make(repo, clock, agents, public_url="https://inventory.corp.example")
     assert enroll(c2).json()["base_url"] == "https://inventory.corp.example"
     assert enroll(c2, base_url="https://other.example.com").json()["base_url"] == "https://other.example.com"   # 명시하면 그대로
