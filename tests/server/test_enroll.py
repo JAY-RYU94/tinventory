@@ -30,7 +30,7 @@ def make(repo, clock, agents_dir, *, ingest=("ing-secret",), public_url=None):
 
 @pytest.fixture
 def client(repo, clock, agents):
-    return make(repo, clock, agents)
+    return make(repo, clock, agents, public_url="https://inv.example.com")
 
 
 def sha(b: bytes) -> str:
@@ -131,16 +131,13 @@ def test_legacy_credential_is_admin_only_and_never_added_to_shell_commands(clien
 
 
 def test_enrollment_without_legacy_credential_still_provides_token_file_commands(repo, clock, agents):
-    client = make(repo, clock, agents, ingest=())
+    client = make(repo, clock, agents, ingest=(), public_url="https://x.example.com")
     data = enroll(client, headers=AD, base_url="https://x.example.com", include_token="true").json()
     assert data["ingest_token"] is None and "--token-file" in data["commands"]["linux"]
 
 
-def test_plain_http_adds_the_insecure_flag_and_a_warning(client):
-    b = enroll(client, base_url="http://10.0.0.5:8000").json()
-    assert b["insecure"] is True and any("https" in n for n in b["notes"])
-    assert "--allow-insecure-http" in shlex.split(b["commands"]["linux"].replace("&&", " && ").replace("|", " | "))
-    assert "-AllowInsecureHttp" in b["commands"]["windows"]
+def test_plain_http_enrollment_is_rejected(client):
+    assert enroll(client, base_url="http://10.0.0.5:8000").status_code == 422
 
 
 def test_private_ca_adds_ca_arguments(client):

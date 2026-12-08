@@ -13,15 +13,15 @@ from fastapi.responses import FileResponse, PlainTextResponse
 
 from swinventory.server.agents import DOWNLOADS, INSTALLERS, AgentCatalog
 
-# 명령에 그대로 들어가므로 셸 메타문자·공백·인증정보·쿼리·프래그먼트가 없는 http(s) 주소만 허용한다
-_BASE_URL = re.compile(r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~-]+)*$")
+# 에이전트는 Bearer 토큰을 이 주소로 보내므로 등록·설치 경로는 HTTPS만 허용한다.
+_BASE_URL = re.compile(r"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~-]+)*$")
 
 
 def validate_base_url(url: str) -> str:
     url = url.strip().rstrip("/")
     if not _BASE_URL.match(url):
-        raise HTTPException(422, "base_url 은 http(s)://호스트[:포트][/경로] 형식이어야 한다(공백·인증정보·쿼리·특수문자 불가). "
-                                 "프록시 뒤라면 SWINV_PUBLIC_URL 을 설정한다")
+        raise HTTPException(422, "base_url 은 https://호스트[:포트][/경로] 형식이어야 한다(공백·인증정보·쿼리·특수문자 불가). "
+                                 "TLS 프록시 뒤라면 HTTPS 주소를 SWINV_PUBLIC_URL 로 설정한다")
     return url
 
 
@@ -82,12 +82,10 @@ def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_u
         if include_token:
             require_admin(request.headers.get("authorization"))
         base = validate_base_url(base_url or public_url or str(request.base_url))
-        insecure = base.startswith("http://")
+        insecure = False
         token = ingest_tokens[0] if include_token and ingest_tokens else None
         agents = {p: catalog.info(p, base) for p in ("linux", "windows")}
         notes = []
-        if insecure:
-            notes.append("평문 http 입니다. 실험실 전용이며 운영에서는 https 를 사용하세요(토큰이 평문으로 전송됩니다).")
         if re.match(r"^https?://(localhost|127\.|\[?::1)", base):
             notes.append("이 주소는 다른 서버에서 접근할 수 없습니다. 대상 서버가 접근할 수 있는 주소로 바꾸세요.")
         if ca:

@@ -5,7 +5,7 @@ import ipaddress
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from swinventory.common.hardware import clean_serial, domain_of
 from swinventory.common.models import Snapshot
@@ -217,6 +217,17 @@ class IngestSnapshot(_Sanitized):
     k8s: K8sIn | None = Field(default=None, description="이 호스트가 쿠버네티스 노드일 때의 식별 정보")
     collected: list[str] = Field(default_factory=list, description="성공한 수집기 이름")
     errors: dict[str, str] = Field(default_factory=dict, description="실패한 수집기 이름 → 사유")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_host_id_controls(cls, raw: Any) -> Any:
+        # host_id는 인가 비교와 저장에 쓰는 식별자다. 일반 텍스트 필드처럼 제어문자를
+        # 제거하면 `host_id + NUL`이 기존 호스트와 같아지므로, 정규화 전에 거부한다.
+        if isinstance(raw, dict):
+            host_id = raw.get("host_id")
+            if isinstance(host_id, str) and any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in host_id):
+                raise ValueError("host_id 에 제어문자를 넣을 수 없다")
+        return raw
 
     @field_validator("interfaces", mode="before")
     @classmethod

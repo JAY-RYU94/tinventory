@@ -206,17 +206,16 @@ def test_batch_create_is_host_scoped_private_and_atomic_on_invalid_item(client):
     assert listed.status_code == 200 and listed.json()["total"] == 1
     assert client.get("/v1/software-requests", headers=admin).json()["total"] == child_count_before
 
-    # Another requester's duplicate cannot disclose a private request id or rationale.
+    # 다른 사용자의 활성 요청 유무를 제출 결과로 알 수 없도록 각자 요청을 생성할 수 있다.
     other = _user(client, "other-batch-requester", "request")
     other_headers = _login(client, "other-batch-requester")
     assert client.put(f"/v1/software-request-scopes/{other['id']}", headers=admin,
         json={"host_ids": ["host-a"]}).status_code == 200
-    duplicate = client.post("/v1/software-request-batches", headers=other_headers, json=_batch_body(items=[
+    independent = client.post("/v1/software-request-batches", headers=other_headers, json=_batch_body(items=[
         {"source": "dpkg", "name": "CorpDesk", "arch": "amd64", "version": "1.2.3"},
     ]))
-    assert duplicate.status_code == 409
-    assert batch["items"][0]["request_no"] not in duplicate.text
-    assert "고객 문서 작성" not in duplicate.text
+    assert independent.status_code == 201
+    assert independent.json()["id"] != batch["id"]
 
     assert client.get(f"/v1/software-request-batches/{batch['id']}", headers=request_headers).status_code == 200
     assert client.get(f"/v1/software-request-batches/{batch['id']}", headers=RD).status_code == 403

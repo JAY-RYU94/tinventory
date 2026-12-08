@@ -953,6 +953,7 @@ class SqlInventoryRepository(InventoryRepository):
             if c.scalar(select(self._central_permission(values["source"], values["name"], values["arch"], values["version"]))):
                 raise ConflictError("centrally allowed")
             duplicate = c.execute(select(t.c.id).select_from(t.join(targets, targets.c.request_id == t.c.id)).where(and_(
+                t.c.requester_id == values["requester_id"],
                 t.c.source == values["source"], t.c.name == values["name"], t.c.arch == values["arch"],
                 t.c.version == values["version"], t.c.status.in_(statuses), targets.c.host_id.in_(host_ids))).limit(1)).first()
             if duplicate:
@@ -1026,6 +1027,7 @@ class SqlInventoryRepository(InventoryRepository):
                     raise ValueError("선택한 호스트에 지정 버전이 설치되어 있어야 합니다.")
                 overlap = c.execute(select(t.c.id).select_from(t.join(targets,
                     targets.c.request_id == t.c.id)).where(and_(targets.c.host_id == host_id,
+                        t.c.requester_id == actor_id,
                         t.c.source == item["source"], t.c.name == item["name"], t.c.arch == item["arch"],
                         t.c.version == item["version"], t.c.status.in_(("submitted", "reviewing", "needs_changes"))))
                     .limit(1)).first()
