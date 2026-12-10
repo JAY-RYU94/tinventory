@@ -151,7 +151,7 @@ def test_full_debian_profile_partial_failure():
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })
     assert DPKG_LIST_CMD not in runner.responses
-    snap = _orch(detect_profile(fs=fs, runner=runner)).collect()
+    snap = _orch(detect_profile(fs=fs, runner=runner, project_scan_roots=[])).collect()
     assert set(snap.errors) == {"software.dpkg"}
     assert snap.os.family == "debian" and snap.os.name == "Ubuntu 22.04"
     assert snap.kernel.running == "5.15.0-91-generic"
@@ -175,7 +175,7 @@ def test_hardware_reaches_the_snapshot_for_linux_and_windows():
         VIRT_VM_CMD: CommandResult(1, "none\n"), VIRT_CONTAINER_CMD: CommandResult(1, "none\n"),
         HOSTNAME_F_CMD: CommandResult(0, "web01.corp.example.com\n"),
     })
-    hw = _orch(detect_profile(fs=fs, runner=runner)).collect().hardware
+    hw = _orch(detect_profile(fs=fs, runner=runner, project_scan_roots=[])).collect().hardware
     assert (hw.kind, hw.vendor, hw.serial, hw.fqdn, hw.domain) == ("physical", "Dell Inc.", "ABC1234", "web01.corp.example.com", "corp.example.com")
 
 

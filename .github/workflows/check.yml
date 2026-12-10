@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   sqlite:
-    name: 서버 · 화면 회귀
+    name: 수집 · 서버 · 화면 회귀
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Seoul
@@ -25,7 +25,7 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run check
       - run: python -m playwright install --with-deps chromium
-      - run: python -m pytest -q tests/server tests/ui
+      - run: python -m pytest -q tests/agent tests/common tests/server tests/ui tests/test_e2e.py
 
   postgres:
     name: PostgreSQL 서버 회귀

@@ -28,7 +28,7 @@ def test_snapshot_json_roundtrip():
         kernel=KernelInfo(running="5.15.0-91-generic",
                           installed=("5.15.0-91-generic", "5.15.0-100-generic"),
                           reboot_required=True),
-        packages=[PackageRecord("dpkg", "bash", "5.1", "amd64")],
+        packages=[PackageRecord("dpkg", "bash", "5.1", "amd64", package_type="os")],
         collected=["os", "kernel", "software.dpkg"],
         errors={"software.rpm": "boom"},
     )

@@ -22,7 +22,7 @@ def debian_env():
         DPKG_KERNEL_CMD: CommandResult(0, "linux-image-5.15.0-91-generic\t5.15.0-91.101\tii \n"),
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })
-    return dict(fs=fs, runner=runner, system="Linux")
+    return dict(fs=fs, runner=runner, system="Linux", env={"SWINV_PROJECT_SCAN_ROOTS": "[]"})
 
 
 class RecordingPoster(HttpPoster):
@@ -92,11 +92,11 @@ def test_permanent_rejection_exits_4(tmp_path):
 
 
 def test_config_errors_exit_2(tmp_path, capsys):
-    assert main(["collect"], env={}, **debian_env()) == 2                      # 목적지 없음
+    assert main(["collect"], **debian_env()) == 2                              # 목적지 없음
     cfg = write_config(tmp_path, server_url="http://inv.example.com", token="t")
     assert main(["collect", "--config", cfg], **debian_env()) == 2             # 평문 http 거부
     cfg = write_config(tmp_path, server_url="https://inv.example.com")
-    assert main(["collect", "--config", cfg], env={}, **debian_env()) == 2     # 토큰 없음
+    assert main(["collect", "--config", cfg], **debian_env()) == 2             # 토큰 없음
 
 
 def test_unsupported_platform_exits_3():
