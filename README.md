@@ -358,6 +358,7 @@ RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전�
 | GET | `/v1/software-hosts?q=&host=` | 서버별 설치 항목 수(패키지 본문 제외), 서버·패키지 이름 필터 |
 | GET | `/v1/software?q=&host=&limit=` , `/v1/software/{name}?host=&version=&below=&format=csv` | 소프트웨어 이름별 호스트·버전 수 집계 / 버전 목록·설치 호스트(`version`=정확히 일치, `below`=그 버전 미만) |
 | GET | `/v1/software-products?q=&category=` , `/v1/hosts/{id}/software-summary` | 업무용 앱 분류 목록 / 호스트의 source/name/arch/version별 분류·승인·CVE 영향 요약(read) |
+| POST | `/v1/assets/import` | 관리자 전용 CSV 행 일괄 추가·수정. `{mode: "upsert"|"insert"|"update", rows:[...]}`; 자산번호 기준, 5,000행 이하, 전체 행 검증 성공 시 반영 |
 | GET | `/v1/software-request-batches?scope=&status=&host=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 호스트별 승인 요청 큐(request는 본인, admin은 전체·담당자 필터) |
 | GET, POST, DELETE | `/v1/software-preapprovals`, `/v1/software-preapprovals/{id}` | 중앙 사전 허용 조회(read), 정확한 패키지·버전 등록 및 해제(admin 개인 세션). 설치 전에 등록 가능 |
 | POST | `/v1/software-request-batches` | `{host_id,items:[{source,name,arch,version}],purpose}`로 묶음 생성(request 개인 세션, admin 개인 세션 또는 admin 토큰). `mode: "individual"`이면 항목마다 독립 신청서를 만들고 `batches` 배열로 접수 번호 반환. 각 항목의 선택적 `purpose`로 공통 사유를 대체 |

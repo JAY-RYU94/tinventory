@@ -97,6 +97,7 @@ body:not(.signed-in) .app-content { min-height: 100vh; padding: 20px 24px; }
   background: var(--panel);
   color: var(--text);
 }
+.asset-import-dialog { width: min(980px, calc(100vw - 32px)); }
 .editor-dialog::backdrop { background: rgb(20 24 29 / 45%); }
 .editor-dialog > h2 { margin: 0 0 18px; font-size: 18px; }
 .editor-dialog .form { grid-template-columns: 130px minmax(0, 1fr); }

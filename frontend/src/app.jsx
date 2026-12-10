@@ -14,6 +14,7 @@ import { Settings } from "./settings";
 import { Enrollment } from "./enrollment";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices, PreapprovalDialog } from "./business-dialogs";
 import { AssetEditor } from "./asset-editor";
+import { AssetCsvImportDialog } from "./asset-csv-import";
 import { hostOptions } from "./host-groups";
 import { FeedDetails, FeedSyncButton, VulnerabilityDetail, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
@@ -827,7 +828,8 @@ export function startApp(workspace) {
     if (rest[0]) return assetDetail(rest[0], q, alive);
     const st = { kind: q.get("kind") || "", status: q.get("status") || "", q: q.get("q") || "" };
     const saved = q.get("saved") === "1";
-    if (saved) history.replaceState(null, "", `${location.pathname}${location.search}${hashOf("#/assets", st)}`);
+    const imported = q.get("imported") === "1";
+    if (saved || imported) history.replaceState(null, "", `${location.pathname}${location.search}${hashOf("#/assets", st)}`);
     const params = (query = st.q) => {
       const p = new URLSearchParams();
       if (st.kind) p.set("kind", st.kind);
@@ -846,6 +848,13 @@ export function startApp(workspace) {
     };
     const addBtn = <button className="primary" type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
       onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}>자산 추가</button>;
+    const importBtn = <button type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
+      onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget} errorMessage={errMsg}
+        submit={(payload) => api("/v1/assets/import", { method: "POST", body: JSON.stringify(payload) })}
+        onClose={(value) => {
+          showDialog(null);
+          if (value === "imported") location.hash = hashOf("#/assets", { ...st, imported: "1" });
+        }} />)}>CSV 가져오기</button>;
     const columns = [
       { title: "자산번호", icon: "assets", nowrap: true, sort: (r) => (r.asset ? r.asset.asset_no : null), render: (r) => (r.asset ? assetLink(`#/assets/${r.asset.id}`, r.asset.asset_no) : <span className="muted">-</span>) },
       { title: "담당자", icon: "accounts", cls: "asset-owners", sort: (r) => `${r.asset?.primary_owner || ""} ${r.asset?.secondary_owner || ""}`, render: (r) => assetOwnerCell(r.asset) },
@@ -872,8 +881,9 @@ export function startApp(workspace) {
       download: (query) => download(`/v1/assets?${withFormat(params(query))}`, "assets.csv"),
       searchLabel: "자산 검색", placeholder: "자산번호·호스트·IP·시리얼·도메인·담당자 검색",
       emptyMessage: "조건에 맞는 자산이 없습니다.",
-      before: saved ? <p className="notice" role="status">자산 정보를 저장했습니다.</p> : null,
-      actions: addBtn,
+      before: imported ? <p className="notice" role="status">CSV 자산 정보를 반영했습니다.</p>
+        : saved ? <p className="notice" role="status">자산 정보를 저장했습니다.</p> : null,
+      actions: <>{importBtn}{addBtn}</>,
       filters: (apply) => <>
         <GridSelect label="구분" ariaLabel="구분 필터" value={st.kind} onChange={(kind) => apply({ kind })}
           options={[["", "전체"], ["physical", "물리"], ["virtual", "VM"], ["container", "컨테이너"], ["unknown", "알 수 없음"]]} />
