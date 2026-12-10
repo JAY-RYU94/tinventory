@@ -13,7 +13,7 @@ dependencies = []  # agent 는 표준 라이브러리만 사용
 server = ["fastapi>=0.110", "sqlalchemy>=2.0", "uvicorn>=0.29", "cryptography>=42", "PyJWT>=2.10,<3", "mcp>=1.30,<2", "httpx>=0.27,<1", "jsonschema>=4.20"]
 postgres = ["psycopg[binary]>=3.1"]
 dev = ["pytest>=8", "httpx>=0.27"]
-ui-test = ["playwright>=1.45"]   # tests/ui (시스템 Chrome 필요, 없으면 건너뜀)
+ui-test = ["playwright>=1.45"]   # tests/ui (Playwright Chromium 또는 시스템 Chrome)
 
 [project.scripts]
 swinventory-agent = "swinventory.agent.cli:main"

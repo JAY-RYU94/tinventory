@@ -406,6 +406,8 @@ scripts/e2e_docker.sh                       # 서버+PostgreSQL(compose) ← 실
 `SWINV_TEST_DB_URL` 의 DB 는 매 테스트마다 **모든 테이블을 DROP** 하므로 이름에 `test` 가 없으면 거부한다.
 e2e 는 실제로 패키지를 설치/제거한 뒤 재수집해 이벤트를 확인하고, 서버를 내렸다 올려 스풀·재전송까지 검증한다. 가짜 OpenAI 서버(`scripts/fake_openai.py`)로 AI 리포트를 생성하고, 서버 컨테이너를 재생성한 뒤에도 암호화된 키가 복호화되는지 확인한다.
 
+GitHub Actions는 푸시와 PR에서 SQLite·PostgreSQL 서버 테스트, 프런트엔드 번들 검사, Chromium 화면 테스트를 실행한다. 로컬 화면 테스트에는 `ui-test` 의존성을 설치하고 `python -m playwright install chromium`을 실행한 뒤 `python -m pytest tests/ui`를 사용한다.
+
 ## 디렉터리
 
 ```

@@ -26,7 +26,7 @@ function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error }) {
 function Pagination({ page, size, total, navigate }) {
   return <div className="pagination" role="group" aria-label="페이지 이동">
     <span className="muted" role="status">
-      전체 {total}건 · {Math.min(total, (page - 1) * size + 1)}–{Math.min(total, page * size)}건 · {page}페이지
+      전체 {total}건{total > 0 && <> · {Math.min(total, (page - 1) * size + 1)}–{Math.min(total, page * size)}건 · {page}페이지</>}
     </span>
     <button type="button" disabled={page <= 1} onClick={() => navigate({ page: page - 1 })}>이전</button>
     <button type="button" disabled={page * size >= total} onClick={() => navigate({ page: page + 1 })}>다음</button>
@@ -35,7 +35,7 @@ function Pagination({ page, size, total, navigate }) {
 
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
-  load, replace, navigate, search, download, emptyMessage, pageSize, sortMemory, options,
+  load, replace, navigate, search, download, emptyMessage, pageSize, sortMemory, sortControl, sortLabel, options,
 }) {
   const [criteria, setCriteria] = useState(() => initialResult.page == null ? initial : { ...initial, page: initialResult.page });
   const [result, setResult] = useState(initialResult);
@@ -50,9 +50,9 @@ export function CollectionGrid({
   function apply(patch) {
     const next = { ...criteria, ...(search ? { q: trimmed } : {}), ...patch };
     setCriteria(next);
-    replace(next);
+    replace?.(next);
   }
-  const go = (patch) => navigate({ ...criteria, ...(search ? { q: trimmed } : {}), ...patch });
+  const go = (patch) => navigate ? navigate({ ...criteria, ...(search ? { q: trimmed } : {}), ...patch }) : apply(patch);
   const refresh = () => setRevision((value) => value + 1);
   const resetSearch = (patch = {}) => {
     setQuery("");
@@ -75,7 +75,7 @@ export function CollectionGrid({
       setError("");
       if (normalized !== criteria) {
         setCriteria(normalized);
-        replace(normalized);
+        replace?.(normalized);
       }
     }).catch((failure) => {
       if (!ignore) setError(failure.message);
@@ -95,7 +95,7 @@ export function CollectionGrid({
     {filters?.(criteria, go, apply, result, resetSearch)}
   </>;
   const actions = typeof frame.actions === "function" ? frame.actions({ refresh, resetSearch, notify }) : frame.actions;
-  const heading = { count: result.total ?? result.rows.length, ...frame,
+  const heading = { count: result.count ?? result.total ?? result.rows.length, ...frame,
     as: frame.as || (title ? "h2" : "h1"), actions: <>
       {actions}
       {download && <button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>}
@@ -111,6 +111,7 @@ export function CollectionGrid({
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} sortMemory={sortMemory} options={options}
+        sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyMessage} footer={pager} pageKey={criteria.q} status={errorView} />}
     {feedback}
     {typeof after === "function" ? after(result) : after}

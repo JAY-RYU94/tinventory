@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -11,8 +12,7 @@ from swinventory.server.api.params import FORMAT, parse_tags
 from swinventory.server.netview import annotate_port, ip_conflicts, matches_exposure
 from swinventory.server.assets import AssetService
 from swinventory.server.repo.base import InventoryRepository
-from swinventory.server.ip_ranges import (SETTING_KEY, IpRangeRulesIn, annotate_ip_regions, normalize_rules,
-                                          rules_from_setting, rules_json)
+from swinventory.server.ip_ranges import SETTING_KEY, IpRangeSettings, IpRangeUpdate, annotate_ip_regions, normalize_rules
 from swinventory.server.timeutil import normalize_ts
 
 _EXPOSURE = Query(None, pattern="^(any|specific|loopback|exposed)$",
@@ -22,7 +22,7 @@ _IP_SEARCH = ("ip", "mac", "hostname", "interface", "asset_no", "region")  # 지
 
 
 def build_router(repo: InventoryRepository, require_read: Callable[..., None], assets: AssetService,
-                 require_admin: Callable[..., None], clock: Callable[..., Any]) -> APIRouter:
+                 require_admin: Callable[..., None], clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1/network", dependencies=[Depends(require_read)])
 
     @router.get("/ips", response_model=None)
@@ -40,7 +40,7 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None], a
         if conflicts:
             out = [r for r in out if r["duplicate"]]
         assets.annotate(out)
-        annotate_ip_regions(out, rules_from_setting(repo.get_setting(SETTING_KEY)))
+        annotate_ip_regions(out, IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY)).rules)
         needle = (q or "").strip().lower()   # 자산번호·지역명은 annotate 로 붙는 열이라 q 는 그 뒤에 거른다.
         if needle:
             out = [r for r in out if any(needle in str(r.get(k) or "").lower() for k in _IP_SEARCH)]
@@ -49,18 +49,25 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None], a
         return out
 
     @router.get("/ip-ranges")
-    def ip_ranges() -> dict[str, list[dict[str, str]]]:
-        """옥텟 경계(/8·/16·/24) IPv4 대역과 표시할 지역명."""
-        return {"rules": rules_from_setting(repo.get_setting(SETTING_KEY))}
+    def ip_ranges() -> IpRangeSettings:
+        """IPv4 대역과 표시할 지역명, 저장 충돌 확인용 버전."""
+        return IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY))
 
     @router.put("/ip-ranges", dependencies=[Depends(require_admin)])
-    def put_ip_ranges(body: IpRangeRulesIn) -> dict[str, list[dict[str, str]]]:
+    def put_ip_ranges(body: IpRangeUpdate) -> IpRangeSettings:
+        conflict = "다른 IP 대역 변경이 저장되었습니다. 최신 목록을 불러온 뒤 다시 편집하세요."
+        raw = repo.get_setting(SETTING_KEY)
+        current = IpRangeSettings.from_setting(raw)
+        if body.expected_revision != current.revision:
+            raise HTTPException(409, conflict)
         try:
             rules = normalize_rules(body.rules)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        repo.set_setting(SETTING_KEY, rules_json(rules), normalize_ts(clock()))
-        return {"rules": rules}
+        updated = IpRangeSettings(rules=rules, revision=current.revision + 1)
+        if not repo.replace_setting(SETTING_KEY, raw, updated.model_dump_json(), normalize_ts(clock())):
+            raise HTTPException(409, conflict)
+        return updated
 
     @router.get("/ip-conflicts")
     def conflicts() -> list[dict]:

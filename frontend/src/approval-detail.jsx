@@ -39,24 +39,10 @@ const labels = {
   withdraw: "요청 철회", resubmit: "보완 후 재제출", revoke_approval: "승인 취소",
 };
 const danger = (action) => action === "reject" || action === "revoke_approval";
-const pending = (item) => ["submitted", "reviewing", "needs_changes"].includes(item.status);
-const activeReview = (item) => ["submitted", "reviewing"].includes(item.status);
-const ownApproval = (item) => Array.isArray(item.approvals)
-  ? item.approvals.some((approval) => approval.effective_state === "active") : item.approval_status === "active";
-
-function actionsFor(item, admin, requester, batch) {
-  const actions = [];
-  if (admin) {
-    if (pending(item)) actions.push("assign");
-    if (activeReview(item)) actions.push("request_changes");
-    if (item.status === "reviewing" && (!batch || item.current_installed === true)) actions.push("approve");
-    if (pending(item)) actions.push("reject");
-    if (item.status === "approved" && ownApproval(item)) actions.push("revoke_approval");
-  }
-  if (requester && item.status === "needs_changes") actions.push("resubmit");
-  if (requester && pending(item)) actions.push("withdraw");
-  return actions;
-}
+const permitted = (item) => item.allowed_actions || [];
+const blocker = (item, action) => item.blocked_actions?.[action];
+const visibleActions = (items) => Object.keys(labels).filter((action) =>
+  items.some((item) => permitted(item).includes(action) || blocker(item, action)));
 
 const success = (action, count) => ({
   assign: `요청 ${count}건의 담당자를 지정했습니다.`, request_changes: `요청 ${count}건에 보완을 요청했습니다.`,
@@ -73,16 +59,15 @@ function backLabel(back) {
 }
 
 export function BatchDetail({
-  initial, admins, callerUserId, canDecide, canRequest, back, requestLabel, impactLabel, compactTime, cveHref, childHref, submit,
+  initial, admins, callerUserId, back, requestLabel, impactLabel, compactTime, cveHref, childHref, submit,
 }) {
   const [batch, setBatch] = useState(initial);
   const [selected, setSelected] = useState(() => new Set());
   const [dialog, setDialog] = useState(null);
   const [message, setMessage] = useState("");
   const items = batch.items || [];
-  const permitted = (item) => actionsFor(item, canDecide, canRequest, true);
   const canSelect = (item) => permitted(item).length > 0;
-  const hasActions = items.some(canSelect);
+  const hasActions = visibleActions(items).length > 0;
   const selectedItems = items.filter((item) => selected.has(String(item.id)));
   const eligible = (chosen, action) => chosen.length > 0 && chosen.every((item) => permitted(item).includes(action));
   const host = batch.host || {};
@@ -98,9 +83,7 @@ export function BatchDetail({
   const clear = () => setSelected(new Set());
   const columns = [
     { title: "선택", cls: "batch-item-select", render: (item) => {
-      const reason = item.status === "reviewing" && item.current_installed !== true ? "승인하려면 이 호스트에 해당 버전이 설치되어 있어야 합니다."
-        : item.status === "approved" && !ownApproval(item) ? "이 요청 항목에 현재 유효한 승인 기록이 없어 취소할 수 없습니다."
-          : "현재 권한이나 요청 상태에서 처리할 작업이 없습니다.";
+      const reason = Object.values(item.blocked_actions || {})[0] || "현재 권한이나 요청 상태에서 처리할 작업이 없습니다.";
       return <input type="checkbox" className="batch-item-selection" data-request-id={item.id}
         aria-label={`${item.product_name || item.name} ${item.version || "버전 미기록"} 요청 선택`} disabled={!canSelect(item)}
         title={canSelect(item) ? undefined : reason} checked={selected.has(String(item.id))}
@@ -140,24 +123,28 @@ export function BatchDetail({
       {row.assignee_name || "미배정"}<span className="batch-item-sub">{compactTime(row.due_at)}</span>
     </> },
     { title: "작업", cls: "batch-item-actions", render: (item) => <div className="batch-item-action-list">
-      {permitted(item).map((action) => <button type="button" key={action} className={`batch-item-action${danger(action) ? " danger" : ""}`}
+      {visibleActions([item]).map((action) => <button type="button" key={action} className={`batch-item-action${danger(action) ? " danger" : ""}`}
         data-batch-action={action} data-request-id={item.id} aria-label={`${item.product_name || item.name} ${labels[action]}`}
+        disabled={!!blocker(item, action)} title={blocker(item, action)}
         onClick={(event) => setDialog({ action, items: [item], opener: event.currentTarget })}>{labels[action]}</button>)}
+      {Object.entries(item.blocked_actions || {}).map(([action, reason]) =>
+        <span key={action} className="hint approval-action-reason">{reason}</span>)}
     </div> },
   ];
   const selectionTools = <>
     <div className="batch-detail-selection-tools">
       <span className="batch-selection-count" role="status" aria-live="polite">선택 {selectedItems.length}개</span>
-      <button type="button" data-batch-select-all="" disabled={!hasActions}
+      <button type="button" data-batch-select-all="" disabled={!items.some(canSelect)}
         onClick={() => setSelected(new Set(items.filter(canSelect).map((item) => String(item.id))))}>현재 처리할 수 있는 요청 모두 선택</button>
       <button type="button" data-batch-clear-selection="" disabled={!selectedItems.length} onClick={clear}>선택 해제</button>
     </div>
     {selectedItems.length > 0 && <div className="batch-bulk-toolbar">
       <span className="batch-selection-count" role="status" aria-live="polite">선택 {selectedItems.length}개</span>
-      {Object.keys(labels).filter((action) => ["withdraw", "resubmit"].includes(action) ? canRequest : canDecide).map((action) => {
+      {visibleActions(selectedItems).map((action) => {
         const allowed = eligible(selectedItems, action);
         return <button type="button" key={action} className={danger(action) ? "danger" : undefined} data-batch-action={action} data-bulk="true"
-          disabled={!allowed} title={allowed ? undefined : "선택한 모든 요청의 현재 상태에서 사용할 수 있는 처리만 일괄 적용할 수 있습니다."}
+          disabled={!allowed} title={allowed ? undefined : selectedItems.map((item) => blocker(item, action)).find(Boolean)
+            || "선택한 모든 요청의 현재 상태에서 사용할 수 있는 처리만 일괄 적용할 수 있습니다."}
           onClick={(event) => setDialog({ action, items: selectedItems, opener: event.currentTarget })}>선택한 요청 {labels[action]}</button>;
       })}
       <button type="button" className="link" onClick={clear}>선택 해제</button>
@@ -196,7 +183,7 @@ export function BatchDetail({
   </div>;
 }
 
-export function RequestDetail({ initial, back, admins, callerUserId, canDecide, canRequest, requestLabel, time, submit }) {
+export function RequestDetail({ initial, back, admins, callerUserId, requestLabel, time, submit }) {
   const [item, setItem] = useState(initial);
   const [dialog, setDialog] = useState(null);
   const label = (action) => action === "assign" && item.assignee_id ? "담당 재배정"
@@ -223,11 +210,14 @@ export function RequestDetail({ initial, back, admins, callerUserId, canDecide, 
     </div>
     <div className="action-bar">
       <span className={`workflow-state request-${item.status}`}>{requestLabel(item.status)}</span>
-      {actionsFor(item, canDecide, canRequest, false).map((action) => <button type="button" key={action}
+      {visibleActions([item]).map((action) => <button type="button" key={action}
         className={danger(action) ? "danger" : ["assign", "approve", "resubmit"].includes(action) ? "primary" : undefined}
+        disabled={!!blocker(item, action)} title={blocker(item, action)}
         onClick={(event) => setDialog({ action, opener: event.currentTarget })}>
         {action === "resubmit" ? "같은 요청 번호로 재제출" : action === "revoke_approval" ? "현재 승인 취소" : label(action)}
       </button>)}
+      {Object.entries(item.blocked_actions || {}).map(([action, reason]) =>
+        <span key={action} className="hint approval-action-reason">{reason}</span>)}
     </div>
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">

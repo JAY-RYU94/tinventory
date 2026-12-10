@@ -26,14 +26,11 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from cryptography.fernet import Fernet
+from tests.ui.browser import choose_grid_option, grid_trigger, launch_chromium
 
 pytest.importorskip("playwright.sync_api", reason="playwright 가 설치되어 있지 않다")
 pytest.importorskip("uvicorn", reason="uvicorn 이 설치되어 있지 않다")
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
-
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-if not Path(CHROME).exists():
-    pytest.skip(f"Chrome 실행 파일이 없다: {CHROME}", allow_module_level=True)
 
 import uvicorn  # noqa: E402
 
@@ -152,7 +149,8 @@ def site(tmp_path_factory):
     repo = SqlInventoryRepository.from_url(url)
     _add_big_host(repo, now)
     repo.add_report(now.isoformat(), "test-model", "# 제목\n\n| 열 | 값 |\n|---|---|\n| a | 1 |\n\n- 항목", {"hosts": 1}, 10, 20)
-    settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,))
+    settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,),
+                           public_url="https://inventory.example.test")
     empty_agents = root / "agents-empty"
     empty_agents.mkdir()
     full_agents = root / "agents-full"
@@ -224,7 +222,9 @@ def ai_header_site(tmp_path):
 
     llm = RecordingLlm()
     env = {"SWINV_JWT_SECRET": "ui-ai-test-secret-" + "x" * 48}
-    server, thread, base = _serve(create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,)),
+    settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,),
+                           ai_endpoint_allowlist=("llm.corp.example", "next.corp.example"))
+    server, thread, base = _serve(create_app(repo, settings,
                                        secret_box=box, llm_factory=llm, env=env, agent_dir=agents))
     yield AiHeaderSite(base, repo, box, llm)
     server.should_exit = True
@@ -234,7 +234,7 @@ def ai_header_site(tmp_path):
 @pytest.fixture(scope="module")
 def chrome():
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+        browser = launch_chromium(pw)
         yield browser
         browser.close()
 
@@ -506,8 +506,7 @@ def test_mobile_layouts_collapse_and_tables_scroll_inside_their_container(site, 
     assert page.locator(".scroll table").first.evaluate("el => getComputedStyle(el).minWidth") == f"{cols * 104}px"   # 열 수에 비례한 바닥
     open_route(page, site.base, "#/software?q=open")                 # 서버의 패키지 표는 열 수에 맞는 최소 폭을 유지한다
     expect(page.locator(".scroll table").first).to_be_visible()
-    assert page.locator(".scroll table").first.evaluate("el => getComputedStyle(el).minWidth") == "416px"
-    assert page.locator(".scroll").first.evaluate("el => el.scrollWidth > el.clientWidth")
+    assert page.locator(".software-inventory-grid").first.evaluate("el => parseFloat(getComputedStyle(el).minWidth)") >= 312
 
 
 # --------------------------------------------------------------------------- C. 표
@@ -533,7 +532,7 @@ def test_mono_cells_never_break_inside_a_token(site, make_page):
 
 def test_h1_mono_keeps_the_heading_size(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl")
+    open_route(page, site.base, "#/software/openssl?below=9.0")
     size = page.locator("h1.mono").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
     assert size >= 18, size
     assert page.locator("td.mono").first.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") <= 14   # 표 안 mono 는 작게 유지
@@ -542,16 +541,15 @@ def test_h1_mono_keeps_the_heading_size(site, make_page):
 def test_asset_filter_bar_keeps_selector_and_header_sort_in_sync(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/assets")
-    sort = page.get_by_role("combobox", name="표 정렬 기준")
-    sort.select_option(label="자산번호 ↓")
+    choose_grid_option(page, "표 정렬 기준", "자산번호 ↓")
     column = page.get_by_role("columnheader", name=re.compile("자산번호"))
     expect(column).to_have_attribute("aria-sort", "descending")
     column.get_by_role("button").click()
-    expect(sort).to_have_value("")
-    page.get_by_label("상태 필터").select_option("mismatch")
-    expect(page.get_by_label("상태 필터")).to_have_value("mismatch")
+    expect(grid_trigger(page, "표 정렬 기준", "기본 순서")).to_be_visible()
+    choose_grid_option(page, "상태 필터", "불일치")
+    expect(grid_trigger(page, "상태 필터", "불일치")).to_be_visible()
     column.get_by_role("button").click()
-    expect(sort.locator("option:checked")).to_have_text("자산번호 ↑")
+    expect(grid_trigger(page, "표 정렬 기준", "자산번호 ↑")).to_be_visible()
 
 
 @pytest.mark.parametrize(("route", "column"), [
@@ -562,15 +560,14 @@ def test_filtered_grids_share_controls_with_their_headers(site, make_page, route
     page = make_page()
     open_route(page, site.base, route)
     grid = page.locator(".list-dataset").filter(has=page.locator(".grid-filters"))
-    sort = grid.get_by_role("combobox", name="표 정렬 기준")
-    sort.select_option(label=f"{column} ↓")
+    choose_grid_option(grid, "표 정렬 기준", f"{column} ↓")
     expect(grid.locator(".data-grid th[aria-sort=descending]")).to_contain_text(column)
     expect(grid.locator(".grid-filters")).to_have_count(1)
     assert page.locator("table:not(.data-grid)").count() == 0
 
 
 @pytest.mark.parametrize(("route", "heading", "grouped"), [
-    ("#/software", "소프트웨어", True),
+    ("#/software", "소프트웨어", False),
     ("#/kernels", "호스트별 커널", False),
     ("#/containers", "클러스터", False),
     ("#/containers/images", "이미지", False),
@@ -585,7 +582,8 @@ def test_inventory_lists_keep_heading_toolbar_and_rows_in_one_grid(site, make_pa
     open_route(page, site.base, route, expand_inventory=False)
     grid = page.get_by_role("region", name=heading, exact=True)
     expect(grid.get_by_role("heading", name=heading)).to_be_visible()
-    expect(grid.locator(":scope > .grid-filters").get_by_role("combobox", name="표 정렬 기준")).to_be_visible()
+    label = "소프트웨어 정렬 기준" if route == "#/software" else "표 정렬 기준"
+    expect(grid_trigger(grid.locator(":scope > .grid-filters"), label)).to_be_visible()
     if grouped:
         row = grid.locator(".server-group").first
         row.locator("summary").click()
@@ -597,13 +595,13 @@ def test_inventory_lists_keep_heading_toolbar_and_rows_in_one_grid(site, make_pa
 
 def test_group_sort_keeps_expanded_host_and_its_loaded_table(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software", expand_inventory=False)
+    open_route(page, site.base, "#/network", expand_inventory=False)
     groups = page.locator("details.server-group")
     first_id = groups.first.get_attribute("data-host-id")
     first = page.locator(f'details.server-group[data-host-id="{first_id}"]')
     first.locator("summary").click()
     expect(first.locator("table")).to_be_visible()
-    page.locator(".list-dataset > .grid-filters").first.get_by_role("combobox", name="표 정렬 기준").select_option("count-desc")
+    choose_grid_option(page.locator(".list-dataset > .grid-filters").first, "표 정렬 기준", "항목 수 ↓")
     counts = [int(value.replace("개", "")) for value in groups.locator(".server-count").evaluate_all(
         "nodes => nodes.map(node => node.lastChild.textContent)"
     )]
@@ -793,7 +791,7 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
 
     # 호스트: 상태 + 검색 + 태그(team=infra 도 받는다)
     open_route(page, site.base, "#/hosts")
-    page.get_by_label("상태 필터").select_option("error")
+    choose_grid_option(page, "상태 필터", "수집 오류")
     expect(page.locator("#app h1")).to_have_text("호스트 (2)")                       # 시드의 수집 오류 호스트 2대
     page.get_by_label("호스트 검색").fill("db")
     expect(page.locator("#app h1")).not_to_have_text("호스트 (2)")
@@ -871,52 +869,35 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 
 # --------------------------------------------------------------------------- E. 드릴다운
 
-def test_version_bar_click_filters_the_host_list_and_chip_removes_it(site, make_page):
+def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/software/openssl")
-    total = page.locator("tbody tr").count()
-    bar = page.get_by_role("button", name=re.compile("^3\\.0\\.2 ")).first
-    bar_count = int(bar.locator(".n").inner_text())
-    assert 0 < bar_count < total
-    bar.click()
-    expect(page.get_by_role("heading", name=f"설치 호스트 ({bar_count})")).to_be_visible()
+    version_row = page.get_by_role("row").filter(has=page.get_by_role("link", name="3.0.2", exact=True))
+    exact_count = int(version_row.get_by_role("cell").last.inner_text())
+    assert exact_count > 0
+    version_row.get_by_role("link", name="3.0.2", exact=True).click()
+    expect(page.get_by_role("heading", name=re.compile(r"^버전 3\.0\.2 설치 호스트"))).to_be_visible()
     expand_groups(page)
-    expect(page.get_by_role("button", name=re.compile("^3\\.0\\.2 ")).first).to_have_attribute("aria-pressed", "true")
-    assert hash_query(page) == {"version": ["3.0.2"]}
-    rows = page.locator("tbody tr")
-    expect(rows).to_have_count(bar_count)
-    assert set(page.locator("tbody tr td:nth-child(4)").all_inner_texts()) == {"3.0.2"}    # 버전 열(호스트·자산번호·구분 다음)은 모두 3.0.2
-    expect(page.get_by_role("heading", name=f"설치 호스트 ({bar_count})")).to_be_visible()
-    # 분포는 필터와 무관하게 전체가 남는다
-    assert page.locator(".bars .bar").count() >= 3
-    q = csv_query(page)
-    assert q["version"] == ["3.0.2"] and q["format"] == ["csv"], q
-    # 칩 = 적용 중 필터, 눌러서 해제
-    chip = page.locator(".chip", has_text="버전 = 3.0.2")
-    expect(chip).to_be_visible()
-    chip.get_by_role("button", name=re.compile("필터 해제")).click()
-    expect(chip).to_have_count(0)
-    expand_groups(page)
-    expect(page.locator("tbody tr")).to_have_count(total)
-    assert hash_query(page) == {}
+    assert hash_query(page)["version"] == ["3.0.2"]
+    expect(page.locator(".server-group-body tbody tr")).to_have_count(exact_count)
+    assert set(page.locator(".server-group-body tbody td:nth-child(4)").all_inner_texts()) == {"3.0.2"}
+    query = csv_query(page)
+    assert query["version"] == ["3.0.2"] and query["format"] == ["csv"]
 
-    # '이 버전 미만'
-    page.get_by_label("이 버전 미만").fill("3.0.11")
-    page.get_by_label("이 버전 미만").press("Enter")
-    expect(page.locator(".chip", has_text=page.get_by_label("이 버전 미만").input_value() + " 미만")).to_be_visible()
+    page.get_by_role("link", name="← 이전 화면", exact=True).click()
+    below = page.get_by_role("textbox", name="이 버전 미만 호스트 보기")
+    below.fill("3.0.11")
+    below.press("Enter")
+    expect(page.get_by_role("heading", name=re.compile(r"^3\.0\.11 미만 설치 호스트"))).to_be_visible()
     expand_groups(page)
-    assert hash_query(page) == {"below": ["3.0.11"]}
-    expect(page.locator(".chip", has_text="3.0.11 미만")).to_be_visible()
-    versions = set(page.locator("tbody tr td:nth-child(4)").all_inner_texts())
-    assert versions == {"3.0.2"}, versions                                              # 3.0.2 < 3.0.11 (사전순이면 3.0.13·3.0.2 가 뒤섞인다)
+    assert set(page.locator(".server-group-body tbody td:nth-child(4)").all_inner_texts()) == {"3.0.2"}
     assert csv_query(page)["below"] == ["3.0.11"]
-    page.get_by_label("이 버전 미만").fill("0.1")                      # 일치하는 호스트가 없으면 404 가 아니라 빈 상태
-    page.get_by_label("이 버전 미만").press("Enter")
-    expect(page.locator(".chip", has_text=page.get_by_label("이 버전 미만").input_value() + " 미만")).to_be_visible()
-    expand_groups(page)
+
+    page.get_by_role("link", name="← 이전 화면", exact=True).click()
+    below.fill("0.1")
+    below.press("Enter")
     expect(page.get_by_text("조건에 맞는 서버 데이터가 없습니다.")).to_be_visible()
-    expect(page.get_by_role("heading", name="설치 호스트 (0)")).to_be_visible()
-    assert page.locator(".bars .bar").count() >= 3                    # 분포는 그대로
+    assert hash_query(page)["below"] == ["0.1"]
     assert page.problems == []
 
 
@@ -1045,7 +1026,7 @@ def test_bars_are_real_buttons_operable_by_keyboard(site, make_page):
     version = bars.nth(1).locator(".name").inner_text()
     page.keyboard.press("Enter")
     assert hash_query(page) == {"running": [version]}
-    expect(page.get_by_label("실행 중 커널", exact=True)).to_have_value(version)
+    expect(grid_trigger(page, "실행 중 커널")).to_contain_text(version)
     expect(page.locator(".bars .bar.active")).to_have_count(1)
     # 덜 중요한 곳: 개요의 커널 분포·이미지 태그 분포도 버튼
     open_route(page, site.base, "#/overview")
@@ -1076,20 +1057,14 @@ def test_nav_marks_the_current_page_and_each_route_sets_title_and_moves_focus(si
     assert page.problems == []
 
 
-def test_changing_a_filter_select_keeps_focus_on_the_select_instead_of_jumping_to_the_heading(site, make_page):
-    """필터 select 를 바꾸면 주소(query)가 바뀌어 화면이 통째로 다시 그려진다. 그때 초점이 제목(h1)으로 튕겨 가면 키보드 사용자는 다음 값을 고를 수 없다 —
-    새로 그려진 같은 select 에 초점이 남아야 한다."""
+def test_changing_a_filter_keeps_focus_on_its_trigger(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/hosts")
     total = len(call(site.base, "/v1/hosts"))
-    for value, count in (("error", 2), ("", total), ("error", 2)):
-        select = page.get_by_label("상태 필터")
-        select.focus()
-        # 초점이 select 에 있는 채로 값이 바뀐다(키보드 조작과 같다 — 헤드리스 Chrome(macOS)은 select 팝업을 키보드로 열 수 없어 Playwright 로 값을 고른다)
-        select.select_option(value)
-        expect(page.locator("#app h1")).to_have_text(f"호스트 ({count})")        # 다시 그려졌다
-        expect(page.get_by_label("상태 필터")).to_have_value(value)
-        expect(page.get_by_label("상태 필터")).to_be_focused()                    # 새 select 에 초점이 남는다
+    for label, count in (("수집 오류", 2), ("모든 상태", total), ("수집 오류", 2)):
+        choose_grid_option(page, "상태 필터", label)
+        expect(page.locator("#app h1")).to_have_text(f"호스트 ({count})")
+        expect(grid_trigger(page, "상태 필터", label)).to_be_focused()
         expect(page.locator("#app h1")).not_to_be_focused()
     assert page.problems == []
 
@@ -1100,11 +1075,11 @@ def test_rapid_successive_filter_changes_still_end_with_focus_on_the_select(site
     page = make_page()
     open_route(page, site.base, "#/hosts")
     ok_count = len(call(site.base, "/v1/hosts?status=ok"))
-    page.get_by_label("상태 필터").focus()
+    grid_trigger(page, "상태 필터").focus()
     page.evaluate("() => { location.hash = '#/hosts?status=error'; location.hash = '#/hosts?status=ok'; }")     # hashchange 두 번이 이어서 도착한다
     expect(page.locator("#app h1")).to_have_text(f"호스트 ({ok_count})")
-    expect(page.get_by_label("상태 필터")).to_have_value("ok")
-    expect(page.get_by_label("상태 필터")).to_be_focused()
+    expect(grid_trigger(page, "상태 필터", "정상")).to_be_visible()
+    expect(grid_trigger(page, "상태 필터")).to_be_focused()
 
 
 def press_and_wait_for_rerender(page, control, key: str) -> None:
@@ -1155,11 +1130,9 @@ def test_only_a_screen_change_moves_focus_to_the_heading(site, make_page):
     """h1 로 초점을 보내는 것은 화면(경로)이 바뀔 때만이다. 같은 화면의 주소 query 만 바뀌면(메뉴의 '호스트'를 다시 누름) 누른 메뉴 링크에 초점이 남는다."""
     page = make_page()
     open_route(page, site.base, "#/hosts")
-    select = page.get_by_label("상태 필터")
-    select.focus()
-    select.select_option("error")                                                  # 같은 화면을 다시 그리고 초점은 select 에 돌아온다(그 기록은 이 시점에 쓰이고 사라진다)
+    choose_grid_option(page, "상태 필터", "수집 오류")
     expect(page.locator("#app h1")).to_have_text("호스트 (2)")
-    expect(page.get_by_label("상태 필터")).to_be_focused()
+    expect(grid_trigger(page, "상태 필터")).to_be_focused()
     nav = page.get_by_role("navigation", name="주 메뉴")
     hosts_link = nav.get_by_role("link", name="호스트", exact=True)
     hosts_link.focus()
@@ -1248,6 +1221,7 @@ def test_enroll_copy_feedback_is_announced_and_polling_errors_surface_after_thre
     page.clock.install()
     page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
     expect(page.locator(".enroll-grid")).to_be_visible()
+    expect(page.get_by_role("textbox", name="서버 주소")).to_have_value("https://inventory.example.test")
     expect(page.get_by_text("등록 대기 중")).to_be_visible()
     assert state["hosts_calls"] == 2        # 화면을 열 때 + 첫 폴링
     page.clock.pause_at((page.evaluate("() => Date.now()") + 500) / 1000)     # 이후엔 run_for 로만 시간이 흐른다(파이썬 API 의 숫자 시각은 초 단위)
@@ -1369,13 +1343,13 @@ def test_mismatch_filter_and_banner_link(site, make_page):
     open_route(page, site.base, "#/assets")
     expect(page.locator("tbody tr")).to_have_count(total)
     page.get_by_role("link", name="현재 조건의 불일치 보기").click()
-    expect(page.get_by_label("상태 필터")).to_have_value("mismatch")
+    expect(grid_trigger(page, "상태 필터", "불일치")).to_be_visible()
     rows = page.locator("tbody tr")
     expect(rows).to_have_count(mismatched)
     assert all("불일치" in t for t in rows.locator("td:nth-child(9)").all_inner_texts()), "불일치 필터인데 일치하는 행이 섞였다"
-    page.get_by_label("상태 필터").select_option("")
+    choose_grid_option(page, "상태 필터", "전체")
     expect(page.locator("tbody tr")).to_have_count(total)
-    page.get_by_label("상태 필터").select_option("mismatch")
+    choose_grid_option(page, "상태 필터", "불일치")
     expect(page.locator("tbody tr")).to_have_count(mismatched)
 
 
@@ -1623,7 +1597,7 @@ def test_asset_edit_returns_to_the_list_it_came_from(site, make_page):
     expect(page.get_by_role("button", name="저장", exact=True)).to_be_visible()
     expect(page.get_by_role("link", name="← 돌아가기")).to_be_visible()
     page.get_by_role("link", name="← 돌아가기").click()
-    expect(page.get_by_label("상태 필터")).to_have_value("mismatch")
+    expect(grid_trigger(page, "상태 필터", "불일치")).to_be_visible()
     # 검색어를 입력하면 주소는 곧바로 바뀌지만 표는 응답이 와야 다시 그려진다 — 그 사이에 눌러도 return 은 '누른 순간'의 화면이어야 한다
     open_route(page, site.base, "#/assets")
     held = []
@@ -1650,7 +1624,7 @@ def test_asset_edit_returns_to_the_list_it_came_from(site, make_page):
     expect(page.get_by_role("button", name="저장", exact=True)).to_be_visible()
     expect(page.get_by_role("link", name="← 돌아가기")).to_be_visible()
     page.get_by_role("link", name="← 돌아가기").click()
-    expect(page.get_by_label("상태 필터")).to_have_value("error")
+    expect(grid_trigger(page, "상태 필터", "수집 오류")).to_be_visible()
 
 
 # --------------------------------------------------------------------------- I. 그 밖의 것
@@ -1658,15 +1632,16 @@ def test_asset_edit_returns_to_the_list_it_came_from(site, make_page):
 def test_kernels_policy_filters_are_disabled_with_a_link_when_no_policy_exists(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/kernels")
-    select = page.get_by_label("하한선 준수 여부")
-    expect(select.get_by_role("option", name="하한선 미달만")).to_be_disabled()
-    expect(select.get_by_role("option", name="하한선 준수만")).to_be_disabled()
+    grid_trigger(page, "하한선 준수 여부").click()
+    expect(page.get_by_role("option", name="하한선 미달만", exact=True)).to_be_disabled()
+    expect(page.get_by_role("option", name="하한선 준수만", exact=True)).to_be_disabled()
     link = page.get_by_role("link", name="설정에서 지정")
     expect(link).to_have_attribute("href", "#/settings")
     call(site.base, "/v1/settings/kernel-policy", method="PUT", body={"rules": [{"os_family": "debian", "min_kernel": "5.15.0-100"}]})
     try:
         open_route(page, site.base, "#/kernels")
-        expect(page.get_by_label("하한선 준수 여부").get_by_role("option", name="하한선 미달만")).to_be_enabled()
+        grid_trigger(page, "하한선 준수 여부").click()
+        expect(page.get_by_role("option", name="하한선 미달만", exact=True)).to_be_enabled()
         expect(page.get_by_role("link", name="설정에서 지정")).to_have_count(0)
     finally:
         call(site.base, "/v1/settings/kernel-policy", method="PUT", body={"rules": []})
@@ -2045,7 +2020,7 @@ def test_traversing_every_screen_with_both_tokens_raises_no_console_errors_or_li
 
 
 @pytest.mark.parametrize('width', [390, 1360])
-@pytest.mark.parametrize('route', ['#/containers/list', '#/network', '#/network/ports', '#/software?q=open'])
+@pytest.mark.parametrize('route', ['#/containers/list', '#/network', '#/network/ports'])
 def test_inventory_groups_belong_to_servers_start_closed_and_filter_by_id(site, make_page, route, width):
     page = make_page(token=RD, width=width)
     open_route(page, site.base, route, expand_inventory=False)
@@ -2061,16 +2036,16 @@ def test_inventory_groups_belong_to_servers_start_closed_and_filter_by_id(site, 
     first.locator('summary').click()
     expect(first.locator('table')).to_be_visible()
     assert page.locator('details.server-group[open]').count() == 1
-    page.get_by_label('서버 필터', exact=True).select_option(owner)
+    choose_grid_option(page, "서버 필터", search=owner)
     expect(page.locator('details.server-group')).to_have_count(1)
     assert page.locator('details.server-group').get_attribute('data-host-id') == owner
     assert hash_query(page)['host'] == [owner]
     page.reload()
-    expect(page.get_by_label('서버 필터', exact=True)).to_have_value(owner)
+    hostname = call(site.base, f"/v1/hosts/{owner}")["host"]["hostname"]
+    expect(grid_trigger(page, "서버 필터")).to_contain_text(hostname)
     assert page.locator('details.server-group[open]').count() == 0
-    if route != '#/software?q=open':
-        assert csv_query(page)['host'] == [owner]
-    page.get_by_label('서버 필터', exact=True).select_option('')
+    assert csv_query(page)['host'] == [owner]
+    choose_grid_option(page, "서버 필터", "모든 서버")
     expect(page.locator('details.server-group')).to_have_count(total)
     assert 'host' not in hash_query(page)
     assert page.problems == []
@@ -2091,68 +2066,98 @@ def test_host_inventory_sections_start_closed_and_keep_their_server_context(site
     assert all(f"host={host['host_id']}" in href for href in links.evaluate_all('(els) => els.map(e => e.getAttribute("href"))'))
 
 
-def test_software_loads_only_expanded_server_and_unknown_filter_stays_scoped(site, make_page):
-    page = make_page(token=RD)
-    requests = []
-    page.on('request', lambda r: requests.append(urlparse(r.url).path))
-    open_route(page, site.base, '#/software?q=open', expand_inventory=False)
-    groups = page.locator('details.server-group')
-    expect(groups.first).to_be_visible()
-    assert not any(re.fullmatch('/v1/hosts/[^/]+', path) for path in requests)
-    first = groups.first
-    owner = first.get_attribute('data-host-id')
-    first.locator('summary').click()
-    expect(first.locator('table')).to_be_visible()
-    assert [p for p in requests if re.fullmatch('/v1/hosts/[^/]+', p)] == [f'/v1/hosts/{owner}']
-    first.locator('summary').click()
-    first.locator('summary').click()
-    expect(first.locator('table')).to_be_visible()
-    assert requests.count(f'/v1/hosts/{owner}') == 1
-    first.locator('a').filter(has_text='openssl').first.click()
-    expect(page.get_by_label('서버 필터', exact=True)).to_have_value(owner)
-    assert csv_query(page)['host'] == [owner]
-    for route in ('#/software', '#/containers/list', '#/network', '#/network/ports'):
-        open_route(page, site.base, route + '?host=missing', expand_inventory=False)
-        expect(page.get_by_label('서버 필터', exact=True)).to_have_value('missing')
-        expect(page.locator('details.server-group')).to_have_count(0)
-        expect(page.get_by_text('조건에 맞는 서버 데이터가 없습니다.')).to_be_visible()
-    assert page.problems == []
-
-
 @pytest.mark.parametrize("width", [390, 1360])
-def test_expanded_software_inventory_keeps_package_controls_inside_the_host(site, make_page, width):
+def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, width):
     page = make_page(token=RD, width=width)
-    host_path = f"/v1/hosts/{BIG_HOST}"
+    requests = []
+    page.on("request", lambda request: requests.append(urlparse(request.url).path))
+    open_route(page, site.base, "#/software?q=open", expand_inventory=False)
+    catalog = page.get_by_role("region", name="소프트웨어", exact=True)
+    product = catalog.get_by_role("button", name="openssl", exact=True)
+    expect(product).to_have_attribute("aria-expanded", "false")
+    assert "/v1/software-versions" not in requests and "/v1/software-installations" not in requests
 
-    def add_second_source(route):
-        response = route.fetch()
-        data = response.json()
-        data["packages"].append({"source": "rpm", "name": "other-tool", "arch": "x86_64", "version": "2.0"})
-        route.fulfill(response=response, json=data)
+    with page.expect_response(lambda response: "/v1/software-versions?" in response.url) as response:
+        product.focus()
+        page.keyboard.press("Enter")
+    versions = response.value.json()
+    assert len(versions) >= 2 and "/v1/software-installations" not in requests
+    table = page.get_by_role("region", name="설치 버전", exact=True)
+    version = next(row["version"] for row in versions if row["version"])
+    search = table.get_by_role("searchbox", name="openssl 설치 버전 검색", exact=True)
+    search.fill(version)
+    expect(table.get_by_role("button", name=version, exact=True)).to_be_visible()
+    search.fill("없는 버전")
+    expect(table.get_by_text("검색한 설치 버전이 없습니다.")).to_be_visible()
+    search.fill(version)
 
-    page.route("**" + host_path, add_second_source)
-    open_route(page, site.base, f"#/software?host={BIG_HOST}", expand_inventory=False)
-    group = page.locator("details.server-group")
-    group.locator("summary").focus()
-    page.keyboard.press("Enter")
-    panel = group.get_by_role("region", name=re.compile("패키지 목록$"))
-    expect(panel.get_by_role("heading", name="설치 패키지")).to_be_visible()
-    host_cell = group.locator("summary > .grid-value").first
-    package_cell = panel.locator("tbody tr").first.locator(".grid-value").first
-    assert host_cell.evaluate("el => getComputedStyle(el).height") == package_cell.evaluate("el => getComputedStyle(el).height")
-    if width == 1360:
-        assert package_cell.evaluate("el => getComputedStyle(el).height") == "30px"
-    assert panel.locator(".list-dataset > .grid-filters").count() == 1
-    package_sort = panel.get_by_role("combobox", name="패키지 정렬 기준")
-    package_sort.select_option(label="버전 ↓")
-    expect(panel.locator("th[aria-sort=descending]")).to_contain_text("버전")
-    panel.get_by_label("패키지 출처 필터").select_option("rpm")
-    expect(panel.locator("tbody tr")).to_have_count(1)
-    expect(panel.get_by_role("status", name="표시된 패키지 수")).to_have_text("1개")
-    expect(panel.get_by_role("link", name="other-tool")).to_have_attribute("href", f"#/software/other-tool?host={BIG_HOST}")
-    expect(panel.get_by_role("link", name="호스트 상세")).to_have_attribute("href", f"#/hosts/{BIG_HOST}?section=software")
+    with page.expect_response(lambda response: "/v1/software-installations?" in response.url) as installations:
+        table.get_by_role("button", name=version, exact=True).click()
+    query = parse_qs(urlparse(installations.value.url).query)
+    assert query["name"] == ["openssl"] and query["version"] == [version]
+    listed = installations.value.json()
+    assert listed["items"] and all(row["version"] == version for row in listed["items"])
+    hosts = page.get_by_role("region", name=f"openssl {version} 설치 호스트", exact=True)
+    expect(hosts.get_by_role("columnheader", name=re.compile("담당자"))).to_be_visible()
+    expect(hosts.get_by_role("link", name=listed["items"][0]["hostname"], exact=True)).to_be_visible()
+    with page.expect_response(lambda response: "/v1/software-installations?" in response.url
+                              and "q=no-matching-host" in response.url):
+        hosts.get_by_role("searchbox", name=re.compile("설치 호스트 검색")).fill("no-matching-host")
+    expect(hosts.get_by_text("조건에 맞는 설치 호스트가 없습니다.")).to_be_visible()
+    expect(product).to_have_attribute("aria-expanded", "true")
+    assert "/v1/software/openssl" not in requests
+    assert urlparse(page.url).fragment == "/software?q=open"
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert page.problems == []
+
+
+def test_software_catalog_search_and_paging_keep_the_host_scope(site, make_page):
+    page = make_page(token=RD)
+    open_route(page, site.base, f"#/software?host={BIG_HOST}", expand_inventory=False)
+    table = page.get_by_role("table", name="소프트웨어 집계", exact=True)
+    expect(table.locator("tbody > tr")).to_have_count(50)
+    expect(table.get_by_role("button", name="pkg-000", exact=True)).to_be_visible()
+    with page.expect_response(lambda response: "/v1/software-catalog?" in response.url
+                              and parse_qs(urlparse(response.url).query).get("page") == ["2"]) as next_page:
+        page.get_by_role("button", name="다음", exact=True).click()
+    assert parse_qs(urlparse(next_page.value.url).query)["host"] == [BIG_HOST]
+    expect(table.get_by_role("button", name="pkg-050", exact=True)).to_be_visible()
+    page.get_by_role("searchbox", name="소프트웨어 검색", exact=True).fill("pkg-301")
+    expect(table.get_by_role("button", name="pkg-301", exact=True)).to_be_visible()
+    expect(table.locator("tbody > tr")).to_have_count(1)
+    assert hash_query(page) == {"host": [BIG_HOST], "q": ["pkg-301"]}
+    open_route(page, site.base, "#/software?host=missing", expand_inventory=False)
+    expect(page.get_by_text("조건에 맞는 소프트웨어가 없습니다.")).to_be_visible()
+    assert page.problems == []
+
+
+def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, make_page):
+    path = "/v1/network/ip-ranges"
+    original = call(site.base, path)["rules"]
+    first, second = make_page(), make_page()
+    for page in (first, second):
+        open_route(page, site.base, "#/network", expand_inventory=False)
+        page.get_by_role("button", name="IP 대역 설정", exact=True).click()
+    try:
+        first.get_by_label("IPv4 CIDR", exact=True).fill("10.20.0.0/16")
+        expect(first.get_by_text("10.20.0.0 – 10.20.255.255", exact=True)).to_be_visible()
+        first.get_by_label("지역명", exact=True).fill("연구망")
+        second.get_by_label("IPv4 CIDR", exact=True).fill("172.18.0.0/16")
+        second.get_by_label("지역명", exact=True).fill("다른 지점")
+        with first.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as saved:
+            first.get_by_role("button", name="대역 등록", exact=True).click()
+        assert saved.value.status == 200
+        with second.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as conflict:
+            second.get_by_role("button", name="대역 등록", exact=True).click()
+        assert conflict.value.status == 409
+        expect(second.get_by_role("alert").filter(has_text="최신 목록")).to_be_visible()
+        expect(second.get_by_label("지역명", exact=True)).to_have_value("다른 지점")
+        second.get_by_role("button", name="최신 목록 불러오기", exact=True).click()
+        expect(second.get_by_text("연구망", exact=True)).to_be_visible()
+        assert call(site.base, path)["rules"] == [*original, {"cidr": "10.20.0.0/16", "label": "연구망"}]
+    finally:
+        saved = call(site.base, path)
+        call(site.base, path, method="PUT", body={"rules": original, "expected_revision": saved["revision"]})
 
 
 def test_id_password_login_change_password_and_server_logout(site, make_page):
@@ -2291,15 +2296,16 @@ def test_console_navigation_groups_and_mobile_menu(site,make_page):
 
 def test_console_server_rows_compact_and_search_keeps_expansion(site,make_page):
     page=make_page(width=390)
-    open_route(page,site.base,'#/software?q=open',expand_inventory=False)
+    open_route(page,site.base,'#/network',expand_inventory=False)
     group=page.locator('details.server-group').first
     expect(group).to_be_visible()
     assert group.bounding_box()['height']<=56
     owner=group.get_attribute('data-host-id')
     assert owner not in group.locator('summary').inner_text()
     group.locator('summary').click();expect(group.locator('table')).to_be_visible()
-    with page.expect_response(lambda r:'/v1/software-hosts?' in r.url):
-        page.get_by_label('패키지 이름 검색',exact=True).fill('openssl')
+    hostname = call(site.base, f"/v1/hosts/{owner}")["host"]["hostname"]
+    with page.expect_response(lambda r: "/v1/network/ips?" in r.url):
+        page.get_by_role("searchbox", name="IP·MAC 검색", exact=True).fill(hostname)
     expect(page.locator(f'details.server-group[data-host-id="{owner}"]')).to_have_attribute('open','')
     expect(page.locator(f'details.server-group[data-host-id="{owner}"] table')).to_be_visible()
     page.reload()
@@ -2322,7 +2328,7 @@ def test_console_overview_prioritizes_actions_over_distribution(site,make_page):
     bar = series.get_by_role("button").first
     version = bar.locator(".name").inner_text()
     bar.click()
-    expect(page.get_by_label("실행 중 커널", exact=True)).to_have_value(version)
+    expect(grid_trigger(page, "실행 중 커널")).to_contain_text(version)
 
 
 def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):
@@ -2400,15 +2406,15 @@ def test_console_token_filter_stays_after_revoke_and_reload(site,make_page):
     call(site.base,'/v1/tokens',method='POST',body={'name':'filter-preserved','role':'ingest','expires_hours':1})
     page=make_page();open_route(page,site.base,'#/tokens')
     page.get_by_label('토큰 검색',exact=True).fill('filter-preserved')
-    page.get_by_label('토큰 상태',exact=True).select_option('유효')
+    choose_grid_option(page, "토큰 상태", "유효")
     row=page.locator('tr').filter(has=page.get_by_role('cell',name='filter-preserved',exact=True))
     row.get_by_role('button',name='회수',exact=True).click()
     page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True).click()
     expect(page.get_by_role('dialog')).to_have_count(0)
     expect(row).to_have_count(0)
     expect(page.get_by_label('토큰 검색',exact=True)).to_have_value('filter-preserved')
-    expect(page.get_by_label('토큰 상태',exact=True)).to_have_value('유효')
+    expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
     assert hash_query(page)=={'q':['filter-preserved'],'status':['유효']}
-    page.reload();expect(page.get_by_label('토큰 상태',exact=True)).to_have_value('유효')
-    page.get_by_label('토큰 상태',exact=True).select_option('전체')
+    page.reload();expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
+    choose_grid_option(page, "토큰 상태", "전체")
     expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()

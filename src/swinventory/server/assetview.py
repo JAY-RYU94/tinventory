@@ -144,6 +144,10 @@ class AssetBook:
             "flags": self._flags(asset, host) if asset and host else [],
         }
 
+    def linked_assets(self) -> Iterable[tuple[str, dict[str, Any]]]:
+        for host_id, asset_id in self._of_host.items():
+            yield host_id, self._asset_by_id[asset_id]
+
     # --- 통합 목록·요약 ---------------------------------------------------
     def rows(self) -> list[dict[str, Any]]:
         vm_count: dict[int, int] = {}

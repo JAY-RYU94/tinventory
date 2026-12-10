@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -21,6 +22,7 @@ from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapsho
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
+from tests.ui.browser import choose_grid_option, launch_chromium
 
 ADMIN_PASSWORD = "Host-Batch-Admin!2026"
 REQUEST_PASSWORD = "Host-Batch-Request!2026"
@@ -326,12 +328,9 @@ def test_batch_admin_decisions_approve_only_the_selected_product_on_its_host(hos
 
 def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_server):
     playwright = pytest.importorskip("playwright.sync_api")
-    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    if not chrome.exists():
-        pytest.skip("Chrome 실행 파일이 없습니다.")
     base = host_batch_server["base"]
     with playwright.sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=str(chrome), headless=True)
+        browser = launch_chromium(pw)
         def page_for(role):
             context = browser.new_context(viewport={"width": 1366, "height": 820})
             token = json.dumps(host_batch_server[f"{role}_token"])
@@ -377,8 +376,21 @@ def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_
         dialog.get_by_text("SW별 사유 입력 (선택)", exact=True).click()
         dialog.get_by_role("textbox", name="Corp Tool 1.2.3 개별 사유").fill("고객 문서 열람을 위해 신청합니다.")
         dialog.get_by_role("button", name="승인 요청 제출").click()
-        receipt = page.get_by_role("dialog", name="SW별 신청 2건 접수")
-        playwright.expect(receipt.get_by_role("link", name="SWB-")).to_have_count(2)
+        receipt = page.get_by_role("dialog", name="SW별 신청 3건 접수")
+        playwright.expect(receipt.get_by_role("link", name=re.compile(r"^SWB-\d+$"))).to_have_count(3)
+        unresolved = receipt.locator("li", has_text="unclassified-demo").get_by_role("link")
+        batch_id = re.search(r"/batches/(\d+)", unresolved.get_attribute("href")).group(1)
+        path = f"/v1/software-request-batches/{batch_id}"
+        _, batch = _http_json(base, host_batch_server["admin_token"], path)
+        child = batch["items"][0]
+        status, _ = _http_json(base, host_batch_server["admin_token"], path + "/actions", method="POST", body={
+            "action": "assign", "items": [{"request_id": child["id"], "expected_revision": child["revision"]}],
+            "assignee_id": host_batch_server["admin_user_id"], "due_at": "2026-12-01T03:00:00Z",
+        })
+        assert status == 200
+        admin.goto(f"{base}/#/sw-requests/batches/{batch_id}")
+        playwright.expect(admin.get_by_role("button", name="Unclassified Demo 승인", exact=True)).to_be_disabled()
+        playwright.expect(admin.get_by_text("승인하려면 제품을 업무용 앱으로 분류하세요.", exact=True)).to_be_visible()
         receipt.get_by_role("link", name="이 호스트의 신청 목록 보기").click()
         playwright.expect(page.get_by_role("heading", name="호스트별 승인 요청")).to_be_visible()
         browser.close()
@@ -389,13 +401,9 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
     pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
     from playwright.sync_api import expect, sync_playwright
 
-    chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    if not chrome.exists():
-        pytest.skip(f"Chrome 실행 파일이 없다: {chrome}")
-
     # 제품 UI와 실제 API를 같은 origin의 격리 SQLite fixture로 연결한다.
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=str(chrome), headless=True)
+        browser = launch_chromium(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
         context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(host_batch_server['request_token'])})")
         page = context.new_page()
@@ -446,10 +454,11 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             search.fill("")
             expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(2)
 
-            # 현재 표시 항목 선택은 자격을 갖춘 두 업무 앱만 선택한다.
+            # 현재 표시 항목 선택에는 미분류 앱도 포함된다.
             page.get_by_role("button", name="선택 해제", exact=True).click()
             page.get_by_role("button", name="현재 화면에 보이는 항목 선택", exact=True).click()
-            expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(2)
+            expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(3)
+            expect(unclassified).to_be_checked()
             keys = {
                 tuple(json.loads(value))
                 for value in page.locator(".batch-selection-checkbox:checked").evaluate_all(
@@ -459,6 +468,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             assert keys == {
                 ("dpkg", "corp-tool", "amd64", "1.2.3"),
                 ("dpkg", "inventory-agent", "amd64", "4.5.6"),
+                ("dpkg", "unclassified-demo", "amd64", "0.9.0"),
             }
 
             # 호스트 화면을 이동해 돌아오면 앞 호스트 선택이 남지 않는다.
@@ -468,6 +478,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             expect(page.locator(".batch-selection-count")).to_contain_text("선택 0개")
             expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(0)
             page.get_by_role("button", name="현재 화면에 보이는 항목 선택", exact=True).click()
+            unclassified.uncheck()
             expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(2)
             keys = {
                 tuple(json.loads(value))
@@ -567,11 +578,9 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             admin_page.on("pageerror", lambda error: console_errors.append(str(error)))
             admin_page.goto(f"{host_batch_server['base']}/#/sw-requests")
             expect(admin_page.get_by_role("heading", name="호스트별 승인 요청")).to_be_visible()
-            status_filter = admin_page.get_by_label("요청 상태 필터", exact=True)
-            security_filter = admin_page.get_by_label("보안 영향 필터", exact=True)
-            status_filter.select_option("submitted")
+            choose_grid_option(admin_page, "요청 상태 필터", "접수")
             expect(admin_page).to_have_url(__import__("re").compile(r"status=submitted"))
-            security_filter.select_option("confirmed")
+            choose_grid_option(admin_page, "보안 영향 필터", "영향 확인")
             expect(admin_page).to_have_url(__import__("re").compile(r"security_impact=confirmed"))
             queue_anchor = admin_page.locator(f'a[data-batch-id="{batch_id}"]').last
             expect(queue_anchor).to_be_visible()

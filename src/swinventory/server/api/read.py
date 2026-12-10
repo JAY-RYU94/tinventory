@@ -6,7 +6,6 @@ from typing import Any, Callable
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 
-from swinventory.common.versioning import version_key
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import has_control
 from swinventory.server.netview import annotate_port, ip_conflicts
@@ -152,45 +151,6 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
             return csv_response(rows, ["host_id", "hostname", "os_family", "running", "min_kernel", "compliant",
                                        "latest_installed", "reboot_required", "asset_no", "kind", "domain", "tags"], "kernels-hosts.csv")
         return rows
-
-    @router.get("/software", dependencies=read)
-    def software(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128),
-                 limit: int = Query(100, ge=1, le=10000)) -> list[dict]:
-        return repo.software_search(q.strip(), limit, host)
-
-    @router.get("/software-hosts", dependencies=read)
-    def software_hosts(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128)) -> list[dict]:
-        return assets.annotate(repo.software_hosts(q.strip(), host))
-
-    @router.get("/software/{name:path}", dependencies=read, response_model=None)
-    def software_detail(name: str, version: str | None = Query(None, max_length=256, description="이 버전을 가진 호스트만(정확히 일치)"),
-                        below: str | None = Query(None, max_length=256, description="이 버전보다 낮은 호스트만(숫자·문자 토큰 비교, 같은 버전은 제외)"),
-                        host: str | None = Query(None, max_length=128), fmt: str = _FORMAT) -> Response | dict:
-        """version·below 는 hosts 만 거른다 — versions(분포)는 선택한 host 범위 전체다(미선택 시 모든 서버). 한 호스트에 여러 버전이 공존하면 버전(행) 단위로 거르고,
-        일치하는 행이 없어도 패키지가 있으면 200(빈 hosts)이다. 404 는 패키지가 아예 없을 때만."""
-        detail = repo.software_detail(name)
-        if detail is None:
-            raise HTTPException(404, "package not found")
-        if host is not None:
-            detail["hosts"] = [row for row in detail["hosts"] if row["host_id"] == host]
-            detail["versions"] = [{"version": value, "host_count": 1}
-                                  for value in sorted({row["version"] for row in detail["hosts"]}, key=version_key, reverse=True)]
-        version, below = version or None, below or None   # 빈 값은 필터가 아니다
-        limit = version_key(below) if below is not None else None
-        detail["hosts"] = [h for h in detail["hosts"]
-                           if (version is None or h["version"] == version) and (limit is None or version_key(h["version"]) < limit)]
-        detail["filter"] = {"version": version, "below": below}
-        book = assets.book()
-        assets.annotate(detail["hosts"], book)
-        for host_row in detail["hosts"]:
-            owners = book.host_view(host_row["host_id"])
-            host_row["primary_owner"] = owners["primary_owner"]
-            host_row["secondary_owner"] = owners["secondary_owner"]
-        if fmt == "csv":
-            return csv_response(detail["hosts"], ["host_id", "hostname", "version", "arch", "source", "asset_no", "kind", "domain",
-                                                  "primary_owner", "secondary_owner"],
-                                "software-hosts.csv")
-        return detail
 
     @router.get("/events", dependencies=read, response_model=None)
     def events(host: str | None = None, type: str | None = None, since: str | None = None,

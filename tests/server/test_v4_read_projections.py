@@ -120,7 +120,7 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     packages = [PackageRecord("dpkg", "CorpDesk", "1.2.3", "amd64"),
         PackageRecord("dpkg", "CorpDesk", "1.2.4", "amd64"),
         PackageRecord("rpm", "CorpDesk", "1.2.3", "x86_64"),
-        PackageRecord("dpkg", "Unclassified", "5", "amd64")]
+        PackageRecord("dpkg", "Unclassified", "5", "amd64", package_type="application")]
     for host_id in ("host-a", "host-b"):
         assert client.post("/v1/ingest", headers=ING,
             json=make_snapshot(host_id=host_id, packages=packages[:1]).to_dict()).status_code == 200
@@ -211,7 +211,8 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
 
 def test_request_queue_pending_first_filters_and_request_number_search(repo, clock):
     client = _client(repo, clock)
-    packages = [PackageRecord("dpkg", f"queue-app-{index:02d}", "1", "amd64") for index in range(51)]
+    packages = [PackageRecord("dpkg", f"queue-app-{index:02d}", "1", "amd64", package_type="application")
+                for index in range(51)]
     assert client.post("/v1/ingest", headers=ING,
         json=make_snapshot(host_id="queue-host", packages=packages).to_dict()).status_code == 200
     requester = _user(client, "queue-requester", "request")

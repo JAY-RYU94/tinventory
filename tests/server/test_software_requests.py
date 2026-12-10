@@ -46,21 +46,26 @@ def _classify(client, admin_headers, name="CorpDesk", category="business_app"):
     return response.json()
 
 
-def test_read_only_and_unclassified_packages_cannot_request(client):
+def test_uncategorized_apps_can_be_requested_in_scope_but_os_packages_cannot(client):
     _seed(client)
+    _user(client, "sw-admin", "admin")
+    admin = _login(client, "sw-admin")
     requester = _user(client, "requester", "request")
     request_headers = _login(client, "requester")
     assert client.get("/v1/whoami", headers=request_headers).json() == {"role": "request"}
     assert client.get("/v1/software-products", headers=RD).status_code == 200
-    assert client.get("/v1/software-products", headers=RD).json()["items"][0]["category"] == "needs_review"
     body = {"source": "dpkg", "name": "CorpDesk", "arch": "amd64", "version": "1.2.3",
             "purpose": "고객 문서 작성", "host_ids": ["host-a"]}
     assert client.post("/v1/software-requests", headers=RD, json=body).status_code == 403
-    # 업무용으로 확인되지 않은 앱과 개발 의존성은 요청 API에서도 차단한다.
     scope = client.put(f"/v1/software-request-scopes/{requester['id']}", headers=AD,
                        json={"host_ids": ["host-a"]})
     assert scope.status_code == 403  # 정적 관리자 토큰에는 개인 감사 주체가 없으므로 권한 승격을 허용하지 않는다
+    assert client.post("/v1/software-requests", headers=request_headers, json=body).status_code == 403
+    assert client.put(f"/v1/software-request-scopes/{requester['id']}", headers=admin,
+                      json={"host_ids": ["host-a"]}).status_code == 200
     assert client.post("/v1/software-requests", headers=request_headers, json=body).status_code == 422
+    _classify(client, admin, category="needs_review")
+    assert client.post("/v1/software-requests", headers=request_headers, json=body).status_code == 201
 
 
 def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):

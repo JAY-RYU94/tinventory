@@ -182,7 +182,8 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
     <span className="grid-select" ref={root} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
     }}>
-      <button ref={trigger} type="button" className="grid-select-trigger" aria-label={`${ariaLabel}: ${selected?.[1] ?? value ?? "선택"}`}
+      <button ref={trigger} type="button" className="grid-select-trigger" data-focus-key={ariaLabel}
+        aria-label={`${ariaLabel}: ${selected?.[1] ?? value ?? "선택"}`}
         aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
         onClick={() => open ? closeMenu() : openMenu()}>
         <span className="grid-select-value">{selected?.[1] ?? value ?? "선택"}</span>
@@ -279,12 +280,13 @@ export function GridBody({ columns, rows, options = {}, sortIndex = -1, directio
 }
 
 export function SortableGrid({ columns, rows, options, emptyMessage = "데이터가 없습니다.", toolbar, frame, footer, pageKey,
-  sortMemory, sortLabel = "표 정렬 기준", status, beforeRows }) {
-  const [sort, setSort] = useState(sortMemory?.value || "");
-  const id = useId();
+  sortMemory, sortLabel = "표 정렬 기준", sortControl, status, beforeRows }) {
+  const [localSort, setSort] = useState(sortMemory?.value || "");
+  const sort = sortControl?.value ?? localSort;
   const [index, direction] = sort.split(":");
   const sortIndex = index === "" ? -1 : Number(index);
   const update = (value) => {
+    if (sortControl) { sortControl.onChange(value); return; }
     if (sortMemory) sortMemory.value = value;
     setSort(value);
   };
@@ -295,12 +297,12 @@ export function SortableGrid({ columns, rows, options, emptyMessage = "데이터
     update(sort === initial ? reverse : sort === reverse ? "" : initial);
   };
   const controls = <>
-    {columns.some((column) => column.sort) &&
+    {columns.some((column) => column.sort || column.serverSort) &&
       <SortSelect label={sortLabel} value={sort} columns={columns} onChange={update} />
     }
     {toolbar}
   </>;
-  const ordered = sortIndex < 0 ? rows : orderedRows(rows, columns[sortIndex], Number(direction));
+  const ordered = sortControl || sortIndex < 0 ? rows : orderedRows(rows, columns[sortIndex], Number(direction));
   const body = status || <GridBody key={pageKey} columns={columns} rows={ordered} options={options} emptyMessage={emptyMessage}
     sortIndex={sortIndex} direction={direction === "-1" ? "desc" : "asc"} toggle={toggle} footer={footer} beforeRows={beforeRows} />;
   return frame

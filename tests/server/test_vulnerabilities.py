@@ -78,7 +78,8 @@ def test_kev_nvd_sync_retains_official_metadata_and_exact_install_evidence(repo,
     admin = _session(client, "vuln-admin")
     feeds = VulnerabilityFeedService(repo, clock, FakeFetcher(), nvd_api_key="secret-nvd-key")
     result = feeds.sync()
-    assert [item["state"] for item in result["feeds"]] == ["ok", "ok"]
+    assert {item["source"]: item["state"] for item in result["feeds"]} == {
+        "cisa_kev": "ok", "nvd": "ok", "nvd_cpe": "ok"}
     kev = client.get("/v1/vulnerabilities", headers=RD, params={"kev": "true"})
     assert kev.status_code == 200, kev.text
     row = kev.json()["items"][0]

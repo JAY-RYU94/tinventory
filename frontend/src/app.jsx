@@ -1,24 +1,23 @@
+import { ApiError, createApiClient, NET_DOWN } from "./api-client";
+import { createApprovalRoutes, compactKstTime, IMPACT_STATUS, requestHostPredicate, workflowImpactLabel, workflowRequestLabel } from "./approval-routes";
+import { currentReturn, hashOf, hashOfExact, parseHash, replaceQuery, replaceQueryExact, returnHash, setQuery, withFormat } from "./navigation";
+import { createSoftwareView } from "./software-routes";
 import { Distribution, Overview, KernelDistribution } from "./overview";
-import { ApprovalRequestDialog } from "./approval-request-dialog";
-import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
 import { createElement, createRef, useId, useState } from "react";
 import { InventoryList } from "./inventory-list";
-import { SoftwareInventory } from "./software-inventory";
 import { GridFrame, GridSelect, GridToggle, SortableGrid } from "./ui-table";
 import { AccountGrid, PersonalAccount } from "./account-settings";
 import { IssueTokenDialog, RevokeTokenDialog, ScopeDialog, UserDialog } from "./account-dialogs";
-import { HostSoftware, requestableSoftware } from "./host-software";
+import { HostSoftware } from "./host-software";
 import { CollectionGrid } from "./collection-grid";
 import { ReportMarkdown, ReportsList } from "./reports";
 import { Settings } from "./settings";
 import { Enrollment } from "./enrollment";
-import { ClassificationDialog, ClassificationHistory, HostRequestChoices, PreapprovalDialog } from "./business-dialogs";
 import { AssetEditor } from "./asset-editor";
 import { AssetCsvImportDialog } from "./asset-csv-import";
 import { IpRangesManager } from "./ip-ranges";
 import { hostOptions } from "./host-groups";
 import { FeedDetails, FeedSyncButton, VulnerabilityDetail, VulnerabilityExpansion, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
-import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
 import { Icon, screenNames as SCREEN } from "./workspace";
 
 export function startApp(workspace) {
@@ -38,7 +37,6 @@ export function startApp(workspace) {
 
   // 권한 부족(403)과 '관리자 전용 컨트롤을 끈 이유'는 이 문구 하나로 통일한다.
   const ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다";
-  const NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도).";
   const PAGE_ROWS = 200; // 표는 한 번에 이만큼만 그리고 '더 보기'로 늘린다
 
   const EVENT_LABELS = {
@@ -73,19 +71,9 @@ export function startApp(workspace) {
 
   // 자산 화면으로 가는 링크는 '지금 보던 화면'을 return 으로 싣는다 — 저장·삭제 뒤 같은 자리로 돌아오기 위해서다.
   // 검색어 입력으로 주소가 바뀌었을 수 있으므로 클릭하는 순간의 화면으로 다시 계산한다(아래 $app click 핸들러).
-  function currentReturn() {
-    const raw = location.hash || "#/overview";
-    const i = raw.indexOf("?");
-    if (i < 0) return raw;
-    const q = new URLSearchParams(raw.slice(i + 1));
-    q.delete("return"); // 중첩하면 주소가 계속 길어진다
-    const s = q.toString();
-    return s ? `${raw.slice(0, i)}?${s}` : raw.slice(0, i);
-  }
   const withReturn = (path) => `${path}${path.includes("?") ? "&" : "?"}return=${enc(currentReturn())}`;
   // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
   const assetLink = (path, text, className = "") => <a href={withReturn(path)} data-ret={path} className={`nobreak ${className}`.trim()}>{text}</a>;
-  const returnHash = (q) => { const r = q.get("return"); return r && /^#\//.test(r) ? r : null; };
   $app.addEventListener("click", (e) => {
     const a = e.target.closest && e.target.closest("a[data-ret]");
     if (a) a.setAttribute("href", withReturn(a.dataset.ret));
@@ -144,78 +132,11 @@ export function startApp(workspace) {
   const isAdmin = () => role === "admin";
   const isAdminSession = () => role === "admin" && authKind === "session";
   const canSubmitSoftware = () => role === "admin" || (role === "request" && authKind === "session");
-  const softwareRequestAccessHint = "SW 사용 승인을 신청하려면 요청자 또는 관리자 계정으로 접속하세요.";
-  const ownsSoftwareRequest = (request) => canSubmitSoftware() && !!callerUserId && request.requester_id === callerUserId;
-  const requestHostPredicate = (scope) => {
-    const ids = new Set(scope.host_ids);
-    return (id) => scope.all_hosts === true || ids.has(id);
-  };
   // 조회 전용 토큰이면 관리자 전용 컨트롤을 끈다 — 폼을 채우고 눌러 본 뒤에야 403 을 만나지 않게 이유를 툴팁으로 남긴다.
   const adminNote = () => isAdmin() ? null : <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {ADMIN_ONLY}.</p>;
   const errMsg = (err, prefix) => (err.status === 403 ? ADMIN_ONLY : prefix ? `${prefix}: ${err.message}` : err.message);
 
-  // ---------- API ----------
-  class ApiError extends Error {
-    constructor(status, message) { super(message); this.status = status; }
-  }
-  async function request(path, opts = {}) {
-    const headers = { Authorization: `Bearer ${token}` };
-    if (opts.body) headers["Content-Type"] = "application/json";
-    let res;
-    try { res = await fetch(path, { ...opts, headers }); } catch (_) { throw new ApiError(0, NET_DOWN); }
-    if (res.status === 401) { logout("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요."); throw new ApiError(401, "인증이 필요합니다."); }
-    if (!res.ok) {
-      let msg = res.statusText;
-      try {
-        const j = await res.json();
-        msg = typeof j.detail === "string" ? j.detail
-          : Array.isArray(j.detail) ? j.detail.map((d) => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`).join("; ") : JSON.stringify(j.detail);
-      } catch (_) { /* 본문 없음 */ }
-      throw new ApiError(res.status, msg);
-    }
-    return res;
-  }
-  const api = async (path, opts) => (await request(path, opts)).json();
-  async function download(path, filename) {
-    const blob = await (await request(path)).blob();
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.download = filename;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
-  }
-  const withFormat = (params) => new URLSearchParams([...params, ["format", "csv"]]);
-
-  // ---------- 라우팅 ----------
-  const safeDecode = (s) => { try { return decodeURIComponent(s); } catch (_) { return s; } };
-  function parseHash() {
-    const raw = location.hash || "#/overview";
-    const i = raw.indexOf("?");
-    const path = i < 0 ? raw.slice(1) : raw.slice(1, i);
-    return { segments: path.split("/").filter(Boolean).map(safeDecode), query: new URLSearchParams(i < 0 ? "" : raw.slice(i + 1)) };
-  }
-  function hashOf(base, params) {
-    const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
-    const s = q.toString();
-    return s ? `${base}?${s}` : base;
-  }
-  function hashOfExact(base, params, keepEmpty = []) {
-    const preserve = new Set(keepEmpty);
-    const q = new URLSearchParams();
-    for (const [key, value] of Object.entries(params)) {
-      if (value === null || value === undefined || value === false) continue;
-      if (value === "" && !preserve.has(key)) continue;
-      q.set(key, String(value));
-    }
-    const search = q.toString();
-    return search ? `${base}?${search}` : base;
-  }
-  const replaceQueryExact = (base, params, keepEmpty = []) => history.replaceState(null, "", hashOfExact(base, params, keepEmpty));
-  const setQuery = (base, params) => { location.hash = hashOf(base, params); };
-  // 입력 중 주소만 갱신(hashchange 를 일으키지 않으므로 화면을 다시 그리지 않고 포커스·커서가 유지된다)
-  const replaceQuery = (base, params) => history.replaceState(null, "", hashOf(base, params));
+  const { api, download } = createApiClient({ getToken: () => token, onUnauthorized: logout });
 
   // 태그 필터는 `team:infra` 와 `team=infra` 둘 다 받는다(서버 규약은 key:value).
   const normTags = (s) => (s || "").split(",").map((t) => t.trim()).filter(Boolean).map((t) => (t.includes(":") || !t.includes("=") ? t : t.replace("=", ":"))).join(",");
@@ -241,8 +162,6 @@ export function startApp(workspace) {
     </>;
   }
 
-  const VIEWS = { accounts: viewMyAccount, users: viewUsers, tokens: viewTokens, overview: viewOverview, kernels: viewKernels, software: viewSoftware, hosts: viewHosts, assets: viewAssets, containers: viewContainers, events: viewEvents, reports: viewReports, settings: viewSettings, network: viewNetwork, enroll: viewEnroll, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests, cves: viewVulnerabilities };
-
   const documentTitle = (name, sub) => (sub ? `${sub} · ${SCREEN[name]} · swinventory` : `${SCREEN[name]} · swinventory`);
 
   async function loadRole() {
@@ -259,12 +178,12 @@ export function startApp(workspace) {
   }
 
   // 초점: 화면(경로)을 옮기면 제목(h1)으로 보낸다. 같은 화면에서 주소의 query 만 바뀌어 다시 그릴 때(필터 select·체크박스 등)는
-  // 사용자가 만지던 컨트롤에 초점을 돌려준다 — 컨트롤은 매번 새로 만들어지므로 '태그|이름(aria-label 또는 글자)'로 짝을 짓는다.
+  // 새로 그려진 컨트롤은 고정 키 또는 접근 가능한 이름으로 찾아 초점을 되돌린다.
   // 접근 가능한 이름이 같은 컨트롤이 한 화면에 둘이면 첫 번째로 돌아간다(지금 화면에는 그런 필터 컨트롤이 없다).
   let lastPath = "";
   let pendingFocus = null; // 다시 그리기 직전에 초점이 있던 컨트롤의 키(afterRender 가 쓰고 비운다)
   const FOCUSABLE = "a[href], button, input, select, textarea";
-  const controlKey = (el) => `${el.localName}|${(el.getAttribute("aria-label") || el.textContent || "").trim()}`;
+  const controlKey = (el) => `${el.localName}|${(el.dataset.focusKey || el.getAttribute("aria-label") || el.textContent || "").trim()}`;
   const findControl = (key) => [...$app.querySelectorAll(FOCUSABLE)].find((el) => controlKey(el) === key);
   const rememberFocus = () => { const el = document.activeElement; return el && $app.contains(el) && el.matches(FOCUSABLE) ? controlKey(el) : null; };
   function restoreFocus(key) {
@@ -485,80 +404,6 @@ export function startApp(workspace) {
         {!hasPolicy && <span className="muted">하한선이 설정되지 않았습니다 — <a href="#/settings">설정에서 지정</a></span>}
       </>,
     });
-  }
-
-  // ---------- 소프트웨어 ----------
-  async function viewSoftware(rest, q) {
-    if (rest[0]) return softwareDetail(rest.join("/"), q);
-    const hostId = q.get("host") || "";
-    const initialQuery = q.get("q") || "";
-    const params = new URLSearchParams();
-    if (hostId) params.set("host", hostId);
-    if (initialQuery.trim()) params.set("q", initialQuery.trim());
-    params.set("limit", "10000");
-    const [hosts, initialRows] = await Promise.all([api("/v1/hosts"), api(`/v1/software?${params}`)]);
-    return createElement(SoftwareInventory, { key: `${hostId}|${initialQuery}`, hosts, initialRows, hostId, initialQuery, api,
-      errorMessage: errMsg, replaceQuery, setQuery });
-  }
-
-  async function softwareDetail(name, q) {
-    const initial = { version: q.get("version") || "", below: (q.get("below") || "").trim(), host: q.get("host") || "" };
-    const explicitReturn = returnHash(q);
-    const path = `/v1/software/${enc(name)}`;
-    const base = `#/software/${enc(name)}`;
-    const params = () => new URLSearchParams(Object.entries(initial).filter(([, value]) => value));
-    const [detail, hosts] = await Promise.all([api(`${path}?${params()}`), api("/v1/hosts")]);
-    const softwareList = explicitReturn || `#/software${initial.host ? `?host=${enc(initial.host)}` : ""}`;
-    const versionList = hashOf(base, { host: initial.host, return: softwareList });
-    const navigate = (criteria) => setQuery(base, { ...criteria, ...(explicitReturn ? { return: explicitReturn } : {}) });
-    if (!initial.version && !initial.below) {
-      const versionColumns = [
-        { title: "버전", mono: true, sort: (row) => row.version,
-          render: (row) => row.version
-            ? <a className="record-link" href={hashOf(base, {
-              version: row.version, host: initial.host, return: versionList,
-            })}>{row.version}</a>
-            : <span className="muted">버전 미기록</span> },
-        { title: "호스트 수", align: "right", sort: (row) => row.host_count,
-          render: (row) => row.host_count.toLocaleString("ko-KR") },
-      ];
-      return <div className="list-workspace">
-        <a className="back-link" href={softwareList}>← 소프트웨어 목록</a>
-        <GridFrame as="h1" title={detail.name} icon="software" count={detail.versions.length} countUnit="개">
-          <p className="hint">버전별 설치 호스트 수입니다. 버전을 선택하면 해당 버전이 설치된 호스트를 확인할 수 있습니다.</p>
-          <form className="grid-inline-form" onSubmit={(event) => {
-            event.preventDefault();
-            const below = new FormData(event.currentTarget).get("below").trim();
-            if (below) setQuery(base, { below, host: initial.host, return: versionList });
-          }}>
-            <label htmlFor="below-version">이 버전 미만 호스트 보기</label>
-            <input type="text" id="below-version" name="below" placeholder="예: 3.0.11" size={14} />
-            <button type="submit">조회</button>
-          </form>
-          <SortableGrid columns={versionColumns} rows={detail.versions}
-            options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${detail.name} 설치 버전` }}
-            emptyMessage="설치 버전 정보가 없습니다." />
-        </GridFrame>
-      </div>;
-    }
-
-    const back = explicitReturn || versionList;
-    const columns = [
-      { title: "호스트", sort: (r) => r.hostname, render: (r) => <a href={`#/hosts/${enc(r.host_id)}`}>{r.hostname}</a> },
-      ...assetCols,
-      { title: "버전", mono: true, sort: (r) => r.version, render: (r) => r.version || "-" },
-      { title: "아키텍처", sort: (r) => r.arch, render: (r) => r.arch || "-" },
-      { title: "출처", sort: (r) => r.source, render: (r) => r.source },
-    ];
-    const hostCount = new Set(detail.hosts.map((host) => host.host_id)).size;
-    const hostViewTitle = initial.version ? `버전 ${initial.version} 설치 호스트` : `${initial.below} 미만 설치 호스트`;
-    return <CollectionGrid documentTitle={name} title={detail.name} titleClass="mono" before={<a className="back-link" href={back}>← 이전 화면</a>}
-      frame={{ title: <>{hostViewTitle} <span className="list-count">({hostCount})</span></>, icon: "software", count: null }}
-      initial={initial} initialResult={{ rows: detail.hosts }} columns={columns} navigate={navigate}
-      groups={{ expandedServers, label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
-      download={() => download(`${path}?${withFormat(params())}`, `${name}-hosts.csv`)}
-      summary={<p className="hint">선택한 버전이 설치된 호스트입니다. 호스트 행을 펼치면 설치 정보를 확인할 수 있습니다.</p>}
-      filters={(criteria, go) => <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />} />;
   }
 
   // ---------- 호스트 ----------
@@ -1493,7 +1338,7 @@ export function startApp(workspace) {
       return result;
     };
     const load = async (criteria) => ({ rows: await api(`/v1/network/ips?${params(criteria)}`) });
-    const [initialResult, hosts, ipRanges] = await Promise.all([load(initial), api("/v1/hosts"), api("/v1/network/ip-ranges")]);
+    const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
     const toggleRef = createRef();
     const columns = [
       { title: "IP", mono: true, sort: (r) => r.cidr, render: (r) => r.cidr },
@@ -1512,7 +1357,7 @@ export function startApp(workspace) {
       const duplicate = items.find((item) => item.duplicate);
       return <>{(duplicate || items[0]).cidr}{duplicate && <span className="badge err">IP 충돌</span>}</>;
     };
-    const actions = ({ refresh, notify }) => isAdmin() && <IpRangesManager initialRules={ipRanges.rules} api={api} refresh={refresh} notify={notify} />;
+    const actions = ({ refresh, notify }) => isAdmin() && <IpRangesManager api={api} refresh={refresh} notify={notify} />;
     return <CollectionGrid title="네트워크" tabs={netTabs("ips")} frame={{ title: "호스트별 IP·MAC", icon: "network", actions }}
       initial={initial} initialResult={initialResult} columns={columns}
       groups={{ expandedServers, label: "네트워크 주소", previewTitle: "IP 주소", preview }}
@@ -1607,7 +1452,7 @@ export function startApp(workspace) {
       { title: "IP", mono: true, render: (host) => host.ips.slice(0, 2).join(", ") || "-" },
       { title: "등록 시각", sort: (host) => stamp(host.first_seen), render: (host) => timeEl(host.first_seen) },
     ];
-    return <Enrollment initialHosts={known} baseUrl={location.origin} getHosts={getHosts} columns={columns}
+    return <Enrollment initialHosts={known} getHosts={getHosts} columns={columns}
       disabledReason={isAdmin() ? undefined : ADMIN_ONLY}
       load={(options) => api(`/v1/enrollment?${new URLSearchParams(options)}`)}
       errorMessage={(err) => err.status === 403 ? `공용 수집 토큰을 조회하려면 ${ADMIN_ONLY}.` : `명령을 만들지 못했습니다: ${err.message}`} />;
@@ -1809,334 +1654,6 @@ export function startApp(workspace) {
       emptyMessage="조건에 맞는 API 토큰이 없습니다." />;
   }
 
-  // ---------- 업무용 앱 분류·사용 승인 ----------
-  const PRODUCT_CATEGORIES = {
-    business_app: "업무용 앱", os_package: "OS 패키지",
-    development_dependency: "개발 라이브러리·의존성", needs_review: "분류 확인 필요",
-  };
-  const REQUEST_STATUS = {
-    submitted: ["접수", "neutral"], reviewing: ["검토 중", "warn"],
-    needs_changes: ["보완 요청", "warn"], approved: ["승인", "ok"],
-    rejected: ["반려", "err"], withdrawn: ["철회", ""],
-  };
-  const IMPACT_STATUS = {
-    confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"],
-    no_observed_match: ["확정 일치 없음", "neutral"], not_assessed: ["미평가", ""],
-    not_affected: ["영향 없음 판정", "ok"],
-  };
-  const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
-  const workflowRequestLabel = (value) => REQUEST_STATUS[value]?.[0] || (value ? String(value) : "요청 없음");
-  const workflowImpactLabel = (value) => value === "affected" ? "영향 확인·확인 필요"
-    : IMPACT_STATUS[value]?.[0] || (value ? String(value) : "판정 정보 없음");
-  const compactKstTime = (iso) => {
-    if (!iso) return <span className="muted">미지정</span>;
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return <time dateTime={iso} title={String(iso)}>{String(iso)}</time>;
-    const parts = new Map(new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    }).formatToParts(date).map((part) => [part.type, part.value]));
-    const full = `${parts.get("year")}-${parts.get("month")}-${parts.get("day")} ${parts.get("hour")}:${parts.get("minute")} KST`;
-    return <time dateTime={iso} title={full}>{parts.get("month")}-{parts.get("day")} {parts.get("hour")}:{parts.get("minute")}</time>;
-  };
-  function openHostRequest(hostId, hostname, assetNo, items, opener, onClear) {
-    const queueLink = hashOf("#/sw-requests", { host: hostId, scope: "all" });
-    const close = () => workspace.update({ dialog: null });
-    workspace.update({ dialog: <ApprovalRequestDialog items={items} opener={opener} hostName={hostname || hostId} assetNo={assetNo}
-      impactLabel={workflowImpactLabel} onClose={close} queueLink={queueLink}
-      receiptLink={(item) => hashOf(`#/sw-requests/batches/${item.id}`, { return: queueLink })}
-      submit={async (payload) => {
-        if (!opener.isConnected || items.some((row) => !requestableSoftware(row))) {
-          throw new Error("설치 상태가 바뀌었습니다. 호스트의 소프트웨어 목록을 새로고침한 뒤 다시 선택하세요.");
-        }
-        try {
-          return await api("/v1/software-request-batches", { method: "POST", body: JSON.stringify({ host_id: hostId, ...payload }) });
-        } catch (err) {
-          const message = err.status === 409 ? `${err.message} 설치·승인·진행 요청 상태를 새로 확인하세요.`
-            : err.status === 403 ? err.message : errMsg(err);
-          throw new Error(message);
-        }
-      }}
-      onAccepted={(result) => {
-        if (result.batches) onClear();
-        else {
-          const [path, search] = currentReturn().split("?");
-          const params = new URLSearchParams(search);
-          if (path.startsWith("#/hosts/")) params.set("section", "software");
-          const query = params.toString();
-          const back = query ? `${path}?${query}` : path;
-          close();
-          location.hash = hashOf(`#/sw-requests/batches/${enc(result.id)}`, { return: back });
-        }
-      }} /> });
-  }
-  function registerPreapproval(opener, onSaved, item = {}) {
-    showDialog(<PreapprovalDialog item={item} opener={opener} errorMessage={errMsg}
-      onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(); }}
-      submit={(payload) => api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) })} />);
-  }
-
-  async function viewPreapprovals(q) {
-    const base = "#/business-apps/allowlist";
-    const initial = { q: q.get("q") || "", page: Math.max(1, Number(q.get("page")) || 1) };
-    const pageSize = 50;
-    const load = async (criteria) => {
-      const result = await api(`/v1/software-preapprovals?${new URLSearchParams(criteria)}`);
-      const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
-      if (!result.items.length && criteria.page > lastPage) return load({ ...criteria, page: lastPage });
-      return { rows: result.items, total: result.total, page: criteria.page };
-    };
-    const initialResult = await load(initial);
-    if (initialResult.page !== initial.page) replaceQuery(base, { ...initial, page: initialResult.page });
-    const columns = (refresh, _criteria, notify) => [
-      { title: "패키지명", icon: "software", sort: (row) => row.name, render: (row) => <strong>{row.name}</strong> },
-      { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version },
-      { title: "출처", sort: (row) => row.source, render: (row) => row.source },
-      { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "미기록" },
-      { title: "등록자", icon: "accounts", sort: (row) => row.registered_by_name, render: (row) => row.registered_by_name },
-      { title: "등록일", icon: "events", sort: (row) => row.registered_at, render: (row) => timeEl(row.registered_at) },
-      ...(isAdminSession() ? [{ title: "작업", render: (row) => <span className="row-actions">
-        <button type="button" onClick={async (event) => {
-          if (!confirm(`${row.name} ${row.version}의 중앙 허용을 해제할까요? 별도 호스트 승인이 있는 설치 항목은 계속 허용됩니다.`)) return;
-          const button = event.currentTarget;
-          button.disabled = true;
-          notify("");
-          try {
-            await api(`/v1/software-preapprovals/${row.id}`, { method: "DELETE" });
-            notify("중앙 허용을 해제했습니다.");
-            refresh();
-          } catch (err) {
-            notify(errMsg(err), "alert");
-            button.disabled = false;
-          }
-        }}>허용 해제</button>
-      </span> }] : []),
-    ];
-    const actions = ({ resetSearch, notify }) => isAdminSession() && <button type="button" className="primary" onClick={(event) =>
-      registerPreapproval(event.currentTarget, () => {
-        notify("중앙 허용 목록에 등록했습니다.");
-        resetSearch();
-      })}>사전 허용 등록</button>;
-    return <CollectionGrid frame={{ title: "중앙 허용 목록", icon: "business-apps", actions, countUnit: "건" }}
-      documentTitle="중앙 허용 목록" before={<a className="back-link" href="#/business-apps">← 업무용 앱</a>}
-      initial={initial} initialResult={initialResult} pageSize={pageSize} columns={columns}
-      load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
-      search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색", maxLength: 200 }}
-      emptyMessage="조건에 맞는 중앙 사전 허용 항목이 없습니다."
-      after={<>
-        <p className="hint">등록한 버전이 설치되면 해당 호스트의 허용 목록에 자동으로 표시됩니다.</p>
-        {role === "admin" && !isAdminSession() && <p className="hint">등록·해제는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.</p>}
-      </>} />;
-  }
-
-  async function viewBusinessSoftware(rest, q, alive) {
-    if (rest[0] === "allowlist") return viewPreapprovals(q);
-    const initial = { q: q.get("q") || "", category: q.get("category") || "", page: Math.max(1, Number(q.get("page") || 1)) };
-    const base = "#/business-apps";
-    const pageSize = 50;
-    const load = async ({ page, q: term, category }) => {
-      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
-      if (term.trim()) params.set("q", term.trim());
-      if (category) params.set("category", category);
-      const result = await api(`/v1/software-products?${params}`);
-      return { rows: result.items, total: result.total };
-    };
-    const columns = (refresh, _criteria, notice) => [
-      { title: "제품", icon: "software", sort: (p) => p.product_name || p.name, render: (p) => <>
-        <a className="record-link" href={`#/software/${enc(p.name)}`}>{p.product_name || p.name}</a>
-        {p.product_name && p.product_name !== p.name && <span className="muted"> · {p.name}</span>}
-      </> },
-      { title: "출처 / 아키텍처", render: (p) => `${p.source} · ${p.arch || "-"}` },
-      { title: "분류", sort: (p) => productLabel(p.category), render: (p) => <span className={`badge ${p.category === "business_app" ? "ok" :
-        p.category === "needs_review" ? "warn" : "neutral"}`}>{productLabel(p.category)}</span> },
-      { title: "설치 / 호스트 / 버전", desc: true, sort: (p) => p.install_count,
-        render: (p) => `${p.install_count}설치 · ${p.host_count}대 · ${p.version_count}개 버전` },
-      { title: "게시자 / 근거", render: (p) => <span title={p.classification_evidence || "분류 이력이 없습니다."}>
-        {p.publisher || "게시자 미기록"} · {p.classification_evidence || "분류 근거 없음"}
-      </span> },
-      { title: "작업", render: (p) => <span className="row-actions">
-        {isAdminSession() && <>
-          <button type="button" onClick={(event) => editClassification(p, event.currentTarget, refresh, notice)}>분류 편집</button>
-          <button type="button" onClick={(event) => classificationHistory(p, event.currentTarget, notice)}>분류 이력</button>
-        </>}
-        {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
-          onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
-        {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
-        {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
-      </span> },
-    ];
-    const productHistory = (product) => api(`/v1/software-classification-history?${new URLSearchParams({
-      source: product.source, name: product.name, arch: product.arch,
-    })}`);
-    async function editClassification(product, opener, refresh, notice) {
-      try {
-        const [latest] = await productHistory(product);
-        if (!alive() || !opener.isConnected) return;
-        showDialog(<ClassificationDialog product={product} categories={PRODUCT_CATEGORIES} opener={opener}
-          lastChange={latest ? `${latest.changed_by_name} · ${fmtTime(latest.changed_at)}` : ""}
-          onClose={closeDialog} errorMessage={errMsg} submit={async (payload) => {
-            await api("/v1/software-products/classification", { method: "PUT", body: JSON.stringify(payload) });
-            if (alive()) {
-              refresh();
-              notice(`${product.name} 분류를 저장했습니다.`);
-            }
-          }} />);
-      } catch (failure) { if (alive()) notice(errMsg(failure), "alert"); }
-    }
-    async function classificationHistory(product, opener, notice) {
-      try {
-        const rows = await productHistory(product);
-        if (!alive() || !opener.isConnected) return;
-        showDialog(<ClassificationHistory product={product} rows={rows} productLabel={productLabel} time={timeEl}
-          opener={opener} onClose={closeDialog} />);
-      } catch (failure) { if (alive()) notice(errMsg(failure), "alert"); }
-    }
-    async function requestProduct(product, opener) {
-      if (!canSubmitSoftware()) return;
-      try {
-        const [detail, hostRows, scope] = await Promise.all([
-          api(`/v1/software/${enc(product.name)}`), api("/v1/hosts"), api("/v1/software-request-scopes/me"),
-        ]);
-        const permitted = requestHostPredicate(scope);
-        const installs = detail.hosts.filter((item) => item.source === product.source && item.arch === product.arch
-          && permitted(item.host_id) && String(item.version || "").trim());
-        const hostsById = new Map(hostRows.map((host) => [host.host_id, host]));
-        const grouped = new Map();
-        installs.forEach((item) => {
-          if (!grouped.has(item.host_id)) grouped.set(item.host_id, new Set());
-          grouped.get(item.host_id).add(item.version);
-        });
-        const choices = [...grouped].map(([hostId, versions]) => {
-          const host = hostsById.get(hostId) || { host_id: hostId, hostname: hostId, asset_no: "" };
-          const href = hashOf(`#/hosts/${enc(hostId)}`, { section: "software", software_q: product.name });
-          return { host, href, versions: [...versions].sort(collator.compare) };
-        });
-        if (!alive() || !opener.isConnected) return;
-        if (!choices.length) {
-          alert("요청 범위에 이 제품이 설치된 호스트가 없습니다. 관리자가 호스트 범위를 지정했는지 확인하세요.");
-          return;
-        }
-        showDialog(<HostRequestChoices product={product} choices={choices} opener={opener} onClose={closeDialog} />);
-      } catch (err) { if (alive()) alert(`요청 대상 호스트를 불러오지 못했습니다: ${errMsg(err)}`); }
-    }
-    const canSubmit = canSubmitSoftware();
-    return <CollectionGrid frame={{ title: "업무용 앱", icon: "business-apps", countUnit: "건",
-      actions: <>
-        <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
-        {canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
-      </> }}
-      before={!canSubmit && <p className="notice">{softwareRequestAccessHint}</p>}
-      initial={initial} initialResult={await load(initial)} columns={columns} pageSize={pageSize}
-      load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
-      search={{ label: "업무용 앱 검색", placeholder: "패키지 이름 검색" }}
-      filters={(criteria, go) => <GridSelect label="분류" ariaLabel="업무용 앱 분류" value={criteria.category}
-        options={[["", "모든 분류"], ...Object.entries(PRODUCT_CATEGORIES)]} onChange={(category) => go({ category, page: 1 })} />}
-      emptyMessage="검색 결과가 없습니다."
-      after={<p className="hint">OS 패키지와 개발 의존성은 인벤토리 조회와 CVE 분석에 포함됩니다.</p>} />;
-  }
-
-  async function viewSoftwareRequests(rest, q, alive) {
-    if (rest[0] === "new") {
-      if (canSubmitSoftware()) return viewRequestHosts();
-      return <div className="list-workspace">
-        <a className="back-link" href="#/business-apps">← 업무용 앱</a>
-        <div className="page-heading"><h1>호스트에서 신청</h1></div>
-        <p className="notice">{softwareRequestAccessHint}</p>
-      </div>;
-    }
-    if (role !== "admin" && role !== "request") return <div><h1>SW 사용 승인</h1><div className="panel">이 계정에는 승인 요청 권한이 없습니다.</div></div>;
-    if (role === "request" && authKind !== "session") return <div><h1>SW 사용 승인</h1><div className="panel">승인 요청을 제출하거나 상태를 확인하려면 개인 계정으로 로그인하세요.</div></div>;
-    if (rest[0] === "batches") return rest[1] ? softwareRequestBatchDetail(rest[1], q, alive) : viewSoftwareRequestBatches(q, alive);
-    if (rest[0]) return softwareRequestDetail(Number(rest[0]), q, alive);
-    return viewSoftwareRequestBatches(q, alive);
-  }
-
-  async function viewRequestHosts() {
-    const [hosts, scope] = await Promise.all([api("/v1/hosts"), api("/v1/software-request-scopes/me")]);
-    const permitted = requestHostPredicate(scope);
-    const scopedHosts = hosts.filter((host) => permitted(host.host_id));
-    const emptyHostMessage = scope.all_hosts ? "등록된 호스트가 없습니다." : "신청 권한이 지정된 호스트가 없습니다. 관리자에게 호스트 범위를 요청하세요.";
-    return createElement(RequestHostPicker, { hosts: scopedHosts, emptyMessage: emptyHostMessage,
-      href: (host) => hashOf(`#/hosts/${enc(host.host_id)}`, { section: "software", software_filter: "requestable" }),
-    });
-  }
-
-  function viewSoftwareRequestBatches(q) {
-    const allowedScopes = role === "admin"
-      ? ["pending", "all", ...(isAdminSession() ? ["assigned"] : []), "overdue"]
-      : ["all", "pending"];
-    const defaultScope = role === "admin" ? "pending" : "all";
-    const chosenScope = q.get("scope") || defaultScope;
-    const status = q.get("status") || "";
-    const scope = allowedScopes.includes(chosenScope) ? chosenScope : defaultScope;
-    const initialFilters = {
-      q: q.get("q") || "", host: q.get("host") || "", status, security: q.get("security_impact") || "",
-      scope: scope === "pending" && status ? "all" : scope, sort: q.get("sort") || "",
-      direction: q.get("direction") || "asc", page: Math.max(1, Number(q.get("page") || 1)),
-    };
-    return createElement(ApprovalQueue, {
-      initialFilters, allowedScopes, canSubmit: canSubmitSoftware(), accessHint: !canSubmitSoftware() && softwareRequestAccessHint,
-      api, errorMessage: errMsg, hashOf, replaceQuery,
-      requestStatuses: REQUEST_STATUS, impacts: IMPACT_STATUS,
-      href: (row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`,
-      statusSummary: (batch) => batchStatusSummary(batch, workflowRequestLabel), securitySummary: batchSecuritySummary, compactTime: compactKstTime,
-    });
-  }
-
-  const activeAdmins = async () => (await api("/v1/users")).filter((user) => user.active && user.role === "admin");
-
-  async function softwareRequestBatchDetail(batchId, q, alive) {
-    if (!/^[1-9][0-9]*$/.test(String(batchId))) throw new ApiError(404, "승인 요청을 찾을 수 없습니다.");
-    const path = `/v1/software-request-batches/${enc(batchId)}`;
-    const batchHash = location.hash || `#/sw-requests/batches/${enc(batchId)}`;
-    const back = returnHash(q) || "#/sw-requests";
-    const admin = isAdminSession();
-    const [batch, admins] = await Promise.all([api(path), admin ? activeAdmins().catch(() => []) : []]);
-    return <BatchDetail initial={batch} admins={admins} back={back} callerUserId={callerUserId} canDecide={admin} canRequest={ownsSoftwareRequest(batch)}
-      requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel} compactTime={compactKstTime}
-      childHref={(item) => `#/sw-requests/${enc(item.id)}?return=${enc(batchHash)}`}
-      cveHref={(item, cve, current) => hashOfExact(`#/cves/${enc(cve.cve_id)}`, {
-        return: batchHash, host: current.host_id,
-        product_source: item.source ?? "", product_name: item.name ?? "", product_arch: item.arch ?? "", product_version: item.version ?? "",
-        impact: cve.impact_status || "",
-      }, ["product_arch", "product_version"])}
-      submit={async (action, items, payload) => {
-        try {
-          const updated = await api(`${path}/actions`, { method: "POST", body: JSON.stringify({
-            action, items: items.map((item) => ({ request_id: item.id, expected_revision: item.revision })), ...payload,
-          }) });
-          return alive() ? updated : batch;
-        } catch (failure) {
-          throw new Error(failure.status === 409 ? `${failure.message} 최신 상태를 다시 불러와 확인하세요.`
-            : failure.status === 403 ? failure.message : errMsg(failure));
-        }
-      }} />;
-  }
-
-  async function softwareRequestDetail(requestId, q, alive) {
-    if (!Number.isSafeInteger(requestId) || requestId < 1) throw new ApiError(404, "요청을 찾을 수 없습니다.");
-    const path = `/v1/software-requests/${requestId}`;
-    const back = returnHash(q) || "#/sw-requests";
-    const admin = isAdminSession();
-    const [item, admins] = await Promise.all([api(path), admin ? activeAdmins() : []]);
-    return <RequestDetail initial={item} back={back} admins={admins} callerUserId={callerUserId} canDecide={admin} canRequest={ownsSoftwareRequest(item)}
-      requestLabel={workflowRequestLabel} time={timeEl}
-      submit={async (action, current, payload) => {
-        try {
-          if (current.batch_id) {
-            await api(`/v1/software-request-batches/${enc(current.batch_id)}/actions`, {
-              method: "POST", body: JSON.stringify({ action, items: [{ request_id: current.id, expected_revision: current.revision }], ...payload }),
-            });
-            if (alive()) location.hash = back;
-            return null;
-          }
-          return await api(`${path}/actions`, { method: "POST", body: JSON.stringify({ action, expected_revision: current.revision, ...payload }) });
-        } catch (failure) {
-          throw new Error(failure.status === 409 ? `${failure.message} 최신 요청을 다시 불러와 확인하세요.` : errMsg(failure));
-        }
-      }} />;
-  }
-
   // ---------- CVE / KEV ----------
   const loadFeedStatus = () => api("/v1/vulnerability-feeds");
   const syncVulnerabilityFeeds = () => api("/v1/vulnerabilities/sync", { method: "POST" });
@@ -2241,6 +1758,13 @@ export function startApp(workspace) {
       saveAi={(data) => api("/v1/settings/ai", { method: "PUT", body: JSON.stringify(data) })}
       testAi={() => api("/v1/settings/ai/test", { method: "POST" })} />;
   }
+
+  const viewSoftware = createSoftwareView({ api, download, errMsg, assetCols, expandedServers, ServerFilter });
+  const { openHostRequest, viewBusinessSoftware, viewSoftwareRequests } = createApprovalRoutes({
+    api, getIdentity: () => ({ role, authKind, callerUserId }), isAdminSession, canSubmitSoftware,
+    fmtTime, timeEl, showDialog, closeDialog, errMsg,
+  });
+  const VIEWS = { accounts: viewMyAccount, users: viewUsers, tokens: viewTokens, overview: viewOverview, kernels: viewKernels, software: viewSoftware, hosts: viewHosts, assets: viewAssets, containers: viewContainers, events: viewEvents, reports: viewReports, settings: viewSettings, network: viewNetwork, enroll: viewEnroll, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests, cves: viewVulnerabilities };
 
   workspace.update({ onLogout: async () => {
     if (assetDraftGuard?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;

@@ -5,6 +5,8 @@ from typing import Any, ContextManager, Iterable
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
+from swinventory.server.repo.approval import SoftwareApprovalRepository
+from swinventory.server.repo.software import SoftwareInventoryRepository
 
 ADMIN_TOKEN_ACTOR_ID = "static-admin-token"
 
@@ -13,7 +15,7 @@ class ConflictError(RuntimeError):
     """동시 요청이 같은 행을 먼저 만들었다(유니크 제약 위반). 트랜잭션은 롤백된 상태다."""
 
 
-class InventoryRepository(ABC):
+class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepository, ABC):
     """저장소 추상화. 쓰기 메서드는 transaction() 안에서 호출한다(Unit of Work)."""
 
     # --- 트랜잭션 ---------------------------------------------------------
@@ -29,9 +31,6 @@ class InventoryRepository(ABC):
     @abstractmethod
     def ingest_transaction(self, host_id: str) -> ContextManager[None]:
         """최신 상태를 읽기 전에 같은 호스트의 적재를 직렬화한다."""
-
-    @abstractmethod
-    def get_host(self, host_id: str) -> HostRecord | None: ...
 
     @abstractmethod
     def upsert_host(self, host: HostRecord) -> None: ...
@@ -131,6 +130,10 @@ class InventoryRepository(ABC):
     def set_setting(self, key: str, value: str, at: str) -> None: ...
 
     @abstractmethod
+    def replace_setting(self, key: str, expected: str | None, value: str, at: str) -> bool:
+        """읽었던 값과 같을 때만 저장한다. 행이 없을 때의 기대값은 None이다."""
+
+    @abstractmethod
     def add_report(self, created_at: str, model: str, markdown: str, facts: dict[str, Any],
                    prompt_tokens: int | None, completion_tokens: int | None) -> int: ...
 
@@ -153,15 +156,6 @@ class InventoryRepository(ABC):
     @abstractmethod
     def kernel_hosts(self, reboot_required: bool | None = None, running: str | None = None,
                      tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def software_search(self, q: str = "", limit: int = 100, host_id: str | None = None) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def software_hosts(self, q: str = "", host_id: str | None = None) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def software_detail(self, name: str) -> dict[str, Any] | None: ...
 
     @abstractmethod
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
@@ -210,83 +204,6 @@ class InventoryRepository(ABC):
     @abstractmethod
     def delete_asset(self, asset_id: int) -> bool: ...
 
-    # --- 업무용 SW 분류·승인 요청 ---------------------------------------
-    @abstractmethod
-    def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
-
-    @abstractmethod
-    def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int: ...
-
-    @abstractmethod
-    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> bool: ...
-
-    @abstractmethod
-    def list_software_products(self, q: str, category: str | None, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
-
-    @abstractmethod
-    def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
-                              include_request_state: bool = False) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def get_software_classification(self, source: str, name: str, arch: str) -> dict[str, Any] | None: ...
-
-    @abstractmethod
-    def set_software_classification(self, source: str, name: str, arch: str, values: dict[str, Any],
-                                    actor_id: str, at: str, expected_revision: int | None) -> dict[str, Any]: ...
-
-    @abstractmethod
-    def software_classification_history(self, source: str, name: str, arch: str) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def get_software_request_scope(self, user_id: str) -> list[str]: ...
-
-    @abstractmethod
-    def replace_software_request_scope(self, user_id: str, host_ids: list[str], actor_id: str, at: str) -> None: ...
-
-    @abstractmethod
-    def software_request_scope_history(self, user_id: str) -> list[dict[str, Any]]: ...
-
-    @abstractmethod
-    def software_product_installed(self, source: str, name: str, arch: str, version: str, host_ids: list[str]) -> bool: ...
-
-    @abstractmethod
-    def create_software_request(self, values: dict[str, Any], host_ids: list[str], actor_id: str, at: str) -> int: ...
-
-    @abstractmethod
-    def create_software_request_batch(self, batch: dict[str, Any], items: list[dict[str, Any]],
-                                      actor_id: str, at: str) -> int: ...
-
-    @abstractmethod
-    def list_software_requests(self, *, requester_id: str | None, status: str | None, q: str,
-                               unassigned: bool, overdue_before: str | None, offset: int, limit: int,
-                               assignee_id: str | None = None, pending: bool = False,
-                               sort: str | None = None, direction: str = "asc",
-                               security_impact: str | None = None) -> tuple[int, list[dict[str, Any]]]: ...
-
-    @abstractmethod
-    def get_software_request(self, request_id: int) -> dict[str, Any] | None: ...
-
-    @abstractmethod
-    def list_software_request_batches(self, *, requester_id: str | None, scope: str,
-                                      status: str | None, host_id: str | None,
-                                      security_impact: str | None, q: str,
-                                      overdue_before: str | None, assignee_id: str | None,
-                                      sort: str | None, direction: str,
-                                      offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
-
-    @abstractmethod
-    def get_software_request_batch(self, batch_id: int, at: str) -> dict[str, Any] | None: ...
-
-    @abstractmethod
-    def update_software_request_batch(self, batch_id: int, actions: list[dict[str, Any]],
-                                      actor_id: str, at: str) -> None: ...
-
-    @abstractmethod
-    def update_software_request(self, request_id: int, expected_revision: int, values: dict[str, Any],
-                                actor_id: str, action: str, reason: str, detail: dict[str, Any],
-                                at: str, approvals: list[dict[str, Any]] | None = None,
-                                revoke_approvals: bool = False) -> None: ...
-
     @abstractmethod
     def list_vulnerabilities(self, *, q: str, kev_only: bool, impact_status: str | None,
                              offset: int, limit: int, host_id: str | None = None,
@@ -334,12 +251,6 @@ class InventoryRepository(ABC):
 
 
     # --- 사용자·JWT: 상태 변경은 auth_lock 안에서 직렬화한다 ---
-    @abstractmethod
-    def auth_lock(self): ...
-
-    @abstractmethod
-    def get_user(self, key: str, *, by_name: bool = False) -> dict[str, Any] | None: ...
-
     @abstractmethod
     def list_users(self) -> list[dict[str, Any]]: ...
 

@@ -24,7 +24,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **수집기**: `BaseCollector`(템플릿 메서드 — `_run` 은 외부 접근, `_parse` 는 순수 변환) → `SoftwareCollector`/`OsCollector`/`KernelCollector`.
   새 수집기는 `_run`/`_parse` 만 구현. 소프트웨어 수집기 이름은 `software.<source>`(`source` ClassVar). 예외는 `collect()` 가 `CollectorResult` 로 바꾼다.
 - **플랫폼 조합은 `PlatformProfile`(추상 팩토리)** + `detect_profile`. 새 배포판은 `profiles/linux.py` + `collectors/os_info.py:_FAMILY_BY_ID`.
-- **저장소는 `InventoryRepository`(ABC)** 뒤에서만 접근. SQL 은 `server/repo/sql.py` 한 곳. 쓰기는 `transaction()` 안에서.
+- **저장소는 계약 뒤에서 접근.** `InventoryRepository`는 서버 조립에 쓰며, 승인과 소프트웨어 조회는 각각의 저장소 계약을 사용한다. SQL은 `server/repo/`에 두고 여러 쓰기를 묶을 때 기존 `transaction()`을 공유한다.
 - **diff 는 순수 함수**(`server/diff.py`, 저장소 비의존). 적재 규칙은 `server/services/ingest.py` 독스트링이 소유한다.
 - **계약**: `server/api/models.py:IngestSnapshot` 이 단일 소스. 바꾸면 `contracts/snapshot.v1.schema.json` 을 재생성하고 다른 언어 에이전트도 맞춘다.
 

@@ -82,9 +82,9 @@ function RegistrationMonitor({ initialHosts, getHosts, columns }) {
   </section>;
 }
 
-export function Enrollment({ initialHosts, baseUrl, load, getHosts, columns, disabledReason, errorMessage }) {
-  const [base, setBase] = useState(baseUrl);
-  const [options, setOptions] = useState({ base_url: baseUrl, ca: false, include_token: false });
+export function Enrollment({ initialHosts, load, getHosts, columns, disabledReason, errorMessage }) {
+  const [base, setBase] = useState(null);
+  const [options, setOptions] = useState({ base_url: "", ca: false, include_token: false });
   const [data, setData] = useState(null);
   const [message, setMessage] = useState({ pending: "불러오는 중…" });
   const [tokenMessage, setTokenMessage] = useState({});
@@ -106,7 +106,7 @@ export function Enrollment({ initialHosts, baseUrl, load, getHosts, columns, dis
   const available = data && (data.agents.linux.available || data.agents.windows.available);
   function change(patch) {
     setOptions((previous) => {
-      const next = { ...previous, base_url: base.trim(), ...patch };
+      const next = { ...previous, base_url: base?.trim() ?? previous.base_url, ...patch };
       return Object.keys(next).every((key) => next[key] === previous[key]) ? previous : next;
     });
   }
@@ -115,7 +115,8 @@ export function Enrollment({ initialHosts, baseUrl, load, getHosts, columns, dis
     <p className="muted">대상 서버에서 설치 명령을 실행하면 에이전트가 설치되고 첫 수집 후 등록됩니다.</p>
     <form className="toolbar" onSubmit={(event) => { event.preventDefault(); change({}); }}>
       <label htmlFor="enroll-base">서버 주소</label>
-      <input id="enroll-base" type="text" value={base} size={40} title="대상 서버가 접근할 수 있는 이 서버의 주소"
+      <input id="enroll-base" type="text" value={base ?? data?.base_url ?? ""} size={40} placeholder="https://inventory.example.com"
+        title="대상 서버가 접근할 수 있는 이 서버의 주소"
         onChange={(event) => setBase(event.target.value)} onBlur={() => change({})} />
       <label><input type="checkbox" checked={options.ca} onChange={(event) => change({ ca: event.target.checked })} />사설 CA 사용</label>
       <label><input type="checkbox" checked={options.include_token} disabled={!!disabledReason} title={disabledReason}

@@ -278,6 +278,18 @@
           "title": "Source",
           "type": "string"
         },
+        "source_name": {
+          "default": "",
+          "maxLength": 512,
+          "title": "Source Name",
+          "type": "string"
+        },
+        "source_version": {
+          "default": "",
+          "maxLength": 256,
+          "title": "Source Version",
+          "type": "string"
+        },
         "version": {
           "default": "",
           "maxLength": 256,

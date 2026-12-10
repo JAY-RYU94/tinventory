@@ -1,6 +1,7 @@
 """IP·MAC 와 열린 포트: 저장·diff·이력·조회·노출 판정."""
 import csv
 import io
+import json
 from datetime import timedelta
 
 import pytest
@@ -10,6 +11,7 @@ from swinventory.common.models import ListeningPort, NetworkInterface
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.diff import NetworkDiffer
 from swinventory.server.domain import EventType
+from swinventory.server.timeutil import normalize_ts
 from tests.server.conftest import T0, dpkg, iface, make_snapshot, port
 
 ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
@@ -252,6 +254,47 @@ def test_network_endpoints_require_read_role(client):
     for path in ("/v1/network/ips", "/v1/network/ip-conflicts", "/v1/network/ports", "/v1/network/listening"):
         assert client.get(path).status_code == 401
         assert client.get(path, headers=ING).status_code == 403
+
+
+def test_ip_range_settings_reject_stale_replacement_and_keep_longest_match(client, repo):
+    path = "/v1/network/ip-ranges"
+    legacy = {"cidr": "10.0.0.0/8", "label": "사내망"}
+    repo.set_setting("network_ip_ranges", json.dumps({"rules": [legacy]}), normalize_ts(T0))
+    before = client.get(path, headers=AD).json()
+    assert before == {"rules": [legacy], "revision": 0}
+
+    narrow = {"cidr": "10.0.0.5/24", "label": "연구망"}
+    body = {"rules": [legacy, narrow], "expected_revision": before["revision"]}
+    assert client.put(path, headers=RD, json=body).status_code == 403
+    saved = client.put(path, headers=AD, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {"rules": [legacy, {**narrow, "cidr": "10.0.0.0/24"}], "revision": 1}
+    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 0}).status_code == 409
+    assert client.get(path, headers=RD).json() == saved.json()
+
+    push(client, interfaces=[iface(addresses=("10.0.0.5/16", "10.1.0.5/16"))])
+    found = client.get("/v1/network/ips", headers=RD, params={"q": "연구망"}).json()
+    assert [(row["ip"], row["region"], row["region_cidr"]) for row in found] == [
+        ("10.0.0.5", "연구망", "10.0.0.0/24")]
+
+
+def test_ip_range_settings_first_save_and_clear_increase_revision(client):
+    path = "/v1/network/ip-ranges"
+    assert client.get(path, headers=RD).json() == {"rules": [], "revision": 0}
+    assert client.put(path, headers=AD, json={"rules": []}).status_code == 422
+    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 0}).json()["revision"] == 1
+    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 0}).status_code == 409
+    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 1}).json()["revision"] == 2
+
+
+def test_setting_write_compares_the_value_atomically(repo):
+    key = "atomic-network-settings"
+    now = normalize_ts(T0)
+    assert repo.replace_setting(key, None, "first", now)
+    assert not repo.replace_setting(key, None, "lost initial write", now)
+    assert repo.replace_setting(key, "first", "second", now)
+    assert not repo.replace_setting(key, "first", "lost update", now)
+    assert repo.get_setting(key) == "second"
 
 
 def test_server_filter_preserves_global_conflicts_and_csv_scope(client):

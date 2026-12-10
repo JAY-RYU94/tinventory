@@ -162,3 +162,44 @@ def test_software_summary_keeps_duplicate_server_names_and_multiple_versions(cli
     assert [r['version'] for r in scoped['hosts']] == ['1.0']
     assert {r['host_id'] for r in scoped['hosts']} == {'b'}
     assert scoped['versions'] == [{'version': '2.0', 'host_count': 1}, {'version': '1.0', 'host_count': 1}]
+
+
+def test_software_drilldown_paginates_catalog_and_exact_installations(client, repo, monkeypatch):
+    for host, versions in (("a", ["1.0", "2.0", ""]), ("b", ["1.0"]), ("c", ["2.0"])):
+        packages = [dpkg("same-app", version) for version in versions] + [dpkg(f"unique-{host}", "1")]
+        assert push(client, make_snapshot(host_id=host, hostname=f"server-{host}", packages=packages)).is_success
+    asset = client.post("/v1/assets", headers=AD, json={
+        "asset_no": "A-2048", "kind": "physical", "hostname": "server-b", "primary_owner": "담당 정",
+        "secondary_owner": "담당 부",
+    })
+    assert asset.status_code == 201, asset.text
+
+    def unexpected_detail(*args):
+        pytest.fail("버전 목록과 설치 호스트는 전체 소프트웨어 상세를 읽으면 안 된다.")
+
+    monkeypatch.setattr(repo, "software_detail", unexpected_detail)
+    catalog = client.get("/v1/software-catalog", headers=RD, params={"page": 2, "page_size": 2}).json()
+    assert catalog["total"] == 4
+    assert [row["name"] for row in catalog["items"]] == ["unique-b", "unique-c"]
+
+    versions = client.get("/v1/software-versions", headers=RD, params={"name": "same-app"}).json()
+    assert {row["version"]: row["host_count"] for row in versions} == {"1.0": 2, "2.0": 2, "": 1}
+    assert all(set(row) == {"version", "host_count"} for row in versions)
+    versions_a = client.get("/v1/software-versions", headers=RD, params={"name": "same-app", "host": "a"}).json()
+    assert {row["host_count"] for row in versions_a} == {1}
+
+    params = {"name": "same-app", "version": "1.0", "page_size": 1}
+    first = client.get("/v1/software-installations", headers=RD, params=params).json()
+    second = client.get("/v1/software-installations", headers=RD, params={**params, "page": 2}).json()
+    assert first["total"] == second["total"] == 2
+    assert first["items"][0]["host_id"] == "a"
+    assert second["items"][0]["host_id"] == "b"
+    found = client.get("/v1/software-installations", headers=RD, params={**params, "q": "담당 부"}).json()
+    assert [(item["asset_no"], item["primary_owner"], item["secondary_owner"]) for item in found["items"]] == [
+        ("A-2048", "담당 정", "담당 부")]
+    by_owner = client.get("/v1/software-installations", headers=RD, params={
+        **params, "sort": "owners", "direction": "desc",
+    }).json()
+    assert by_owner["total"] == 2 and by_owner["items"][0]["host_id"] == "b"
+    unrecorded = client.get("/v1/software-installations", headers=RD, params={**params, "version": ""}).json()
+    assert unrecorded["total"] == 1 and unrecorded["items"][0]["host_id"] == "a"

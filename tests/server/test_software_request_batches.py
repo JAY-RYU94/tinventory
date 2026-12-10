@@ -396,6 +396,10 @@ def test_batch_approval_rechecks_exact_current_classification_and_installation(c
         "assignee_id": admin_user["id"], "due_at": "2026-12-01T12:00:00Z",
     })
     assert assigned.status_code == 200
+    assert "approve" in assigned.json()["items"][0]["allowed_actions"]
+    batch_path = f"/v1/software-request-batches/{created['id']}"
+    assert "approve" not in client.get(batch_path, headers=AD).json()["items"][0]["allowed_actions"]
+    assert client.get(batch_path, headers=request_headers).json()["items"][0]["allowed_actions"] == ["withdraw"]
 
     # Reclassification after request creation invalidates approval, including through the legacy child URL.
     _classify(client, admin, "CorpWrite", category="development_dependency")
@@ -405,6 +409,10 @@ def test_batch_approval_rechecks_exact_current_classification_and_installation(c
     assert blocked.status_code == 409
     still_open = client.get(f"/v1/software-request-batches/{created['id']}", headers=admin).json()["items"][0]
     assert still_open["status"] == "reviewing" and still_open["approvals"] == []
+    assert "approve" not in still_open["allowed_actions"]
+    assert "분류" in still_open["blocked_actions"]["approve"]
+    single = client.get(f"/v1/software-requests/{child['id']}", headers=admin).json()
+    assert single["allowed_actions"] == still_open["allowed_actions"]
 
     # Restoring classification does not let a stale inventory row authorize approval after removal.
     _classify(client, admin, "CorpWrite")
@@ -419,6 +427,7 @@ def test_batch_approval_rechecks_exact_current_classification_and_installation(c
     batch_item = client.get(f"/v1/software-request-batches/{created['id']}", headers=admin).json()["items"][0]
     assert batch_item["status"] == "reviewing" and batch_item["current_installed"] is False
     assert batch_item["approvals"] == []
+    assert "설치" in batch_item["blocked_actions"]["approve"]
 
 
 def test_batch_resubmit_needs_only_purpose_and_response_has_no_license_field(client):

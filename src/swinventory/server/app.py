@@ -29,6 +29,7 @@ from swinventory.server.api import network as network_api
 from swinventory.server.api import read as read_api
 from swinventory.server.api import reports as reports_api
 from swinventory.server.api import settings as settings_api
+from swinventory.server.api import software_inventory as software_inventory_api
 from swinventory.server.api import software_requests as software_requests_api
 from swinventory.server.api import vulnerabilities as vulnerabilities_api
 from swinventory.server.api import whoami as whoami_api
@@ -125,6 +126,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     asset_service = AssetService(repo)
     include_router(read_api.build_router(
         repo, auth.require("read"), auth.require("admin"), clock, settings.stale_after_hours, policy_store.load, asset_service))
+    include_router(software_inventory_api.build_router(repo, auth.require("read"), asset_service))
     include_router(containers_api.build_router(repo, asset_service, auth.require("read"), auth.require("admin"), clock))
     include_router(assets_api.build_router(repo, asset_service, auth.require("read"), auth.require("admin"), clock))
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
@@ -133,7 +135,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(network_api.build_router(repo, auth.require("read"), asset_service, auth.require("admin"), clock))
     include_router(settings_api.build_router(auth.require("read"), auth.require("admin"), policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, auth.require("read"), auth.require("admin"), reports))
-    include_router(software_requests_api.build_router(repo, accounts, auth.require("read"),
+    include_router(software_requests_api.build_router(repo, accounts, asset_service, auth.require("read"),
         auth.require("admin"), auth.caller_role(), clock))
     vulnerability_feeds = VulnerabilityFeedService(repo, clock, nvd_api_key=env.get("SWINV_NVD_API_KEY"))
     include_router(vulnerabilities_api.build_router(repo, accounts, vulnerability_feeds,

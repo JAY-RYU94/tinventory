@@ -12,14 +12,11 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import pytest
+from tests.ui.browser import choose_grid_option, launch_chromium
 
 pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
 pytest.importorskip("uvicorn", reason="uvicorn 이 설치되어 있지 않다")
 from playwright.sync_api import expect, sync_playwright  # noqa: E402
-
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-if not Path(CHROME).exists():
-    pytest.skip(f"Chrome 실행 파일이 없다: {CHROME}", allow_module_level=True)
 
 import uvicorn  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -142,7 +139,7 @@ def _seed_v4_workflows(app_site):
         PackageRecord("dpkg", PRODUCT, "1.2.3", "amd64"),
         PackageRecord("dpkg", "nginx", "1.24.0", "amd64"),
         PackageRecord("dpkg", "python3-demo", "2.4.1", "amd64"),
-        PackageRecord("dpkg", "unclassified-v4", "0.1.0", "amd64"),
+        PackageRecord("dpkg", "unclassified-v4", "0.1.0", "amd64", package_type="application"),
     ]
     for host_id, hostname, installed in ((owners_host, "ui-v4.corp.example", packages),):
         snapshot = Snapshot(host_id=host_id, hostname=hostname, collected_at=now.isoformat(),
@@ -181,7 +178,7 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
 
     monkeypatch.setattr(VulnerabilityFeedService, "sync", sync)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+        browser = launch_chromium(pw)
         settings_url = f"{app_site['base']}/#/settings"
         for token in (app_site["request_token"], ADMIN_TOKEN, app_site["admin_token"]):
             context = browser.new_context()
@@ -212,7 +209,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     seeded = _seed_v4_workflows(app_site)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+        browser = launch_chromium(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
         context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
         page = context.new_page()
@@ -245,7 +242,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         page.evaluate("document.activeElement.blur()")
         expect(page.locator(".asset-context-strip")).to_contain_text("정 담당자")
         expect(page.locator(".asset-context-strip")).to_contain_text("부 담당자")
-        expect(page.locator(".software-grid .data-grid thead th")).to_have_count(8)
+        expect(page.locator(".software-grid").get_by_role("columnheader", name=re.compile("의존 범위"))).to_be_visible()
         expect(page.locator(".software-grid .software-select-column").first).to_be_visible()
         software_count = page.locator(".table-toolbar-result")
         expect(software_count).to_have_text("4개 표시 · 전체 4개")
@@ -262,13 +259,13 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         expect(software_count).to_have_text("1개 표시 · 전체 4개")
         category_tabs.locator("[data-category='business_app']").click()
         expect(software_count).to_have_text("1개 표시 · 전체 4개")
-        page.get_by_label("사용 승인 필터").select_option("active")
+        choose_grid_option(page, "사용 승인 필터", "승인됨")
         expect(software_count).to_have_text("0개 표시 · 전체 4개")
-        page.get_by_label("사용 승인 필터").select_option("not_active")
+        choose_grid_option(page, "사용 승인 필터", "미승인")
         expect(software_count).to_have_text("1개 표시 · 전체 4개")
-        page.get_by_label("취약점 영향 필터").select_option("not_affected")
+        choose_grid_option(page, "취약점 영향 필터", "영향 없음 판정")
         expect(software_count).to_have_text("0개 표시 · 전체 4개")
-        page.get_by_label("취약점 영향 필터").select_option("confirmed")
+        choose_grid_option(page, "취약점 영향 필터", "영향 확인")
         expect(software_count).to_have_text("1개 표시 · 전체 4개")
         expect(page).to_have_url(re.compile(r"software_category=business_app.*software_approval=not_active.*software_impact=confirmed"))
         page.get_by_role("button", name="초기화").click()
@@ -276,7 +273,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         expect(page).to_have_url(re.compile(r"tab=software"))
 
         # 정확한 제품/버전 필터 → CVE 호스트 집계 → 설치행 근거 → 범위 보존 복귀.
-        page.get_by_label("취약점 영향 필터").select_option("confirmed")
+        choose_grid_option(page, "취약점 영향 필터", "영향 확인")
         impact_link = page.get_by_role("link", name="영향 확인, 연결된 CVE 1건")
         expect(impact_link).to_be_visible()
         impact_link.click()
@@ -286,7 +283,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         assert "product_source=dpkg" in cve_list_hash and "product_name=corp-tool" in cve_list_hash
         assert "product_arch=amd64" in cve_list_hash and "product_version=1.2.3" in cve_list_hash
         expect(page.locator(".table-toolbar-result")).to_have_text("전체 1건")
-        expect(page.get_by_role("link", name=CVE_ID)).to_be_visible()
+        expect(page.get_by_role("button", name=CVE_ID, exact=True)).to_be_visible()
         capture_widths("cve-list")
         page.get_by_role("link", name="1대", exact=True).click()
         expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
@@ -313,7 +310,7 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
     """분류·CVE 화면과 자산 권한·충돌 처리를 실제 세션으로 확인한다."""
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+        browser = launch_chromium(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
         context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
         page = context.new_page()
@@ -334,8 +331,8 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         expect(page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
         page.goto(f"{app_site['base']}/#/cves")
         expect(page.get_by_role("heading", name="취약점 영향 조회")).to_be_visible()
-        expect(page.get_by_role("link", name=CVE_ID)).to_be_visible()
-        page.get_by_role("link", name=CVE_ID).click()
+        page.get_by_role("button", name=CVE_ID, exact=True).click()
+        page.get_by_role("link", name="CVE 전체 상세 보기", exact=True).click()
         expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
         expect(page.get_by_text("영향 확인").first).to_be_visible()
         expect(page.get_by_role("link", name="ui01.corp.example")).to_be_visible()

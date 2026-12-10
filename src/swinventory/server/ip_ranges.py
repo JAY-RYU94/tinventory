@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -16,22 +15,36 @@ class IpRangeRuleIn(BaseModel):
     label: str = Field(min_length=1, max_length=80)
 
 
-class IpRangeRulesIn(BaseModel):
+class IpRangeUpdate(BaseModel):
+    expected_revision: int = Field(ge=0)
     rules: list[IpRangeRuleIn] = Field(max_length=100)
 
 
-def normalize_rules(items: list[Any]) -> list[dict[str, str]]:
+class IpRangeSettings(BaseModel):
+    revision: int = Field(default=0, ge=0)
+    rules: list[IpRangeRuleIn] = Field(default_factory=list, max_length=100)
+
+    @classmethod
+    def from_setting(cls, raw: str | None) -> IpRangeSettings:
+        if raw:
+            try:
+                stored = cls.model_validate_json(raw)
+                return cls(revision=stored.revision, rules=normalize_rules(stored.rules))
+            except ValueError:
+                pass  # 저장값이 손상되면 지역 미지정으로 표시한다.
+        return cls()
+
+
+def normalize_rules(items: list[IpRangeRuleIn]) -> list[IpRangeRuleIn]:
     """Canonicalize IPv4 CIDRs and labels, rejecting ambiguous duplicate networks."""
-    rules: list[dict[str, str]] = []
+    rules: list[tuple[ipaddress.IPv4Network, IpRangeRuleIn]] = []
     seen: set[str] = set()
     for item in items:
-        raw_cidr = item.cidr if isinstance(item, IpRangeRuleIn) else item.get("cidr", "")
-        raw_label = item.label if isinstance(item, IpRangeRuleIn) else item.get("label", "")
         try:
-            network = ipaddress.ip_network(str(raw_cidr).strip(), strict=False)
+            network = ipaddress.ip_network(item.cidr.strip(), strict=False)
         except ValueError as exc:
-            raise ValueError(f"올바른 IPv4 CIDR이 아닙니다: {raw_cidr!r}") from exc
-        label = str(raw_label).strip()
+            raise ValueError(f"올바른 IPv4 CIDR이 아닙니다: {item.cidr!r}") from exc
+        label = item.label.strip()
         if network.version != 4:
             raise ValueError("지역 대역은 IPv4 CIDR로 지정해야 합니다.")
         if network.prefixlen not in OCTET_PREFIXES:
@@ -42,27 +55,14 @@ def normalize_rules(items: list[Any]) -> list[dict[str, str]]:
         if cidr in seen:
             raise ValueError(f"같은 CIDR 대역이 중복됐습니다: {cidr}")
         seen.add(cidr)
-        rules.append({"cidr": cidr, "label": label})
-    return sorted(rules, key=lambda rule: (ipaddress.ip_network(rule["cidr"]).prefixlen,
-                                           int(ipaddress.ip_network(rule["cidr"]).network_address)))
+        rules.append((network, IpRangeRuleIn(cidr=cidr, label=label)))
+    rules.sort(key=lambda entry: (entry[0].prefixlen, entry[0].network_address))
+    return [rule for _, rule in rules]
 
 
-def rules_from_setting(raw: str | None) -> list[dict[str, str]]:
-    if not raw:
-        return []
-    try:
-        payload = json.loads(raw)
-        return normalize_rules(payload.get("rules", []))
-    except (ValueError, TypeError, AttributeError):
-        return []
-
-
-def rules_json(rules: list[dict[str, str]]) -> str:
-    return json.dumps({"rules": rules}, ensure_ascii=False, separators=(",", ":"))
-
-
-def annotate_ip_regions(rows: list[dict[str, Any]], rules: list[dict[str, str]]) -> None:
-    networks = [(ipaddress.ip_network(rule["cidr"]), rule["label"]) for rule in rules]
+def annotate_ip_regions(rows: list[dict[str, Any]], rules: list[IpRangeRuleIn]) -> None:
+    networks = [(ipaddress.IPv4Network(rule.cidr), rule) for rule in rules]
+    networks.sort(key=lambda entry: entry[0].prefixlen, reverse=True)
     for row in rows:
         row["region"] = None
         row["region_cidr"] = None
@@ -72,8 +72,7 @@ def annotate_ip_regions(rows: list[dict[str, Any]], rules: list[dict[str, str]])
             continue
         if address.version != 4:
             continue
-        matches = [(network, label) for network, label in networks if address in network]
-        if matches:
-            network, label = max(matches, key=lambda item: item[0].prefixlen)
-            row["region"] = label
-            row["region_cidr"] = network.with_prefixlen
+        match = next((rule for network, rule in networks if address in network), None)
+        if match:
+            row["region"] = match.label
+            row["region_cidr"] = match.cidr

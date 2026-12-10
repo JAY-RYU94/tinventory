@@ -315,6 +315,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-item-cves a { overflow-wrap: anywhere; }
 .batch-kev { color: var(--err); font-size: 12px; font-weight: 600; }
 .batch-item-action-list { display: flex; min-width: 0; flex-wrap: wrap; gap: 4px; }
+.approval-action-reason { flex-basis: 100%; }
 .batch-item-action { min-height: 30px; padding: 3px 7px; font-size: 13px; white-space: nowrap; }
 .batch-detail-grid { min-width: 0; }
 .batch-detail-context { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; margin: 4px 0 10px; padding: 8px 10px; border-block: 1px solid var(--line); background: var(--toolbar-bg); }

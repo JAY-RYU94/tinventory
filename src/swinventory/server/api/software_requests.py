@@ -1,6 +1,8 @@
 """업무용 애플리케이션 분류와 조직 내 사용 승인 요청 API."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import datetime
 from typing import Callable, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -9,11 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
-from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, InventoryRepository
+from swinventory.server.repo.approval import SoftwareApprovalRepository
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError
+from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, DecisionConflict,
+                                                 RequestNotFound, SoftwareApprovalService)
 from swinventory.server.timeutil import normalize_ts
 
 _CATEGORIES = {"business_app", "os_package", "development_dependency", "needs_review"}
-_REQUESTABLE_CATEGORIES = {"business_app", "needs_review"}
 _STATUSES = {"submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn"}
 _REQUEST_SORTS = {"product", "status", "security", "targets", "requester", "assignee", "due", "request_no"}
 _BATCH_SORTS = {"host", "requester", "status", "due", "batch_no"}
@@ -83,9 +87,8 @@ class NewRequest(Input):
         return self
 
 
-class RequestAction(Input):
-    action: Literal["assign", "request_changes", "resubmit", "approve", "reject", "withdraw", "revoke_approval"]
-    expected_revision: int = Field(ge=1)
+class ActionInput(Input):
+    action: ActionName
     reason: str = Field(default="", max_length=2000)
     assignee_id: str | None = Field(default=None, max_length=32)
     due_at: str | None = Field(default=None, max_length=64)
@@ -107,6 +110,10 @@ class RequestAction(Input):
         if self.purpose is not None and len(self.purpose) < 5:
             raise ValueError("요청 사유는 5자 이상 입력하세요.")
         return self
+
+
+class RequestAction(ActionInput):
+    expected_revision: int = Field(ge=1)
 
 
 class BatchItem(Input):
@@ -185,30 +192,8 @@ class BatchActionItem(Input):
     expected_revision: int = Field(ge=1)
 
 
-class BatchAction(Input):
-    action: Literal["assign", "request_changes", "resubmit", "approve", "reject", "withdraw", "revoke_approval"]
+class BatchAction(ActionInput):
     items: list[BatchActionItem] = Field(min_length=1, max_length=100)
-    reason: str = Field(default="", max_length=2000)
-    assignee_id: str | None = Field(default=None, max_length=32)
-    due_at: str | None = Field(default=None, max_length=64)
-    approval_until: str | None = Field(default=None, max_length=64)
-    purpose: str | None = Field(default=None, max_length=2000)
-
-    @field_validator("reason", "purpose")
-    @classmethod
-    def clean_batch_action_text(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        if has_control(value):
-            raise ValueError("제어문자를 사용할 수 없습니다.")
-        return value
-
-    @model_validator(mode="after")
-    def enforce_resubmission_lengths(self):
-        if self.purpose is not None and len(self.purpose) < 5:
-            raise ValueError("요청 사유는 5자 이상 입력하세요.")
-        return self
 
     @model_validator(mode="after")
     def unique_selected(self):
@@ -255,27 +240,45 @@ def _conflict_message(error: ConflictError) -> str:
     return "요청이 변경되었습니다. 새로고침 후 다시 시도하세요."
 
 
-def _timestamp(value: str | None, label: str, *, future_after: str | None = None) -> str:
-    if not value:
-        raise HTTPException(422, f"{label}을 입력하세요.")
-    text = value.strip()
-    # 날짜만 오는 값은 서비스 시간대가 모호하므로 받지 않는다.
-    if not (text.endswith(("Z", "z")) or "+" in text[10:] or "-" in text[10:]):
-        raise HTTPException(422, f"{label}에는 시간대 오프셋을 포함하세요.")
-    try:
-        result = normalize_ts(text)
-    except (ValueError, TypeError):
-        raise HTTPException(422, f"{label}의 날짜와 시간을 확인하세요.") from None
-    if future_after is not None and result <= future_after:
-        raise HTTPException(422, f"{label}은 현재 이후여야 합니다.")
-    return result
-
-
-def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Callable[..., None],
-                 require_admin: Callable[..., None],
-                 caller_role: Callable[..., str], clock: Callable) -> APIRouter:
+def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_service: AssetService,
+                 require_read: Callable[..., None], require_admin: Callable[..., None],
+                 caller_role: Callable[..., str], clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    asset_service = AssetService(repo)
+    service = SoftwareApprovalService(repo)
+
+    def approval_access(authorization: str | None) -> ApprovalAccess:
+        token = _bearer(authorization)
+        if "admin" in accounts.legacy_roles(token):
+            return ApprovalAccess(ADMIN_TOKEN_ACTOR_ID, False)
+        principal = accounts.principal(token)
+        if not principal:
+            return ApprovalAccess(None, False)
+        return ApprovalAccess(principal["user_id"],
+                              principal["role"] == "admin" and principal["kind"] == "session")
+
+    @contextmanager
+    def decision_actor(authorization: str | None, role: str, action: ActionName):
+        if action in ADMIN_ACTIONS:
+            if role != "admin":
+                raise HTTPException(403, "관리자 권한이 필요합니다.")
+            with accounts.admin(_bearer(authorization)):
+                yield _actor(accounts, authorization, "admin")["user_id"]
+        else:
+            with repo.auth_lock():
+                yield _request_actor(accounts, authorization)["user_id"]
+
+    @contextmanager
+    def decision_errors():
+        try:
+            yield
+        except RequestNotFound as exc:
+            raise HTTPException(404, str(exc)) from None
+        except DecisionConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ConflictError as exc:
+            raise HTTPException(409, _conflict_message(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     def enrich_batch(batch: dict, asset_book=None) -> dict:
         host = batch.get("host")
@@ -283,6 +286,11 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
             view = (asset_book or asset_service.book()).host_view(host["host_id"])
             host.update({key: view[key] for key in ("asset_id", "asset_no", "primary_owner", "secondary_owner")})
         return batch
+
+    def describe_batch(batch: dict, authorization: str | None, now: str) -> dict:
+        access = approval_access(authorization)
+        batch["items"] = [service.describe(item, access, now) for item in batch["items"]]
+        return enrich_batch(batch)
 
     def approval_role(role: str = Depends(caller_role)) -> str:
         if role not in {"admin", "request"}:
@@ -408,12 +416,9 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
         try:
             with repo.auth_lock():
                 actor = _request_actor(accounts, authorization)
-                classification = repo.get_software_classification(body.source, body.name, body.arch)
-                if classification and classification["category"] not in _REQUESTABLE_CATEGORIES:
-                    raise HTTPException(422, "OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
                 check_submission_scope(actor, body.host_ids)
-                if not repo.software_product_installed(body.source, body.name, body.arch, body.version, body.host_ids):
-                    raise HTTPException(422, "선택한 모든 호스트에 지정 버전이 설치되어 있어야 합니다.")
+                classification = service.submission_product(body.source, body.name, body.arch, body.version,
+                                                            body.host_ids)
                 if actor["user_id"] == ADMIN_TOKEN_ACTOR_ID:
                     accounts.ensure_admin_token_actor(at)
                 request_id = repo.create_software_request({
@@ -422,7 +427,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
                     "version": body.version, "purpose": body.purpose, "assignee_id": None,
                     "due_at": None, "approval_until": None, "decision_reason": "",
                 }, body.host_ids, actor["user_id"], at)
-                return repo.get_software_request(request_id)
+                return service.describe(repo.get_software_request(request_id), approval_access(authorization), at)
         except ConflictError as exc:
             kind = str(exc)
             if kind == "centrally allowed":
@@ -446,12 +451,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
                     raise HTTPException(422, "등록된 호스트가 아닙니다.")
                 items = [item.model_dump(exclude={"purpose"}) for item in body.items]
                 for item in items:
-                    classification = repo.get_software_classification(item["source"], item["name"], item["arch"])
-                    if classification and classification["category"] not in _REQUESTABLE_CATEGORIES:
-                        raise HTTPException(422, "OS 패키지와 개발 라이브러리·의존성은 승인 요청할 수 없습니다.")
-                    if not repo.software_product_installed(item["source"], item["name"], item["arch"],
-                                                           item["version"], [body.host_id]):
-                        raise HTTPException(422, "선택한 호스트에 지정 버전이 설치되어 있어야 합니다.")
+                    service.submission_product(**item, host_ids=[body.host_id])
                 if actor["user_id"] == ADMIN_TOKEN_ACTOR_ID:
                     accounts.ensure_admin_token_actor(at)
                 batch = {"host_id": body.host_id, "purpose": body.purpose}
@@ -466,7 +466,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
             batch = repo.get_software_request_batch(batch_id, at)
             if batch is None:
                 raise HTTPException(500, "승인 요청을 만들지 못했습니다.")
-            return enrich_batch(batch)
+            return describe_batch(batch, authorization, at)
         except ConflictError as exc:
             if str(exc) == "centrally allowed":
                 raise HTTPException(409, "선택한 항목 중 중앙에서 사전 허용한 소프트웨어가 있습니다.") from None
@@ -517,50 +517,24 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
     @router.get("/software-request-batches/{batch_id}", dependencies=[Depends(require_read)])
     def request_batch_detail(batch_id: int, role: str = Depends(approval_role),
                              authorization: str | None = Header(None)):
-        batch = repo.get_software_request_batch(batch_id, normalize_ts(clock()))
+        now = normalize_ts(clock())
+        batch = repo.get_software_request_batch(batch_id, now)
         if batch is None:
             raise HTTPException(404, "승인 요청을 찾을 수 없습니다.")
         if role == "request":
             actor = _actor(accounts, authorization, "request")
             if batch["requester_id"] != actor["user_id"]:
                 raise HTTPException(404, "승인 요청을 찾을 수 없습니다.")
-        now = normalize_ts(clock())
-        for item in batch["items"]:
-            for approval in item["approvals"]:
-                approval["effective_state"] = ("revoked" if approval["state"] == "revoked" else
-                    "expired" if approval["valid_until"] < now else "active")
-        return enrich_batch(batch)
+        return describe_batch(batch, authorization, now)
 
     @router.post("/software-request-batches/{batch_id}/actions", dependencies=[Depends(require_read)])
     def request_batch_action(batch_id: int, body: BatchAction, role: str = Depends(approval_role),
                              authorization: str | None = Header(None)):
-        admin_action = body.action in {"assign", "request_changes", "approve", "reject", "revoke_approval"}
-        if admin_action and role != "admin":
-            raise HTTPException(403, "관리자 권한이 필요합니다.")
         now = normalize_ts(clock())
-        try:
-            if admin_action:
-                with accounts.admin(_bearer(authorization)):
-                    actor = _actor(accounts, authorization, "admin")
-                    _apply_batch_action(repo, batch_id, body, actor["user_id"], role, now)
-            else:
-                with repo.auth_lock():
-                    actor = _request_actor(accounts, authorization)
-                    _apply_batch_action(repo, batch_id, body, actor["user_id"], "request", now)
-            result = repo.get_software_request_batch(batch_id, now)
-            if result is None:
-                raise HTTPException(404, "승인 요청을 찾을 수 없습니다.")
-            for item in result["items"]:
-                for approval in item["approvals"]:
-                    approval["effective_state"] = ("revoked" if approval["state"] == "revoked" else
-                        "expired" if approval["valid_until"] < now else "active")
-            return enrich_batch(result)
-        except ConflictError as exc:
-            raise HTTPException(409, _conflict_message(exc)) from None
-        except KeyError:
-            raise HTTPException(404, "승인 요청을 찾을 수 없습니다.") from None
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+        with decision_errors(), decision_actor(authorization, role, body.action) as actor_id:
+            revisions = {item.request_id: item.expected_revision for item in body.items}
+            service.decide_batch(batch_id, body, revisions, actor_id, now)
+            return describe_batch(repo.get_software_request_batch(batch_id, now), authorization, now)
 
     @router.get("/software-requests", dependencies=[Depends(require_read)])
     def requests(role: str = Depends(approval_role), authorization: str | None = Header(None),
@@ -612,135 +586,14 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
             actor = _actor(accounts, authorization, "request")
             if item["requester_id"] != actor["user_id"]:
                 raise HTTPException(404, "요청을 찾을 수 없습니다.")
-        now = normalize_ts(clock())
-        for approval in item["approvals"]:
-            approval["effective_state"] = ("revoked" if approval["state"] == "revoked" else
-                "expired" if approval["valid_until"] < now else "active")
-        return item
+        return service.describe(item, approval_access(authorization), normalize_ts(clock()))
 
     @router.post("/software-requests/{request_id}/actions", dependencies=[Depends(require_read)])
     def request_action(request_id: int, body: RequestAction, role: str = Depends(approval_role),
                        authorization: str | None = Header(None)):
-        action, reason, now = body.action, body.reason, normalize_ts(clock())
-        admin_action = action in {"assign", "request_changes", "approve", "reject", "revoke_approval"}
-        if admin_action and role != "admin":
-            raise HTTPException(403, "관리자 권한이 필요합니다.")
-        try:
-            if admin_action:
-                with accounts.admin(_bearer(authorization)):
-                    actor = _actor(accounts, authorization, "admin")
-                    return _apply_action(repo, request_id, body, actor["user_id"], role, now)
-            with repo.auth_lock():
-                actor = _request_actor(accounts, authorization)
-                return _apply_action(repo, request_id, body, actor["user_id"], "request", now)
-        except ConflictError as exc:
-            raise HTTPException(409, _conflict_message(exc)) from None
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
+        now = normalize_ts(clock())
+        with decision_errors(), decision_actor(authorization, role, body.action) as actor_id:
+            service.decide_request(request_id, body, body.expected_revision, actor_id, now)
+            return service.describe(repo.get_software_request(request_id), approval_access(authorization), now)
 
     return router
-
-
-def _prepare_action(repo: InventoryRepository, request_id: int, item: dict, body,
-                    expected_revision: int, actor_id: str, role: str, now: str) -> dict:
-    status = item["status"]
-    action, reason = body.action, body.reason.strip()
-    values: dict = {}
-    detail: dict = {}
-    approvals = None
-    revoke = False
-
-    if action == "assign":
-        if status not in {"submitted", "reviewing", "needs_changes"} or not body.assignee_id:
-            raise HTTPException(409, "처리 가능한 요청과 담당자를 선택하세요.")
-        assignee = repo.get_user(body.assignee_id)
-        if not assignee or not assignee["active"] or assignee["role"] != "admin":
-            raise HTTPException(422, "활성 관리자 계정을 선택하세요.")
-        due = _timestamp(body.due_at, "처리 기한", future_after=now)
-        values.update(status="reviewing", assignee_id=body.assignee_id, due_at=due)
-        detail.update(assignee_id=body.assignee_id, due_at=due)
-    elif action == "request_changes":
-        if status not in {"submitted", "reviewing"} or not reason:
-            raise HTTPException(409, "접수 또는 검토 중인 요청에 보완 사유를 입력하세요.")
-        values.update(status="needs_changes", decision_reason=reason)
-    elif action == "resubmit":
-        if role != "request" or status != "needs_changes" or not body.purpose:
-            raise HTTPException(409, "보완 요청된 본인 요청에 요청 사유를 입력하세요.")
-        values.update(status="submitted", purpose=body.purpose, decision_reason="")
-        detail.update(purpose=body.purpose)
-    elif action == "approve":
-        if status != "reviewing" or not reason:
-            raise HTTPException(409, "검토 중인 요청에 승인 사유를 입력하세요.")
-        until = _timestamp(body.approval_until, "승인 유효 기한", future_after=now)
-        values.update(status="approved", approval_until=until, decision_reason=reason)
-        approvals = [dict(request_id=request_id, source=item["source"], name=item["name"], arch=item["arch"],
-            version=item["version"], host_id=host["host_id"], state="active", valid_from=now, valid_until=until,
-            decided_by=actor_id, reason=reason, ended_at=None, end_reason="") for host in item["hosts"]]
-        detail.update(approval_until=until, host_ids=[h["host_id"] for h in item["hosts"]])
-    elif action == "reject":
-        if status not in {"submitted", "reviewing", "needs_changes"} or not reason:
-            raise HTTPException(409, "결정 전 요청에 반려 사유를 입력하세요.")
-        values.update(status="rejected", decision_reason=reason)
-    elif action == "withdraw":
-        if role != "request" or status not in {"submitted", "reviewing", "needs_changes"}:
-            raise HTTPException(409, "결정 전 본인 요청만 철회할 수 있습니다.")
-        values.update(status="withdrawn", decision_reason=reason or "요청자가 철회")
-    elif action == "revoke_approval":
-        if status != "approved" or not reason:
-            raise HTTPException(409, "승인된 요청에 취소 사유를 입력하세요.")
-        if not any(a["state"] == "active" and a["valid_from"] <= now and a["valid_until"] >= now
-                   and a["ended_at"] is None for a in item["approvals"]):
-            raise HTTPException(409, "현재 유효한 승인이 없습니다.")
-        values.update(decision_reason=reason)
-        revoke = True
-    else:
-        raise HTTPException(422, "요청 작업을 확인하세요.")
-
-    return {"request_id": request_id, "expected_revision": expected_revision, "values": values,
-            "action": action, "reason": reason, "detail": detail, "approvals": approvals,
-            "revoke_approvals": revoke}
-
-
-def _apply_action(repo: InventoryRepository, request_id: int, body: RequestAction,
-                  actor_id: str, role: str, now: str) -> dict:
-    item = repo.get_software_request(request_id)
-    if item is None:
-        raise HTTPException(404, "요청을 찾을 수 없습니다.")
-    if item["revision"] != body.expected_revision:
-        raise HTTPException(409, "요청이 변경되었습니다. 새로고침 후 다시 시도하세요.")
-    if role == "request" and item["requester_id"] != actor_id:
-        raise HTTPException(404, "요청을 찾을 수 없습니다.")
-    plan = _prepare_action(repo, request_id, item, body, body.expected_revision, actor_id, role, now)
-    if item.get("batch_id") is not None:
-        repo.update_software_request_batch(item["batch_id"], [plan], actor_id, now)
-    else:
-        repo.update_software_request(request_id, body.expected_revision, plan["values"], actor_id,
-            plan["action"], plan["reason"], plan["detail"], now, approvals=plan["approvals"],
-            revoke_approvals=plan["revoke_approvals"])
-    result = repo.get_software_request(request_id)
-    for approval in result["approvals"]:
-        approval["effective_state"] = ("revoked" if approval["state"] == "revoked" else
-            "expired" if approval["valid_until"] < now else "active")
-    return result
-
-
-def _apply_batch_action(repo: InventoryRepository, batch_id: int, body: BatchAction,
-                        actor_id: str, role: str, now: str) -> None:
-    batch = repo.get_software_request_batch(batch_id, now)
-    if batch is None:
-        raise HTTPException(404, "승인 요청을 찾을 수 없습니다.")
-    if role == "request" and batch["requester_id"] != actor_id:
-        raise HTTPException(404, "승인 요청을 찾을 수 없습니다.")
-    children = {item["id"]: item for item in batch["items"]}
-    plans = []
-    for selected in body.items:
-        item = children.get(selected.request_id)
-        if item is None:
-            raise HTTPException(404, "승인 요청에 포함된 항목을 찾을 수 없습니다.")
-        if item["revision"] != selected.expected_revision:
-            raise HTTPException(409, "요청이 변경되었습니다. 새로고침 후 다시 시도하세요.")
-        if role == "request" and item["requester_id"] != actor_id:
-            raise HTTPException(404, "요청 항목을 찾을 수 없습니다.")
-        plans.append(_prepare_action(repo, selected.request_id, item, body, selected.expected_revision,
-                                     actor_id, role, now))
-    repo.update_software_request_batch(batch_id, plans, actor_id, now)
