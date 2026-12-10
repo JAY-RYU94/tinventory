@@ -12,6 +12,7 @@ function softwareUrl(name, hostId, version) {
 
 function SoftwareHosts({ name, version, hostId, api, errorMessage }) {
   const [state, setState] = useState({ loading: true, hosts: [], error: "" });
+  const [query, setQuery] = useState("");
   useEffect(() => {
     let ignore = false;
     setState({ loading: true, hosts: [], error: "" });
@@ -43,16 +44,22 @@ function SoftwareHosts({ name, version, hostId, api, errorMessage }) {
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },
     { title: "출처", sort: (row) => row.source, render: (row) => row.source },
   ];
-  const hostCount = new Set(state.hosts.map((row) => row.host_id)).size;
+  const term = query.trim().toLocaleLowerCase();
+  const hosts = state.hosts.filter((row) => !term || [row.hostname, row.host_id, row.asset_no, row.primary_owner,
+    row.secondary_owner, row.arch, row.source, row.version].some((value) => String(value || "").toLocaleLowerCase().includes(term)));
+  const hostCount = new Set(hosts.map((row) => row.host_id)).size;
   return <SortableGrid frame={{ title: `${name} ${version || "버전 미기록"} 설치 호스트`, icon: "hosts", count: hostCount, countUnit: "대" }}
-    columns={columns} rows={state.hosts}
+    columns={columns} rows={hosts}
+    toolbar={<GridSearch label={`${name} ${version || "버전 미기록"} 설치 호스트 검색`}
+      placeholder="호스트·자산번호·담당자 검색" value={query} onChange={setQuery} />}
     options={{ fixed: true, tableClass: "software-host-grid", ariaLabel: `${name} ${version || "버전 미기록"} 설치 호스트`,
       rowKey: (row) => [row.host_id, row.source, row.arch, row.version].join("\u001f") }}
-    emptyMessage="이 버전이 설치된 호스트가 없습니다." />;
+    emptyMessage={term ? "검색한 호스트가 없습니다." : "이 버전이 설치된 호스트가 없습니다."} />;
 }
 
 function SoftwareVersions({ name, hostId, api, errorMessage }) {
   const [state, setState] = useState({ loading: true, versions: [], error: "" });
+  const [query, setQuery] = useState("");
   useEffect(() => {
     let ignore = false;
     setState({ loading: true, versions: [], error: "" });
@@ -74,13 +81,16 @@ function SoftwareVersions({ name, hostId, api, errorMessage }) {
     { title: "호스트 수", align: "right", sort: (row) => row.host_count,
       render: (row) => row.host_count.toLocaleString("ko-KR") },
   ];
-  return <SortableGrid frame={{ title: "설치 버전", icon: "software", count: state.versions.length, countUnit: "개" }}
-    columns={columns} rows={state.versions}
+  const term = query.trim().toLocaleLowerCase();
+  const versions = state.versions.filter((row) => !term || String(row.version || "버전 미기록").toLocaleLowerCase().includes(term));
+  return <SortableGrid frame={{ title: "설치 버전", icon: "software", count: versions.length, countUnit: "개" }}
+    columns={columns} rows={versions}
+    toolbar={<GridSearch label={`${name} 설치 버전 검색`} placeholder="설치 버전 검색" value={query} onChange={setQuery} />}
     options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${name} 설치 버전`,
       rowKey: (row) => row.version || "__version_unrecorded__",
       renderExpanded: (row) => <SoftwareHosts name={name} version={row.version || ""} hostId={hostId}
         api={api} errorMessage={errorMessage} /> }}
-    emptyMessage="설치 버전 정보가 없습니다." />;
+    emptyMessage={term ? "검색한 설치 버전이 없습니다." : "설치 버전 정보가 없습니다."} />;
 }
 
 export function SoftwareInventory({ hosts, initialRows, initialQuery, hostId, api, errorMessage,
@@ -125,7 +135,7 @@ export function SoftwareInventory({ hosts, initialRows, initialQuery, hostId, ap
   return <div className="list-workspace">
     <GridFrame as="h1" title="소프트웨어" icon="software" count={result.rows.length} countUnit="개" toolbar={toolbar}>
       {result.error ? <div className="error" role="alert">{result.error}</div> : <>
-        <p className="hint">소프트웨어를 선택하면 이 표 안에서 설치 버전이 펼쳐집니다. 버전을 선택하면 해당 버전의 호스트가 이어서 펼쳐집니다.</p>
+        <p className="hint">소프트웨어를 펼쳐 버전을 확인하고, 버전을 펼쳐 설치 호스트를 확인하세요. 버전·호스트 표 안에서 각각 검색할 수 있습니다.</p>
         <SortableGrid columns={columns} rows={result.rows} sortLabel="소프트웨어 정렬 기준"
           options={{ fixed: true, tableClass: "software-inventory-grid", ariaLabel: "소프트웨어 집계",
             rowKey: (row) => row.name,

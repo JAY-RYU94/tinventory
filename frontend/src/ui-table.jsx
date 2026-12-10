@@ -1,4 +1,4 @@
-import { Fragment, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./workspace";
 
 const classes = (...items) => items.filter(Boolean).join(" ");
@@ -77,20 +77,6 @@ export function orderedRows(rows, column, direction) {
 }
 
 
-export function SortSelect({ columns, value, onChange, label, id }) {
-  return <select id={id} aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}>
-    <option value="">기본 순서</option>
-    {columns.map((column, index) => {
-      if (!column.sort && !column.serverSort) return null;
-      const title = column.title || column.srTitle || "표시";
-      return <optgroup key={index} label={title}>
-        <option value={`${index}:1`}>{title} ↑</option>
-        <option value={`${index}:-1`}>{title} ↓</option>
-      </optgroup>;
-    })}
-  </select>;
-}
-
 export function GridToolbar({ children }) {
   return <div className="grid-filters" role="group" aria-label="표 검색 및 정렬">{children}</div>;
 }
@@ -108,17 +94,140 @@ export function GridFrame({ title, icon, count, countUnit = "개", countLabel, a
   </section>;
 }
 
-export function GridFilter({ id, label, children }) {
-  return <span className="grid-filter"><label htmlFor={id}>{label}</label>{children}</span>;
+export function GridFilter({ label, active, children }) {
+  return <span className={`grid-filter${active ? " is-active" : ""}`}>
+    <span className="grid-filter-label">{label}</span>{children}
+  </span>;
 }
 
 export function GridSelect({ label, ariaLabel = label, options, value, onChange }) {
   const id = useId();
-  return <GridFilter id={id} label={label}>
-    <select id={id} aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)}>
-      {options.map(([key, name, disabled]) => <option key={key} value={key} disabled={disabled}>{name}</option>)}
-    </select>
+  const root = useRef(null);
+  const trigger = useRef(null);
+  const searchInput = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [menuStyle, setMenuStyle] = useState({});
+  const selected = options.find(([key]) => String(key) === String(value));
+  const defaultValue = options[0]?.[0];
+  const active = String(value ?? "") !== String(defaultValue ?? "");
+  const term = query.trim().toLocaleLowerCase();
+  const filtered = options.map((option, index) => ({ option, index }))
+    .filter(({ option: [key, name] }) => !term || `${name} ${key}`.toLocaleLowerCase().includes(term));
+  const limited = filtered.slice(0, 150);
+  const enabled = limited.filter(({ option: [, , disabled] }) => !disabled);
+  const safeActiveIndex = Math.min(activeIndex, Math.max(0, enabled.length - 1));
+  const activeOption = enabled[safeActiveIndex];
+
+  useEffect(() => {
+    if (open) searchInput.current?.focus();
+  }, [open]);
+  useEffect(() => {
+    if (open) document.getElementById(activeOption ? `${id}-option-${activeOption.index}` : "")?.scrollIntoView({ block: "nearest" });
+  }, [open, id, activeOption?.index]);
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOutside = (event) => {
+      if (!root.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
+
+  function openMenu() {
+    setQuery("");
+    const selectable = options.filter(([, , disabled]) => !disabled);
+    const selectedPosition = selectable.findIndex(([key]) => String(key) === String(value));
+    setActiveIndex(selectedPosition >= 0 && selectedPosition < 150 ? selectedPosition : 0);
+    const rect = root.current?.getBoundingClientRect();
+    if (rect) {
+      const width = Math.min(340, Math.max(0, window.innerWidth - 16));
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      setMenuStyle({ insetInlineStart: `${left - rect.left}px`, width: `${width}px` });
+    }
+    setOpen(true);
+  }
+  function closeMenu(restoreFocus = false) {
+    setOpen(false);
+    if (restoreFocus) trigger.current?.focus();
+  }
+  function choose(option) {
+    if (option[2]) return;
+    onChange(option[0]);
+    closeMenu(true);
+  }
+  function moveActive(event) {
+    if (!enabled.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((index) => (index + delta + enabled.length) % enabled.length);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActiveIndex(enabled.length - 1);
+    } else if (event.key === "Enter" && activeOption) {
+      event.preventDefault();
+      choose(activeOption.option);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu(true);
+    }
+  }
+
+  return <GridFilter label={label} active={active}>
+    <span className="grid-select" ref={root} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }}>
+      <button ref={trigger} type="button" className="grid-select-trigger" aria-label={`${ariaLabel}: ${selected?.[1] ?? value ?? "선택"}`}
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
+        onClick={() => open ? closeMenu() : openMenu()}>
+        <span className="grid-select-value">{selected?.[1] ?? value ?? "선택"}</span>
+        <span className={`grid-select-chevron${open ? " is-open" : ""}`} aria-hidden="true">⌄</span>
+      </button>
+      <div className="grid-select-menu" style={menuStyle} hidden={!open}>
+        <label className="grid-select-search">
+          <Icon name="search" />
+          <input ref={searchInput} type="search" role="combobox" aria-label={`${ariaLabel} 검색`}
+            aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
+            aria-activedescendant={activeOption ? `${id}-option-${activeOption.index}` : undefined}
+            autoComplete="off" placeholder={`${label} 검색`} value={query}
+            onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") { event.preventDefault(); closeMenu(true); }
+              else moveActive(event);
+            }} />
+        </label>
+        <div className="grid-select-options" role="listbox" id={`${id}-options`} aria-label={`${ariaLabel} 선택지`}>
+          {limited.map(({ option: [key, name, disabled], index }) => {
+            const isSelected = String(key) === String(value);
+            const isActive = enabled[safeActiveIndex]?.index === index;
+            return <div id={`${id}-option-${index}`} key={`${String(key)}-${index}`} role="option"
+              aria-selected={isSelected} aria-disabled={disabled || undefined} data-active={isActive || undefined}
+              className="grid-select-option" onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose([key, name, disabled])}>
+              <span>{name}</span>{isSelected && <span className="grid-select-check" aria-hidden="true">✓</span>}
+            </div>;
+          })}
+        </div>
+        {!filtered.length && <p className="grid-select-empty" role="status">검색 결과가 없습니다.</p>}
+        {filtered.length > 150 && <p className="grid-select-more" role="status">{filtered.length.toLocaleString("ko-KR")}개 중 150개 표시 · 검색어를 더 입력하세요.</p>}
+      </div>
+    </span>
   </GridFilter>;
+}
+
+export function SortSelect({ columns, value, onChange, label }) {
+  const options = [["", "기본 순서"]];
+  columns.forEach((column, index) => {
+    if (!column.sort && !column.serverSort) return;
+    const title = column.title || column.srTitle || "표시";
+    options.push([`${index}:1`, `${title} ↑`], [`${index}:-1`, `${title} ↓`]);
+  });
+  return <GridSelect label="정렬" ariaLabel={label} options={options} value={value} onChange={onChange} />;
 }
 
 export function GridToggle({ label, ariaLabel, checked, onChange, inputRef }) {
@@ -186,9 +295,9 @@ export function SortableGrid({ columns, rows, options, emptyMessage = "데이터
     update(sort === initial ? reverse : sort === reverse ? "" : initial);
   };
   const controls = <>
-    {columns.some((column) => column.sort) && <GridFilter id={id} label="정렬">
-      <SortSelect id={id} label={sortLabel} value={sort} columns={columns} onChange={update} />
-    </GridFilter>}
+    {columns.some((column) => column.sort) &&
+      <SortSelect label={sortLabel} value={sort} columns={columns} onChange={update} />
+    }
     {toolbar}
   </>;
   const ordered = sortIndex < 0 ? rows : orderedRows(rows, columns[sortIndex], Number(direction));

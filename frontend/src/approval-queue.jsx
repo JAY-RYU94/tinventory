@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { GridBody, GridFilter, GridFrame, GridSearch, orderedRows, SortableGrid, SortSelect } from "./ui-table";
+import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortableGrid, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
 
 const base = "#/sw-requests";
@@ -144,21 +144,13 @@ export function ApprovalQueue({
       </span>}
     </div>
     <GridFrame title="요청 목록" icon="sw-requests" actions={actions} toolbar={<>
-        <GridFilter id="request-sort" label="정렬">
-          <SortSelect columns={columns} value={sortedValue} onChange={changeSort} label="표 정렬 기준" id="request-sort" />
-        </GridFilter>
-        <GridFilter id="request-status" label="요청 상태">
-          <select id="request-status" aria-label="요청 상태 필터" value={filters.status} onChange={(e) => apply({ status: e.target.value, q: search })}>
-            <option value="">모든 상태</option>
-            {Object.entries(requestStatuses).map(([value, [name]]) => <option value={value} key={value}>{name}</option>)}
-          </select>
-        </GridFilter>
-        <GridFilter id="request-impact" label="보안 영향">
-          <select id="request-impact" aria-label="보안 영향 필터" value={filters.security} onChange={(e) => apply({ security: e.target.value, q: search })}>
-            <option value="">모든 보안 영향</option>
-            {Object.entries(impacts).map(([value, [name]]) => <option value={value} key={value}>{name}</option>)}
-          </select>
-        </GridFilter>
+        <SortSelect columns={columns} value={sortedValue} onChange={changeSort} label="표 정렬 기준" />
+        <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
+          options={[["", "모든 상태"], ...Object.entries(requestStatuses).map(([value, [name]]) => [value, name])]}
+          onChange={(status) => apply({ status, q: search })} />
+        <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
+          options={[["", "모든 보안 영향"], ...Object.entries(impacts).map(([value, [name]]) => [value, name])]}
+          onChange={(security) => apply({ security, q: search })} />
         <GridSearch label="승인 요청 검색" placeholder="호스트명·제품·요청자·요청 번호" value={search} inputRef={searchRef} onChange={(value) => {
           setSearch(value);
           clearTimeout(searchTimer.current);
