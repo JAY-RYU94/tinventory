@@ -1626,9 +1626,9 @@ export function startApp(workspace) {
           title={isAdmin() ? undefined : ADMIN_ONLY}>삭제</button>
       </div>
       <h1>{title}</h1>
-      <div className="muted">{fmtTime(report.created_at)} · 모델 {report.model} · 토큰 {report.prompt_tokens ?? "-"}/{report.completion_tokens ?? "-"} · AI가 작성한 내용을 아래 근거 집계와 대조해 확인하세요.</div>
+      <div className="muted">{fmtTime(report.created_at)} · 모델 {report.model} · 토큰 {report.prompt_tokens ?? "-"}/{report.completion_tokens ?? "-"} · {report.model.includes("AI 미호출") ? "규칙 판정 결과를" : "AI가 작성한 내용을"} 아래 근거 집계와 대조해 확인하세요.</div>
       <div className="panel md-panel"><ReportMarkdown text={report.markdown} /></div>
-      <details><summary>근거 집계(facts) — 리포트 작성 시점에 AI 에 전달한 데이터</summary>
+      <details><summary>근거 집계 — 전체 스냅샷과 AI 에 전달한 조치 항목</summary>
         <pre className="json">{JSON.stringify(report.facts, null, 2)}</pre></details>
     </div>;
   }
@@ -1637,7 +1637,7 @@ export function startApp(workspace) {
     const facts = await api("/v1/reports/facts");
     return <div data-title="근거 집계">
       <div className="toolbar"><a href="#/reports">← 리포트 목록</a></div>
-      <h1>근거 집계(현재)</h1><div className="muted">리포트 생성 시 AI 에 전달되는 집계입니다. AI 설정 없이도 볼 수 있습니다.</div>
+      <h1>근거 집계(현재)</h1><div className="muted">조치 후보를 판별하기 위한 전체 인벤토리 집계입니다. AI 리포트에는 여기서 선별한 조치 항목과 근거만 전달됩니다.</div>
       <pre className="json" tabIndex={0}>{JSON.stringify(facts, null, 2)}</pre>
     </div>;
   }

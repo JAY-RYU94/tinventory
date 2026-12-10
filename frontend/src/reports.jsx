@@ -88,7 +88,7 @@ export function ReportsList({ rows, columns, create, disabledReason, errorMessag
   </>;
   return <div className="list-workspace">
     <div className="page-heading"><h1><Icon name="reports" />AI 종합 분석 리포트</h1></div>
-    <div className="notice">리포트를 생성하면 호스트명·태그·커널·패키지 집계가 설정한 AI 엔드포인트로 전송됩니다. 외부 엔드포인트를 사용하면 설정에서 신뢰 영역을 확인하세요.</div>
+    <div className="notice">리포트 생성 시 조치가 필요한 항목을 먼저 선별하고, 해당 호스트명·설치 버전·CVE/KEV·수집 오류·네트워크 근거만 설정한 AI 엔드포인트로 전송합니다. 조치 항목이 없으면 AI를 호출하지 않습니다. 외부 엔드포인트를 사용하면 설정에서 신뢰 영역을 확인하세요.</div>
     {adminNotice}
     {busy && <p className="muted" role="status">생성 중… 집계를 AI 에 보내 분석하는 데 수십 초에서 수 분이 걸릴 수 있습니다.</p>}
     {error && <div className="error" role="alert">{error}</div>}

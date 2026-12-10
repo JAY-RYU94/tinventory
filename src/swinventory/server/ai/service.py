@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from swinventory.server.ai.config import AiConfigStore, AiNotConfigured
-from swinventory.server.ai.facts import build_facts
+from swinventory.server.ai.facts import build_action_facts, build_facts
 from swinventory.server.ai.llm import LlmError, LlmFactory
 from swinventory.server.ai.prompt import build_messages
 from swinventory.server.policy import KernelPolicy
@@ -45,10 +45,20 @@ class ReportService:
         try:
             cfg = self._ai.resolve()                       # AiNotConfigured
             facts = self.facts()
-            system, user = build_messages(facts)
-            result = self._factory(cfg).complete(system, user)  # LlmError
-            report_id = self._repo.add_report(normalize_ts(self._clock()), cfg.model, result.text, facts,
-                                              result.prompt_tokens, result.completion_tokens)
+            action_facts = build_action_facts(facts)
+            if action_facts["action_items"]:
+                system, user = build_messages(action_facts)
+                result = self._factory(cfg).complete(system, user)  # LlmError
+                model, markdown = cfg.model, result.text
+                prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
+            else:
+                # 조치가 없으면 인벤토리를 외부 AI 로 보내지 않고 규칙 기반 결과만 기록한다.
+                model = "규칙 판정 (AI 미호출)"
+                markdown = "## 조치 필요 항목 없음\n\n현재 수집된 인벤토리에서 사전 정의된 조치 조건이 확인되지 않았습니다. 수집되지 않은 데이터는 평가할 수 없습니다."
+                prompt_tokens = completion_tokens = None
+            report_facts = {**facts, "ai_input": action_facts}
+            report_id = self._repo.add_report(normalize_ts(self._clock()), model, markdown, report_facts,
+                                              prompt_tokens, completion_tokens)
             return self._repo.get_report(report_id)
         finally:
             self._lock.release()
