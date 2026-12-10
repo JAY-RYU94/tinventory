@@ -675,7 +675,8 @@ class SqlInventoryRepository(InventoryRepository):
     def kernel_hosts(self, reboot_required: bool | None = None, running: str | None = None,
                      tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
-        q = (select(h.c.host_id, h.c.hostname, h.c.os_family, k.c.running, k.c.latest_installed, k.c.reboot_required)
+        q = (select(h.c.host_id, h.c.hostname, h.c.os_family, h.c.os_name, h.c.os_version,
+                    k.c.running, k.c.latest_installed, k.c.reboot_required)
              .select_from(h.join(k, k.c.host_id == h.c.host_id)).order_by(h.c.host_id))
         if reboot_required is not None:
             q = q.where(k.c.reboot_required.is_(reboot_required))

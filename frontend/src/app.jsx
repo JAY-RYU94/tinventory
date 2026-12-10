@@ -408,21 +408,48 @@ export function startApp(workspace) {
 
   // ---------- 커널 ----------
   async function viewKernels(_, q) {
-    const st = { reboot: q.get("reboot") || "", running: q.get("running") || "", compliant: q.get("compliant") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
+    const st = { reboot: q.get("reboot") || "", running: q.get("running") || "", compliant: q.get("compliant") || "",
+      platform: q.get("platform") || "", distribution: q.get("distribution") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
     const params = (query = st.q) => {
       const p = new URLSearchParams();
       if (st.reboot) p.set("reboot_required", "true");
       if (st.running) p.set("running", st.running);
       if (st.compliant) p.set("compliant", st.compliant);
+      if (st.platform) p.set("platform", st.platform);
+      if (st.distribution) p.set("distribution", st.distribution);
       tagList(st.tag).forEach((t) => p.append("tag", t));
       if (query.trim()) p.set("q", query.trim());
       return p;
     };
     const [dist, policy, first] = await Promise.all([api("/v1/kernels"), api("/v1/settings/kernel-policy"), api(`/v1/kernels/hosts?${params()}`)]);
     const hasPolicy = policy.rules.length > 0;
+    const distributionNames = [...new Set(first.map((row) => String(row.os_name || "").trim()).filter(Boolean))]
+      .sort((left, right) => collator.compare(left, right));
+    if (st.distribution && st.distribution !== "__unknown__" && !distributionNames.includes(st.distribution)) {
+      distributionNames.unshift(st.distribution);
+    }
+    const distributionOptions = [["", "모든 배포판·제품"],
+      ...distributionNames.map((name) => [name, name]),
+      ...(first.some((row) => !String(row.os_name || "").trim()) ? [["__unknown__", "미확인"]] : [])];
+    if (st.distribution === "__unknown__" && !distributionOptions.some(([value]) => value === "__unknown__")) {
+      distributionOptions.push(["__unknown__", "미확인"]);
+    }
+    const platformCell = (row) => {
+      const platform = row.platform || (row.os_family ? "linux" : "unknown");
+      const label = platform === "windows" ? "Windows" : platform === "linux" ? "Linux" : "미확인";
+      return <span className={`kernel-platform is-${platform}`}>{label}</span>;
+    };
+    const distributionCell = (row) => {
+      const name = String(row.os_name || "").trim();
+      const version = String(row.os_version || "").trim();
+      if (!name) return version || <span className="muted">미확인</span>;
+      return version && !name.toLocaleLowerCase().includes(version.toLocaleLowerCase()) ? `${name} · ${version}` : name;
+    };
     const columns = [
       { title: "호스트", sort: (r) => r.hostname, render: (r) => link(r.hostname, `#/hosts/${enc(r.host_id)}`) },
       ...assetCols,
+      { title: "OS 계열", sort: (r) => r.platform, render: platformCell },
+      { title: "배포판 / 제품·버전", cls: "kernel-distribution", sort: (r) => `${r.os_name || ""} ${r.os_version || ""}`, render: distributionCell },
       { title: "실행 중 커널", mono: true, sort: (r) => r.running, render: (r) => r.running },
       { title: "설치된 최신 커널", mono: true, sort: (r) => r.latest_installed, render: (r) => r.latest_installed },
       { title: "하한선", mono: true, sort: (r) => r.min_kernel, render: (r) => r.min_kernel || "-" },
@@ -443,6 +470,11 @@ export function startApp(workspace) {
       applyFilters: (patch, query) => setQuery("#/kernels", { ...st, q: query.trim(), ...patch }),
       download: (query) => download(`/v1/kernels/hosts?${withFormat(params(query))}`, "kernels-hosts.csv"),
       filters: (apply) => <>
+        <GridSelect label="OS 계열" ariaLabel="OS 계열 필터" value={st.platform}
+          options={[["", "모든 OS"], ["linux", "Linux"], ["windows", "Windows"], ["unknown", "미확인"]]}
+          onChange={(platform) => apply({ platform, distribution: "" })} />
+        <GridSelect label="배포판·제품" ariaLabel="배포판 및 제품 필터" value={st.distribution}
+          options={distributionOptions} onChange={(distribution) => apply({ distribution })} />
         <GridSelect label="실행 중 커널" value={st.running} onChange={(running) => apply({ running })}
           options={[["", "모든 커널"], ...dist.map((kernel) => [kernel.version, `${kernel.version} (${kernel.host_count})`])]} />
         <GridSelect label="하한선" ariaLabel="하한선 준수 여부" value={st.compliant} onChange={(compliant) => apply({ compliant })}

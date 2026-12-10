@@ -355,7 +355,7 @@ RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전�
 | GET | `/v1/whoami` | 이 토큰의 역할 `{role}`(admin 또는 read)(화면이 관리자 전용 컨트롤을 미리 비활성화하는 데 쓴다. 서버 권한 검사는 그대로) |
 | GET | `/v1/hosts?tag=k:v&ip=&q=&status=&format=csv` , `/v1/hosts/{id}` | 호스트 목록(`status`: ok/error/stale, `ips`, `q`=호스트명·ID·OS·자산번호·도메인·IP 부분 일치) / 상세(`interfaces`, `ports`) |
 | PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기 호스트와 이력 삭제 (admin) |
-| GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&tag=&q=&format=csv` | 커널 분포 / 호스트별 커널(`min_kernel`·`compliant` 포함) |
+| GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 호스트별 커널과 OS 계열·배포판(`platform=windows|linux|unknown`, `distribution`=OS 이름, `min_kernel`·`compliant` 포함) |
 | GET | `/v1/software-hosts?q=&host=` | 서버별 설치 항목 수(패키지 본문 제외), 서버·패키지 이름 필터 |
 | GET | `/v1/software?q=&host=&limit=` , `/v1/software/{name}?host=&version=&below=&format=csv` | 소프트웨어 이름별 호스트·버전 수 집계 / 버전 목록·설치 호스트(`version`=정확히 일치, `below`=그 버전 미만) |
 | GET | `/v1/software-products?q=&category=` , `/v1/hosts/{id}/software-summary` | 업무용 앱 분류 목록 / 호스트의 source/name/arch/version별 분류·승인·CVE 영향 요약(read) |

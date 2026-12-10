@@ -126,12 +126,23 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
 
     @router.get("/kernels/hosts", dependencies=read, response_model=None)
     def kernel_hosts(reboot_required: bool | None = None, running: str | None = None, compliant: bool | None = None,
+                     platform: str | None = Query(None, pattern="^(windows|linux|unknown)$"),
+                     distribution: str | None = Query(None, max_length=255),
                      tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·자산번호 부분 일치(대소문자 무시)"),
                      fmt: str = _FORMAT) -> Response | list[dict]:
         policy = load_policy()
         rows = [with_compliance(r, policy) for r in
                 repo.kernel_hosts(reboot_required=reboot_required, running=running, tags=_parse_tags(tag))]
         assets.annotate(rows)
+        for row in rows:
+            family = str(row.get("os_family") or "").casefold()
+            row["platform"] = "windows" if family == "windows" else "linux" if family else "unknown"
+        if platform is not None:
+            rows = [row for row in rows if row["platform"] == platform]
+        if distribution == "__unknown__":
+            rows = [row for row in rows if not str(row.get("os_name") or "").strip()]
+        elif distribution is not None:
+            rows = [row for row in rows if str(row.get("os_name") or "").casefold() == distribution.casefold()]
         needle = (q or "").strip().lower()
         if needle:  # 자산번호는 annotate 로 붙는 열이라 그 뒤에 거른다
             rows = [r for r in rows if _has_text(r, _KERNEL_SEARCH, needle)]

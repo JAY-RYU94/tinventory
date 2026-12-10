@@ -105,6 +105,11 @@ details > summary { margin: 12px 0 6px; color: var(--muted); cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 td.nowrap, .nobreak { white-space: nowrap; }
 td.asset, td.os { min-width: 11em; }
+.kernel-platform { display: inline-flex; min-width: 4.6em; justify-content: center; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 600; }
+.kernel-platform.is-windows { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--accent); }
+.kernel-platform.is-linux { background: var(--toolbar-bg); color: var(--text); }
+.kernel-platform.is-unknown { color: var(--muted); }
+td.kernel-distribution { min-width: 16em; }
 td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .asset-owner-cell { display: grid; width: 12em; max-width: 12em; min-width: 0; gap: 2px; }
 .asset-owner-line { display: grid; min-width: 0; grid-template-columns: 16px minmax(0, 1fr); align-items: baseline; gap: 5px; line-height: 1.35; }
