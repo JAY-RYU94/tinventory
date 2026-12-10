@@ -40,7 +40,7 @@ export function vulnerabilityColumns(detailHref, compactTime) {
 
 export function FeedStatus({ feeds, time }) {
   const states = { ok: "완료", failed: "실패", partial: "일부 완료" };
-  const names = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑" };
+  const names = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑", nvd_cpe: "Windows NVD CPE 자동 판정" };
   return <div className="feed-grid">{feeds.length ? feeds.map((feed) => <div className="feed-status" key={feed.source}>
       <strong>{names[feed.source] || feed.source}</strong>
       <span className={`badge ${feed.state === "ok" ? "ok" : feed.state === "failed" ? "err" : "warn"}`}>
@@ -52,7 +52,7 @@ export function FeedStatus({ feeds, time }) {
 }
 
 export function FeedDetails({ feeds, time }) {
-  return <details className="feed-details"><summary>KEV·NVD·OSV 피드 상태</summary>
+  return <details className="feed-details"><summary>KEV·NVD·OSV·Windows 판정 상태</summary>
     <FeedStatus feeds={feeds} time={time} />
   </details>;
 }
@@ -67,13 +67,13 @@ export function FeedSyncButton({ sync, refresh, notify, errorMessage }) {
       await refresh();
       const failed = feeds.filter((feed) => feed.state === "failed");
       if (failed.length) {
-        const feedNames = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑" };
+        const feedNames = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑", nvd_cpe: "Windows NVD CPE 자동 판정" };
         const failedNames = failed.map((feed) => feedNames[feed.source] || feed.source).join(", ");
         notify(`${failedNames} 동기화에 실패했습니다. 마지막 성공 데이터는 유지됩니다.`, "alert");
       } else if (feeds.some((feed) => feed.state === "partial")) {
         notify("일부 NVD 항목을 동기화했습니다. 다음 NVD 페이지를 가져오려면 다시 실행하세요.");
       } else {
-        notify("CISA KEV·NVD 피드와 OSV 자동 매핑을 동기화했습니다.");
+        notify("CISA KEV·NVD 피드와 Linux OSV·Windows CPE 자동 판정을 동기화했습니다.");
       }
     } catch (failure) { notify(errorMessage(failure), "alert"); }
     finally { setBusy(false); }
@@ -211,13 +211,13 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
       </section>
       <section className="panel"><h2>제품 영향 판정</h2>
         {matches.length ? matches.map((row) => <article className="match-card" key={productKey(row)}>
-          <div className="section-heading"><strong><a href={`#/software/${encodeURIComponent(row.name)}`}>{row.name} · {row.source} · {row.arch}</a></strong>
-            <div className="row-actions"><span className="badge neutral">{row.match_source === "osv" ? "OSV 자동 매핑" : "수동 판정"}</span>
+          <div className="section-heading"><strong>{row.source === "windows_os" ? `${row.name} · Windows OS` : <a href={`#/software/${encodeURIComponent(row.name)}`}>{row.name} · {row.source} · {row.arch}</a>}</strong>
+            <div className="row-actions"><span className="badge neutral">{row.match_source === "osv" ? "OSV 자동 매핑" : row.match_source === "nvd_cpe" ? "Windows NVD CPE 자동 판정" : "수동 판정"}</span>
               {impact(fallbackStatus[row.status] || "not_affected")}</div></div>
           <p>{row.evidence}</p>{row.conditions && <p className="muted">적용 조건: {row.conditions}</p>}
           {row.affected_versions?.length > 0 && <p>영향 확정 버전: {row.affected_versions.join(", ")}</p>}
           {row.needs_review_versions?.length > 0 && <p>확인 필요 버전: {row.needs_review_versions.join(", ")}</p>}
-          <p className="muted">근거 갱신 {row.match_source === "osv" ? "OSV 자동 동기화" : row.updated_by} · {stamp(row.updated_at)} · revision {row.revision}</p>
+          <p className="muted">근거 갱신 {row.match_source === "osv" ? "OSV 자동 동기화" : row.match_source === "nvd_cpe" ? "NVD CPE 동기화" : row.updated_by} · {stamp(row.updated_at)} · revision {row.revision}</p>
           {admin && <button type="button" onClick={(event) => setEditor({ match: row, opener: event.currentTarget })}>판정 근거 편집</button>}
         </article>) : <div className="empty">제품 영향 판정이 없습니다. 미평가를 영향 없음으로 간주하지 않습니다.</div>}
         {admin && <button type="button" className="primary" onClick={(event) => setEditor({ match: null, opener: event.currentTarget })}>제품 영향 판정 추가</button>}

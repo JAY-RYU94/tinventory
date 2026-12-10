@@ -23,6 +23,7 @@ OSV_UBUNTU_SOURCE_URL = "https://api.osv.dev/v1experimental/ubuntu/binary-to-sou
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 _OSV_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_NUMERIC_VERSION = re.compile(r"^\d+(?:\.\d+)*$")
 _SAFE_FEED_ERRORS = {
     "timeout", "network_error", "invalid_feed",
     "외부 피드가 리다이렉트했습니다.",
@@ -96,6 +97,152 @@ def _safe_feed_error(exc: Exception) -> str:
     if type(exc) is ValueError and message in _SAFE_FEED_ERRORS:
         return message
     return "sync_failed"
+
+
+def _version_parts(value: str) -> tuple[int, ...] | None:
+    if not _NUMERIC_VERSION.fullmatch(value):
+        return None
+    return tuple(int(part) for part in value.split("."))
+
+
+def _compare_versions(left: str, right: str) -> int | None:
+    a, b = _version_parts(left), _version_parts(right)
+    if a is None or b is None:
+        return None
+    length = max(len(a), len(b))
+    a += (0,) * (length - len(a))
+    b += (0,) * (length - len(b))
+    return (a > b) - (a < b)
+
+
+def _windows_cpe_aliases(row: Mapping[str, Any]) -> set[str]:
+    name = str(row.get("os_name") or row.get("name") or "").casefold()
+    release = re.sub(r"[^a-z0-9]+", "", str(row.get("os_version") or "").casefold())
+    aliases: set[str] = set()
+    server = re.search(r"windows\s+server\s+(2012\s*r2|\d{4})", name)
+    if server:
+        year = server.group(1).replace(" ", "_")
+        aliases.add(f"windows_server_{year}")
+        if release:
+            aliases.add(f"windows_server_{year}_{release}")
+    else:
+        client = re.search(r"windows\s+(10|11|8\.1|8|7)\b", name)
+        if client:
+            version = client.group(1).replace(".", "_")
+            base = f"windows_{version}"
+            aliases.add(base)
+            if release:
+                aliases.add(f"{base}_{release}")
+    return aliases
+
+
+def _match_windows_cpe(match: Mapping[str, Any], row: Mapping[str, Any]) -> bool | None:
+    criteria = match.get("criteria")
+    if not isinstance(criteria, str):
+        return None
+    parts = criteria.split(":")
+    if len(parts) != 13 or parts[0:2] != ["cpe", "2.3"] or parts[2].casefold() != "o":
+        return None
+    vendor, product, cpe_version = parts[3].casefold(), parts[4].casefold(), parts[5]
+    if vendor != "microsoft" or not product.startswith("windows"):
+        return None
+    if product not in _windows_cpe_aliases(row):
+        return False
+    installed = str(row.get("version") or "")
+    if not _version_parts(installed):
+        return None
+    start_including = match.get("versionStartIncluding")
+    start_excluding = match.get("versionStartExcluding")
+    end_including = match.get("versionEndIncluding")
+    end_excluding = match.get("versionEndExcluding")
+    for boundary, inclusive, lower in ((start_including, True, True), (start_excluding, False, True),
+                                       (end_including, True, False), (end_excluding, False, False)):
+        if boundary is None:
+            continue
+        compared = _compare_versions(installed, str(boundary))
+        if compared is None or (lower and (compared < 0 or (compared == 0 and not inclusive))) or (
+                not lower and (compared > 0 or (compared == 0 and not inclusive))):
+            return False if compared is not None else None
+    if not any((start_including, start_excluding, end_including, end_excluding)) and cpe_version not in {"*", "-"}:
+        compared = _compare_versions(installed, cpe_version)
+        if compared is None:
+            return None
+        expected = _version_parts(cpe_version)
+        actual = _version_parts(installed)
+        if expected is None or actual is None or actual[:len(expected)] != expected:
+            return False
+    if parts[11] not in {"*", "-"}:
+        return None  # agent does not yet report Windows OS architecture
+    return True
+
+
+def _cpe_node_result(node: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[bool | None, bool]:
+    """Return node applicability (three-valued) and whether a vulnerable Windows CPE matched."""
+    results: list[tuple[bool | None, bool]] = []
+    for match in node.get("cpeMatch", []) if isinstance(node.get("cpeMatch"), list) else []:
+        if not isinstance(match, dict):
+            continue
+        applicable = _match_windows_cpe(match, row)
+        criteria = match.get("criteria")
+        parts = criteria.split(":") if isinstance(criteria, str) else []
+        known_windows_product = (len(parts) == 13 and parts[0:2] == ["cpe", "2.3"]
+            and parts[2].casefold() == "o" and parts[3].casefold() == "microsoft"
+            and parts[4].casefold() in _windows_cpe_aliases(row))
+        vulnerable = match.get("vulnerable") is True and known_windows_product and applicable is not False
+        results.append((applicable, vulnerable))
+    for child in node.get("nodes", []) if isinstance(node.get("nodes"), list) else []:
+        if isinstance(child, dict):
+            results.append(_cpe_node_result(child, row))
+    if not results:
+        return None, False
+    operator = str(node.get("operator") or "OR").upper()
+    states = [result for result, _ in results]
+    if operator == "AND":
+        state = False if False in states else None if None in states else True
+        vulnerable = state is not False and any(found for _, found in results)
+    else:
+        state = True if True in states else None if None in states else False
+        vulnerable = any(found and result is True for result, found in results)
+        if state is None:
+            vulnerable = vulnerable or any(found for _, found in results)
+    if node.get("negate") is True:
+        if vulnerable:
+            return None, False
+        state = None if state is None else not state
+    return state, vulnerable
+
+
+def _windows_cve_status(configurations: Any, row: Mapping[str, Any]) -> str | None:
+    if not isinstance(configurations, list):
+        return None
+    results: list[tuple[bool | None, bool]] = []
+    for configuration in configurations:
+        if not isinstance(configuration, dict):
+            continue
+        nodes = configuration.get("nodes")
+        if not isinstance(nodes, list):
+            continue
+        node_results = [_cpe_node_result(node, row) for node in nodes if isinstance(node, dict)]
+        if not node_results:
+            continue
+        operator = str(configuration.get("operator") or "OR").upper()
+        states = [result for result, _ in node_results]
+        if operator == "AND":
+            state = False if False in states else None if None in states else True
+            vulnerable = state is not False and any(found for _, found in node_results)
+        else:
+            state = True if True in states else None if None in states else False
+            vulnerable = any(found and result is True for result, found in node_results)
+            if state is None:
+                vulnerable = vulnerable or any(found for _, found in node_results)
+        results.append((state, vulnerable))
+    if not results:
+        return None
+    if any(state is True and vulnerable for state, vulnerable in results):
+        return "affected_confirmed"
+    if any(state is None and vulnerable for state, vulnerable in results):
+        return "needs_review"
+    return None
 
 
 def _record_failed(repo: InventoryRepository, source: str, attempted: str, error: str) -> None:
@@ -246,9 +393,10 @@ class VulnerabilityFeedService:
     def sync(self) -> dict[str, Any]:
         """KEV·NVD와 OSV 자동 매핑을 갱신한다. NVD 페이지는 이어서 동기화한다."""
         feeds = [self.sync_kev(), self.sync_nvd_page()]
-        # 레거시 주입 fetcher와의 호환성을 유지하고, 기본 HTTP fetcher에서는 OSV도 갱신한다.
+        # 레거시 GET 전용 fetcher는 유지하고, POST가 지원될 때 OSV도 갱신한다.
         if callable(getattr(self.fetcher, "post_json", None)):
             feeds.append(self.sync_automated_matches(ADMIN_TOKEN_ACTOR_ID))
+        feeds.append(self.sync_windows_matches(ADMIN_TOKEN_ACTOR_ID))
         return {"feeds": feeds}
 
     @staticmethod
@@ -476,6 +624,51 @@ class VulnerabilityFeedService:
             error = _safe_feed_error(exc)
             _record_failed(self.repo, "osv", attempted, error)
             return {"source": "osv", "state": "failed", "error": error}
+
+    def sync_windows_matches(self, actor_id: str = ADMIN_TOKEN_ACTOR_ID) -> dict[str, Any]:
+        """NVD CPE의 Windows 제품·빌드 조건을 현재 Windows 설치에 적용한다."""
+        attempted = normalize_ts(self.clock())
+        try:
+            installations = self.repo.windows_vulnerability_inputs()
+            cves = self.repo.windows_vulnerability_cves()
+            grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+            contexts = {(str(row.get("name") or ""), str(row.get("os_version") or ""),
+                         str(row.get("version") or "")): row
+                        for row in installations if str(row.get("source") or "") == "windows_os"}
+            for row in contexts.values():
+                if str(row.get("source") or "") != "windows_os":
+                    continue
+                version = str(row.get("version") or "").strip()
+                name = str(row.get("name") or "").strip()
+                if not name or not version:
+                    continue
+                for cve in cves:
+                    status = _windows_cve_status(cve.get("configurations"), row)
+                    if status is None:
+                        continue
+                    key = (str(cve["cve_id"]), "windows_os", name)
+                    match = grouped.setdefault(key, {"cve_id": str(cve["cve_id"]), "source": "windows_os",
+                        "name": name, "arch": "", "confirmed_versions": [], "review_versions": [],
+                        "products": set()})
+                    match["products"].update(_windows_cpe_aliases(row))
+                    match["confirmed_versions" if status == "affected_confirmed" else "review_versions"].append(version)
+            matches = []
+            for value in grouped.values():
+                confirmed = sorted(set(value["confirmed_versions"]))
+                review = sorted(set(value["review_versions"]) - set(confirmed))
+                products = ", ".join(sorted(value["products"]))
+                matches.append({**value, "confirmed_versions": confirmed, "review_versions": review,
+                    "evidence": _text("NVD CPE의 Microsoft Windows 제품·빌드 조건 일치", 2000),
+                    "conditions": _text(f"CPE 제품: {products}; OS 빌드 번호 기준", 1000)})
+            count = self.repo.replace_automated_vulnerability_matches(matches, actor_id, attempted,
+                                                                        match_source="nvd_cpe")
+            data_version = "nvd-windows-cpe-v1"
+            self.repo.record_vulnerability_feed("nvd_cpe", "ok", attempted, attempted, "", data_version, count)
+            return {"source": "nvd_cpe", "state": "ok", "records": count, "data_version": data_version}
+        except Exception as exc:  # noqa: BLE001 — 실패하면 마지막 정상 자동 판정을 보존한다
+            error = _safe_feed_error(exc)
+            _record_failed(self.repo, "nvd_cpe", attempted, error)
+            return {"source": "nvd_cpe", "state": "failed", "error": error}
 
     @staticmethod
     def _nvd_row(item: Any) -> dict[str, Any]:

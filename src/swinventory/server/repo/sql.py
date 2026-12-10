@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from typing import Any, Iterable, Iterator
 
 from sqlalchemy import (
-    Connection, Engine, Float, Numeric, String, Text, and_, bindparam, case, cast, create_engine, delete, distinct, event, exists, func, insert, inspect, or_, select, text, update,
+    Connection, Engine, Float, Numeric, String, Text, and_, bindparam, case, cast, create_engine, delete, distinct, event, exists, func, insert, inspect, literal, or_, select, text, union_all, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
@@ -68,6 +68,17 @@ class SqlInventoryRepository(InventoryRepository):
             from sqlalchemy.dialects.sqlite import insert as guard_insert
         with engine.begin() as c:
             c.execute(guard_insert(S.auth_guard).values(id=1, revision=0).on_conflict_do_nothing())
+
+    @staticmethod
+    def _vulnerability_packages():
+        """Installed packages plus a CVE-only virtual package for each Windows OS build."""
+        p, h, k = S.installed_packages, S.hosts, S.host_kernel_state
+        packages = select(p.c.host_id, p.c.source, p.c.name, p.c.arch, p.c.version)
+        windows = (select(h.c.host_id, literal("windows_os").label("source"), h.c.os_name.label("name"),
+                          literal("").label("arch"), k.c.running.label("version"))
+                   .select_from(h.join(k, k.c.host_id == h.c.host_id))
+                   .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != "")))
+        return union_all(packages, windows).subquery("vulnerability_packages")
 
     @staticmethod
     def _migrate_assets(conn: Connection) -> None:
@@ -581,7 +592,7 @@ class SqlInventoryRepository(InventoryRepository):
     def vulnerability_overview(self) -> dict[str, Any]:
         """현재 설치 버전과 저장된 CVE 제품 판정을 기준으로 개요 집계를 만든다."""
         cve, kev = S.vulnerability_cves, S.kev_entries
-        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, S.installed_packages
+        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, self._vulnerability_packages()
         confirmed_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
             v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == m.c.source,
             p.c.name == m.c.name, p.c.arch == m.c.arch, p.c.version == v.c.version))
@@ -1621,7 +1632,7 @@ class SqlInventoryRepository(InventoryRepository):
                              product_name: str | None = None, product_arch: str | None = None,
                              product_version: str | None = None):
         cve, kev = S.vulnerability_cves, S.kev_entries
-        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, S.installed_packages
+        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, self._vulnerability_packages()
 
         def product_filters(mapping, package, *, include_host: bool = True):
             conditions = [mapping.c.cve_id == cve.c.cve_id,
@@ -1773,10 +1784,20 @@ class SqlInventoryRepository(InventoryRepository):
                 versions = [row["version"] for row in version_assessments if row["status"] == "affected_confirmed"]
                 item["affected_versions"] = versions
                 item["needs_review_versions"] = [row["version"] for row in version_assessments if row["status"] == "needs_review"]
-                stmt = (select(p.c.host_id, h.c.hostname, h.c.last_seen, p.c.source, p.c.name, p.c.arch, p.c.version)
-                        .select_from(p.join(h, h.c.host_id == p.c.host_id))
-                        .where(and_(p.c.source == item["source"], p.c.name == item["name"], p.c.arch == item["arch"]))
-                        .order_by(h.c.hostname, p.c.version))
+                if item["source"] == "windows_os":
+                    kernel = S.host_kernel_state
+                    stmt = (select(h.c.host_id, h.c.hostname, h.c.last_seen,
+                                   literal("windows_os").label("source"), h.c.os_name.label("name"),
+                                   literal("").label("arch"), kernel.c.running.label("version"))
+                            .select_from(h.join(kernel, kernel.c.host_id == h.c.host_id))
+                            .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name == item["name"],
+                                        kernel.c.running != ""))
+                            .order_by(h.c.hostname, kernel.c.running))
+                else:
+                    stmt = (select(p.c.host_id, h.c.hostname, h.c.last_seen, p.c.source, p.c.name, p.c.arch, p.c.version)
+                            .select_from(p.join(h, h.c.host_id == p.c.host_id))
+                            .where(and_(p.c.source == item["source"], p.c.name == item["name"], p.c.arch == item["arch"]))
+                            .order_by(h.c.hostname, p.c.version))
                 observed = [dict(r) for r in conn.execute(stmt).mappings()]
                 for installation in observed:
                     version_status = next((row["status"] for row in version_assessments
@@ -1797,7 +1818,7 @@ class SqlInventoryRepository(InventoryRepository):
                                    values: dict[str, Any], actor_id: str, at: str,
                                    expected_revision: int | None) -> dict[str, Any]:
         m, ev, v, cve, p = (S.vulnerability_product_matches, S.vulnerability_match_events,
-                            S.vulnerability_match_versions, S.vulnerability_cves, S.installed_packages)
+                            S.vulnerability_match_versions, S.vulnerability_cves, self._vulnerability_packages())
         with self.transaction(), self._conn(write=True) as conn:
             if conn.execute(select(cve.c.cve_id).where(cve.c.cve_id == cve_id)).first() is None:
                 raise KeyError("CVE not found")
@@ -1886,6 +1907,52 @@ class SqlInventoryRepository(InventoryRepository):
         with self._conn() as conn:
             return [dict(row) for row in conn.execute(stmt).mappings()]
 
+    def windows_vulnerability_inputs(self) -> list[dict[str, Any]]:
+        h, k = S.hosts, S.host_kernel_state
+        stmt = (select(literal("windows_os").label("source"), h.c.os_name.label("name"),
+                       literal("").label("arch"), k.c.running.label("version"), h.c.os_family,
+                       h.c.os_name, h.c.os_version)
+                .select_from(h.join(k, k.c.host_id == h.c.host_id))
+                .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != ""))
+                .order_by(h.c.os_name, k.c.running))
+        with self._conn() as conn:
+            return [dict(row) for row in conn.execute(stmt).mappings()]
+
+    def windows_vulnerability_cves(self) -> list[dict[str, Any]]:
+        table = S.vulnerability_cves
+        stmt = select(table.c.cve_id, table.c.configurations).where(table.c.configurations != "[]")
+        with self._conn() as conn:
+            rows = []
+            for row in conn.execute(stmt).mappings():
+                try:
+                    configurations = json.loads(row["configurations"] or "[]")
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(configurations, list) and configurations:
+                    rows.append({"cve_id": row["cve_id"], "configurations": configurations})
+            return rows
+
+    def vulnerability_product_search(self, q: str, limit: int = 100) -> list[dict[str, Any]]:
+        p, h, k = S.installed_packages, S.hosts, S.host_kernel_state
+        needle = q.casefold().strip()
+        pattern = f"%{_escape_like(needle)}%"
+        stmt = (select(p.c.source, p.c.name, p.c.arch)
+                .group_by(p.c.source, p.c.name, p.c.arch)
+                .order_by(p.c.name, p.c.source, p.c.arch))
+        if needle:
+            stmt = stmt.where(func.lower(p.c.name).like(pattern, escape="\\"))
+        windows_stmt = (select(h.c.os_name.label("name"))
+                        .select_from(h.join(k, k.c.host_id == h.c.host_id))
+                        .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != ""))
+                        .group_by(h.c.os_name))
+        if needle:
+            windows_stmt = windows_stmt.where(func.lower(h.c.os_name).like(pattern, escape="\\"))
+        with self._conn() as conn:
+            products = [dict(row) for row in conn.execute(stmt).mappings()]
+            products.extend({"source": "windows_os", "name": row["name"], "arch": ""}
+                            for row in conn.execute(windows_stmt).mappings())
+        return sorted(products, key=lambda row: (row["name"].casefold(), row["source"], row["arch"]))[:limit]
+
     def upsert_osv_vulnerabilities(self, values: list[dict[str, Any]], fetched_at: str) -> None:
         """OSV에서 발견된 CVE를 조회 가능하게 추가하되 기존 NVD 원자료는 덮지 않는다."""
         table = S.vulnerability_cves
@@ -1900,16 +1967,16 @@ class SqlInventoryRepository(InventoryRepository):
                     configurations="[]", nvd_fetched_at=None))
 
     def replace_automated_vulnerability_matches(self, values: list[dict[str, Any]], actor_id: str,
-                                                at: str) -> int:
+                                                at: str, match_source: str = "osv") -> int:
         matches, versions = S.vulnerability_product_matches, S.vulnerability_match_versions
         with self.transaction(), self._conn(write=True) as conn:
             old = conn.execute(select(matches.c.cve_id, matches.c.source, matches.c.name, matches.c.arch)
-                               .where(matches.c.match_source == "osv")).mappings().all()
+                               .where(matches.c.match_source == match_source)).mappings().all()
             for row in old:
                 key = and_(versions.c.cve_id == row["cve_id"], versions.c.source == row["source"],
                            versions.c.name == row["name"], versions.c.arch == row["arch"])
                 conn.execute(delete(versions).where(key))
-            conn.execute(delete(matches).where(matches.c.match_source == "osv"))
+            conn.execute(delete(matches).where(matches.c.match_source == match_source))
             inserted = 0
             for value in values:
                 key = and_(matches.c.cve_id == value["cve_id"], matches.c.source == value["source"],
@@ -1925,7 +1992,7 @@ class SqlInventoryRepository(InventoryRepository):
                     name=value["name"], arch=value["arch"],
                     status="affected_confirmed" if confirmed else "needs_review",
                     evidence=value["evidence"], conditions=value.get("conditions", ""),
-                    affected_versions=json.dumps(confirmed), match_source="osv", updated_by=actor_id,
+                    affected_versions=json.dumps(confirmed), match_source=match_source, updated_by=actor_id,
                     updated_at=at, revision=1))
                 version_rows = [dict(cve_id=value["cve_id"], source=value["source"], name=value["name"],
                                      arch=value["arch"], version=version, status="affected_confirmed")

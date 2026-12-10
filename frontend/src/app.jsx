@@ -2114,9 +2114,7 @@ export function startApp(workspace) {
       time={timeEl} impactLabel={workflowImpactLabel} owners={assetOwnerCell}
       assetLink={(row) => assetLink(`#/assets/${row.asset_id}`, row.asset_no)}
       searchProducts={async (query) => {
-        const params = new URLSearchParams({ page: "1", page_size: "100" });
-        if (query) params.set("q", query);
-        return (await api(`/v1/software-products?${params}`)).items;
+        return (await api(`/v1/vulnerability-products?${new URLSearchParams({ q: query || "", limit: "100" })}`)).items;
       }}
       saveMatch={async (payload) => {
         await api("/v1/vulnerabilities/matches", { method: "PUT", body: JSON.stringify({ cve_id: cveId, ...payload }) });

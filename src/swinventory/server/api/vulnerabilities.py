@@ -64,6 +64,10 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
     def feeds_status():
         return repo.vulnerability_feed_status()
 
+    @router.get("/vulnerability-products", dependencies=[Depends(require_read)])
+    def vulnerability_products(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200)):
+        return {"items": repo.vulnerability_product_search(q.strip(), limit)}
+
     @router.post("/vulnerabilities/sync", dependencies=[Depends(require_admin)])
     def sync(authorization: str | None = Header(None)):
         # 개인 관리자 세션만 호출 가능하다. 환경 API 키/토큰은 URL·응답·감사 기록에 넣지 않는다.

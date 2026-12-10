@@ -279,7 +279,7 @@ function VulnerabilityFeedSettings({ initial, load, sync, time, errorMessage }) 
   return <div role="region" aria-labelledby={heading}>
     <h2 id={heading}>취약점 피드</h2>
     <div className="panel">
-      <p className="hint">CISA KEV 목록과 NVD 취약점 데이터를 가져옵니다.</p>
+      <p className="hint">CISA KEV·NVD 취약점 데이터를 가져오고 Linux 배포판과 Windows OS 빌드의 자동 영향 판정을 갱신합니다.</p>
       <div className="form-actions">
         <FeedSyncButton sync={sync} refresh={refresh} errorMessage={errorMessage}
           notify={(text, role) => setMessage(role === "alert" ? { error: text } : { success: text })} />
