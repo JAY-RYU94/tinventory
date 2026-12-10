@@ -489,7 +489,7 @@ export function startApp(workspace) {
     return <CollectionGrid documentTitle={name} title={detail.name} titleClass="mono" before={<a className="back-link" href={back}>← 이전 화면</a>}
       frame={{ title: <>설치 호스트 <span className="list-count">({hostCount})</span></>, icon: "software", count: null }}
       initial={initial} initialResult={{ rows: detail.hosts }} columns={columns} navigate={navigate}
-      groups={{ expandedServers, label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—" }}
+      groups={{ expandedServers, label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
       download={() => download(`${path}?${withFormat(params())}`, `${name}-hosts.csv`)}
       summary={<><h2>버전 분포</h2>
         <p className="hint">막대를 누르면 해당 버전을 쓰는 호스트만 표시됩니다. 다시 누르면 필터가 해제됩니다.</p>

@@ -172,9 +172,15 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
         detail["hosts"] = [h for h in detail["hosts"]
                            if (version is None or h["version"] == version) and (limit is None or version_key(h["version"]) < limit)]
         detail["filter"] = {"version": version, "below": below}
-        assets.annotate(detail["hosts"])
+        book = assets.book()
+        assets.annotate(detail["hosts"], book)
+        for host_row in detail["hosts"]:
+            owners = book.host_view(host_row["host_id"])
+            host_row["primary_owner"] = owners["primary_owner"]
+            host_row["secondary_owner"] = owners["secondary_owner"]
         if fmt == "csv":
-            return csv_response(detail["hosts"], ["host_id", "hostname", "version", "arch", "source", "asset_no", "kind", "domain"],
+            return csv_response(detail["hosts"], ["host_id", "hostname", "version", "arch", "source", "asset_no", "kind", "domain",
+                                                  "primary_owner", "secondary_owner"],
                                 "software-hosts.csv")
         return detail
 
