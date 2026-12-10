@@ -461,9 +461,12 @@ export function startApp(workspace) {
     const params = new URLSearchParams();
     if (hostId) params.set("host", hostId);
     if (initialQuery.trim()) params.set("q", initialQuery.trim());
-    const [hosts, initialRows] = await Promise.all([api("/v1/hosts"), api(`/v1/software-hosts?${params}`)]);
-    return createElement(SoftwareInventory, { hosts, initialRows, hostId, initialQuery, api,
-      errorMessage: errMsg, expandedServers, replaceQuery, setQuery });
+    const [hosts, initialRows] = await Promise.all([api("/v1/hosts"), api(`/v1/software-versions?${params}`)]);
+    return createElement(SoftwareInventory, { key: `${hostId}|${initialQuery}`, hosts, initialRows, hostId, initialQuery, api,
+      errorMessage: errMsg, replaceQuery, setQuery,
+      detailHref: (row) => hashOf(`#/software/${enc(row.name)}`, {
+        version: row.version, host: hostId, return: currentReturn(),
+      }) });
   }
 
   async function softwareDetail(name, q) {

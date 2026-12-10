@@ -161,6 +161,10 @@ class InventoryRepository(ABC):
     def software_hosts(self, q: str = "", host_id: str | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def software_versions(self, q: str = "", host_id: str | None = None) -> list[dict[str, Any]]:
+        """설치 소프트웨어를 이름·정확한 버전별로 집계해 호스트 수와 함께 반환한다."""
+
+    @abstractmethod
     def software_detail(self, name: str) -> dict[str, Any] | None: ...
 
     @abstractmethod

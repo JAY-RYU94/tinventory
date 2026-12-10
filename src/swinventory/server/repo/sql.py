@@ -712,6 +712,20 @@ class SqlInventoryRepository(InventoryRepository):
         with self._conn() as c:
             return [dict(r) for r in c.execute(stmt).mappings()]
 
+    def software_versions(self, q: str = "", host_id: str | None = None) -> list[dict[str, Any]]:
+        """설치 패키지를 이름·정확한 버전별로 집계한다."""
+        p = S.installed_packages
+        stmt = (select(p.c.name, p.c.version,
+                       func.count(distinct(p.c.host_id)).label("host_count"))
+                .group_by(p.c.name, p.c.version)
+                .order_by(func.lower(p.c.name), p.c.name, p.c.version))
+        if q:
+            stmt = stmt.where(func.lower(p.c.name).like(f"%{_escape_like(q.lower())}%", escape="\\"))
+        if host_id is not None:
+            stmt = stmt.where(p.c.host_id == host_id)
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(stmt).mappings()]
+
     def software_detail(self, name: str) -> dict[str, Any] | None:
         p, h = S.installed_packages, S.hosts
         with self._conn() as c:
