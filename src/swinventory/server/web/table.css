@@ -71,6 +71,13 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-value .workflow-state.request-rejected::before { background: var(--err); }
 .data-grid .grid-value .row-actions { gap: 4px; }
 .data-grid .grid-value .row-actions button { min-height: 24px; padding: 2px 6px; font-size: 12px; }
+.asset-row-actions .asset-row-action {
+  display: inline-flex; min-height: 25px; align-items: center; gap: 5px; padding: 3px 7px;
+  border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--muted);
+  font-size: 12px; font-weight: 500; line-height: 1; text-decoration: none;
+}
+.asset-row-actions .asset-row-action .icon { width: 14px; height: 14px; }
+.asset-row-actions .asset-row-action:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--selected); color: var(--accent); }
 .grid-cell .badge:is(.ok, .warn, .err)::before {
   content: ""; flex: none; width: 5px; height: 5px; margin-inline-end: 4px; border-radius: 50%; background: currentColor;
 }

@@ -18,7 +18,7 @@ import { AssetCsvImportDialog } from "./asset-csv-import";
 import { hostOptions } from "./host-groups";
 import { FeedDetails, FeedSyncButton, VulnerabilityDetail, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
-import { screenNames as SCREEN } from "./workspace";
+import { Icon, screenNames as SCREEN } from "./workspace";
 
 export function startApp(workspace) {
   const $app = workspace.main;
@@ -83,7 +83,7 @@ export function startApp(workspace) {
   }
   const withReturn = (path) => `${path}${path.includes("?") ? "&" : "?"}return=${enc(currentReturn())}`;
   // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
-  const assetLink = (path, text) => <a href={withReturn(path)} data-ret={path} className="nobreak">{text}</a>;
+  const assetLink = (path, text, className = "") => <a href={withReturn(path)} data-ret={path} className={`nobreak ${className}`.trim()}>{text}</a>;
   const returnHash = (q) => { const r = q.get("return"); return r && /^#\//.test(r) ? r : null; };
   $app.addEventListener("click", (e) => {
     const a = e.target.closest && e.target.closest("a[data-ret]");
@@ -841,8 +841,10 @@ export function startApp(workspace) {
     const viewLink = (label, count, status, hint) => <a href={hashOf("#/assets", { status })}
       title={hint} aria-current={st.status === status ? "page" : undefined}>{label}<span>{count}</span></a>;
     const rowAction = (row) => {
-      if (row.asset) return <span className="row-actions">{assetLink(`#/assets/${row.asset.id}`, "보기")}
-        {isAdmin() && assetLink(`#/assets/${row.asset.id}/edit`, "편집")}</span>;
+      if (row.asset) return <span className="row-actions asset-row-actions">
+        {assetLink(`#/assets/${row.asset.id}`, <><Icon name="eye" />보기</>, "asset-row-action")}
+        {isAdmin() && assetLink(`#/assets/${row.asset.id}/edit`, <><Icon name="edit" />편집</>, "asset-row-action")}
+      </span>;
       return isAdmin() ? assetLink(`#/assets/new?host=${enc(row.host_id)}`, "등록")
         : <span className="muted" title={ADMIN_ONLY} aria-disabled="true">등록</span>;
     };
