@@ -34,14 +34,15 @@ export function vulnerabilityColumns(detailHref, compactTime) {
           : <span className="tabular-nums">{count}대</span>;
       },
     })),
-    { title: "NVD 갱신", cls: "vulnerability-sync", sort: (row) => row.modified_at, render: (row) => compactTime(row.modified_at) },
+    { title: "취약점 갱신", cls: "vulnerability-sync", sort: (row) => row.modified_at, render: (row) => compactTime(row.modified_at) },
   ];
 }
 
 export function FeedStatus({ feeds, time }) {
   const states = { ok: "완료", failed: "실패", partial: "일부 완료" };
+  const names = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑" };
   return <div className="feed-grid">{feeds.length ? feeds.map((feed) => <div className="feed-status" key={feed.source}>
-      <strong>{feed.source === "cisa_kev" ? "CISA KEV" : "NVD"}</strong>
+      <strong>{names[feed.source] || feed.source}</strong>
       <span className={`badge ${feed.state === "ok" ? "ok" : feed.state === "failed" ? "err" : "warn"}`}>
         {states[feed.state] || feed.state}</span>
       <span>항목 {feed.records} · 데이터 버전 {feed.data_version || "-"}</span>
@@ -51,7 +52,7 @@ export function FeedStatus({ feeds, time }) {
 }
 
 export function FeedDetails({ feeds, time }) {
-  return <details className="feed-details"><summary>KEV·NVD 피드 상태</summary>
+  return <details className="feed-details"><summary>KEV·NVD·OSV 피드 상태</summary>
     <FeedStatus feeds={feeds} time={time} />
   </details>;
 }
@@ -66,12 +67,13 @@ export function FeedSyncButton({ sync, refresh, notify, errorMessage }) {
       await refresh();
       const failed = feeds.filter((feed) => feed.state === "failed");
       if (failed.length) {
-        const names = failed.map((feed) => feed.source === "cisa_kev" ? "CISA KEV" : "NVD").join(", ");
-        notify(`${names} 동기화에 실패했습니다. 마지막 성공 데이터는 유지됩니다.`, "alert");
+        const feedNames = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑" };
+        const failedNames = failed.map((feed) => feedNames[feed.source] || feed.source).join(", ");
+        notify(`${failedNames} 동기화에 실패했습니다. 마지막 성공 데이터는 유지됩니다.`, "alert");
       } else if (feeds.some((feed) => feed.state === "partial")) {
         notify("일부 NVD 항목을 동기화했습니다. 다음 NVD 페이지를 가져오려면 다시 실행하세요.");
       } else {
-        notify("CISA KEV 및 NVD 피드를 동기화했습니다.");
+        notify("CISA KEV·NVD 피드와 OSV 자동 매핑을 동기화했습니다.");
       }
     } catch (failure) { notify(errorMessage(failure), "alert"); }
     finally { setBusy(false); }
@@ -195,10 +197,10 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
       <p>{kev.required_action}</p>{kev.notes && <p className="muted">{kev.notes}</p>}
     </section>}
     <div className="request-grid">
-      <section className="panel"><h2>NVD 취약점 정보</h2><p>{item.description || "설명이 없습니다."}</p>
+      <section className="panel"><h2>취약점 정보</h2><p>{item.description || "설명이 없습니다."}</p>
         <dl className="detail-list">
           <dt>CVSS</dt><dd>{item.cvss_score == null ? "점수 없음" : `${item.cvss_score} · ${item.cvss_severity || ""}`}</dd>
-          <dt>NVD 기준 수정</dt><dd>{stamp(item.modified_at)}</dd><dt>피드 수집</dt><dd>{stamp(item.nvd_fetched_at)}</dd>
+          <dt>취약점 데이터 수정</dt><dd>{stamp(item.modified_at)}</dd><dt>NVD 수집</dt><dd>{stamp(item.nvd_fetched_at)}</dd>
         </dl>
         {references.length > 0 ? <details><summary>참고 자료 {references.length}건</summary><ul>
           {references.map((row, index) => <li key={index}><a href={row.url} target="_blank" rel="noopener noreferrer">{row.url}</a>
@@ -210,10 +212,12 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
       <section className="panel"><h2>제품 영향 판정</h2>
         {matches.length ? matches.map((row) => <article className="match-card" key={productKey(row)}>
           <div className="section-heading"><strong><a href={`#/software/${encodeURIComponent(row.name)}`}>{row.name} · {row.source} · {row.arch}</a></strong>
-            {impact(fallbackStatus[row.status] || "not_affected")}</div>
+            <div className="row-actions"><span className="badge neutral">{row.match_source === "osv" ? "OSV 자동 매핑" : "수동 판정"}</span>
+              {impact(fallbackStatus[row.status] || "not_affected")}</div></div>
           <p>{row.evidence}</p>{row.conditions && <p className="muted">적용 조건: {row.conditions}</p>}
           {row.affected_versions?.length > 0 && <p>영향 확정 버전: {row.affected_versions.join(", ")}</p>}
-          <p className="muted">근거 갱신 {row.updated_by} · {stamp(row.updated_at)} · revision {row.revision}</p>
+          {row.needs_review_versions?.length > 0 && <p>확인 필요 버전: {row.needs_review_versions.join(", ")}</p>}
+          <p className="muted">근거 갱신 {row.match_source === "osv" ? "OSV 자동 동기화" : row.updated_by} · {stamp(row.updated_at)} · revision {row.revision}</p>
           {admin && <button type="button" onClick={(event) => setEditor({ match: row, opener: event.currentTarget })}>판정 근거 편집</button>}
         </article>) : <div className="empty">제품 영향 판정이 없습니다. 미평가를 영향 없음으로 간주하지 않습니다.</div>}
         {admin && <button type="button" className="primary" onClick={(event) => setEditor({ match: null, opener: event.currentTarget })}>제품 영향 판정 추가</button>}
@@ -227,7 +231,7 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
         scope.has("product_name") ? `제품 ${scope.get("product_name")} ${scope.get("product_version") || "(버전 미기록)"}` : "",
         scope.get("impact") ? impactLabel(scope.get("impact")) : "",
       ].filter(Boolean).join(" · ")}</p>}
-      <p className="table-note">정확한 버전 매핑이 확인되지 않은 설치는 ‘확정 일치 없음’으로 표시합니다.</p>
+      <p className="table-note">자동 확정은 OSV 배포판 공지와 정확한 설치 버전이 일치한 경우에만 표시합니다. 배포판 결과가 다르거나 버전을 연결하지 못하면 확인 필요로 둡니다.</p>
     </section>
     <SortableGrid frame={{ title: "피드 상태", icon: "cves" }} columns={feeds} rows={item.feed_status || []}
       emptyMessage="피드 수집을 실행하지 않았습니다." />

@@ -17,6 +17,8 @@ class PackageRecord:
     name: str
     version: str
     arch: str = ""
+    source_name: str = ""
+    source_version: str = ""
 
     @property
     def identity(self) -> tuple[str, str, str]:
@@ -27,11 +29,13 @@ class PackageRecord:
         return (*self.identity, self.version)
 
     def to_dict(self) -> dict[str, str]:
-        return {"source": self.source, "name": self.name, "version": self.version, "arch": self.arch}
+        return {"source": self.source, "name": self.name, "version": self.version, "arch": self.arch,
+                "source_name": self.source_name, "source_version": self.source_version}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "PackageRecord":
-        return cls(source=d["source"], name=d["name"], version=d["version"], arch=d.get("arch", ""))
+        return cls(source=d["source"], name=d["name"], version=d["version"], arch=d.get("arch", ""),
+                   source_name=d.get("source_name", ""), source_version=d.get("source_version", ""))
 
 
 @dataclass(frozen=True)

@@ -4,17 +4,24 @@ from __future__ import annotations
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Protocol
+from urllib.parse import quote
 
 import httpx
 
 from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
 from swinventory.server.timeutil import normalize_ts
 
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
+OSV_VULN_URL = "https://api.osv.dev/v1/vulns/"
+OSV_UBUNTU_SOURCE_URL = "https://api.osv.dev/v1experimental/ubuntu/binary-to-source"
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
+_OSV_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SAFE_FEED_ERRORS = {
     "timeout", "network_error", "invalid_feed",
@@ -24,12 +31,16 @@ _SAFE_FEED_ERRORS = {
     "KEV catalog metadata/count mismatch", "KEV row is malformed",
     "KEV row ID/date is malformed", "NVD page metadata is malformed",
     "NVD CVE row is malformed", "NVD CVE ID is malformed",
+    "OSV query batch is malformed", "OSV advisory ID is malformed",
+    "OSV advisory details are unavailable", "OSV advisory response is malformed",
 }
 
 
 class JsonFetcher(Protocol):
     def get_json(self, url: str, *, params: Mapping[str, str] | None = None,
                  headers: Mapping[str, str] | None = None, timeout: float = 15.0) -> dict[str, Any]: ...
+    def post_json(self, url: str, payload: Mapping[str, Any], *,
+                  headers: Mapping[str, str] | None = None, timeout: float = 15.0) -> dict[str, Any]: ...
 
 
 class HttpxJsonFetcher:
@@ -38,6 +49,19 @@ class HttpxJsonFetcher:
     def get_json(self, url: str, *, params: Mapping[str, str] | None = None,
                  headers: Mapping[str, str] | None = None, timeout: float = 15.0) -> dict[str, Any]:
         response = httpx.get(url, params=params, headers=headers, timeout=timeout, follow_redirects=False)
+        if 300 <= response.status_code < 400:
+            raise ValueError("외부 피드가 리다이렉트했습니다.")
+        response.raise_for_status()
+        if len(response.content) > 20 * 1024 * 1024:
+            raise ValueError("외부 피드 응답이 20MB 한도를 넘었습니다.")
+        value = response.json()
+        if not isinstance(value, dict):
+            raise ValueError("외부 피드 JSON 형식이 올바르지 않습니다.")
+        return value
+
+    def post_json(self, url: str, payload: Mapping[str, Any], *,
+                  headers: Mapping[str, str] | None = None, timeout: float = 15.0) -> dict[str, Any]:
+        response = httpx.post(url, json=payload, headers=headers, timeout=timeout, follow_redirects=False)
         if 300 <= response.status_code < 400:
             raise ValueError("외부 피드가 리다이렉트했습니다.")
         response.raise_for_status()
@@ -87,6 +111,26 @@ def _retry(fetcher: JsonFetcher, url: str, *, params=None, headers=None) -> dict
     for attempt in range(3):
         try:
             return fetcher.get_json(url, params=params, headers=headers, timeout=15.0)
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError, ValueError) as exc:
+            last = exc
+            retryable = not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code == 429 or exc.response.status_code >= 500
+            if not retryable or attempt == 2:
+                break
+            time.sleep(0.4 * (2 ** attempt))
+    if isinstance(last, httpx.HTTPStatusError):
+        raise RuntimeError(f"HTTP {last.response.status_code}") from None
+    if isinstance(last, httpx.TimeoutException):
+        raise RuntimeError("timeout") from None
+    if isinstance(last, httpx.NetworkError):
+        raise RuntimeError("network_error") from None
+    raise RuntimeError("invalid_feed") from None
+
+
+def _retry_post(fetcher: JsonFetcher, url: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    last: Exception | None = None
+    for attempt in range(3):
+        try:
+            return fetcher.post_json(url, payload, headers={"Content-Type": "application/json"}, timeout=30.0)
         except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError, ValueError) as exc:
             last = exc
             retryable = not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code == 429 or exc.response.status_code >= 500
@@ -200,8 +244,238 @@ class VulnerabilityFeedService:
             return {"source": "nvd", "state": "failed", "error": error}
 
     def sync(self) -> dict[str, Any]:
-        """한 요청에서 KEV 전체와 NVD 한 페이지를 갱신한다. NVD 페이지는 이어서 동기화한다."""
-        return {"feeds": [self.sync_kev(), self.sync_nvd_page()]}
+        """KEV·NVD와 OSV 자동 매핑을 갱신한다. NVD 페이지는 이어서 동기화한다."""
+        feeds = [self.sync_kev(), self.sync_nvd_page()]
+        # 레거시 주입 fetcher와의 호환성을 유지하고, 기본 HTTP fetcher에서는 OSV도 갱신한다.
+        if callable(getattr(self.fetcher, "post_json", None)):
+            feeds.append(self.sync_automated_matches(ADMIN_TOKEN_ACTOR_ID))
+        return {"feeds": feeds}
+
+    @staticmethod
+    def _osv_ecosystem(row: Mapping[str, Any]) -> str | None:
+        family = str(row.get("os_family") or "").casefold()
+        name = str(row.get("os_name") or "").casefold()
+        version = str(row.get("os_version") or "").strip()
+        if not version:
+            return None
+        if family == "debian":
+            if "ubuntu" in name:
+                lts = ":LTS" if " lts" in name else ""
+                return f"Ubuntu:{version}{lts}"
+            if "debian" in name:
+                return f"Debian:{version.split('.', 1)[0]}"
+        if family == "rhel":
+            major = version.split(".", 1)[0]
+            if "rocky" in name:
+                return f"Rocky Linux:{major}"
+            if "alma" in name:
+                return f"AlmaLinux:{major}"
+            # OSV의 Red Hat 공지는 repository stream CPE까지 식별해야 한다.
+            # 현재 인벤토리는 이 정보를 수집하지 않으므로 임의의 RHEL stream을 추정하지 않는다.
+        return None
+
+    def sync_automated_matches(self, actor_id: str = ADMIN_TOKEN_ACTOR_ID) -> dict[str, Any]:
+        """OSV의 배포판 공지를 설치 패키지·정확한 버전에 조회해 자동 매핑한다.
+
+        제품 버전이 여러 배포판에 설치되어 있으면 모든 설치 컨텍스트가 영향을 받는 경우만
+        확정한다. 배포판별 결과가 다르거나 일부 컨텍스트를 판별할 수 없으면 확인 필요로 둔다.
+        """
+        attempted = normalize_ts(self.clock())
+        try:
+            rows = self.repo.vulnerability_mapping_inputs()
+            contexts: dict[tuple[str, str, str, str], set[str]] = {}
+            query_keys: set[tuple[str, str, str]] = set()
+            product_queries: dict[tuple[str, str, str, str], dict[str, set[tuple[str, str]]]] = {}
+            ubuntu_fallbacks: list[tuple[tuple[str, str, str, str], str, str, str]] = []
+            for row in rows:
+                source = str(row.get("source") or "")
+                if source not in {"dpkg", "rpm"}:
+                    continue
+                name, version = str(row.get("name") or "").strip(), str(row.get("version") or "").strip()
+                if not name or not version:
+                    continue
+                product_version = (source, name, str(row.get("arch") or ""), version)
+                ecosystem = self._osv_ecosystem(row) if source in {"dpkg", "rpm"} else None
+                contexts.setdefault(product_version, set()).add(ecosystem or "")
+                if ecosystem and ((source == "dpkg" and ecosystem.startswith(("Ubuntu:", "Debian:")))
+                                  or (source == "rpm" and ecosystem.startswith(("Rocky Linux:", "AlmaLinux:")))):
+                    source_name = str(row.get("source_name") or "").strip()
+                    source_version = str(row.get("source_version") or "").strip() or version
+                    if ecosystem.startswith("Ubuntu:") and not source_name:
+                        ubuntu_fallbacks.append((product_version, ecosystem, name, source_version))
+                    else:
+                        advisory_name = source_name or name
+                        query_keys.add((ecosystem, advisory_name, source_version))
+                        product_queries.setdefault(product_version, {}).setdefault(ecosystem, set()).add(
+                            (advisory_name, source_version))
+
+            # Ubuntu 보안 공지는 source package 이름으로 색인된다. 새 에이전트가 source
+            # 메타데이터를 수집하지 않은 기존 설치 행은 OSV 제공 binary-to-source API로 보완한다.
+            ubuntu_ecosystems = sorted({ecosystem for _, ecosystem, _, _ in ubuntu_fallbacks})
+            ubuntu_source_names: dict[tuple[str, str], set[str]] = {}
+            for ecosystem in ubuntu_ecosystems:
+                binary_names = sorted({name for _, eco, name, _ in ubuntu_fallbacks if eco == ecosystem})
+                source_names: dict[str, set[str]] = {}
+                for offset in range(0, len(binary_names), 1000):
+                    chunk = binary_names[offset:offset + 1000]
+                    payload = _retry_post(self.fetcher, OSV_UBUNTU_SOURCE_URL,
+                                          {"ecosystem": ecosystem, "binary_names": chunk})
+                    results = payload.get("results")
+                    if not isinstance(results, list) or len(results) != len(chunk):
+                        raise ValueError("OSV query batch is malformed")
+                    for binary_name, result in zip(chunk, results):
+                        if not isinstance(result, dict):
+                            raise ValueError("OSV query batch is malformed")
+                        names = result.get("source_names") or []
+                        if not isinstance(names, list) or any(not isinstance(value, str) or not value for value in names):
+                            raise ValueError("OSV query batch is malformed")
+                        source_names[binary_name] = set(names) or {binary_name}
+                for binary_name, names in source_names.items():
+                    ubuntu_source_names[(ecosystem, binary_name)] = names
+            for product_version, ecosystem, binary_name, version in ubuntu_fallbacks:
+                for source_name in ubuntu_source_names[(ecosystem, binary_name)]:
+                    query_keys.add((ecosystem, source_name, version))
+                    product_queries.setdefault(product_version, {}).setdefault(ecosystem, set()).add((source_name, version))
+
+            ordered_queries = sorted(query_keys)
+            results_by_query: dict[tuple[str, str, str], set[str]] = {}
+            advisory_ids: set[str] = set()
+            for offset in range(0, len(ordered_queries), 1000):
+                chunk = ordered_queries[offset:offset + 1000]
+                pending: list[tuple[tuple[str, str, str], str | None]] = [(query, None) for query in chunk]
+                seen_tokens: dict[tuple[str, str, str], set[str]] = {query: set() for query in chunk}
+                while pending:
+                    payload_queries = []
+                    for (eco, name, version), token in pending:
+                        query = {"package": {"ecosystem": eco, "name": name}, "version": version}
+                        if token:
+                            query["page_token"] = token
+                        payload_queries.append(query)
+                    payload = _retry_post(self.fetcher, OSV_QUERYBATCH_URL, {"queries": payload_queries})
+                    results = payload.get("results")
+                    if not isinstance(results, list) or len(results) != len(pending):
+                        raise ValueError("OSV query batch is malformed")
+                    next_pending = []
+                    for (query, _token), result in zip(pending, results):
+                        if not isinstance(result, dict):
+                            raise ValueError("OSV query batch is malformed")
+                        vulns = result.get("vulns") or []
+                        if not isinstance(vulns, list):
+                            raise ValueError("OSV query batch is malformed")
+                        ids = results_by_query.setdefault(query, set())
+                        for vuln in vulns:
+                            if not isinstance(vuln, dict) or not isinstance(vuln.get("id"), str) or not _OSV_ID.fullmatch(vuln["id"]):
+                                raise ValueError("OSV advisory ID is malformed")
+                            ids.add(vuln["id"])
+                            advisory_ids.add(vuln["id"])
+                        token = result.get("next_page_token")
+                        if token is not None:
+                            if not isinstance(token, str) or not token or len(token) > 4096 or token in seen_tokens[query]:
+                                raise ValueError("OSV query batch is malformed")
+                            seen_tokens[query].add(token)
+                            next_pending.append((query, token))
+                    pending = next_pending
+
+            details: dict[str, dict[str, Any]] = {}
+            to_fetch = sorted(value for value in advisory_ids if not _CVE.fullmatch(value))
+            if to_fetch:
+                def fetch_detail(advisory_id: str) -> tuple[str, dict[str, Any]]:
+                    url = OSV_VULN_URL + quote(advisory_id, safe="")
+                    return advisory_id, _retry(self.fetcher, url)
+
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    for advisory_id, detail in pool.map(fetch_detail, to_fetch):
+                        if detail.get("id") != advisory_id:
+                            raise ValueError("OSV advisory response is malformed")
+                        details[advisory_id] = detail
+
+            advisory_cves: dict[str, set[str]] = {}
+            cve_info: dict[str, dict[str, Any]] = {}
+            for advisory_id in advisory_ids:
+                detail = details.get(advisory_id, {})
+                aliases = detail.get("aliases") or []
+                if not isinstance(aliases, list):
+                    raise ValueError("OSV advisory response is malformed")
+                candidates = {value for value in aliases if isinstance(value, str) and _CVE.fullmatch(value)}
+                if _CVE.fullmatch(advisory_id):
+                    candidates.add(advisory_id)
+                advisory_cves[advisory_id] = candidates
+                references = []
+                for ref in detail.get("references", []) if isinstance(detail.get("references"), list) else []:
+                    if isinstance(ref, dict) and isinstance(ref.get("url"), str) and ref["url"].startswith("https://"):
+                        references.append({"url": _text(ref["url"], 2000), "source": "OSV"})
+                references.append({"url": f"https://osv.dev/vulnerability/{quote(advisory_id, safe='')}", "source": "OSV"})
+                for cve_id in candidates:
+                    info = cve_info.setdefault(cve_id, {"cve_id": cve_id, "description": "", "modified_at": None,
+                                                         "references": []})
+                    info["description"] = info["description"] or _text(detail.get("summary") or detail.get("details"), 4000)
+                    info["modified_at"] = _date(detail.get("modified")) or info["modified_at"]
+                    known = {reference["url"] for reference in info["references"]}
+                    info["references"].extend(reference for reference in references if reference["url"] not in known)
+
+            by_package_context: dict[tuple[tuple[str, str, str, str], str], set[str]] = {}
+            confirmed_context_cves: dict[tuple[tuple[str, str, str, str], str], set[str]] = {}
+            advisories_by_context: dict[tuple[tuple[str, str, str, str], str], set[str]] = {}
+            for product_version, ecosystem_map in product_queries.items():
+                for ecosystem, packages in ecosystem_map.items():
+                    query_ids = [results_by_query.get((ecosystem, name, version), set())
+                                 for name, version in packages]
+                    ids = set().union(*query_ids) if query_ids else set()
+                    context = (product_version, ecosystem)
+                    advisories_by_context[context] = ids
+                    query_cves = [set().union(*(advisory_cves.get(advisory_id, set()) for advisory_id in query_ids_for_package))
+                                  if query_ids_for_package else set() for query_ids_for_package in query_ids]
+                    by_package_context[context] = set().union(*query_cves) if query_cves else set()
+                    confirmed_context_cves[context] = set.intersection(*query_cves) if query_cves else set()
+
+            grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+            product_versions = sorted(contexts)
+            for source, name, arch, version in product_versions:
+                ecosystems = contexts[(source, name, arch, version)]
+                candidates: set[str] = set()
+                supported = {eco for eco in ecosystems if eco}
+                for ecosystem in supported:
+                    candidates.update(by_package_context.get(((source, name, arch, version), ecosystem), set()))
+                for cve_id in candidates:
+                    affected = {ecosystem for ecosystem in supported
+                                if cve_id in by_package_context.get(((source, name, arch, version), ecosystem), set())}
+                    confirmed = (bool(supported) and not ("" in ecosystems) and affected == supported
+                                 and all(cve_id in confirmed_context_cves.get(((source, name, arch, version), eco), set())
+                                         for eco in supported))
+                    key = (cve_id, source, name, arch)
+                    match = grouped.setdefault(key, {"cve_id": cve_id, "source": source, "name": name, "arch": arch,
+                        "confirmed_versions": [], "review_versions": [], "ecosystems": set(), "advisories": set()})
+                    match["ecosystems"].update(affected)
+                    if confirmed:
+                        match["confirmed_versions"].append(version)
+                    else:
+                        match["review_versions"].append(version)
+                    for ecosystem in affected:
+                        match["advisories"].update(advisories_by_context.get(((source, name, arch, version), ecosystem), set()))
+
+            matches = []
+            for key, value in sorted(grouped.items()):
+                advisory_labels = sorted(value["advisories"])
+                evidence = "OSV 배포판 보안 공지의 설치 패키지·정확한 버전 조회: " + ", ".join(advisory_labels[:8])
+                conditions = "자동 매핑 출처 OSV; 영향 배포판: " + ", ".join(sorted(value["ecosystems"]))
+                if len(advisory_labels) > 8:
+                    conditions += f" 외 {len(advisory_labels) - 8}건"
+                matches.append({**value, "evidence": _text(evidence, 2000), "conditions": _text(conditions, 1000)})
+            cve_values = []
+            for cve_id in sorted({row["cve_id"] for row in matches}):
+                info = cve_info.get(cve_id, {"cve_id": cve_id, "description": "",
+                    "modified_at": None, "references": []})
+                info["description"] = info["description"] or "OSV advisory reports this installed version as affected."
+                cve_values.append(info)
+            self.repo.upsert_osv_vulnerabilities(cve_values, attempted)
+            count = self.repo.replace_automated_vulnerability_matches(matches, actor_id, attempted)
+            data_version = "osv-querybatch-v1"
+            self.repo.record_vulnerability_feed("osv", "ok", attempted, attempted, "", data_version, count)
+            return {"source": "osv", "state": "ok", "records": count, "data_version": data_version}
+        except Exception as exc:  # noqa: BLE001 — 미완료 조회는 기존 자동 판정을 보존한다
+            error = _safe_feed_error(exc)
+            _record_failed(self.repo, "osv", attempted, error)
+            return {"source": "osv", "state": "failed", "error": error}
 
     @staticmethod
     def _nvd_row(item: Any) -> dict[str, Any]:

@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from typing import Any, Iterable, Iterator
 
 from sqlalchemy import (
-    Connection, Engine, Float, Numeric, String, Text, and_, case, cast, create_engine, delete, distinct, event, exists, func, insert, inspect, or_, select, text, update,
+    Connection, Engine, Float, Numeric, String, Text, and_, bindparam, case, cast, create_engine, delete, distinct, event, exists, func, insert, inspect, or_, select, text, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
@@ -56,6 +56,7 @@ class SqlInventoryRepository(InventoryRepository):
         with engine.begin() as c:
             self._migrate_assets(c)
             self._migrate_vulnerability_feed_data_version(c)
+            self._migrate_vulnerability_match_origins(c)
             self._migrate_removed_license_evidence(c)
             if "host_id" not in {column["name"] for column in inspect(c).get_columns("access_tokens")}:
                 suffix = " IF NOT EXISTS" if c.dialect.name == "postgresql" else ""
@@ -101,6 +102,26 @@ class SqlInventoryRepository(InventoryRepository):
         column_type = column["type"]
         if isinstance(column_type, String) and not isinstance(column_type, Text) and column_type.length is not None:
             conn.execute(text("ALTER TABLE vulnerability_feed_status ALTER COLUMN data_version TYPE TEXT"))
+
+    @staticmethod
+    def _migrate_vulnerability_match_origins(conn: Connection) -> None:
+        """기존 수동 판정을 보존하면서 자동 출처와 버전별 검토 상태를 추가한다."""
+        inspector = inspect(conn)
+        tables = set(inspector.get_table_names())
+        if "vulnerability_product_matches" in tables:
+            columns = {column["name"] for column in inspector.get_columns("vulnerability_product_matches")}
+            if "match_source" not in columns:
+                conn.execute(text("ALTER TABLE vulnerability_product_matches ADD COLUMN match_source VARCHAR(16) NOT NULL DEFAULT 'manual'"))
+        if "vulnerability_match_versions" in tables:
+            columns = {column["name"] for column in inspector.get_columns("vulnerability_match_versions")}
+            if "status" not in columns:
+                conn.execute(text("ALTER TABLE vulnerability_match_versions ADD COLUMN status VARCHAR(24) NOT NULL DEFAULT 'affected_confirmed'"))
+        if "installed_packages" in tables:
+            columns = {column["name"] for column in inspector.get_columns("installed_packages")}
+            if "source_name" not in columns:
+                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN source_name VARCHAR(512) NOT NULL DEFAULT ''"))
+            if "source_version" not in columns:
+                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN source_version VARCHAR(256) NOT NULL DEFAULT ''"))
 
     @staticmethod
     def _migrate_removed_license_evidence(conn: Connection) -> None:
@@ -239,9 +260,9 @@ class SqlInventoryRepository(InventoryRepository):
             return []
         t = S.installed_packages
         with self._conn() as c:
-            rows = c.execute(select(t.c.source, t.c.name, t.c.version, t.c.arch).where(
+            rows = c.execute(select(t.c.source, t.c.name, t.c.version, t.c.arch, t.c.source_name, t.c.source_version).where(
                 and_(t.c.host_id == host_id, t.c.source.in_(srcs))))
-            return [PackageRecord(r.source, r.name, r.version, r.arch) for r in rows]
+            return [PackageRecord(r.source, r.name, r.version, r.arch, r.source_name, r.source_version) for r in rows]
 
     def apply_package_changes(self, host_id: str, installed: list[PackageRecord],
                               removed: list[PackageRecord]) -> None:
@@ -253,6 +274,19 @@ class SqlInventoryRepository(InventoryRepository):
                     t.c.arch == p.arch, t.c.version == p.version)))
             if installed:
                 c.execute(insert(t), [{"host_id": host_id, **p.to_dict()} for p in installed])
+
+    def refresh_package_source_metadata(self, host_id: str, packages: list[PackageRecord]) -> None:
+        t = S.installed_packages
+        rows = [{"_host": host_id, "_source": p.source, "_name": p.name, "_arch": p.arch,
+                 "_version": p.version, "_source_name": p.source_name, "_source_version": p.source_version}
+                for p in packages if p.source_name or p.source_version]
+        if not rows:
+            return
+        statement = (update(t).where(and_(t.c.host_id == bindparam("_host"), t.c.source == bindparam("_source"),
+            t.c.name == bindparam("_name"), t.c.arch == bindparam("_arch"), t.c.version == bindparam("_version")))
+            .values(source_name=bindparam("_source_name"), source_version=bindparam("_source_version")))
+        with self._conn(write=True) as conn:
+            conn.execute(statement, rows)
 
     def get_kernel_state(self, host_id: str) -> KernelState | None:
         t = S.host_kernel_state
@@ -540,7 +574,60 @@ class SqlInventoryRepository(InventoryRepository):
             "healthy_rate": (healthy / total) if total else 0.0,
             "reboot_required_count": reboot,
             "kernel_distribution": self.kernel_distribution(),
+            "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),
+        }
+
+    def vulnerability_overview(self) -> dict[str, Any]:
+        """현재 설치 버전과 저장된 CVE 제품 판정을 기준으로 개요 집계를 만든다."""
+        cve, kev = S.vulnerability_cves, S.kev_entries
+        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, S.installed_packages
+        confirmed_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
+            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == m.c.source,
+            p.c.name == m.c.name, p.c.arch == m.c.arch, p.c.version == v.c.version))
+        confirmed = exists(select(m.c.cve_id).select_from(confirmed_from).where(and_(
+            m.c.cve_id == cve.c.cve_id, m.c.status == "affected_confirmed",
+            v.c.status == "affected_confirmed")).correlate(cve))
+        review_from = m.join(p, and_(p.c.source == m.c.source, p.c.name == m.c.name,
+            p.c.arch == m.c.arch))
+        needs_review_product = exists(select(m.c.cve_id).select_from(review_from).where(and_(
+            m.c.cve_id == cve.c.cve_id, m.c.status == "needs_review")).correlate(cve))
+        review_version_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
+            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == v.c.source,
+            p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
+        needs_review_version = exists(select(v.c.cve_id).select_from(review_version_from).where(and_(
+            m.c.cve_id == cve.c.cve_id, v.c.status == "needs_review")).correlate(cve))
+        needs_review = or_(needs_review_product, needs_review_version)
+        is_kev = exists(select(kev.c.cve_id).where(kev.c.cve_id == cve.c.cve_id).correlate(cve))
+        severity_value = func.upper(func.trim(func.coalesce(cve.c.cvss_severity, "")))
+        severity = case((severity_value.in_(("CRITICAL", "HIGH", "MEDIUM", "LOW")), severity_value),
+                        else_="UNSCORED").label("severity")
+        impact = case((confirmed, "confirmed"), (needs_review, "needs_review"),
+                      else_="other").label("impact")
+        classified = select(severity, impact, is_kev.label("is_kev")).select_from(cve).subquery()
+        stmt = (select(classified.c.severity, classified.c.impact, classified.c.is_kev,
+                       func.count().label("cve_count")).group_by(
+                           classified.c.severity, classified.c.impact, classified.c.is_kev))
+        counts = {name: 0 for name in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSCORED")}
+        confirmed_count = review_count = kev_count = 0
+        with self._conn() as c:
+            rows = c.execute(stmt).mappings().all()
+        for row in rows:
+            count = int(row["cve_count"])
+            if row["impact"] == "confirmed":
+                counts[row["severity"]] += count
+                confirmed_count += count
+                kev_count += count if row["is_kev"] else 0
+            elif row["impact"] == "needs_review":
+                review_count += count
+        return {
+            "confirmed_cve_count": confirmed_count,
+            "needs_review_cve_count": review_count,
+            "confirmed_kev_cve_count": kev_count,
+            "severity_distribution": [
+                {"severity": severity, "cve_count": counts[severity]}
+                for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSCORED")
+            ],
         }
 
     def kernel_distribution(self) -> list[dict[str, Any]]:
@@ -808,9 +895,25 @@ class SqlInventoryRepository(InventoryRepository):
                                         v.c.name == m.c.name, v.c.arch == m.c.arch))
         confirmed = exists(select(v.c.cve_id).select_from(confirmed_join).where(and_(
             m.c.source == p.c.source, m.c.name == p.c.name, m.c.arch == p.c.arch,
-            v.c.version == p.c.version, m.c.status == "affected_confirmed")))
-        review = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
+            v.c.version == p.c.version, m.c.status == "affected_confirmed", v.c.status == "affected_confirmed")))
+        review_product = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
             m.c.arch == p.c.arch, m.c.status == "needs_review")))
+        review_match_table, review_version_table, review_package_table = (
+            m.alias("review_match"), v.alias("review_version"), p.alias("review_package"))
+        review_version_from = review_match_table.join(review_version_table, and_(
+            review_version_table.c.cve_id == review_match_table.c.cve_id,
+            review_version_table.c.source == review_match_table.c.source,
+            review_version_table.c.name == review_match_table.c.name,
+            review_version_table.c.arch == review_match_table.c.arch)).join(review_package_table, and_(
+                review_package_table.c.source == review_version_table.c.source,
+                review_package_table.c.name == review_version_table.c.name,
+                review_package_table.c.arch == review_version_table.c.arch,
+                review_package_table.c.version == review_version_table.c.version))
+        review_version = exists(select(review_version_table.c.cve_id).select_from(review_version_from).where(and_(
+            review_match_table.c.source == p.c.source, review_match_table.c.name == p.c.name,
+            review_match_table.c.arch == p.c.arch, review_package_table.c.host_id == p.c.host_id,
+            review_package_table.c.version == p.c.version, review_version_table.c.status == "needs_review")))
+        review = or_(review_product, review_version)
         mapped = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
             m.c.arch == p.c.arch)))
         non_negative = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
@@ -992,9 +1095,14 @@ class SqlInventoryRepository(InventoryRepository):
             v.c.name == m.c.name, v.c.arch == m.c.arch))
         confirmed = exists(select(m.c.cve_id).select_from(confirmed_from).where(and_(
             m.c.source == request.c.source, m.c.name == request.c.name, m.c.arch == request.c.arch,
-            m.c.status == "affected_confirmed", v.c.version == request.c.version)).correlate(request))
-        review = exists(select(m.c.cve_id).where(and_(m.c.source == request.c.source,
+            m.c.status == "affected_confirmed", v.c.status == "affected_confirmed",
+            v.c.version == request.c.version)).correlate(request))
+        review_product = exists(select(m.c.cve_id).where(and_(m.c.source == request.c.source,
             m.c.name == request.c.name, m.c.arch == request.c.arch, m.c.status == "needs_review")).correlate(request))
+        review_version = exists(select(v.c.cve_id).select_from(confirmed_from).where(and_(
+            m.c.source == request.c.source, m.c.name == request.c.name, m.c.arch == request.c.arch,
+            v.c.version == request.c.version, v.c.status == "needs_review")).correlate(request))
+        review = or_(review_product, review_version)
         all_not_affected = exists(select(m.c.cve_id).where(and_(m.c.source == request.c.source,
             m.c.name == request.c.name, m.c.arch == request.c.arch, m.c.status != "not_affected")).correlate(request))
         return case((confirmed, "confirmed"), (review, "needs_review"),
@@ -1238,10 +1346,10 @@ class SqlInventoryRepository(InventoryRepository):
 
     def _software_request_cves(self, item: dict[str, Any]) -> list[dict[str, Any]]:
         m, v, kev = S.vulnerability_product_matches, S.vulnerability_match_versions, S.kev_entries
-        version_exact = exists(select(v.c.version).where(and_(v.c.cve_id == m.c.cve_id,
+        version_status = (select(v.c.status).where(and_(v.c.cve_id == m.c.cve_id,
             v.c.source == m.c.source, v.c.name == m.c.name, v.c.arch == m.c.arch,
-            v.c.version == item["version"])))
-        stmt = select(m.c.cve_id, m.c.status, version_exact.label("version_exact"),
+            v.c.version == item["version"])).limit(1).scalar_subquery())
+        stmt = select(m.c.cve_id, m.c.status, version_status.label("version_status"),
             kev.c.cve_id.is_not(None).label("is_kev")).select_from(m.outerjoin(kev, kev.c.cve_id == m.c.cve_id)).where(and_(
                 m.c.source == item["source"], m.c.name == item["name"], m.c.arch == item["arch"]))
         with self._conn() as c:
@@ -1250,7 +1358,8 @@ class SqlInventoryRepository(InventoryRepository):
         for row in rows:
             status = row["status"]
             if status == "affected_confirmed":
-                impact = "confirmed" if row["version_exact"] else "no_observed_match"
+                impact = ("confirmed" if row["version_status"] == "affected_confirmed" else
+                          "needs_review" if row["version_status"] == "needs_review" else "no_observed_match")
             else:
                 impact = status
             result.append({"cve_id": row["cve_id"], "is_kev": bool(row["is_kev"]), "impact_status": impact})
@@ -1352,10 +1461,12 @@ class SqlInventoryRepository(InventoryRepository):
             m.c.arch == t.c.arch)).outerjoin(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
             v.c.name == m.c.name, v.c.arch == m.c.arch, v.c.version == p.c.version))
         confirmed_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(and_(
-            targets.c.request_id == t.c.id, m.c.status == "affected_confirmed", v.c.cve_id.is_not(None)))
+            targets.c.request_id == t.c.id, m.c.status == "affected_confirmed",
+            v.c.status == "affected_confirmed"))
             .correlate(t).scalar_subquery())
         review_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(and_(
-            targets.c.request_id == t.c.id, m.c.status == "needs_review"))
+            targets.c.request_id == t.c.id,
+            or_(m.c.status == "needs_review", v.c.status == "needs_review")))
             .correlate(t).scalar_subquery())
         mapped_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(
             targets.c.request_id == t.c.id).correlate(t).scalar_subquery())
@@ -1526,19 +1637,29 @@ class SqlInventoryRepository(InventoryRepository):
 
         mapped_from = m.join(p, and_(p.c.source == m.c.source, p.c.name == m.c.name,
                                      p.c.arch == m.c.arch))
+        review_version_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
+            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == v.c.source,
+            p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
+        needs_review_version = exists(select(v.c.cve_id).select_from(review_version_from).where(and_(
+            m.c.cve_id == cve.c.cve_id, v.c.status == "needs_review")).correlate(cve))
         scoped_product = host_id is not None or any(value is not None for value in
             (product_source, product_name, product_arch, product_version))
         if scoped_product:
             mapped_conditions = product_filters(m, p)
             has_mapping = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(*mapped_conditions)))
-            has_review = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(
+            review_product = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(
                 *mapped_conditions, m.c.status == "needs_review")))
+            review_version_conditions = product_filters(m, p)
+            has_review_version = exists(select(v.c.cve_id).select_from(review_version_from).where(and_(
+                *review_version_conditions, v.c.status == "needs_review")))
+            has_review = or_(review_product, has_review_version)
             has_non_negative = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(
                 *mapped_conditions, m.c.status != "not_affected")))
         else:
             has_mapping = exists(select(m.c.cve_id).where(m.c.cve_id == cve.c.cve_id))
-            has_review = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
+            review_product = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
                 m.c.status == "needs_review")))
+            has_review = or_(review_product, needs_review_version)
             has_non_negative = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
                 m.c.status != "not_affected")))
 
@@ -1547,7 +1668,7 @@ class SqlInventoryRepository(InventoryRepository):
             p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
         confirmed_conditions = product_filters(m, p)
         has_confirmed = exists(select(m.c.cve_id).select_from(confirmed_from).where(and_(
-            *confirmed_conditions, m.c.status == "affected_confirmed")))
+            *confirmed_conditions, m.c.status == "affected_confirmed", v.c.status == "affected_confirmed")))
         impact = case((has_confirmed, "confirmed"), (has_review, "needs_review"),
                       (and_(has_mapping, ~has_non_negative), "not_affected"),
                       (has_mapping, "no_observed_match"), else_="not_assessed").label("impact_status")
@@ -1557,13 +1678,13 @@ class SqlInventoryRepository(InventoryRepository):
             p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
         legacy_conditions = product_filters(m, p, include_host=False)
         confirmed_host_count = (select(func.count(distinct(p.c.host_id))).select_from(all_confirmed_from)
-            .where(and_(*legacy_conditions, m.c.status == "affected_confirmed"))
+            .where(and_(*legacy_conditions, m.c.status == "affected_confirmed", v.c.status == "affected_confirmed"))
             .correlate(cve).scalar_subquery().label("host_count"))
         filtered_confirmed_host_count = (select(func.count(distinct(p.c.host_id))).select_from(all_confirmed_from)
-            .where(and_(*product_filters(m, p), m.c.status == "affected_confirmed"))
+            .where(and_(*product_filters(m, p), m.c.status == "affected_confirmed", v.c.status == "affected_confirmed"))
             .correlate(cve).scalar_subquery().label("confirmed_host_count"))
         install_count = (select(func.count()).select_from(all_confirmed_from)
-            .where(and_(*product_filters(m, p), m.c.status == "affected_confirmed"))
+            .where(and_(*product_filters(m, p), m.c.status == "affected_confirmed", v.c.status == "affected_confirmed"))
             .correlate(cve).scalar_subquery().label("install_count"))
 
         def mapped_host_count(status: str, *, unmatched: bool = False, label: str):
@@ -1572,12 +1693,16 @@ class SqlInventoryRepository(InventoryRepository):
             if unmatched:
                 has_exact_version = exists(select(v.c.version).where(and_(v.c.cve_id == m.c.cve_id,
                     v.c.source == m.c.source, v.c.name == m.c.name, v.c.arch == m.c.arch,
-                    v.c.version == p.c.version)))
+                    v.c.version == p.c.version, v.c.status == "affected_confirmed")))
                 conditions.append(~has_exact_version)
             return (select(func.count(distinct(p.c.host_id))).select_from(mapped_from)
                     .where(and_(*conditions)).correlate(cve).scalar_subquery().label(label))
 
-        review_host_count = mapped_host_count("needs_review", label="needs_review_host_count")
+        review_match_host_count = mapped_host_count("needs_review", label="needs_review_host_count")
+        review_version_host_count = (select(func.count(distinct(p.c.host_id))).select_from(review_version_from)
+            .where(and_(*product_filters(m, p), v.c.status == "needs_review", m.c.status != "needs_review"))
+            .correlate(cve).scalar_subquery())
+        review_host_count = (review_match_host_count + review_version_host_count).label("needs_review_host_count")
         not_affected_host_count = mapped_host_count("not_affected", label="not_affected_host_count")
         unmatched_host_count = mapped_host_count("affected_confirmed", unmatched=True,
                                                   label="no_observed_match_host_count")
@@ -1642,19 +1767,23 @@ class SqlInventoryRepository(InventoryRepository):
             details = []
             for mapping in maps:
                 item = dict(mapping)
-                versions = [r[0] for r in conn.execute(select(v.c.version).where(and_(v.c.cve_id == cve_id,
-                    v.c.source == item["source"], v.c.name == item["name"], v.c.arch == item["arch"])).order_by(v.c.version))]
+                version_rows = conn.execute(select(v.c.version, v.c.status).where(and_(v.c.cve_id == cve_id,
+                    v.c.source == item["source"], v.c.name == item["name"], v.c.arch == item["arch"])).order_by(v.c.version)).all()
+                version_assessments = [dict(version=row[0], status=row[1]) for row in version_rows]
+                versions = [row["version"] for row in version_assessments if row["status"] == "affected_confirmed"]
                 item["affected_versions"] = versions
+                item["needs_review_versions"] = [row["version"] for row in version_assessments if row["status"] == "needs_review"]
                 stmt = (select(p.c.host_id, h.c.hostname, h.c.last_seen, p.c.source, p.c.name, p.c.arch, p.c.version)
                         .select_from(p.join(h, h.c.host_id == p.c.host_id))
                         .where(and_(p.c.source == item["source"], p.c.name == item["name"], p.c.arch == item["arch"]))
                         .order_by(h.c.hostname, p.c.version))
                 observed = [dict(r) for r in conn.execute(stmt).mappings()]
                 for installation in observed:
-                    installation["impact_status"] = (
-                        "confirmed" if item["status"] == "affected_confirmed" and installation["version"] in versions
-                        else "no_observed_match" if item["status"] == "affected_confirmed"
-                        else item["status"])
+                    version_status = next((row["status"] for row in version_assessments
+                                           if row["version"] == installation["version"]), None)
+                    installation["impact_status"] = ("confirmed" if version_status == "affected_confirmed"
+                        else "needs_review" if version_status == "needs_review"
+                        else "no_observed_match" if item["status"] == "affected_confirmed" else item["status"])
                 item["observed_installations"] = observed
                 item["installations"] = ([row.copy() for row in observed if row["impact_status"] == "confirmed"]
                     if item["status"] == "affected_confirmed" and versions else [row.copy() for row in observed])
@@ -1683,7 +1812,8 @@ class SqlInventoryRepository(InventoryRepository):
                 revision, old = 1, None
                 conn.execute(insert(m).values(cve_id=cve_id, source=source, name=name, arch=arch,
                     **{k: value for k, value in values.items() if k != "affected_versions"},
-                    updated_by=actor_id, updated_at=at, revision=revision))
+                    affected_versions=json.dumps(values.get("affected_versions", [])),
+                    match_source="manual", updated_by=actor_id, updated_at=at, revision=revision))
             else:
                 if expected_revision is None or current["revision"] != expected_revision:
                     raise ConflictError("vulnerability match changed")
@@ -1691,14 +1821,16 @@ class SqlInventoryRepository(InventoryRepository):
                 result = conn.execute(update(m).where(and_(m.c.cve_id == cve_id, m.c.source == source,
                     m.c.name == name, m.c.arch == arch, m.c.revision == expected_revision)).values(
                     **{k: value for k, value in values.items() if k != "affected_versions"},
-                    updated_by=actor_id, updated_at=at, revision=revision))
+                    affected_versions=json.dumps(values.get("affected_versions", [])),
+                    match_source="manual", updated_by=actor_id, updated_at=at, revision=revision))
                 if result.rowcount != 1:
                     raise ConflictError("vulnerability match changed")
             conn.execute(delete(v).where(and_(v.c.cve_id == cve_id, v.c.source == source,
                 v.c.name == name, v.c.arch == arch)))
             versions = values.get("affected_versions", [])
             if versions:
-                conn.execute(insert(v), [dict(cve_id=cve_id, source=source, name=name, arch=arch, version=version)
+                conn.execute(insert(v), [dict(cve_id=cve_id, source=source, name=name, arch=arch, version=version,
+                                              status="affected_confirmed")
                                          for version in versions])
             conn.execute(insert(ev).values(cve_id=cve_id, source=source, name=name, arch=arch,
                 old_status=old, new_status=values["status"], evidence=values["evidence"],
@@ -1744,6 +1876,67 @@ class SqlInventoryRepository(InventoryRepository):
                     conn.execute(update(t).where(t.c.cve_id == value["cve_id"]).values(**{k: v for k, v in data.items() if k != "cve_id"}))
                 else:
                     conn.execute(insert(t).values(**data))
+
+    def vulnerability_mapping_inputs(self) -> list[dict[str, Any]]:
+        p, h = S.installed_packages, S.hosts
+        stmt = (select(p.c.source, p.c.name, p.c.arch, p.c.version, p.c.source_name, p.c.source_version,
+                       h.c.os_family, h.c.os_name, h.c.os_version)
+                .select_from(p.join(h, h.c.host_id == p.c.host_id))
+                .order_by(p.c.source, p.c.name, p.c.arch, p.c.version, h.c.os_name, h.c.os_version))
+        with self._conn() as conn:
+            return [dict(row) for row in conn.execute(stmt).mappings()]
+
+    def upsert_osv_vulnerabilities(self, values: list[dict[str, Any]], fetched_at: str) -> None:
+        """OSV에서 발견된 CVE를 조회 가능하게 추가하되 기존 NVD 원자료는 덮지 않는다."""
+        table = S.vulnerability_cves
+        with self.transaction(), self._conn(write=True) as conn:
+            for value in values:
+                if conn.execute(select(table.c.cve_id).where(table.c.cve_id == value["cve_id"])).first():
+                    continue
+                conn.execute(insert(table).values(cve_id=value["cve_id"],
+                    description=value.get("description", ""), published_at=None,
+                    modified_at=value.get("modified_at"), cvss_score=None, cvss_severity=None,
+                    cvss_metrics="{}", nvd_status="", references=json.dumps(value.get("references", []), sort_keys=True),
+                    configurations="[]", nvd_fetched_at=None))
+
+    def replace_automated_vulnerability_matches(self, values: list[dict[str, Any]], actor_id: str,
+                                                at: str) -> int:
+        matches, versions = S.vulnerability_product_matches, S.vulnerability_match_versions
+        with self.transaction(), self._conn(write=True) as conn:
+            old = conn.execute(select(matches.c.cve_id, matches.c.source, matches.c.name, matches.c.arch)
+                               .where(matches.c.match_source == "osv")).mappings().all()
+            for row in old:
+                key = and_(versions.c.cve_id == row["cve_id"], versions.c.source == row["source"],
+                           versions.c.name == row["name"], versions.c.arch == row["arch"])
+                conn.execute(delete(versions).where(key))
+            conn.execute(delete(matches).where(matches.c.match_source == "osv"))
+            inserted = 0
+            for value in values:
+                key = and_(matches.c.cve_id == value["cve_id"], matches.c.source == value["source"],
+                           matches.c.name == value["name"], matches.c.arch == value["arch"])
+                # 사람의 판정은 피드 동기화가 수정하거나 제거하지 않는다.
+                if conn.execute(select(matches.c.cve_id).where(key)).first():
+                    continue
+                confirmed = sorted(set(value.get("confirmed_versions", [])))
+                review = sorted(set(value.get("review_versions", [])) - set(confirmed))
+                if not confirmed and not review:
+                    continue
+                conn.execute(insert(matches).values(cve_id=value["cve_id"], source=value["source"],
+                    name=value["name"], arch=value["arch"],
+                    status="affected_confirmed" if confirmed else "needs_review",
+                    evidence=value["evidence"], conditions=value.get("conditions", ""),
+                    affected_versions=json.dumps(confirmed), match_source="osv", updated_by=actor_id,
+                    updated_at=at, revision=1))
+                version_rows = [dict(cve_id=value["cve_id"], source=value["source"], name=value["name"],
+                                     arch=value["arch"], version=version, status="affected_confirmed")
+                                for version in confirmed]
+                version_rows.extend(dict(cve_id=value["cve_id"], source=value["source"], name=value["name"],
+                                         arch=value["arch"], version=version, status="needs_review")
+                                    for version in review)
+                if version_rows:
+                    conn.execute(insert(versions), version_rows)
+                inserted += 1
+            return inserted
 
     def record_vulnerability_feed(self, source: str, state: str, attempted_at: str, succeeded_at: str | None,
                                   error: str, data_version: str, records: int) -> None:

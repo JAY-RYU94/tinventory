@@ -9,7 +9,7 @@ from swinventory.agent.runtime.command import CommandError, CommandRunner, run_c
 from swinventory.common.models import PackageRecord
 
 # dpkg-query 가 \t, \n 이스케이프를 직접 해석하므로 백슬래시 문자열 그대로 넘긴다.
-DPKG_LIST_CMD = ("dpkg-query", "-W", r"-f=${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n")
+DPKG_LIST_CMD = ("dpkg-query", "-W", r"-f=${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${source:Package}\t${source:Version}\n")
 DPKG_KERNEL_CMD = ("dpkg-query", "-W", r"-f=${Package}\t${Version}\t${db:Status-Abbrev}\n", "linux-image-*")
 
 _KERNEL_PKG = re.compile(r"^linux-image-(\d.*)$")  # linux-image-generic 같은 메타 패키지는 숫자로 시작하지 않아 제외
@@ -36,10 +36,14 @@ class DpkgSoftware(SoftwareCollector):
         for line in raw.splitlines():
             if not line.strip():
                 continue
-            name, version, arch, status = _split(line, 4)
+            fields = line.split("\t")
+            if len(fields) not in {4, 6}:
+                raise ValueError(f"예상치 못한 dpkg-query 출력: {line!r}")
+            name, version, arch, status = fields[:4]
+            source_name, source_version = fields[4:] if len(fields) == 6 else ("", "")
             if status[1:2] != "i":  # 두 번째 문자가 실제 설치 상태다. 첫 문자는 보류 등 요청 상태다.
                 continue
-            out.append(PackageRecord(self.source, name, version, arch))
+            out.append(PackageRecord(self.source, name, version, arch, source_name, source_version))
         return out
 
 

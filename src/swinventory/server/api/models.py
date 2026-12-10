@@ -44,6 +44,8 @@ class PackageIn(_Sanitized):
     name: str = Field(min_length=1, max_length=512)
     version: str = Field(default="", max_length=256)
     arch: str = Field(default="", max_length=32)
+    source_name: str = Field(default="", max_length=512)
+    source_version: str = Field(default="", max_length=256)
 
 
 class OsIn(_Sanitized):

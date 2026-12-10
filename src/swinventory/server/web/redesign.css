@@ -167,6 +167,27 @@ input[type=search] { padding-inline: 12px; }
 .kernel-column:is(:hover, :focus-visible, .active) .kernel-column-fill { background: var(--accent); }
 .kernel-chart .kernel-column.active .name { color: var(--text); }
 .kernel-column:focus-visible { outline-offset: -2px; }
+.vulnerability-overview { margin: 22px 0 0; padding: 18px; }
+.vulnerability-overview-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.vulnerability-overview-heading h2 { margin: 0; font-size: 16px; }
+.vulnerability-overview-heading p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.vulnerability-severity-chart { display: grid; gap: 10px; margin: 18px 0; }
+.vulnerability-severity-row { display: grid; grid-template-columns: minmax(100px, .24fr) minmax(0, 1fr) 68px; align-items: center; gap: 14px; font-size: 13px; }
+.vulnerability-severity-row > span:first-child { color: var(--text); }
+.vulnerability-severity-row strong { text-align: right; font-variant-numeric: tabular-nums; }
+.vulnerability-severity-track { display: block; height: 9px; overflow: hidden; border-radius: 5px; background: var(--toolbar-bg); }
+.vulnerability-severity-track > span { display: block; min-width: 0; height: 100%; border-radius: inherit; background: var(--severity-color); }
+.severity-critical { --severity-color: var(--err); }
+.severity-high { --severity-color: var(--warn); }
+.severity-medium { --severity-color: var(--accent); }
+.severity-low { --severity-color: var(--ok); }
+.severity-unscored { --severity-color: var(--muted); }
+.vulnerability-overview-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.vulnerability-overview-links a { display: flex; align-items: baseline; gap: 8px; padding: 11px 12px; border-left: 3px solid var(--warn); background: var(--sidebar-bg); color: var(--text); font-size: 12px; text-decoration: none; }
+.vulnerability-overview-links a:last-child { border-left-color: var(--err); }
+.vulnerability-overview-links a:hover { background: var(--selected); }
+.vulnerability-overview-links strong { margin-left: auto; font-size: 16px; font-variant-numeric: tabular-nums; }
+.vulnerability-overview .table-note { margin-top: 12px; line-height: 1.5; }
 .back-link { display: inline-block; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
 .detail-summary h2 { margin: 0 0 14px; font-size: 15px; }
 dl.kv { row-gap: 7px; }
@@ -213,6 +234,8 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 @media (max-width: 720px) {
   .overview-analysis, .settings-page > div:has(> h2) { grid-template-columns: minmax(0, 1fr); }
   .overview-analysis { grid-template-areas: "attention" "status" "events"; grid-template-rows: auto; }
+  .vulnerability-overview-heading { align-items: flex-start; }
+  .vulnerability-overview-links { grid-template-columns: minmax(0, 1fr); }
   .collection-profile { display: grid; grid-template-columns: minmax(100px, .7fr) minmax(0, 1fr); align-items: center; gap: 8px 16px; }
   .collection-profile .section-heading { grid-column: 1/-1; margin-bottom: 2px; }
   .collection-profile.asset-coverage { display: block; }

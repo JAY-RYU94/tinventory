@@ -60,6 +60,9 @@ class InventoryRepository(ABC):
                               removed: list[PackageRecord]) -> None: ...
 
     @abstractmethod
+    def refresh_package_source_metadata(self, host_id: str, packages: list[PackageRecord]) -> None: ...
+
+    @abstractmethod
     def get_kernel_state(self, host_id: str) -> KernelState | None: ...
 
     @abstractmethod
@@ -305,6 +308,16 @@ class InventoryRepository(ABC):
 
     @abstractmethod
     def upsert_nvd_vulnerabilities(self, values: list[dict[str, Any]], fetched_at: str) -> None: ...
+
+    @abstractmethod
+    def vulnerability_mapping_inputs(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def replace_automated_vulnerability_matches(self, values: list[dict[str, Any]], actor_id: str,
+                                                at: str) -> int: ...
+
+    @abstractmethod
+    def upsert_osv_vulnerabilities(self, values: list[dict[str, Any]], fetched_at: str) -> None: ...
 
     @abstractmethod
     def record_vulnerability_feed(self, source: str, state: str, attempted_at: str, succeeded_at: str | None,

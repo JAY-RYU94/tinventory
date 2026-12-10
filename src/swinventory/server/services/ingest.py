@@ -91,6 +91,7 @@ class IngestService:
             snap.host_id,
             installed=[p for k, p in curr.items() if k not in prev],
             removed=[p for k, p in prev.items() if k not in curr])
+        repo.refresh_package_source_metadata(snap.host_id, list(curr.values()))
 
         # 네트워크: 인터페이스·포트는 별개의 수집기라 각각 기준선을 갖는다(에이전트 업그레이드 시 폭주 방지)
         net = [n for n in NETWORK_SOURCES if n in snap.collected]
