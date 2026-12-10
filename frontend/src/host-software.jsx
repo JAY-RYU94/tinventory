@@ -3,8 +3,11 @@ import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
 const pending = (row) => ["submitted", "reviewing", "needs_changes"].includes(row.request_status);
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
-export const requestableSoftware = (row) => row.category === "business_app" && !!String(row.version || "").trim()
-  && row.approval_status === "not_active" && !pending(row);
+export const requestableSoftware = (row) => ["business_app", "needs_review"].includes(row.category)
+  && !!String(row.version || "").trim()
+  && ((row.category === "business_app" && row.approval_status === "not_active")
+    || (row.category === "needs_review" && row.approval_status === "classification_required"))
+  && !pending(row);
 
 const softwareOptions = {
   fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table",
@@ -105,7 +108,7 @@ export function HostSoftware({
     if (row.centrally_allowed) return "중앙 사전 허용 항목으로 신청 없이 사용할 수 있습니다.";
     if (row.category === "os_package") return "OS 패키지는 사용 승인 요청 대상이 아닙니다.";
     if (row.category === "development_dependency") return "개발 라이브러리·의존성은 사용 승인 요청 대상이 아닙니다.";
-    if (row.category !== "business_app") return "제품 분류를 확인해야 요청할 수 있습니다.";
+    if (!["business_app", "needs_review"].includes(row.category)) return "제품 분류를 확인해야 요청할 수 있습니다.";
     if (!String(row.version || "").trim()) return "설치 버전이 확인된 항목만 요청할 수 있습니다.";
     if (row.approval_status === "active") return "현재 유효한 승인이 있습니다.";
     if (pending(row)) return admin ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";

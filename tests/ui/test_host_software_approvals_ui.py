@@ -409,7 +409,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             expect(section).to_have_attribute("open", "")
             expect(page.locator(".software-table")).to_be_visible()
 
-            # 업무 앱만 선택 가능하며 OS/개발 의존성, 미분류, 승인·진행 요청은 비활성이다.
+            # 업무 앱과 미분류 제품은 선택할 수 있고 OS/개발 의존성, 승인·진행 요청은 비활성이다.
             corp = page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)
             agent = page.get_by_role("checkbox", name="Inventory Agent 4.5.6 선택", exact=True)
             nginx = page.get_by_role("checkbox", name="Nginx 1.24.0 선택", exact=True)
@@ -417,9 +417,9 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             unclassified = page.get_by_role("checkbox", name="Unclassified Demo 0.9.0 선택", exact=True)
             approved = page.get_by_role("checkbox", name="Approved Demo 3.0.0 선택", exact=True)
             pending = page.get_by_role("checkbox", name="Pending Demo 2.0.0 선택", exact=True)
-            for checkbox in (corp, agent):
+            for checkbox in (corp, agent, unclassified):
                 expect(checkbox).to_be_enabled()
-            for checkbox in (nginx, python, unclassified, approved, pending):
+            for checkbox in (nginx, python, approved, pending):
                 expect(checkbox).to_be_disabled()
 
             # 정렬 뒤에도 선택 identity가 전체 튜플과 함께 보존된다.

@@ -973,7 +973,7 @@ export function startApp(workspace) {
             requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel}
             openRequest={(items, opener, onClear) => openHostRequest(hostId, hostDetail.host.hostname || detail.hostname, detail.asset.asset_no, items, opener, onClear)}
             onPreapprove={isAdminSession() ? (row, opener) => registerPreapproval(opener, render, row) : null} />
-          <p className="table-note">업무용 앱만 사용 승인 대상입니다. 모든 설치 항목은 보안 조회에 포함됩니다.</p>
+          <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다. 모든 설치 항목은 보안 조회에 포함됩니다.</p>
           <details className="asset-collection-details"><summary>소프트웨어 수집기 상태</summary>
             <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={freshness} rows={sourceRows}
               emptyMessage="소프트웨어 수집기별 성공 시각이 아직 없습니다. 다음 정상 수집 후 표시됩니다." />
@@ -1868,9 +1868,10 @@ export function startApp(workspace) {
           <button type="button" onClick={(event) => editClassification(p, event.currentTarget, refresh, notice)}>분류 편집</button>
           <button type="button" onClick={(event) => classificationHistory(p, event.currentTarget, notice)}>분류 이력</button>
         </>}
-        {canSubmitSoftware() && p.category === "business_app" && <button className="primary" type="button"
+        {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
           onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
-        {p.category !== "business_app" && <span className="muted">승인 요청 대상 아님</span>}
+        {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
+        {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
       </span> },
     ];
     const productHistory = (product) => api(`/v1/software-classification-history?${new URLSearchParams({

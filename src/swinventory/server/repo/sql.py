@@ -830,7 +830,7 @@ class SqlInventoryRepository(InventoryRepository):
                   func.coalesce(S.software_classifications.c.product_name, "").label("product_name"),
                   func.coalesce(S.software_classifications.c.publisher, "").label("publisher"),
                   self._central_permission(p.c.source, p.c.name, p.c.arch, p.c.version).label("centrally_allowed"),
-                  case((category == "business_app", case((active_approval, "active"), else_="not_active")),
+                  case((active_approval, "active"), (category == "business_app", "not_active"),
                        (category.in_(("os_package", "development_dependency")), "not_required"),
                        else_="classification_required").label("approval_status"), impact, impact_count]
         from_clause = p.outerjoin(S.software_classifications, and_(
@@ -952,6 +952,12 @@ class SqlInventoryRepository(InventoryRepository):
         with self.transaction(), self._conn(write=True) as c:
             if c.scalar(select(self._central_permission(values["source"], values["name"], values["arch"], values["version"]))):
                 raise ConflictError("centrally allowed")
+            classified = c.execute(select(S.software_classifications.c.category).where(and_(
+                S.software_classifications.c.source == values["source"],
+                S.software_classifications.c.name == values["name"],
+                S.software_classifications.c.arch == values["arch"]))).scalar_one_or_none()
+            if classified not in (None, "business_app", "needs_review"):
+                raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
             duplicate = c.execute(select(t.c.id).select_from(t.join(targets, targets.c.request_id == t.c.id)).where(and_(
                 t.c.requester_id == values["requester_id"],
                 t.c.source == values["source"], t.c.name == values["name"], t.c.arch == values["arch"],
@@ -1018,8 +1024,8 @@ class SqlInventoryRepository(InventoryRepository):
                 classified = c.execute(select(classification.c.category).where(and_(
                     classification.c.source == item["source"], classification.c.name == item["name"],
                     classification.c.arch == item["arch"]))).scalar_one_or_none()
-                if classified != "business_app":
-                    raise ValueError("업무용 앱으로 분류된 설치 소프트웨어만 선택할 수 있습니다.")
+                if classified not in (None, "business_app", "needs_review"):
+                    raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
                 present = c.execute(select(p.c.host_id).where(and_(p.c.host_id == host_id,
                     p.c.source == item["source"], p.c.name == item["name"], p.c.arch == item["arch"],
                     p.c.version == item["version"])).limit(1)).first()
@@ -1454,17 +1460,43 @@ class SqlInventoryRepository(InventoryRepository):
                                 revoke_approvals: bool = False) -> None:
         t, events, a = S.software_requests, S.software_request_events, S.software_approvals
         with self.transaction(), self._conn(write=True) as c:
-            before = c.execute(select(t.c.status).where(and_(t.c.id == request_id,
-                t.c.revision == expected_revision))).first()
+            before = c.execute(select(t).where(and_(t.c.id == request_id,
+                t.c.revision == expected_revision)).with_for_update()).mappings().first()
             if before is None:
                 raise ConflictError("software request revision changed")
+            if approvals:
+                targets = S.software_request_hosts
+                host_ids = {approval["host_id"] for approval in approvals}
+                requested_hosts = set(c.scalars(select(targets.c.host_id).where(
+                    targets.c.request_id == request_id)).all())
+                classified = c.execute(select(S.software_classifications.c.category).where(and_(
+                    S.software_classifications.c.source == before["source"],
+                    S.software_classifications.c.name == before["name"],
+                    S.software_classifications.c.arch == before["arch"])).with_for_update()).scalar_one_or_none()
+                installed_hosts = set(c.scalars(select(S.installed_packages.c.host_id).where(and_(
+                    S.installed_packages.c.source == before["source"],
+                    S.installed_packages.c.name == before["name"],
+                    S.installed_packages.c.arch == before["arch"],
+                    S.installed_packages.c.version == before["version"],
+                    S.installed_packages.c.host_id.in_(host_ids))).with_for_update()).all()) if host_ids else set()
+                if (classified != "business_app" or host_ids != requested_hosts or installed_hosts != requested_hosts
+                        or any((approval["source"], approval["name"], approval["arch"], approval["version"])
+                               != (before["source"], before["name"], before["arch"], before["version"])
+                               for approval in approvals)):
+                    raise ConflictError("exact installed business application changed")
+                active = c.execute(select(a.c.id).where(and_(a.c.host_id.in_(host_ids),
+                    a.c.source == before["source"], a.c.name == before["name"], a.c.arch == before["arch"],
+                    a.c.version == before["version"], a.c.state == "active", a.c.valid_from <= at,
+                    a.c.valid_until >= at, a.c.ended_at.is_(None))).limit(1).with_for_update()).first()
+                if active:
+                    raise ConflictError("exact software approval already exists")
             result = c.execute(update(t).where(and_(t.c.id == request_id, t.c.revision == expected_revision)).values(
                 **values, updated_at=at, revision=expected_revision + 1))
             if result.rowcount != 1:
                 raise ConflictError("software request revision changed")
-            after_status = values.get("status", before[0])
+            after_status = values.get("status", before["status"])
             c.execute(insert(events).values(request_id=request_id, actor_id=actor_id, action=action,
-                from_status=before[0], to_status=after_status, reason=reason,
+                from_status=before["status"], to_status=after_status, reason=reason,
                 detail=json.dumps(detail, sort_keys=True), revision=expected_revision + 1, occurred_at=at))
             if approvals:
                 c.execute(insert(a), approvals)

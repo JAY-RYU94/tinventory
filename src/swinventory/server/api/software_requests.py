@@ -13,6 +13,7 @@ from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, In
 from swinventory.server.timeutil import normalize_ts
 
 _CATEGORIES = {"business_app", "os_package", "development_dependency", "needs_review"}
+_REQUESTABLE_CATEGORIES = {"business_app", "needs_review"}
 _STATUSES = {"submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn"}
 _REQUEST_SORTS = {"product", "status", "security", "targets", "requester", "assignee", "due", "request_no"}
 _BATCH_SORTS = {"host", "requester", "status", "due", "batch_no"}
@@ -246,7 +247,7 @@ def _request_actor(accounts: Accounts, authorization: str | None) -> dict:
 def _conflict_message(error: ConflictError) -> str:
     message = str(error)
     if message == "exact installed business application changed":
-        return "설치 버전이나 업무용 분류가 바뀌어 승인할 수 없습니다."
+        return "승인하려면 제품을 업무용 앱으로 분류하고, 같은 버전이 호스트에 설치되어 있어야 합니다."
     if message == "exact software approval already exists":
         return "유효한 승인이 이미 있습니다."
     if message in {"batch child host scope changed", "batch approval scope changed"}:
@@ -408,8 +409,8 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
             with repo.auth_lock():
                 actor = _request_actor(accounts, authorization)
                 classification = repo.get_software_classification(body.source, body.name, body.arch)
-                if not classification or classification["category"] != "business_app":
-                    raise HTTPException(422, "업무용 앱으로 분류된 제품만 사용 승인을 요청할 수 있습니다.")
+                if classification and classification["category"] not in _REQUESTABLE_CATEGORIES:
+                    raise HTTPException(422, "OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
                 check_submission_scope(actor, body.host_ids)
                 if not repo.software_product_installed(body.source, body.name, body.arch, body.version, body.host_ids):
                     raise HTTPException(422, "선택한 모든 호스트에 지정 버전이 설치되어 있어야 합니다.")
@@ -417,7 +418,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
                     accounts.ensure_admin_token_actor(at)
                 request_id = repo.create_software_request({
                     "requester_id": actor["user_id"], "source": body.source, "name": body.name,
-                    "arch": body.arch, "product_name": classification["product_name"] or body.name,
+                    "arch": body.arch, "product_name": (classification["product_name"] if classification else "") or body.name,
                     "version": body.version, "purpose": body.purpose, "assignee_id": None,
                     "due_at": None, "approval_until": None, "decision_reason": "",
                 }, body.host_ids, actor["user_id"], at)
@@ -446,8 +447,8 @@ def build_router(repo: InventoryRepository, accounts: Accounts, require_read: Ca
                 items = [item.model_dump(exclude={"purpose"}) for item in body.items]
                 for item in items:
                     classification = repo.get_software_classification(item["source"], item["name"], item["arch"])
-                    if not classification or classification["category"] != "business_app":
-                        raise HTTPException(422, "업무용 앱으로 분류된 제품만 승인 요청할 수 있습니다.")
+                    if classification and classification["category"] not in _REQUESTABLE_CATEGORIES:
+                        raise HTTPException(422, "OS 패키지와 개발 라이브러리·의존성은 승인 요청할 수 없습니다.")
                     if not repo.software_product_installed(item["source"], item["name"], item["arch"],
                                                            item["version"], [body.host_id]):
                         raise HTTPException(422, "선택한 호스트에 지정 버전이 설치되어 있어야 합니다.")

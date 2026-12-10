@@ -32,7 +32,7 @@ export function ClassificationDialog({ product, categories, lastChange, opener, 
     </select></FormField>
     <FormField label="제품 표시명"><input name="product_name" type="text" maxLength={512} defaultValue={product.product_name || product.name} /></FormField>
     <FormField label="게시자"><input name="publisher" type="text" maxLength={255} defaultValue={product.publisher || ""} /></FormField>
-    <FormField label="관리자 분류 근거" hint="분류 확인 필요로 두면 요청 대상에서 제외됩니다.">
+    <FormField label="관리자 분류 근거" hint="분류 확인 필요 상태에서도 사용 승인 신청을 접수할 수 있습니다. 승인하려면 업무용 앱으로 분류해야 합니다.">
       <textarea name="evidence" required maxLength={1000} rows={4} placeholder="패키지 메타데이터·게시자·업무 소유자 확인 등 분류 근거"
         defaultValue={product.classification_evidence || ""} />
     </FormField>
