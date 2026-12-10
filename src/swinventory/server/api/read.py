@@ -143,16 +143,13 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
         return rows
 
     @router.get("/software", dependencies=read)
-    def software(q: str = Query(min_length=1), limit: int = Query(100, ge=1, le=1000)) -> list[dict]:
-        return repo.software_search(q, limit)
+    def software(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128),
+                 limit: int = Query(100, ge=1, le=10000)) -> list[dict]:
+        return repo.software_search(q.strip(), limit, host)
 
     @router.get("/software-hosts", dependencies=read)
     def software_hosts(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128)) -> list[dict]:
         return assets.annotate(repo.software_hosts(q.strip(), host))
-
-    @router.get("/software-versions", dependencies=read)
-    def software_versions(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128)) -> list[dict]:
-        return repo.software_versions(q.strip(), host)
 
     @router.get("/software/{name:path}", dependencies=read, response_model=None)
     def software_detail(name: str, version: str | None = Query(None, max_length=256, description="이 버전을 가진 호스트만(정확히 일치)"),

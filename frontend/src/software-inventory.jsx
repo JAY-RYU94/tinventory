@@ -16,7 +16,8 @@ export function SoftwareInventory({ hosts, initialRows, initialQuery, hostId, ap
       const params = new URLSearchParams();
       if (term) params.set("q", term);
       if (hostId) params.set("host", hostId);
-      api(`/v1/software-versions?${params}`).then((rows) => {
+      params.set("limit", "10000");
+      api(`/v1/software?${params}`).then((rows) => {
         if (!ignore) setResult({ rows, query: term, host: hostId, error: "" });
       }).catch((error) => {
         if (!ignore) setResult({ rows: [], query: term, host: hostId, error: errorMessage(error) });
@@ -27,11 +28,9 @@ export function SoftwareInventory({ hosts, initialRows, initialQuery, hostId, ap
 
   const columns = [
     { title: "소프트웨어", cls: "pkg-name", icon: "software", sort: (row) => row.name,
-      render: (row) => row.version
-        ? <a className="record-link" href={detailHref(row)}>{row.name}</a>
-        : <span title="설치 버전을 확인할 수 없어 정확한 버전의 호스트를 찾을 수 없습니다.">{row.name}</span> },
-    { title: "버전", cls: "pkg-version", mono: true, sort: (row) => row.version,
-      render: (row) => row.version || "버전 미기록" },
+      render: (row) => <a className="record-link" href={detailHref(row)}>{row.name}</a> },
+    { title: "버전 수", align: "right", sort: (row) => row.version_count,
+      render: (row) => row.version_count.toLocaleString("ko-KR") },
     { title: "호스트 수", align: "right", sort: (row) => row.host_count,
       render: (row) => row.host_count.toLocaleString("ko-KR") },
   ];
@@ -44,9 +43,9 @@ export function SoftwareInventory({ hosts, initialRows, initialQuery, hostId, ap
   return <div className="list-workspace">
     <GridFrame as="h1" title="소프트웨어" icon="software" count={result.rows.length} countUnit="개" toolbar={toolbar}>
       {result.error ? <div className="error" role="alert">{result.error}</div> : <>
-        <p className="hint">소프트웨어와 버전별 설치 호스트 수입니다. 소프트웨어 이름을 선택하면 같은 버전이 설치된 호스트를 확인할 수 있습니다.</p>
+        <p className="hint">소프트웨어마다 한 번씩 표시합니다. 이름을 선택하면 설치 버전 목록을 볼 수 있습니다.</p>
         <SortableGrid columns={columns} rows={result.rows} sortLabel="소프트웨어 정렬 기준"
-          options={{ fixed: true, tableClass: "software-inventory-grid", ariaLabel: "버전별 소프트웨어 집계" }}
+          options={{ fixed: true, tableClass: "software-inventory-grid", ariaLabel: "소프트웨어 집계" }}
           emptyMessage="설치된 소프트웨어가 없습니다." />
       </>}
     </GridFrame>

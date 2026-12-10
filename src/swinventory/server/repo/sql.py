@@ -689,13 +689,15 @@ class SqlInventoryRepository(InventoryRepository):
         return [{**dict(r), "reboot_required": bool(r["reboot_required"]),
                  "tags": host_tags.get(r["host_id"], {})} for r in rows]
 
-    def software_search(self, q: str, limit: int = 100) -> list[dict[str, Any]]:
+    def software_search(self, q: str = "", limit: int = 100, host_id: str | None = None) -> list[dict[str, Any]]:
         p = S.installed_packages
         pattern = f"%{_escape_like(q.lower())}%"
         stmt = (select(p.c.name, func.count(distinct(p.c.host_id)).label("host_count"),
                        func.count(distinct(p.c.version)).label("version_count"))
-                .where(func.lower(p.c.name).like(pattern, escape="\\"))
-                .group_by(p.c.name).order_by(p.c.name).limit(limit))
+                .where(func.lower(p.c.name).like(pattern, escape="\\")))
+        if host_id is not None:
+            stmt = stmt.where(p.c.host_id == host_id)
+        stmt = stmt.group_by(p.c.name).order_by(p.c.name).limit(limit)
         with self._conn() as c:
             return [dict(r) for r in c.execute(stmt).mappings()]
 
@@ -705,20 +707,6 @@ class SqlInventoryRepository(InventoryRepository):
         stmt = (select(p.c.host_id, h.c.hostname, func.count().label("package_count"))
                 .select_from(p.join(h, h.c.host_id == p.c.host_id))
                 .group_by(p.c.host_id, h.c.hostname).order_by(h.c.hostname, p.c.host_id))
-        if q:
-            stmt = stmt.where(func.lower(p.c.name).like(f"%{_escape_like(q.lower())}%", escape="\\"))
-        if host_id is not None:
-            stmt = stmt.where(p.c.host_id == host_id)
-        with self._conn() as c:
-            return [dict(r) for r in c.execute(stmt).mappings()]
-
-    def software_versions(self, q: str = "", host_id: str | None = None) -> list[dict[str, Any]]:
-        """설치 패키지를 이름·정확한 버전별로 집계한다."""
-        p = S.installed_packages
-        stmt = (select(p.c.name, p.c.version,
-                       func.count(distinct(p.c.host_id)).label("host_count"))
-                .group_by(p.c.name, p.c.version)
-                .order_by(func.lower(p.c.name), p.c.name, p.c.version))
         if q:
             stmt = stmt.where(func.lower(p.c.name).like(f"%{_escape_like(q.lower())}%", escape="\\"))
         if host_id is not None:
