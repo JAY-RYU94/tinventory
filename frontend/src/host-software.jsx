@@ -18,6 +18,7 @@ const categories = {
   development_dependency: "개발 라이브러리·의존성", needs_review: "분류 확인 필요",
 };
 const approval = { active: "승인됨", not_active: "미승인", not_required: "대상 제외", classification_required: "분류 확인 필요" };
+const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
 const impacts = { confirmed: 0, needs_review: 1, not_assessed: 2, no_observed_match: 3, not_affected: 4 };
 
 export function softwareColumns({ hostId, role, detailHref, onPreapprove, requestLabel, impactLabel }) {
@@ -31,6 +32,8 @@ export function softwareColumns({ hostId, role, detailHref, onPreapprove, reques
     { title: "출처", cls: "software-source", render: (row) => <span title={row.source || "출처 미기록"}>
       {row.source || "—"}{row.arch ? ` · ${row.arch}` : ""}
     </span> },
+    { title: "의존 범위", cls: "software-scope", sort: (row) => row.dependency_scope || "",
+      render: (row) => row.package_type === "library" ? dependencyScopes[row.dependency_scope] || "범위 미확인" : "—" },
     { title: "분류", cls: "software-category",
       render: (row) => row.category_label || categories[row.category] || row.category || "분류 확인 필요" },
     { title: "사용 승인", cls: "software-approval", sort: (row) => row.approval_status,

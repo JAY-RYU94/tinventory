@@ -19,6 +19,8 @@ class PackageRecord:
     arch: str = ""
     source_name: str = ""
     source_version: str = ""
+    package_type: str = ""       # os | library | application
+    dependency_scope: str = ""    # runtime | development | unknown
 
     @property
     def identity(self) -> tuple[str, str, str]:
@@ -30,12 +32,20 @@ class PackageRecord:
 
     def to_dict(self) -> dict[str, str]:
         return {"source": self.source, "name": self.name, "version": self.version, "arch": self.arch,
-                "source_name": self.source_name, "source_version": self.source_version}
+                "source_name": self.source_name, "source_version": self.source_version,
+                "package_type": self.package_type, "dependency_scope": self.dependency_scope}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "PackageRecord":
+        inferred_type = {
+            "dpkg": "os", "rpm": "os", "win_hotfix": "os",
+            "win_registry": "application", "npm": "library", "pypi": "library",
+            "cargo": "library", "composer": "library", "nuget": "library", "rubygems": "library", "maven": "library",
+        }.get(d["source"], "")
         return cls(source=d["source"], name=d["name"], version=d["version"], arch=d.get("arch", ""),
-                   source_name=d.get("source_name", ""), source_version=d.get("source_version", ""))
+                   source_name=d.get("source_name", ""), source_version=d.get("source_version", ""),
+                   package_type=d.get("package_type") or inferred_type,
+                   dependency_scope=d.get("dependency_scope", ""))
 
 
 @dataclass(frozen=True)

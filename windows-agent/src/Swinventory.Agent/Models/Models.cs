@@ -6,7 +6,8 @@ namespace Swinventory.Agent.Models;
 
 // 서버와의 계약(contracts/snapshot.v1.schema.json)과 같은 모양이다. JSON 키는 snake_case.
 
-public sealed record PackageRecord(string Source, string Name, string Version, string Arch = "");
+public sealed record PackageRecord(string Source, string Name, string Version, string Arch = "",
+    string PackageType = "", string DependencyScope = "");
 
 public sealed record OsInfo(string Family, string Name, string Version);
 

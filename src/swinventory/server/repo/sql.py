@@ -133,6 +133,16 @@ class SqlInventoryRepository(InventoryRepository):
                 conn.execute(text("ALTER TABLE installed_packages ADD COLUMN source_name VARCHAR(512) NOT NULL DEFAULT ''"))
             if "source_version" not in columns:
                 conn.execute(text("ALTER TABLE installed_packages ADD COLUMN source_version VARCHAR(256) NOT NULL DEFAULT ''"))
+            if "package_type" not in columns:
+                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN package_type VARCHAR(24) NOT NULL DEFAULT ''"))
+            if "dependency_scope" not in columns:
+                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN dependency_scope VARCHAR(24) NOT NULL DEFAULT ''"))
+            conn.execute(text("""UPDATE installed_packages SET package_type='os'
+                WHERE package_type='' AND source IN ('dpkg','rpm','win_hotfix')"""))
+            conn.execute(text("""UPDATE installed_packages SET package_type='application'
+                WHERE package_type='' AND source='win_registry'"""))
+            conn.execute(text("""UPDATE installed_packages SET package_type='library'
+                WHERE package_type='' AND source IN ('npm','pypi','cargo','composer','nuget','rubygems','maven')"""))
 
     @staticmethod
     def _migrate_removed_license_evidence(conn: Connection) -> None:
@@ -271,9 +281,11 @@ class SqlInventoryRepository(InventoryRepository):
             return []
         t = S.installed_packages
         with self._conn() as c:
-            rows = c.execute(select(t.c.source, t.c.name, t.c.version, t.c.arch, t.c.source_name, t.c.source_version).where(
+            rows = c.execute(select(t.c.source, t.c.name, t.c.version, t.c.arch, t.c.source_name, t.c.source_version,
+                                    t.c.package_type, t.c.dependency_scope).where(
                 and_(t.c.host_id == host_id, t.c.source.in_(srcs))))
-            return [PackageRecord(r.source, r.name, r.version, r.arch, r.source_name, r.source_version) for r in rows]
+            return [PackageRecord(r.source, r.name, r.version, r.arch, r.source_name, r.source_version,
+                                  r.package_type, r.dependency_scope) for r in rows]
 
     def apply_package_changes(self, host_id: str, installed: list[PackageRecord],
                               removed: list[PackageRecord]) -> None:
@@ -289,13 +301,25 @@ class SqlInventoryRepository(InventoryRepository):
     def refresh_package_source_metadata(self, host_id: str, packages: list[PackageRecord]) -> None:
         t = S.installed_packages
         rows = [{"_host": host_id, "_source": p.source, "_name": p.name, "_arch": p.arch,
-                 "_version": p.version, "_source_name": p.source_name, "_source_version": p.source_version}
-                for p in packages if p.source_name or p.source_version]
+                 "_version": p.version, "_source_name": p.source_name, "_source_version": p.source_version,
+                 "_package_type": p.package_type, "_dependency_scope": p.dependency_scope}
+                for p in packages]
         if not rows:
             return
+        metadata_changed = or_(
+            and_(bindparam("_source_name") != "", t.c.source_name != bindparam("_source_name")),
+            and_(bindparam("_source_version") != "", t.c.source_version != bindparam("_source_version")),
+            and_(bindparam("_package_type") != "", t.c.package_type != bindparam("_package_type")),
+            and_(bindparam("_dependency_scope") != "", t.c.dependency_scope != bindparam("_dependency_scope")),
+        )
         statement = (update(t).where(and_(t.c.host_id == bindparam("_host"), t.c.source == bindparam("_source"),
-            t.c.name == bindparam("_name"), t.c.arch == bindparam("_arch"), t.c.version == bindparam("_version")))
-            .values(source_name=bindparam("_source_name"), source_version=bindparam("_source_version")))
+            t.c.name == bindparam("_name"), t.c.arch == bindparam("_arch"), t.c.version == bindparam("_version"),
+            metadata_changed))
+            .values(source_name=case((bindparam("_source_name") != "", bindparam("_source_name")), else_=t.c.source_name),
+                    source_version=case((bindparam("_source_version") != "", bindparam("_source_version")), else_=t.c.source_version),
+                    package_type=case((bindparam("_package_type") != "", bindparam("_package_type")), else_=t.c.package_type),
+                    dependency_scope=case((bindparam("_dependency_scope") != "", bindparam("_dependency_scope")),
+                                          else_=t.c.dependency_scope)))
         with self._conn(write=True) as conn:
             conn.execute(statement, rows)
 
@@ -876,16 +900,24 @@ class SqlInventoryRepository(InventoryRepository):
                                offset: int = 0, limit: int = 100) -> tuple[int, list[dict[str, Any]]]:
         p, m = S.installed_packages, S.software_classifications
         join = p.outerjoin(m, and_(m.c.source == p.c.source, m.c.name == p.c.name, m.c.arch == p.c.arch))
-        cat = func.coalesce(m.c.category, "needs_review")
+        auto_category = case((p.c.package_type == "os", "os_package"),
+                             (p.c.package_type == "library", "development_dependency"),
+                             else_="needs_review")
+        cat = func.coalesce(m.c.category, auto_category)
+        detected_evidence = case((p.c.package_type == "os", "에이전트 수집: OS 패키지"),
+                                 (p.c.package_type == "library", "에이전트 수집: 프로젝트 의존성"),
+                                 (p.c.package_type == "application", "에이전트 수집: 설치형 애플리케이션"),
+                                 else_="")
         stmt = (select(p.c.source, p.c.name, p.c.arch, cat.label("category"),
                        func.coalesce(m.c.product_name, "").label("product_name"),
                        func.coalesce(m.c.publisher, "").label("publisher"),
-                       func.coalesce(m.c.evidence, "").label("classification_evidence"),
+                       func.coalesce(m.c.evidence, detected_evidence).label("classification_evidence"),
+                       func.max(p.c.package_type).label("package_type"),
                        m.c.updated_by, m.c.updated_at, m.c.revision,
                        func.count().label("install_count"), func.count(distinct(p.c.host_id)).label("host_count"),
                        func.count(distinct(p.c.version)).label("version_count"))
                 .select_from(join).group_by(p.c.source, p.c.name, p.c.arch, cat, m.c.product_name,
-                                           m.c.publisher, m.c.evidence, m.c.updated_by, m.c.updated_at, m.c.revision))
+                                           m.c.publisher, m.c.evidence, detected_evidence, m.c.updated_by, m.c.updated_at, m.c.revision))
         if q:
             pattern = f"%{_escape_like(q.casefold())}%"
             stmt = stmt.where(func.lower(p.c.name).like(pattern, escape="\\"))
@@ -901,7 +933,10 @@ class SqlInventoryRepository(InventoryRepository):
                               include_request_state: bool = False) -> list[dict[str, Any]]:
         """호스트의 현재 설치를 정확한 제품·버전 단위 승인/영향 상태로 투영한다."""
         p, m, v = S.installed_packages, S.vulnerability_product_matches, S.vulnerability_match_versions
-        category = func.coalesce(S.software_classifications.c.category, "needs_review")
+        auto_category = case((p.c.package_type == "os", "os_package"),
+                             (p.c.package_type == "library", "development_dependency"),
+                             else_="needs_review")
+        category = func.coalesce(S.software_classifications.c.category, auto_category)
         confirmed_join = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
                                         v.c.name == m.c.name, v.c.arch == m.c.arch))
         confirmed = exists(select(v.c.cve_id).select_from(confirmed_join).where(and_(
@@ -940,7 +975,8 @@ class SqlInventoryRepository(InventoryRepository):
             approval.c.host_id == p.c.host_id, approval.c.source == p.c.source, approval.c.name == p.c.name,
             approval.c.arch == p.c.arch, approval.c.version == p.c.version, approval.c.state == "active",
             approval.c.valid_from <= at, approval.c.valid_until >= at, approval.c.ended_at.is_(None))))
-        values = [p.c.source, p.c.name, p.c.arch, p.c.version, category.label("category"),
+        values = [p.c.source, p.c.name, p.c.arch, p.c.version, p.c.package_type.label("package_type"),
+                  p.c.dependency_scope.label("dependency_scope"), category.label("category"),
                   func.coalesce(S.software_classifications.c.product_name, "").label("product_name"),
                   func.coalesce(S.software_classifications.c.publisher, "").label("publisher"),
                   self._central_permission(p.c.source, p.c.name, p.c.arch, p.c.version).label("centrally_allowed"),
@@ -984,7 +1020,20 @@ class SqlInventoryRepository(InventoryRepository):
             row = c.execute(select(S.software_classifications).where(and_(
                 S.software_classifications.c.source == source, S.software_classifications.c.name == name,
                 S.software_classifications.c.arch == arch))).mappings().first()
-        return dict(row) if row else None
+            if row:
+                return dict(row)
+            package_type = c.execute(select(S.installed_packages.c.package_type).where(and_(
+                S.installed_packages.c.source == source, S.installed_packages.c.name == name,
+                S.installed_packages.c.arch == arch)).limit(1)).scalar_one_or_none()
+        if package_type is None:
+            return None
+        category = {"os": "os_package", "library": "development_dependency"}.get(package_type, "needs_review")
+        evidence = {"os": "에이전트 수집: OS 패키지", "library": "에이전트 수집: 프로젝트 의존성",
+                    "application": "에이전트 수집: 설치형 애플리케이션"}.get(package_type, "")
+        return {"source": source, "name": name, "arch": arch, "category": category,
+                "product_name": "", "publisher": "", "evidence": evidence,
+                "updated_by": None, "updated_at": None, "revision": None,
+                "auto_detected": True, "package_type": package_type}
 
     def set_software_classification(self, source: str, name: str, arch: str, values: dict[str, Any],
                                     actor_id: str, at: str, expected_revision: int | None) -> dict[str, Any]:
@@ -1070,6 +1119,11 @@ class SqlInventoryRepository(InventoryRepository):
                 S.software_classifications.c.source == values["source"],
                 S.software_classifications.c.name == values["name"],
                 S.software_classifications.c.arch == values["arch"]))).scalar_one_or_none()
+            if classified is None:
+                package_type = c.execute(select(p.c.package_type).where(and_(
+                    p.c.source == values["source"], p.c.name == values["name"],
+                    p.c.arch == values["arch"])).limit(1)).scalar_one_or_none()
+                classified = {"os": "os_package", "library": "development_dependency"}.get(package_type)
             if classified not in (None, "business_app", "needs_review"):
                 raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
             duplicate = c.execute(select(t.c.id).select_from(t.join(targets, targets.c.request_id == t.c.id)).where(and_(
@@ -1143,6 +1197,11 @@ class SqlInventoryRepository(InventoryRepository):
                 classified = c.execute(select(classification.c.category).where(and_(
                     classification.c.source == item["source"], classification.c.name == item["name"],
                     classification.c.arch == item["arch"]))).scalar_one_or_none()
+                if classified is None:
+                    package_type = c.execute(select(p.c.package_type).where(and_(
+                        p.c.source == item["source"], p.c.name == item["name"],
+                        p.c.arch == item["arch"])).limit(1)).scalar_one_or_none()
+                    classified = {"os": "os_package", "library": "development_dependency"}.get(package_type)
                 if classified not in (None, "business_app", "needs_review"):
                     raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
                 present = c.execute(select(p.c.host_id).where(and_(p.c.host_id == host_id,
@@ -1171,7 +1230,7 @@ class SqlInventoryRepository(InventoryRepository):
             for order, item in enumerate(items):
                 product = c.execute(select(classification.c.product_name).where(and_(
                     classification.c.source == item["source"], classification.c.name == item["name"],
-                    classification.c.arch == item["arch"]))).scalar_one()
+                    classification.c.arch == item["arch"]))).scalar_one_or_none()
                 values = {"requester_id": actor_id, **item,
                     "product_name": product or item["name"], "purpose": batch["purpose"],
                     "assignee_id": None,

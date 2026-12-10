@@ -8,6 +8,7 @@ from swinventory.agent.collectors.containers import HelperContainers
 from swinventory.agent.collectors.hardware import LinuxHardware
 from swinventory.agent.collectors.linux_network import IpAddrInterfaces, ProcNetPorts
 from swinventory.agent.collectors.os_info import LinuxOsCollector
+from swinventory.agent.collectors.project_dependencies import ProjectDependencyCollector
 from swinventory.agent.collectors.rhel import RhelKernel, RpmSoftware
 from swinventory.agent.profiles.base import PlatformProfile
 from swinventory.agent.runtime.command import CommandRunner
@@ -17,9 +18,10 @@ MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
 
 
 class LinuxProfile(PlatformProfile, ABC):
-    def __init__(self, fs: FileReader, runner: CommandRunner):
+    def __init__(self, fs: FileReader, runner: CommandRunner, project_scan_roots: list[str] | None = None):
         self._fs = fs
         self._runner = runner
+        self._project_scan_roots = project_scan_roots
 
     def host_id(self) -> str:
         for path in MACHINE_ID_PATHS:
@@ -40,6 +42,8 @@ class DebianProfile(LinuxProfile):
 
     def collectors(self) -> list[BaseCollector]:
         return [LinuxOsCollector(self._fs), DebianKernel(self._runner), DpkgSoftware(self._runner),
+                *([ProjectDependencyCollector(self._project_scan_roots)]
+                  if self._project_scan_roots is None or self._project_scan_roots else []),
                 IpAddrInterfaces(self._runner), ProcNetPorts(self._fs), LinuxHardware(self._fs, self._runner), HelperContainers(self._fs)]
 
 
@@ -48,4 +52,6 @@ class RhelProfile(LinuxProfile):
 
     def collectors(self) -> list[BaseCollector]:
         return [LinuxOsCollector(self._fs), RhelKernel(self._runner), RpmSoftware(self._runner),
+                *([ProjectDependencyCollector(self._project_scan_roots)]
+                  if self._project_scan_roots is None or self._project_scan_roots else []),
                 IpAddrInterfaces(self._runner), ProcNetPorts(self._fs), LinuxHardware(self._fs, self._runner), HelperContainers(self._fs)]

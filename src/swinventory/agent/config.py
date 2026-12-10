@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Mapping
@@ -35,6 +36,7 @@ class AgentConfig:
     spool_max_items: int = 200
     timeout: float = 30.0
     allow_insecure_http: bool = False
+    project_scan_roots: list[str] | None = None
 
     @classmethod
     def load(cls, path: str | None, env: Mapping[str, str], overrides: Mapping[str, Any]) -> "AgentConfig":
@@ -53,6 +55,17 @@ class AgentConfig:
                 data[name] = env[f"SWINV_{name.upper()}"]
         data.update({k: v for k, v in overrides.items() if v is not None})
 
+        roots = data.get("project_scan_roots")
+        if isinstance(roots, str):
+            try:
+                decoded = json.loads(roots) if roots.lstrip().startswith("[") else None
+            except ValueError as exc:
+                raise ConfigError("project_scan_roots 환경변수의 JSON 형식이 올바르지 않다") from exc
+            roots = decoded if decoded is not None else roots.split(os.pathsep)
+        if roots is not None and (not isinstance(roots, list) or any(not isinstance(root, str) for root in roots)):
+            raise ConfigError("project_scan_roots 는 경로 문자열 배열이어야 한다")
+        data["project_scan_roots"] = [root for root in roots if root.strip()] if roots is not None else None
+
         cfg = cls(**data)
         try:
             cfg.spool_max_items = int(cfg.spool_max_items)
@@ -69,6 +82,7 @@ class AgentConfig:
             except OSError as exc:
                 raise ConfigError(f"token_file 을 읽지 못했다: {exc}") from exc
         return cfg
+
 
     def validate(self, need_server: bool = False) -> None:
         if need_server and not self.server_url:

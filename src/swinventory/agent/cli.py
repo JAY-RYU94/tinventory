@@ -92,7 +92,8 @@ def main(
 
     def collect_once() -> int:
         try:
-            profile = detect_profile(fs=fs, runner=runner, registry=registry, system=system)
+            profile = detect_profile(fs=fs, runner=runner, registry=registry, system=system,
+                                     project_scan_roots=cfg.project_scan_roots)
         except UnsupportedPlatformError as exc:
             log.error("%s", exc)
             return EXIT_UNSUPPORTED

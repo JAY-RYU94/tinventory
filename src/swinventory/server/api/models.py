@@ -46,6 +46,18 @@ class PackageIn(_Sanitized):
     arch: str = Field(default="", max_length=32)
     source_name: str = Field(default="", max_length=512)
     source_version: str = Field(default="", max_length=256)
+    package_type: str = Field(default="", max_length=24)
+    dependency_scope: str = Field(default="", max_length=24)
+
+    @field_validator("package_type")
+    @classmethod
+    def _package_type(cls, value: str) -> str:
+        return value if value in {"", "os", "library", "application"} else ""
+
+    @field_validator("dependency_scope")
+    @classmethod
+    def _dependency_scope(cls, value: str) -> str:
+        return value if value in {"", "runtime", "development", "unknown"} else ""
 
 
 class OsIn(_Sanitized):

@@ -89,9 +89,10 @@ public static class Cli
             { ["server_url"] = opt.ServerUrl, ["json_dir"] = opt.JsonDir, ["spool_path"] = opt.SpoolPath });
 
         ITransport? transport = null;
+        AgentConfig cfg;
         try
         {
-            var cfg = AgentConfig.Load(opt.Config, rt.Env, new Dictionary<string, string?>
+            cfg = AgentConfig.Load(opt.Config, rt.Env, new Dictionary<string, string?>
                 { ["server_url"] = opt.ServerUrl, ["json_dir"] = opt.JsonDir, ["spool_path"] = opt.SpoolPath });
             if (opt.Command != "print")
             {
@@ -107,12 +108,12 @@ public static class Cli
 
         if (opt.Command == "flush")
             return ((SpoolingTransport)transport!).Flush() ? Ok : FlushIncomplete;
-        if (opt.Command != "run") return CollectOnce(opt.Command == "print", transport, rt);
+        if (opt.Command != "run") return CollectOnce(opt.Command == "print", transport, rt, cfg.ProjectScanRoots);
 
         var worst = Ok;
         for (var runs = 1; ; runs++)
         {
-            worst = Math.Max(worst, CollectOnce(false, transport, rt));
+            worst = Math.Max(worst, CollectOnce(false, transport, rt, cfg.ProjectScanRoots));
             if (opt.MaxRuns is { } max && runs >= max) return worst;
             rt.Sleep(TimeSpan.FromSeconds(opt.Interval));
         }
@@ -126,7 +127,7 @@ public static class Cli
         return new SpoolingTransport(https, new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems));
     }
 
-    private static int CollectOnce(bool print, ITransport? transport, CliRuntime rt)
+    private static int CollectOnce(bool print, ITransport? transport, CliRuntime rt, IReadOnlyList<string>? projectScanRoots)
     {
         if (!rt.IsWindows)
         {
@@ -134,7 +135,7 @@ public static class Cli
             return Unsupported;
         }
         Snapshot snapshot;
-        try { snapshot = new SnapshotOrchestrator(new WindowsProfile(rt.Registry, rt.Runner, rt.Probe), rt.Clock, rt.Hostname, typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0").Collect(); }
+        try { snapshot = new SnapshotOrchestrator(new WindowsProfile(rt.Registry, rt.Runner, rt.Probe, projectScanRoots), rt.Clock, rt.Hostname, typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0").Collect(); }
         catch (Exception ex)   // host_id 조회 실패 등. run 루프를 죽이지 않는다
         {
             Log(rt, "ERROR", $"수집 실패: {ex.GetType().Name}: {ex.Message}");

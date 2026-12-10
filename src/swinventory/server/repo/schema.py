@@ -91,6 +91,8 @@ installed_packages = Table(
     Column("version", String(256), nullable=False, default=""),
     Column("source_name", String(512), nullable=False, default=""),
     Column("source_version", String(256), nullable=False, default=""),
+    Column("package_type", String(24), nullable=False, default=""),
+    Column("dependency_scope", String(24), nullable=False, default=""),
     PrimaryKeyConstraint("host_id", "source", "name", "arch", "version"),
 )
 Index("ix_packages_name_version", installed_packages.c.name, installed_packages.c.version)
@@ -250,7 +252,7 @@ access_tokens = Table("access_tokens", metadata,
 login_attempts = Table("login_attempts", metadata,
     Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
 
-# 업무용 소프트웨어 분류는 수집 source 로 추측하지 않는다. 미분류 제품은 needs_review 로 남긴다.
+# 관리자가 지정한 업무용 분류가 자동 수집된 패키지 유형보다 우선한다.
 software_preapprovals = Table("software_preapprovals", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),

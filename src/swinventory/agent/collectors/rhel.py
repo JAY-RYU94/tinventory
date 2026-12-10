@@ -41,7 +41,8 @@ class RpmSoftware(SoftwareCollector):
             if name == "gpg-pubkey":
                 continue
             # 같은 (name, arch) 의 다중 버전(kernel-core 등)을 합치지 않고 그대로 보존한다.
-            out.append(PackageRecord(self.source, name, version.removeprefix("0:"), arch))
+            out.append(PackageRecord(self.source, name, version.removeprefix("0:"), arch,
+                                     package_type="os", dependency_scope="unknown"))
         return out
 
 

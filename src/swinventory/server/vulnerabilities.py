@@ -20,6 +20,10 @@ NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL = "https://api.osv.dev/v1/vulns/"
 OSV_UBUNTU_SOURCE_URL = "https://api.osv.dev/v1experimental/ubuntu/binary-to-source"
+_OSV_PACKAGE_ECOSYSTEMS = {
+    "npm": "npm", "pypi": "PyPI", "cargo": "crates.io", "maven": "Maven",
+    "composer": "Packagist", "nuget": "NuGet", "rubygems": "RubyGems",
+}
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 _OSV_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -401,6 +405,9 @@ class VulnerabilityFeedService:
 
     @staticmethod
     def _osv_ecosystem(row: Mapping[str, Any]) -> str | None:
+        source = str(row.get("source") or "")
+        if source in _OSV_PACKAGE_ECOSYSTEMS:
+            return _OSV_PACKAGE_ECOSYSTEMS[source]
         family = str(row.get("os_family") or "").casefold()
         name = str(row.get("os_name") or "").casefold()
         version = str(row.get("os_version") or "").strip()
@@ -437,14 +444,17 @@ class VulnerabilityFeedService:
             ubuntu_fallbacks: list[tuple[tuple[str, str, str, str], str, str, str]] = []
             for row in rows:
                 source = str(row.get("source") or "")
-                if source not in {"dpkg", "rpm"}:
+                if source not in {"dpkg", "rpm", *_OSV_PACKAGE_ECOSYSTEMS}:
                     continue
                 name, version = str(row.get("name") or "").strip(), str(row.get("version") or "").strip()
                 if not name or not version:
                     continue
                 product_version = (source, name, str(row.get("arch") or ""), version)
-                ecosystem = self._osv_ecosystem(row) if source in {"dpkg", "rpm"} else None
+                ecosystem = self._osv_ecosystem(row)
                 contexts.setdefault(product_version, set()).add(ecosystem or "")
+                if source in _OSV_PACKAGE_ECOSYSTEMS and ecosystem:
+                    query_keys.add((ecosystem, name, version))
+                    product_queries.setdefault(product_version, {}).setdefault(ecosystem, set()).add((name, version))
                 if ecosystem and ((source == "dpkg" and ecosystem.startswith(("Ubuntu:", "Debian:")))
                                   or (source == "rpm" and ecosystem.startswith(("Rocky Linux:", "AlmaLinux:")))):
                     source_name = str(row.get("source_name") or "").strip()
@@ -604,8 +614,12 @@ class VulnerabilityFeedService:
             matches = []
             for key, value in sorted(grouped.items()):
                 advisory_labels = sorted(value["advisories"])
-                evidence = "OSV 배포판 보안 공지의 설치 패키지·정확한 버전 조회: " + ", ".join(advisory_labels[:8])
-                conditions = "자동 매핑 출처 OSV; 영향 배포판: " + ", ".join(sorted(value["ecosystems"]))
+                mapped_ecosystems = sorted(value["ecosystems"])
+                is_library = key[1] in _OSV_PACKAGE_ECOSYSTEMS
+                evidence_prefix = "OSV 라이브러리 패키지·정확한 버전 조회: " if is_library else "OSV 배포판 보안 공지의 설치 패키지·정확한 버전 조회: "
+                evidence = evidence_prefix + ", ".join(advisory_labels[:8])
+                conditions = ("자동 매핑 출처 OSV; 생태계: " if is_library else "자동 매핑 출처 OSV; 영향 배포판: ")
+                conditions += ", ".join(mapped_ecosystems)
                 if len(advisory_labels) > 8:
                     conditions += f" 외 {len(advisory_labels) - 8}건"
                 matches.append({**value, "evidence": _text(evidence, 2000), "conditions": _text(conditions, 1000)})
@@ -617,7 +631,7 @@ class VulnerabilityFeedService:
                 cve_values.append(info)
             self.repo.upsert_osv_vulnerabilities(cve_values, attempted)
             count = self.repo.replace_automated_vulnerability_matches(matches, actor_id, attempted)
-            data_version = "osv-querybatch-v1"
+            data_version = "osv-querybatch-v2"
             self.repo.record_vulnerability_feed("osv", "ok", attempted, attempted, "", data_version, count)
             return {"source": "osv", "state": "ok", "records": count, "data_version": data_version}
         except Exception as exc:  # noqa: BLE001 — 미완료 조회는 기존 자동 판정을 보존한다

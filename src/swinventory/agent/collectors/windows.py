@@ -81,7 +81,8 @@ class WinRegistrySoftware(SoftwareCollector):
             if str(vals.get("ReleaseType", "")).lower() in _UPDATE_RELEASE_TYPES or _KB_KEY.match(sub):
                 continue
             version = str(vals.get("DisplayVersion") or "").strip()
-            seen.setdefault((name, version, arch), PackageRecord(self.source, name, version, arch))
+            seen.setdefault((name, version, arch), PackageRecord(
+                self.source, name, version, arch, package_type="application", dependency_scope="unknown"))
         return list(seen.values())
 
 
@@ -102,7 +103,7 @@ class WinHotfixSoftware(SoftwareCollector):
         if isinstance(data, dict):  # PowerShell 은 1건이면 객체, 여러 건이면 배열
             data = [data]
         ids = dict.fromkeys(str(item["HotFixID"]).strip() for item in data if item.get("HotFixID"))
-        return [PackageRecord(self.source, kb, "", "") for kb in ids]
+        return [PackageRecord(self.source, kb, "", "", package_type="os", dependency_scope="unknown") for kb in ids]
 
 
 class WinKernel(KernelCollector):

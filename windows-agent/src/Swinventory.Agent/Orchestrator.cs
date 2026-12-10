@@ -2,6 +2,7 @@ using System.Globalization;
 using Swinventory.Agent.Collectors;
 using Swinventory.Agent.Models;
 using Swinventory.Agent.Runtime;
+using System.IO;
 
 namespace Swinventory.Agent;
 
@@ -12,7 +13,8 @@ public interface IPlatformProfile
     IReadOnlyList<ICollector> Collectors();
 }
 
-public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runner, INetworkProbe probe) : IPlatformProfile
+public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runner, INetworkProbe probe,
+    IReadOnlyList<string>? projectScanRoots = null) : IPlatformProfile
 {
     public string HostId()
     {
@@ -20,12 +22,18 @@ public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runn
         return string.IsNullOrEmpty(guid) ? throw new InvalidOperationException($"MachineGuid 를 읽지 못했다({WindowsKeys.Cryptography})") : guid;
     }
 
-    public IReadOnlyList<ICollector> Collectors() => new ICollector[]
+    public IReadOnlyList<ICollector> Collectors()
     {
-        new WinOs(registry), new WinKernel(registry),
-        new WinRegistrySoftware(registry), new WinHotfixSoftware(runner),
-        new WinInterfaces(probe), new WinPorts(probe), new WinHardware(runner),
-    };
+        var collectors = new List<ICollector>
+        {
+            new WinOs(registry), new WinKernel(registry),
+            new WinRegistrySoftware(registry), new WinHotfixSoftware(runner),
+            new WinInterfaces(probe), new WinPorts(probe), new WinHardware(runner),
+        };
+        if (projectScanRoots is null || projectScanRoots.Count > 0)
+            collectors.Add(new ProjectDependencySoftware(projectScanRoots));
+        return collectors;
+    }
 }
 
 /// <summary>프로필의 수집기를 모두 실행해 Snapshot 을 조립한다. 수집기 하나가 실패해도 나머지는 계속한다.</summary>

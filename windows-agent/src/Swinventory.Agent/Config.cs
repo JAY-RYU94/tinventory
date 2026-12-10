@@ -11,7 +11,7 @@ public sealed class AgentConfig
     private static readonly string[] Keys =
     {
         "server_url", "token", "token_file", "ca_file", "client_cert", "client_key", "json_dir", "spool_path",
-        "spool_max_items", "timeout", "allow_insecure_http", "tls_check_revocation",
+        "spool_max_items", "timeout", "allow_insecure_http", "tls_check_revocation", "project_scan_roots",
     };
 
     public string? ServerUrl { get; private set; }
@@ -26,6 +26,7 @@ public sealed class AgentConfig
     public double Timeout { get; private set; } = 30;
     public bool AllowInsecureHttp { get; private set; }
     public bool TlsCheckRevocation { get; private set; }
+    public IReadOnlyList<string>? ProjectScanRoots { get; private set; }
 
     public static string DefaultSpoolPath() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "swinventory", "spool");
@@ -53,6 +54,26 @@ public sealed class AgentConfig
         cfg.Timeout = Get("timeout") is { } t ? ParseNumber(t, "timeout", s => double.Parse(s, CultureInfo.InvariantCulture)) : 30;
         cfg.AllowInsecureHttp = Get("allow_insecure_http") is { } b && b.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
         cfg.TlsCheckRevocation = Get("tls_check_revocation") is { } revocation && revocation.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
+        if (Get("project_scan_roots") is { } roots)
+        {
+            try
+            {
+                if (roots.TrimStart().StartsWith("[", StringComparison.Ordinal))
+                {
+                    using var document = JsonDocument.Parse(roots);
+                    if (document.RootElement.ValueKind != JsonValueKind.Array)
+                        throw new ConfigException("project_scan_roots 는 경로 문자열 배열이어야 한다");
+                    cfg.ProjectScanRoots = document.RootElement.EnumerateArray()
+                        .Select(item => item.ValueKind == JsonValueKind.String ? item.GetString() : null)
+                        .Select(item => item ?? throw new ConfigException("project_scan_roots 는 경로 문자열 배열이어야 한다"))
+                        .Where(item => item.Length > 0).ToArray();
+                }
+                else
+                    cfg.ProjectScanRoots = roots.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+            catch (ConfigException) { throw; }
+            catch (JsonException) { throw new ConfigException("project_scan_roots 형식이 올바르지 않다"); }
+        }
         if (cfg.TokenFile is not null && cfg.Token is null)
         {
             try { cfg.Token = File.ReadAllText(cfg.TokenFile).Trim().TrimStart('﻿').Trim(); }   // 메모장이 붙인 BOM·CRLF 를 제거한다
@@ -81,6 +102,7 @@ public sealed class AgentConfig
                 {
                     JsonValueKind.String => prop.Value.GetString(),
                     JsonValueKind.Null => null,
+                    JsonValueKind.Array => prop.Value.GetRawText(),
                     _ => prop.Value.GetRawText(),   // 숫자·bool
                 };
             }

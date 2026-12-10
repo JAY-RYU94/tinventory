@@ -254,10 +254,22 @@
           "title": "Arch",
           "type": "string"
         },
+        "dependency_scope": {
+          "default": "",
+          "maxLength": 24,
+          "title": "Dependency Scope",
+          "type": "string"
+        },
         "name": {
           "maxLength": 512,
           "minLength": 1,
           "title": "Name",
+          "type": "string"
+        },
+        "package_type": {
+          "default": "",
+          "maxLength": 24,
+          "title": "Package Type",
           "type": "string"
         },
         "source": {

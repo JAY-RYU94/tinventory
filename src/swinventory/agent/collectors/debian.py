@@ -43,7 +43,8 @@ class DpkgSoftware(SoftwareCollector):
             source_name, source_version = fields[4:] if len(fields) == 6 else ("", "")
             if status[1:2] != "i":  # 두 번째 문자가 실제 설치 상태다. 첫 문자는 보류 등 요청 상태다.
                 continue
-            out.append(PackageRecord(self.source, name, version, arch, source_name, source_version))
+            out.append(PackageRecord(self.source, name, version, arch, source_name, source_version,
+                                     package_type="os", dependency_scope="unknown"))
         return out
 
 

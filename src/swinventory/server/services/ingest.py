@@ -12,6 +12,7 @@ from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 SOFTWARE_PREFIX = "software."
+PROJECT_PACKAGE_SOURCES = ("npm", "pypi", "cargo", "composer", "nuget", "rubygems", "maven")
 NETWORK_SOURCES = ("network.interfaces", "network.ports")
 
 
@@ -80,6 +81,9 @@ class IngestService:
     def _sync(self, snap: Snapshot, host: HostRecord, is_new: bool, received: str) -> list[ChangeEvent]:
         repo, events = self._repo, []
         sources = {c[len(SOFTWARE_PREFIX):] for c in snap.collected if c.startswith(SOFTWARE_PREFIX)}
+        if "project_dependencies" in sources:
+            sources.remove("project_dependencies")
+            sources.update(PROJECT_PACKAGE_SOURCES)
 
         known = set() if is_new else repo.synced_sources(snap.host_id)
         prev = {p.instance_key: p for p in repo.load_packages(snap.host_id, sources)}
