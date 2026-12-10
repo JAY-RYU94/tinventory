@@ -773,10 +773,10 @@ export function startApp(workspace) {
         <dt>상위 호스트</dt><dd>{asset.parent_asset_no ? <>{assetLink(`#/assets/${asset.parent_asset_id}`, asset.parent_asset_no)} {asset.parent_hostname || ""}</> : "-"}</dd>
         <dt>연결 근거</dt><dd>{MATCH_LABELS[asset.match_by] || asset.match_by}{flagBadges(asset.flags)}</dd>
       </>}
-    </dl>{!asset.asset_id && <div className="toolbar"><button className="primary" type="button" disabled={!isAdmin()}
+    </dl>{!asset.asset_id && <div className="toolbar"><button className="primary asset-register-button" type="button" disabled={!isAdmin()}
       title={isAdmin() ? undefined : ADMIN_ONLY} onClick={() => {
         location.hash = `#/assets/new?host=${enc(data.host.host_id)}&return=${enc(currentReturn())}`;
-      }}>자산으로 등록</button></div>}</div>;
+      }}><Icon name="plus" />자산으로 등록</button></div>}</div>;
   }
 
   const stateBadge = (state) => badge(...(CONTAINER_STATE[state] || [state, ""]));
@@ -842,11 +842,13 @@ export function startApp(workspace) {
         {assetLink(`#/assets/${row.asset.id}`, <><Icon name="eye" />보기</>, "asset-row-action")}
         {isAdmin() && assetLink(`#/assets/${row.asset.id}/edit`, <><Icon name="edit" />편집</>, "asset-row-action")}
       </span>;
-      return isAdmin() ? assetLink(`#/assets/new?host=${enc(row.host_id)}`, "등록")
-        : <span className="muted" title={ADMIN_ONLY} aria-disabled="true">등록</span>;
+      return <span className="row-actions asset-row-actions">
+        {isAdmin() ? assetLink(`#/assets/new?host=${enc(row.host_id)}`, <><Icon name="plus" />등록</>, "asset-row-action")
+          : <span className="asset-row-action is-disabled" title={ADMIN_ONLY} aria-disabled="true"><Icon name="plus" />등록</span>}
+      </span>;
     };
-    const addBtn = <button className="primary" type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
-      onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}>자산 추가</button>;
+    const addBtn = <button className="primary asset-register-button" type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
+      onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}><Icon name="plus" />자산 추가</button>;
     const importBtn = <button type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
       onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget} errorMessage={errMsg}
         submit={(payload) => api("/v1/assets/import", { method: "POST", body: JSON.stringify(payload) })}

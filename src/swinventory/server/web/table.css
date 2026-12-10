@@ -93,6 +93,9 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 }
 .asset-row-actions .asset-row-action .icon { width: 14px; height: 14px; }
 .asset-row-actions .asset-row-action:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--selected); color: var(--accent); }
+.asset-row-actions .asset-row-action.is-disabled { opacity: .65; cursor: not-allowed; }
+.asset-register-button { display: inline-flex; align-items: center; gap: 6px; }
+.asset-register-button .icon { width: 16px; height: 16px; }
 .grid-cell .badge:is(.ok, .warn, .err)::before {
   content: ""; flex: none; width: 5px; height: 5px; margin-inline-end: 4px; border-radius: 50%; background: currentColor;
 }
