@@ -1786,15 +1786,19 @@ class SqlInventoryRepository(InventoryRepository):
                           cve.outerjoin(kev, kev.c.cve_id == cve.c.cve_id))
         if q:
             pattern = f"%{_escape_like(q.casefold())}%"
+            mapped_product_match = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
+                func.lower(m.c.name).like(pattern, escape="\\"))))
             stmt = stmt.where(or_(func.lower(cve.c.cve_id).like(pattern, escape="\\"),
                                   func.lower(cve.c.description).like(pattern, escape="\\"),
                                   func.lower(kev.c.vendor).like(pattern, escape="\\"),
-                                  func.lower(kev.c.product).like(pattern, escape="\\")))
+                                  func.lower(kev.c.product).like(pattern, escape="\\"), mapped_product_match))
         if kev_only:
             stmt = stmt.where(kev.c.cve_id.is_not(None))
         if scoped_product:
             stmt = stmt.where(has_mapping)
-        if impact_status:
+        if impact_status == "affected":
+            stmt = stmt.where(impact.in_(("confirmed", "needs_review")))
+        elif impact_status:
             stmt = stmt.where(impact == impact_status)
         return stmt, cve, kev
 

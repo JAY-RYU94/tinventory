@@ -16,7 +16,7 @@ import { ClassificationDialog, ClassificationHistory, HostRequestChoices, Preapp
 import { AssetEditor } from "./asset-editor";
 import { AssetCsvImportDialog } from "./asset-csv-import";
 import { hostOptions } from "./host-groups";
-import { FeedDetails, FeedSyncButton, VulnerabilityDetail, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
+import { FeedDetails, FeedSyncButton, VulnerabilityDetail, VulnerabilityExpansion, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
 import { Icon, screenNames as SCREEN } from "./workspace";
 
@@ -1768,7 +1768,8 @@ export function startApp(workspace) {
   };
   const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
   const workflowRequestLabel = (value) => REQUEST_STATUS[value]?.[0] || (value ? String(value) : "요청 없음");
-  const workflowImpactLabel = (value) => IMPACT_STATUS[value]?.[0] || (value ? String(value) : "판정 정보 없음");
+  const workflowImpactLabel = (value) => value === "affected" ? "영향 확인·확인 필요"
+    : IMPACT_STATUS[value]?.[0] || (value ? String(value) : "판정 정보 없음");
   const compactKstTime = (iso) => {
     if (!iso) return <span className="muted">미지정</span>;
     const date = new Date(iso);
@@ -2086,7 +2087,7 @@ export function startApp(workspace) {
     if (rest[0]) return vulnerabilityDetail(rest[0], q, alive);
     const exact = ["product_source", "product_name", "product_arch", "product_version"];
     const initial = {
-      q: q.get("q") || "", kev: q.get("kev") === "true", impact: q.get("impact") || "", host: q.get("host") || "",
+      q: q.get("q") || "", kev: q.get("kev") === "true", impact: q.has("impact") ? q.get("impact") : "affected", host: q.get("host") || "",
       ...Object.fromEntries(exact.map((key) => [key, q.get(key)])), page: Math.max(1, Number(q.get("page") || 1)),
     };
     const base = "#/cves";
@@ -2109,15 +2110,26 @@ export function startApp(workspace) {
     const [initialResult, hostLabel] = await Promise.all([load(initial), hostScope()]);
     const actions = ({ refresh, notify }) => isAdminSession() &&
       <FeedSyncButton sync={syncVulnerabilityFeeds} refresh={refresh} notify={notify} errorMessage={errMsg} />;
+    const detailHref = (row, status) => hashOfExact(`#/cves/${enc(row.cve_id)}`, {
+      return: location.hash, impact: status || "", host: initial.host,
+      ...Object.fromEntries(exact.map((key) => [key, initial[key]])),
+    }, exact);
+    const options = { ...vulnerabilityOptions, rowKey: (row) => row.cve_id,
+      renderExpanded: (row) => <VulnerabilityExpansion cveId={row.cve_id}
+        api={api} errorMessage={errMsg}
+        impactLabel={workflowImpactLabel} owners={assetOwnerCell} time={timeEl}
+        assetLink={(installation) => assetLink(`#/assets/${installation.asset_id}`, installation.asset_no)}
+        detailHref={detailHref(row)} /> };
     return <CollectionGrid frame={{ title: "취약점 영향 조회", icon: "cves", actions, count: null }}
-      initial={initial} initialResult={initialResult} load={load} pageSize={50} options={vulnerabilityOptions}
+      initial={initial} initialResult={initialResult} load={load} pageSize={50} options={options}
       replace={(criteria) => replaceQueryExact(base, queryState(criteria), exact)}
       navigate={(criteria) => { location.hash = hashOfExact(base, queryState(criteria), exact); }}
-      search={{ label: "CVE 검색", placeholder: "CVE ID·설명·KEV 제품" }} emptyMessage="CVE가 없습니다."
+      search={{ label: "CVE·제품 검색", placeholder: "CVE ID·설명·소프트웨어 이름" }} emptyMessage="검색 결과가 없습니다."
       columns={(_refresh, criteria) => vulnerabilityColumns((row, status) => hashOfExact(`#/cves/${enc(row.cve_id)}`, {
         return: location.hash, impact: status || "", host: criteria.host, ...Object.fromEntries(exact.map((key) => [key, criteria[key]])),
-      }, exact), compactKstTime)}
+      }, exact), compactKstTime, true)}
       before={(criteria, apply) => <>
+        <p className="hint">CVE 행을 펼친 뒤 소프트웨어와 버전을 차례로 펼치면 영향 호스트와 담당자를 볼 수 있습니다. 제품명 검색도 지원합니다.</p>
         {criteria.host && <span className="table-filter-context" title={`호스트 ID: ${criteria.host}`}>호스트: {hostLabel}
           <button type="button" className="link" aria-label="호스트 필터 해제" onClick={() => apply({ host: "", page: 1 })}>해제</button>
         </span>}
@@ -2129,7 +2141,7 @@ export function startApp(workspace) {
       </>}
       filters={(criteria, _go, apply, result) => <>
         <GridSelect label="영향 판정" ariaLabel="CVE 영향 판정" value={criteria.impact}
-          options={[["", "모든 영향 상태"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])]}
+          options={[["affected", "영향 확인·확인 필요"], ["", "모든 영향 상태"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])]}
           onChange={(impact) => apply({ impact, page: 1 })} />
         <GridToggle label="CISA KEV만" ariaLabel="CISA KEV만 보기" checked={criteria.kev} onChange={(kev) => apply({ kev, page: 1 })} />
         <span className="table-toolbar-result" role="status">전체 {result.total}건</span>

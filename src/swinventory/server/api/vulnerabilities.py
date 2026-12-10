@@ -15,7 +15,7 @@ from swinventory.server.timeutil import normalize_ts
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
-_IMPACT = {"confirmed", "needs_review", "no_observed_match", "not_assessed", "not_affected"}
+_IMPACT = {"affected", "confirmed", "needs_review", "no_observed_match", "not_assessed", "not_affected"}
 
 
 class Input(BaseModel):

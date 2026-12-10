@@ -300,6 +300,14 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .vulnerability-table .vulnerability-not-affected { width: 14%; }
 .vulnerability-table .vulnerability-unmatched { width: 13%; }
 .vulnerability-table .vulnerability-sync { width: 10%; }
+.vulnerability-drilldown { display: grid; min-width: 0; gap: 7px; }
+.vulnerability-drilldown-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
+.vulnerability-drilldown-heading p { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }
+.vulnerability-drilldown-heading strong { color: var(--err); }
+.vulnerability-drilldown > .hint { margin: 0; }
+.vulnerability-drilldown > .list-dataset { min-width: 0; margin: 0; }
+.vulnerability-drilldown .vulnerability-host-grid { min-width: 720px; }
+.vulnerability-expand-toggle { color: var(--text); }
 .workflow-state, .workflow-impact { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
 .workflow-impact.is-confirmed, .workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
 .workflow-primary-link { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }

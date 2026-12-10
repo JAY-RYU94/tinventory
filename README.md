@@ -197,7 +197,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 
 ## 취약점 영향 조회
 
-취약점 화면은 CISA KEV와 NVD CVE 자료를 보여 주고, 설치된 제품·아키텍처·버전과 관리자가 입력한 근거를 연결한다. OS 패키지는 배포판 보안 공지, 프로젝트 라이브러리는 패키지 생태계와 정확한 잠금 버전으로 OSV 자동 조회한다. CISA KEV 등재 여부는 우선 확인 표시이며, 정확한 제품·설치 버전과 검토 근거 없이는 영향이 확정되지 않는다. 판정되지 않은 항목은 영향 없음으로 간주하지 않는다.
+취약점 화면은 CISA KEV와 NVD CVE 자료를 보여 주고, 설치된 제품·아키텍처·버전과 관리자가 입력한 근거를 연결한다. OS 패키지는 배포판 보안 공지, 프로젝트 라이브러리는 패키지 생태계와 정확한 잠금 버전으로 OSV 자동 조회한다. CISA KEV 등재 여부는 우선 확인 표시이며, 정확한 제품·설치 버전과 검토 근거 없이는 영향이 확정되지 않는다. 판정되지 않은 항목은 영향 없음으로 간주하지 않는다. 취약점 목록은 기본적으로 영향 확인·확인 필요 항목을 보여 주며, CVE 또는 설치 제품명으로 검색할 수 있다. CVE 행을 펼치면 소프트웨어, 버전, 호스트와 자산 담당자를 순서대로 같은 화면에서 확인한다.
 
 개인 관리자 계정으로 로그인한 뒤 **설정 → 취약점 피드 → 피드 동기화** 또는 **취약점 → 피드 동기화**를 실행한다. CISA KEV 전체와 NVD 2.0의 최근 120일 수정분을 갱신한다. 한 번의 요청은 NVD 200건 페이지 하나를 가져오며, `partial`이면 다시 실행해 다음 페이지를 이어 받는다. 실패해도 마지막 성공 데이터와 NVD 커서는 유지된다.
 
@@ -221,7 +221,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 
 조회 역할은 호스트 소프트웨어 요약을 볼 수 있지만 승인 요청 상태와 요청 번호는 받지 않는다. 요청 권한 계정은 본인 요청만, 관리자는 전체 요청을 조회한다. `assigned_to_me=true`는 관리자 세션의 담당자 필터이며 `mine=true`는 요청자 본인 필터다. 승인 요청 큐의 `scope`는 `pending|all|assigned|overdue`이며, 기본 정렬은 미완료 우선·기한 오름차순(기한 없음은 뒤)·생성 시각과 요청 ID 순이다. `status`와 `security_impact`를 함께 지정하면 같은 child가 두 조건을 모두 만족해야 한다. 정렬은 `sort=host|requester|status|due|batch_no` 및 `direction=asc|desc`를 지원하며, 필터·정렬·전체 건수 계산은 페이지 자르기 전에 적용한다.
 
-취약점 목록의 `product_source`, `product_name`, `product_arch`, `product_version`, `host`는 정확 일치 필터다. `q` 텍스트 검색과 별도이며, 빈 설치 버전도 정확한 빈 문자열로 조회할 수 있다. 목록의 영향별 호스트 수는 실제 설치와 매핑 근거를 기준으로 고유 호스트 수를 집계한다. `not_assessed`의 전체 호스트 수는 기준이 모호해 반환하지 않는다. CVE 상세는 기존 `installations` 근거를 유지하고 `observed_installations`에 해당 제품의 다른 설치 버전과 개별 판정을 추가한다.
+취약점 목록의 `product_source`, `product_name`, `product_arch`, `product_version`, `host`는 정확 일치 필터다. `q`는 CVE ID·설명·KEV 제품·영향 제품명 검색에 쓴다. 빈 설치 버전도 정확한 빈 문자열로 조회할 수 있다. `impact=affected`는 영향 확인과 확인 필요를 함께 거르고, 목록의 영향별 호스트 수는 실제 설치와 매핑 근거를 기준으로 고유 호스트 수를 집계한다. `not_assessed`의 전체 호스트 수는 기준이 모호해 반환하지 않는다. CVE 상세는 기존 `installations` 근거를 유지하고 `observed_installations`에 해당 제품의 다른 설치 버전과 개별 판정을 추가한다.
 
 ## 자산 관리: VM/물리·시리얼·도메인·IP
 
@@ -372,7 +372,7 @@ RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전�
 | GET | `/v1/network/ports?host=&proto=&exposure=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트 요약(호스트 수·외부 바인딩 수) / 호스트×포트 평면 목록(감사·내보내기). `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/settings/kernel-policy` | 커널 하한선 조회(read) / 저장(admin) |
 | GET, PUT, POST | `/v1/settings/ai` , `/v1/settings/ai/test` | AI 연결 설정 조회·저장·연결 테스트 (admin) |
-| GET | `/v1/vulnerability-feeds` , `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&page=` , `/v1/vulnerabilities/{cve_id}` | 피드 상태(read) / 정확 제품·버전·호스트 범위의 CVE 목록과 설치 상세(read) |
+| GET | `/v1/vulnerability-feeds` , `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&page=` , `/v1/vulnerabilities/{cve_id}` | 피드 상태(read) / 제품명 검색·정확 제품·버전·호스트 범위와 설치 상세(read). `impact=affected`는 영향 확인·확인 필요를 함께 조회 |
 | POST | `/v1/vulnerabilities/sync` | CISA KEV 전체 및 NVD 다음 페이지 갱신(관리자 로그인 세션) |
 | PUT | `/v1/vulnerabilities/matches` | 설치 제품별 CVE 영향 상태와 근거 저장(admin) |
 | GET | `/v1/reports/facts` | AI 에 전달되는 집계(read) |
