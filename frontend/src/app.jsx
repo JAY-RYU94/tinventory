@@ -465,10 +465,7 @@ export function startApp(workspace) {
     params.set("limit", "10000");
     const [hosts, initialRows] = await Promise.all([api("/v1/hosts"), api(`/v1/software?${params}`)]);
     return createElement(SoftwareInventory, { key: `${hostId}|${initialQuery}`, hosts, initialRows, hostId, initialQuery, api,
-      errorMessage: errMsg, replaceQuery, setQuery,
-      detailHref: (row) => hashOf(`#/software/${enc(row.name)}`, {
-        host: hostId, return: currentReturn(),
-      }) });
+      errorMessage: errMsg, replaceQuery, setQuery });
   }
 
   async function softwareDetail(name, q) {

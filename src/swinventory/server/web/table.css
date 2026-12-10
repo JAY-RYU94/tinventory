@@ -69,6 +69,21 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-value .workflow-state:is(.request-submitted, .request-reviewing)::before { background: var(--accent); }
 .grid-value .workflow-state.request-needs_changes::before { background: var(--warn); }
 .grid-value .workflow-state.request-rejected::before { background: var(--err); }
+.data-grid tr.has-expanded-row > .grid-cell { background: var(--selected); }
+.data-grid .row-expand-toggle {
+  display: inline-flex; max-width: 100%; min-height: 30px; align-items: center; gap: 9px; padding: 0;
+  border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 550; text-align: start; cursor: pointer;
+}
+.data-grid .row-expand-toggle::before {
+  content: ""; width: 6px; height: 6px; flex: none; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.data-grid .row-expand-toggle[aria-expanded="true"]::before { transform: rotate(45deg); border-color: var(--accent); }
+.data-grid .row-expand-toggle:hover { color: var(--accent); }
+.data-grid .row-expand-toggle:hover::before { border-color: var(--accent); }
+.expanded-detail-row > .expanded-detail-cell { padding: 0; background: var(--sidebar-bg); }
+.expanded-detail-content { padding: 10px 12px 12px 24px; border-inline-start: 2px solid var(--accent); }
+.expanded-detail-content > .list-dataset { margin: 0; }
 .data-grid .grid-value .row-actions { gap: 4px; }
 .data-grid .grid-value .row-actions button { min-height: 24px; padding: 2px 6px; font-size: 12px; }
 .asset-row-actions .asset-row-action {

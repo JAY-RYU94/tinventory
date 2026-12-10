@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useId, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./workspace";
 
 const classes = (...items) => items.filter(Boolean).join(" ");
@@ -30,22 +30,36 @@ function HeaderCell({ column, index, active, direction, toggle }) {
 }
 
 export function DataTable({ columns, rows, options, sortIndex, direction, toggle }) {
+  const [expandedRows, setExpandedRows] = useState(() => new Set());
+  const expandable = typeof options.renderExpanded === "function";
   return <table className={classes("data-grid", options.fixed && "grid-fixed", options.pinFirst && "grid-pin-first", options.tableClass)}
     style={{ "--cols": String(columns.length) }}>
     <caption className="sr-only">{options.caption || options.ariaLabel || "표 데이터"}</caption>
     <thead><tr>{columns.map((column, index) =>
       <HeaderCell key={index} column={column} index={index} active={sortIndex === index} direction={direction} toggle={toggle} />
     )}</tr></thead>
-    <tbody>{rows.map((row, rowIndex) => (
-      <tr key={options.rowKey?.(row) ?? (row.id == null ? `row-${rowIndex}` : `id-${row.id}`)} className={options.rowClass?.(row)}>
-        {columns.map((column, index) => {
-          const Cell = column.rowHeader ? "th" : "td";
-          return <Cell key={index} scope={column.rowHeader ? "row" : undefined}
-            className={classes("grid-cell grid-value", column.mono && "mono", column.nowrap && "nowrap",
-              column.align === "right" && "numeric", column.cls)}>{column.render(row)}</Cell>;
-        })}
-      </tr>
-    ))}</tbody>
+    <tbody>{rows.map((row, rowIndex) => {
+      const key = options.rowKey?.(row) ?? (row.id == null ? `row-${rowIndex}` : `id-${row.id}`);
+      const expanded = expandable && expandedRows.has(key);
+      const toggleExpanded = () => setExpandedRows((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key); else next.add(key);
+        return next;
+      });
+      return <Fragment key={key}>
+        <tr className={classes(options.rowClass?.(row), expanded && "has-expanded-row")}>
+          {columns.map((column, index) => {
+            const Cell = column.rowHeader ? "th" : "td";
+            return <Cell key={index} scope={column.rowHeader ? "row" : undefined}
+              className={classes("grid-cell grid-value", column.mono && "mono", column.nowrap && "nowrap",
+                column.align === "right" && "numeric", column.cls)}>{column.render(row, { expanded, toggle: toggleExpanded })}</Cell>;
+          })}
+        </tr>
+        {expanded && <tr className="expanded-detail-row"><td className="expanded-detail-cell" colSpan={columns.length}>
+          <div className="expanded-detail-content">{options.renderExpanded(row)}</div>
+        </td></tr>}
+      </Fragment>;
+    })}</tbody>
   </table>;
 }
 
