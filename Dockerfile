@@ -14,7 +14,7 @@ RUN mkdir -p /out \
       && cp /pub/swinventory-agent.exe /out/swinventory-agent-win-x64.exe; \
     fi
 
-FROM python:3.12-slim
+FROM python:3.14.11-slim
 
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     SWINV_HOST=0.0.0.0 SWINV_PORT=8000 SWINV_DB_URL=sqlite:////data/swinventory.db \

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "swinventory"
 version = "0.1.0"
 description = "서버 설치 소프트웨어·커널 버전 수집/관리 시스템"
-requires-python = ">=3.10"
+requires-python = ">=3.14,<3.15"
 dependencies = []  # agent 는 표준 라이브러리만 사용
 
 [project.optional-dependencies]

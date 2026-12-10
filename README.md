@@ -6,7 +6,7 @@
 
 ```
  [Linux 에이전트(Python 3.9+, 표준 라이브러리만)] ─┐
-                                                   ├─ HTTPS + Bearer ─▶ [서버: FastAPI + 웹 화면] ─▶ PostgreSQL / SQLite
+                                                   ├─ HTTPS + Bearer ─▶ [서버: Python 3.14 + FastAPI + 웹 화면] ─▶ PostgreSQL / SQLite
  [Windows 에이전트(C#, 단일 exe)]  ───────────────┘      계약: contracts/snapshot.v1.schema.json
 ```
 
@@ -23,10 +23,12 @@
 
 ## 빠른 시작
 
+서버는 Python 3.14 계열을 사용합니다(`.python-version`, Docker 이미지 Python 3.14.11). 웹 프런트엔드 빌드에는 Node.js 26.15.0 LTS와 React 19.3.1을 사용합니다(`.nvmrc`, `frontend/package.json`). 에이전트 대상 호스트는 별도이며 Linux Python 에이전트는 Python 3.9 이상에서 실행됩니다.
+
 ### 화면부터 보기 (가상 데이터)
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[server,postgres,dev]'
+python3.14 -m venv .venv && . .venv/bin/activate && pip install -e '.[server,postgres,dev]'
 make demo        # http://127.0.0.1:8000, 다른 포트는 make demo DEMO_PORT=8001
 ```
 
@@ -159,7 +161,7 @@ ID·비밀번호 또는 기존 토큰으로 `/`에서 접속한다. 인증 토�
 
 `frontend/src/`에 React 화면 소스가 있다. `workspace.jsx`는 로그인과 앱 셸을, `app.jsx`는 해시 라우팅과 세션·API 요청을 담당한다. 목록과 상세 화면의 표는 `ui-table.jsx`의 제목 영역, 검색·정렬 필터와 표 본문을 공유한다. 호스트별로 펼치는 목록에는 `host-groups.jsx`를 사용한다. 자산 편집, 사용자·토큰 관리, 소프트웨어 신청과 관리자 검토 폼도 React에서 렌더링한다.
 
-`make web`으로 고정된 npm 의존성을 설치하고 브라우저 번들을 다시 만든다. 변경한 소스와 함께 `src/swinventory/server/web/frontend.js` 및 라이선스 파일을 반영한다. `npm --prefix frontend run check`로 번들이 소스와 일치하는지 확인할 수 있다. FastAPI가 번들을 제공하며 서버 실행과 Python 패키지 설치에는 Node.js가 필요 없다. AdminLTE 4.10.2 CSS는 `/vendor/`에서 자체 호스팅하며 런타임 외부 네트워크 의존성은 없다. AdminLTE와 포함된 Bootstrap의 MIT 라이선스 및 출처·무결성 정보는 `src/swinventory/server/web/vendor/`의 `LICENSE`와 `SOURCES.md`에 보존한다.
+`make web`으로 Node.js 26.15.0 LTS에서 고정된 React·esbuild 의존성을 설치하고 브라우저 번들을 다시 만든다. React 19.3.1과 esbuild 0.28.2를 사용하며, 변경한 소스와 함께 `src/swinventory/server/web/frontend.js` 및 라이선스 파일을 반영한다. `npm --prefix frontend run check`로 번들이 소스와 일치하는지 확인할 수 있다. FastAPI가 번들을 제공하며 서버 실행과 Python 패키지 설치에는 Node.js가 필요 없다. AdminLTE 4.10.2 CSS는 `/vendor/`에서 자체 호스팅하며 런타임 외부 네트워크 의존성은 없다. AdminLTE와 포함된 Bootstrap의 MIT 라이선스 및 출처·무결성 정보는 `src/swinventory/server/web/vendor/`의 `LICENSE`와 `SOURCES.md`에 보존한다.
 
 | 화면 | 내용 |
 |---|---|
@@ -476,6 +478,5 @@ MCP는 매 HTTP 요청과 내부 REST 조회에서 기존 인증을 다시 검�
 Origin이 있으면 서버 주소와 일치해야 합니다. 프록시 환경은 `SWINV_PUBLIC_URL`을
 클라이언트에서 접속하는 공개 주소로 설정하세요.
 
-서버 설치 의존성에 공식 MCP SDK의 Python 3.10 호환 유지보수 계열(`mcp>=1.30,<2`)을
-포함합니다. 수집 에이전트에는 추가 의존성이 없습니다.
+서버 설치 의존성에 공식 MCP SDK(`mcp>=1.30,<2`)를 포함합니다. 수집 에이전트에는 추가 의존성이 없습니다.
 구현 기준: [공식 Python SDK의 ASGI 전송·수명 관리](https://github.com/modelcontextprotocol/python-sdk/blob/v1.x/docs/server.md).
