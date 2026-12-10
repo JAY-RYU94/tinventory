@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from swinventory.common.ports import notable_reason, service_name
 from swinventory.server.api.csvutil import csv_response
@@ -11,14 +11,18 @@ from swinventory.server.api.params import FORMAT, parse_tags
 from swinventory.server.netview import annotate_port, ip_conflicts, matches_exposure
 from swinventory.server.assets import AssetService
 from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.ip_ranges import (SETTING_KEY, IpRangeRulesIn, annotate_ip_regions, normalize_rules,
+                                          rules_from_setting, rules_json)
+from swinventory.server.timeutil import normalize_ts
 
 _EXPOSURE = Query(None, pattern="^(any|specific|loopback|exposed)$",
                   description="any=모든 인터페이스 바인딩, specific=특정 주소, loopback=이 호스트만, exposed=loopback 이 아닌 전부")
 _PROTO = Query(None, pattern="^(tcp|udp)$")
-_IP_SEARCH = ("ip", "mac", "hostname", "interface", "asset_no")      # IP 목록 q 가 보는 열(화면 검색창 안내와 같다). asset_no 는 annotate 로 붙는다
+_IP_SEARCH = ("ip", "mac", "hostname", "interface", "asset_no", "region")  # 지역명은 대역 설정으로 annotate 된다
 
 
-def build_router(repo: InventoryRepository, require_read: Callable[..., None], assets: AssetService) -> APIRouter:
+def build_router(repo: InventoryRepository, require_read: Callable[..., None], assets: AssetService,
+                 require_admin: Callable[..., None], clock: Callable[..., Any]) -> APIRouter:
     router = APIRouter(prefix="/v1/network", dependencies=[Depends(require_read)])
 
     @router.get("/ips", response_model=None)
@@ -36,12 +40,27 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None], a
         if conflicts:
             out = [r for r in out if r["duplicate"]]
         assets.annotate(out)
-        needle = (q or "").strip().lower()   # 자산번호는 annotate 로 붙는 열이라 q 는 그 뒤에 거른다. 값이 None(MAC·자산이 없음)이면 빈 문자열로 본다('none' 글자가 맞으면 안 된다)
+        annotate_ip_regions(out, rules_from_setting(repo.get_setting(SETTING_KEY)))
+        needle = (q or "").strip().lower()   # 자산번호·지역명은 annotate 로 붙는 열이라 q 는 그 뒤에 거른다.
         if needle:
             out = [r for r in out if any(needle in str(r.get(k) or "").lower() for k in _IP_SEARCH)]
         if fmt == "csv":
-            return csv_response(out, ["ip", "cidr", "family", "interface", "mac", "state", "hostname", "host_id", "asset_no", "kind", "duplicate"], "ips.csv")
+            return csv_response(out, ["ip", "cidr", "region", "region_cidr", "family", "interface", "mac", "state", "hostname", "host_id", "asset_no", "kind", "duplicate"], "ips.csv")
         return out
+
+    @router.get("/ip-ranges")
+    def ip_ranges() -> dict[str, list[dict[str, str]]]:
+        """옥텟 경계(/8·/16·/24) IPv4 대역과 표시할 지역명."""
+        return {"rules": rules_from_setting(repo.get_setting(SETTING_KEY))}
+
+    @router.put("/ip-ranges", dependencies=[Depends(require_admin)])
+    def put_ip_ranges(body: IpRangeRulesIn) -> dict[str, list[dict[str, str]]]:
+        try:
+            rules = normalize_rules(body.rules)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        repo.set_setting(SETTING_KEY, rules_json(rules), normalize_ts(clock()))
+        return {"rules": rules}
 
     @router.get("/ip-conflicts")
     def conflicts() -> list[dict]:

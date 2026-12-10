@@ -15,6 +15,7 @@ import { Enrollment } from "./enrollment";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices, PreapprovalDialog } from "./business-dialogs";
 import { AssetEditor } from "./asset-editor";
 import { AssetCsvImportDialog } from "./asset-csv-import";
+import { IpRangesManager } from "./ip-ranges";
 import { hostOptions } from "./host-groups";
 import { FeedDetails, FeedSyncButton, VulnerabilityDetail, VulnerabilityExpansion, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
@@ -1492,10 +1493,12 @@ export function startApp(workspace) {
       return result;
     };
     const load = async (criteria) => ({ rows: await api(`/v1/network/ips?${params(criteria)}`) });
-    const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
+    const [initialResult, hosts, ipRanges] = await Promise.all([load(initial), api("/v1/hosts"), api("/v1/network/ip-ranges")]);
     const toggleRef = createRef();
     const columns = [
       { title: "IP", mono: true, sort: (r) => r.cidr, render: (r) => r.cidr },
+      { title: "지역", sort: (r) => r.region, render: (r) => r.region
+        ? <span title={`${r.region_cidr} 대역`}>{r.region}</span> : <span className="muted">미지정</span> },
       { title: "호스트", sort: (r) => r.hostname, render: (r) => <a href={`#/hosts/${enc(r.host_id)}`}>{r.hostname}</a> },
       ...assetCols,
       { title: "인터페이스", mono: true, sort: (r) => r.interface, render: (r) => r.interface },
@@ -1509,12 +1512,13 @@ export function startApp(workspace) {
       const duplicate = items.find((item) => item.duplicate);
       return <>{(duplicate || items[0]).cidr}{duplicate && <span className="badge err">IP 충돌</span>}</>;
     };
-    return <CollectionGrid title="네트워크" tabs={netTabs("ips")} frame={{ title: "호스트별 IP·MAC", icon: "network" }}
+    const actions = ({ refresh, notify }) => isAdmin() && <IpRangesManager initialRules={ipRanges.rules} api={api} refresh={refresh} notify={notify} />;
+    return <CollectionGrid title="네트워크" tabs={netTabs("ips")} frame={{ title: "호스트별 IP·MAC", icon: "network", actions }}
       initial={initial} initialResult={initialResult} columns={columns}
       groups={{ expandedServers, label: "네트워크 주소", previewTitle: "IP 주소", preview }}
       load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
       download={(criteria) => download(`/v1/network/ips?${withFormat(params(criteria))}`, "ips.csv")}
-      search={{ label: "IP·MAC 검색", placeholder: "IP·MAC·호스트·인터페이스 검색" }}
+      search={{ label: "IP·MAC 검색", placeholder: "IP·지역명·MAC·호스트·인터페이스 검색" }}
       filters={(criteria, go, apply) => <>
         <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />
         <GridToggle label="충돌만" checked={!!criteria.conflicts} inputRef={toggleRef}

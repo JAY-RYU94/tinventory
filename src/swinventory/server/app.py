@@ -130,7 +130,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
     enroll_tokens = () if settings.require_scoped_ingest else settings.ingest_tokens
     include_router(enroll_api.build_router(catalog, enroll_tokens, settings.public_url, auth.require("read"), auth.require("admin")))
-    include_router(network_api.build_router(repo, auth.require("read"), asset_service))
+    include_router(network_api.build_router(repo, auth.require("read"), asset_service, auth.require("admin"), clock))
     include_router(settings_api.build_router(auth.require("read"), auth.require("admin"), policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, auth.require("read"), auth.require("admin"), reports))
     include_router(software_requests_api.build_router(repo, accounts, auth.require("read"),
