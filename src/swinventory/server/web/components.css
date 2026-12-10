@@ -95,6 +95,55 @@ dl.kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .md pre, pre.json, pre.cmd { max-width: 100%; padding: 10px 12px; overflow: auto; background: var(--muted-bg); font-size: 12.5px; }
 .md pre code { padding: 0; background: transparent; }
 .md hr { margin: 16px 0; border: 0; border-top: 1px solid var(--line); }
+.report-detail-screen { max-width: 1120px; margin-inline: auto; }
+.report-document { max-width: 920px; margin: 0 auto 18px; padding: clamp(22px, 4vw, 48px); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 10px 30px rgb(20 30 45 / 6%); }
+.report-document-header { padding-bottom: 22px; border-bottom: 2px solid var(--line); }
+.report-document-brand { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; color: var(--accent); font-size: 12px; font-weight: 650; letter-spacing: .04em; }
+.report-document-brand .icon { width: 17px; height: 17px; }
+.report-document-header h1 { margin: 0; font-size: clamp(25px, 3vw, 34px); letter-spacing: -.035em; }
+.report-document-header > p { margin: 7px 0 0; color: var(--muted); font-size: 14px; }
+.report-metadata { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 20px 0 28px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.report-metadata > div { min-width: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--grid-divider); }
+.report-metadata dt { margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+.report-metadata dd { margin: 0; font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
+.report-document-body { max-width: 78ch; margin-inline: auto; }
+.report-document-body .md { font-size: 14px; line-height: 1.75; }
+.report-document-body .md h2 { margin-top: 28px; padding-bottom: 7px; font-size: 19px; }
+.report-document-body .md h2:first-child { margin-top: 0; }
+.report-document-body .md h3 { margin-top: 22px; font-size: 15px; }
+.report-document-body .md p { margin: 9px 0; }
+.report-document-body .md ul, .report-document-body .md ol { margin: 8px 0 12px; padding-inline-start: 22px; }
+.report-document-body .md li { margin: 4px 0; padding-inline-start: 2px; }
+.report-document-body .md li::marker { color: var(--accent); }
+.report-document-body .md code { border-radius: 3px; }
+.report-document-footer { margin-top: 30px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.report-evidence { max-width: 920px; margin: 0 auto; }
+@media (max-width: 720px) {
+  .report-document { padding: 20px 16px; }
+  .report-metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 14px; }
+}
+@media print {
+  @page { size: A4; margin: 16mm 17mm; }
+  html, body { min-width: 0 !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; color: #15191e !important; }
+  .app-wrapper { display: block !important; min-height: 0 !important; max-width: none !important; }
+  .app-sidebar, .app-header, .app-footer, .screen-only, .skip-link { display: none !important; }
+  .app-main { display: block !important; width: auto !important; overflow: visible !important; background: #fff !important; }
+  .app-content { width: auto !important; max-width: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }
+  .report-detail-screen, .report-document { width: auto !important; max-width: none !important; margin: 0 !important; }
+  .report-document { padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: #fff !important; box-shadow: none !important; color: #15191e !important; }
+  .report-document-header { border-bottom-color: #52647a !important; }
+  .report-document-brand { color: #405d83 !important; }
+  .report-metadata { grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom-color: #d6dbe1; }
+  .report-document-body { max-width: none; }
+  .report-document-body .md h2, .report-document-body .md h3 { break-after: avoid; color: #172536 !important; }
+  .report-document-body .md p, .report-document-body .md li { orphans: 3; widows: 3; }
+  .report-document-body .md li, .report-document-body .list-dataset { break-inside: avoid; }
+  .report-document-body .list-dataset { background: #fff !important; }
+  .report-document-body .table-wrap > .scroll { max-width: none !important; overflow: visible !important; }
+  .report-document a { color: #15191e !important; text-decoration: none !important; }
+  .report-document code { background: #f1f3f5 !important; }
+  .report-document-footer { border-top-color: #d6dbe1; color: #515a64 !important; }
+}
 details > summary { margin: 12px 0 6px; color: var(--muted); cursor: pointer; }
 .tab { position: relative; padding: 7px 1px 9px; border: 0; border-radius: 0; color: var(--muted); text-decoration: none; }
 .tab.active { border-bottom: 2px solid var(--accent); background: transparent; color: var(--text); font-weight: 600; }

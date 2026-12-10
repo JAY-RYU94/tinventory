@@ -1630,7 +1630,9 @@ export function startApp(workspace) {
 
   async function reportDetail(id, alive) {
     const report = await api(`/v1/reports/${enc(id)}`);
-    const title = `리포트 #${report.id}`;
+    const title = "서버 운영·보안 조치 보고서";
+    const basisAt = report.facts?.generated_at || report.created_at;
+    const method = report.model.includes("AI 미호출") ? "규칙 기반 판정" : "AI 분석 작성";
     const remove = async (event) => {
       if (!confirm("이 리포트를 삭제할까요?")) return;
       const button = event.currentTarget;
@@ -1644,23 +1646,43 @@ export function startApp(workspace) {
       }
     };
     const save = () => {
-      const href = URL.createObjectURL(new Blob([report.markdown], { type: "text/markdown;charset=utf-8" }));
+      const content = [
+        `# ${title}`, "",
+        `- 보고서 번호: #${report.id}`,
+        `- 기준 시각: ${fmtFull(basisAt)}`,
+        `- 작성 시각: ${fmtFull(report.created_at)}`,
+        `- 작성 방식: ${method}`, "", report.markdown,
+      ].join("\n");
+      const href = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
       const link = document.createElement("a");
       link.href = href;
-      link.download = `inventory-report-${report.id}.md`;
+      link.download = `swinventory-report-${report.id}.md`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(href), 1000);
     };
-    return <div data-title={title}>
-      <div className="toolbar"><a href="#/reports">← 리포트 목록</a><span className="spacer" />
+    return <div className="report-detail-screen" data-title={`${title} #${report.id}`}>
+      <div className="toolbar report-toolbar screen-only"><a href="#/reports">← 리포트 목록</a><span className="spacer" />
         <button type="button" onClick={save}>마크다운 저장</button>
+        <button type="button" onClick={() => window.print()}>PDF 저장 / 인쇄</button>
         <button className="danger" type="button" onClick={remove} disabled={!isAdmin()}
           title={isAdmin() ? undefined : ADMIN_ONLY}>삭제</button>
       </div>
-      <h1>{title}</h1>
-      <div className="muted">{fmtTime(report.created_at)} · 모델 {report.model} · 토큰 {report.prompt_tokens ?? "-"}/{report.completion_tokens ?? "-"} · {report.model.includes("AI 미호출") ? "규칙 판정 결과를" : "AI가 작성한 내용을"} 아래 근거 집계와 대조해 확인하세요.</div>
-      <div className="panel md-panel"><ReportMarkdown text={report.markdown} /></div>
-      <details><summary>근거 집계 — 전체 스냅샷과 AI 에 전달한 조치 항목</summary>
+      <article className="report-document">
+        <header className="report-document-header">
+          <div className="report-document-brand"><Icon name="reports" /><span>SWInventory · 운영 보고서</span></div>
+          <h1>{title}</h1>
+          <p>인벤토리에서 확인된 조치 필요 항목과 권고 사항</p>
+        </header>
+        <dl className="report-metadata">
+          <div><dt>보고서 번호</dt><dd>#{report.id}</dd></div>
+          <div><dt>기준 시각</dt><dd><time dateTime={basisAt}>{fmtFull(basisAt)}</time></dd></div>
+          <div><dt>작성 시각</dt><dd><time dateTime={report.created_at}>{fmtFull(report.created_at)}</time></dd></div>
+          <div><dt>작성 방식</dt><dd>{method}</dd></div>
+        </dl>
+        <div className="report-document-body"><ReportMarkdown text={report.markdown} /></div>
+        <footer className="report-document-footer">본 문서는 기준 시각의 수집 인벤토리를 바탕으로 작성되었습니다.</footer>
+      </article>
+      <details className="report-evidence screen-only"><summary>근거 집계 — 전체 스냅샷과 AI 에 전달한 조치 항목</summary>
         <pre className="json">{JSON.stringify(report.facts, null, 2)}</pre></details>
     </div>;
   }
