@@ -1,24 +1,23 @@
 import { ApiError, createApiClient, NET_DOWN } from "./api-client";
-import { createApprovalRoutes, compactKstTime, IMPACT_STATUS, requestHostPredicate, workflowImpactLabel, workflowRequestLabel } from "./approval-routes";
-import { currentReturn, hashOf, hashOfExact, parseHash, replaceQuery, replaceQueryExact, returnHash, setQuery, withFormat } from "./navigation";
+import { createApprovalRoutes } from "./approval-routes";
+import { currentReturn, hashOf, parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
 import { createSoftwareView } from "./software-routes";
-import { Distribution, Overview, KernelDistribution } from "./overview";
+import { Distribution, Overview, AssignedOverview, KernelDistribution } from "./overview";
 import { createElement, createRef, useId, useState } from "react";
 import { InventoryList } from "./inventory-list";
-import { GridFrame, GridSelect, GridToggle, SortableGrid } from "./ui-table";
+import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 import { AccountGrid, PersonalAccount } from "./account-settings";
 import { IssueTokenDialog, RevokeTokenDialog, ScopeDialog, UserDialog } from "./account-dialogs";
-import { HostSoftware } from "./host-software";
 import { CollectionGrid } from "./collection-grid";
 import { ReportMarkdown, ReportsList } from "./reports";
 import { Settings } from "./settings";
 import { Enrollment } from "./enrollment";
-import { AssetEditor } from "./asset-editor";
-import { AssetCsvImportDialog } from "./asset-csv-import";
 import { IpRangesManager } from "./ip-ranges";
 import { hostOptions } from "./host-groups";
-import { FeedDetails, FeedSyncButton, VulnerabilityDetail, VulnerabilityExpansion, vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
-import { Icon, screenNames as SCREEN } from "./workspace";
+import { Icon, screenName } from "./workspace";
+import { createHostRoutes } from "./host-routes";
+import { createAssetRoutes } from "./asset-routes";
+import { createVulnerabilityRoutes } from "./vulnerability-routes";
 
 export function startApp(workspace) {
   const $app = workspace.main;
@@ -27,13 +26,16 @@ export function startApp(workspace) {
   let role = ""; // /v1/whoami 결과: admin | request | read
   let authKind = ""; // 승인 워크플로는 요청·관리자 개인 세션에 한한다
   let callerUserId = null;
+  let assigned = false;
+  const assignedOnly = () => assigned;
   let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한다
   const expandedServers = new Set();
   let groupPath = "";
   const inventorySort = { value: "" };
   const formDrafts = new Map(); // 비밀번호·발급된 JWT 는 넣지 않는다.
   let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
-  let assetDraftGuard = null;
+  const drafts = { current: null };
+  const getRole = () => role;
 
   // 권한 부족(403)과 '관리자 전용 컨트롤을 끈 이유'는 이 문구 하나로 통일한다.
   const ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다";
@@ -73,10 +75,18 @@ export function startApp(workspace) {
   // 검색어 입력으로 주소가 바뀌었을 수 있으므로 클릭하는 순간의 화면으로 다시 계산한다(아래 $app click 핸들러).
   const withReturn = (path) => `${path}${path.includes("?") ? "&" : "?"}return=${enc(currentReturn())}`;
   // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
-  const assetLink = (path, text, className = "") => <a href={withReturn(path)} data-ret={path} className={`nobreak ${className}`.trim()}>{text}</a>;
+  const assetLink = (path, text, className = "") => assigned ? <span className="nobreak">{text}</span> : <a href={withReturn(path)} data-ret={path} className={`nobreak ${className}`.trim()}>{text}</a>;
+  function hostLink(row, section) {
+    const path = hashOf(`#/hosts/${enc(row.host_id)}`, { section });
+    return <a href={withReturn(path)} data-ret={path} data-focus-key={path}>{row.hostname}</a>;
+  }
+  let hostPosition = null;
   $app.addEventListener("click", (e) => {
     const a = e.target.closest && e.target.closest("a[data-ret]");
     if (a) a.setAttribute("href", withReturn(a.dataset.ret));
+    if (a?.dataset.ret.startsWith("#/hosts/")) {
+      hostPosition = { url: currentReturn(), focus: controlKey(a), scrollY: window.scrollY };
+    }
   });
 
   // 호스트를 가진 모든 목록이 같은 두 열을 쓴다. 자산이 없어도 수집된 구분(감지)이 보이고 자산번호만 '미등록'이다.
@@ -162,12 +172,13 @@ export function startApp(workspace) {
     </>;
   }
 
-  const documentTitle = (name, sub) => (sub ? `${sub} · ${SCREEN[name]} · swinventory` : `${SCREEN[name]} · swinventory`);
+  const documentTitle = (name, sub) => [sub, screenName(name, assigned), "swinventory"].filter(Boolean).join(" · ");
 
   async function loadRole() {
     try {
-      role = (await api("/v1/whoami")).role;
+      const identity = await api("/v1/whoami");
       const me = await api("/v1/auth/me");
+      role = identity.role; assigned = role === "request" || !!me.assigned_only;
       authKind = me.kind; callerUserId = me.user_id;
     } catch (err) {
       if (err.status === 401) return false; // request() 가 이미 로그인 화면으로 보냈다
@@ -200,6 +211,12 @@ export function startApp(workspace) {
     const moved = key !== lastPath; // 다른 화면으로 옮겼는가(같은 화면에서 필터 query 만 바뀐 것은 아니다)
     const mark = pendingFocus;
     lastPath = key; pendingFocus = null;
+    if (moved && key === "hosts" && hostPosition?.url === currentReturn()) {
+      const { focus, scrollY } = hostPosition;
+      hostPosition = null;
+      window.scrollTo(0, scrollY);
+      if (restoreFocus(focus)) return;
+    }
     if (moved) window.scrollTo(0, 0);
     // 같은 화면이면 만지던 컨트롤로 돌려보내고, 그 컨트롤이 사라졌을 때(필터 칩 해제 등)만 제목으로 — 초점이 문서 처음으로 떨어지지 않게.
     // 초점이 화면 바깥(메뉴 링크 등)에 있었다면 건드리지 않는다.
@@ -207,18 +224,18 @@ export function startApp(workspace) {
   }
 
   async function render() {
-    if (assetDraftGuard && location.hash !== assetDraftGuard.hash) {
-      if (assetDraftGuard.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 이 화면을 떠날까요?")) {
+    if (drafts.current && location.hash !== drafts.current.hash) {
+      if (drafts.current.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 이 화면을 떠날까요?")) {
         // location.hash 로 되돌리면 두 번째 hashchange 가 폼을 다시 읽어 초안을 지운다.
         // 현재 항목만 replaceState 로 복구해 입력 중인 DOM 과 초점을 그대로 둔다.
-        history.replaceState(history.state, "", assetDraftGuard.hash);
+        history.replaceState(history.state, "", drafts.current.hash);
         return;
       }
-      assetDraftGuard = null;
+      drafts.current = null;
     }
     if (!token) return renderLogin();
     const { segments, query } = parseHash();
-    const name = VIEWS[segments[0]] ? segments[0] : "overview";
+    const name = Object.hasOwn(VIEWS, segments[0]) ? segments[0] : "overview";
     if (name !== currentName) { inventorySort.value = ""; currentName = name; }
     const path = segments.join("/");
     if (path !== groupPath) { expandedServers.clear(); groupPath = path; }
@@ -226,16 +243,25 @@ export function startApp(workspace) {
     const mine = ++generation;
     // Preserve the focused control across a route refresh.
     pendingFocus = rememberFocus() || pendingFocus;
-    workspace.update({ signedIn: true, route: name, role, authKind, retry: render, view: { loading: true } });
+    workspace.update({ signedIn: true, route: name, path, role, assigned, authKind, retry: render, view: { loading: true } });
     try {
       if (!role && !(await loadRole())) return;
       if (mine !== generation) return;
-      workspace.update({ role, authKind });
+      if (assigned && !["overview", "accounts", "hosts", "cves", "events"].includes(name)
+          && !(name === "software" && segments[1]) && !(name === "sw-requests" && canSubmitSoftware())) {
+        history.replaceState(null, "", "#/overview");
+        return render();
+      }
+      if (name === "settings" && segments[1] === "ai" && !isAdmin()) {
+        history.replaceState(null, "", "#/settings");
+        return render();
+      }
+      workspace.update({ role, assigned, authKind });
       const node = await VIEWS[name](segments.slice(1), query, () => mine === generation);
       if (mine === generation && node) {
         workspace.update({ view: { element: node } });
         document.title = documentTitle(name, node.props?.documentTitle || node.props?.["data-title"]);
-        afterRender(segments);
+        afterRender(name === "hosts" && segments[1] ? [...segments, query.get("section") || "base"] : segments);
       }
     } catch (err) {
       if (mine !== generation || err.status === 401) return;
@@ -245,8 +271,8 @@ export function startApp(workspace) {
   }
 
   function logout(message) {
-    assetDraftGuard = null;
-    generation++; token = ""; role = ""; authKind = ""; callerUserId = null; sessionStorage.removeItem(TOKEN_KEY);
+    drafts.current = null;
+    generation++; token = ""; role = ""; assigned = false; authKind = ""; callerUserId = null; sessionStorage.removeItem(TOKEN_KEY);
     formDrafts.clear(); expandedServers.clear(); inventorySort.value = ""; groupPath = "";
     renderLogin(message);
   }
@@ -270,7 +296,7 @@ export function startApp(workspace) {
   async function loginWithToken(candidate) {
     try {
       const identity = await probeRole(candidate);
-      role = identity.role; authKind = identity.kind; callerUserId = identity.user_id;
+      role = identity.role; assigned = role === "request" || !!identity.assigned_only; authKind = identity.kind; callerUserId = identity.user_id;
       token = candidate;
       sessionStorage.setItem(TOKEN_KEY, token);
       continueAfterLogin();
@@ -301,6 +327,14 @@ export function startApp(workspace) {
 
   // ---------- 개요 ----------
   async function viewOverview() {
+    if (assigned) {
+      const [overview, pending] = await Promise.all([
+        api("/v1/overview"),
+        canSubmitSoftware() ? api("/v1/software-request-batches?scope=pending&page_size=1")
+          .then((result) => result.total).catch(() => null) : undefined,
+      ]);
+      return <AssignedOverview overview={overview} pending={pending} eventColumns={eventColumns(false)} />;
+    }
     const o = await api("/v1/overview");
     const attention = [
       { label: "IP 충돌", count: o.ip_conflict_count, detail: "같은 IP를 사용하는 서버", level: "err", href: "#/network?conflicts=1" },
@@ -318,7 +352,7 @@ export function startApp(workspace) {
   function eventColumns(withAsset = true) {
     return [
       { title: "시각", desc: true, sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-      { title: "호스트", sort: (e) => e.hostname, render: (e) => link(e.hostname, `#/hosts/${enc(e.host_id)}`) },
+      { title: "호스트", sort: (e) => e.hostname, render: (e) => hostLink(e, "events") },
       ...(withAsset ? assetCols : []),
       { title: "유형", sort: (e) => (EVENT_LABELS[e.event_type] || [e.event_type])[0], render: (e) => eventBadge(e.event_type) },
       { title: "대상", mono: true, sort: (e) => e.subject_key, render: (e) => e.subject_key },
@@ -366,7 +400,7 @@ export function startApp(workspace) {
       return version && !name.toLocaleLowerCase().includes(version.toLocaleLowerCase()) ? `${name} · ${version}` : name;
     };
     const columns = [
-      { title: "호스트", sort: (r) => r.hostname, render: (r) => link(r.hostname, `#/hosts/${enc(r.host_id)}`) },
+      { title: "호스트", sort: (r) => r.hostname, render: (r) => hostLink(r, "kernel") },
       ...assetCols,
       { title: "OS 계열", sort: (r) => r.platform, render: platformCell },
       { title: "배포판 / 제품·버전", cls: "kernel-distribution", sort: (r) => `${r.os_name || ""} ${r.os_version || ""}`, render: distributionCell },
@@ -406,226 +440,6 @@ export function startApp(workspace) {
     });
   }
 
-  // ---------- 호스트 ----------
-  async function viewHosts(rest, q) {
-    if (rest[0]) return hostDetail(rest.join("/"), q);
-    const st = { status: q.get("status") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
-    const params = (query = st.q) => {
-      const p = new URLSearchParams();
-      tagList(st.tag).forEach((t) => p.append("tag", t));
-      if (st.status) p.set("status", st.status);
-      if (query.trim()) p.set("q", query.trim());
-      return p;
-    };
-    const first = await api(`/v1/hosts?${params()}`);
-    const columns = [
-      { title: "상태", sort: (x) => STATUS_ORDER[x.status] ?? 9, render: statusBadge },
-      { title: "호스트", icon: "hosts", sort: (x) => x.hostname, render: (x) => link(x.hostname, `#/hosts/${enc(x.host_id)}`, "record-link") },
-      ...assetCols,
-      { title: "도메인", sort: (x) => x.domain, render: (x) => x.domain || "-" },
-      { title: "IP", mono: true, sort: (x) => x.ips[0] || null, render: (x) => (x.ips.length ? [x.ips.slice(0, 2).join(", "), x.ips.length > 2 ? ` +${x.ips.length - 2}` : ""] : "-") },
-      { title: "OS", cls: "os", sort: (x) => x.os_name, render: (x) => x.os_name || "-" },
-      { title: "실행 중 커널", mono: true, sort: (x) => x.running, render: (x) => <>{x.running || "-"} {x.kernel_compliant === false && badge("하한선 미달", "err")}</> },
-      { title: "재부팅", desc: true, sort: (x) => Number(!!x.reboot_required), render: (x) => (x.reboot_required ? badge("필요", "warn") : "") },
-      { title: "마지막 수집", sort: (x) => stamp(x.last_seen), render: (x) => agoEl(x.last_seen) },
-      { title: "태그", render: (x) => tagsView(x.tags) },
-    ];
-    return createElement(InventoryList, {
-      icon: "hosts", title: "호스트", initialQuery: st.q, initialRows: first, columns,
-      sortMemory: inventorySort,
-      loadRows: (query) => api(`/v1/hosts?${params(query)}`),
-      applySearch: (query) => replaceQuery("#/hosts", { ...st, q: query }),
-      applyFilters: (patch, query) => setQuery("#/hosts", { ...st, q: query.trim(), ...patch }),
-      download: (query) => download(`/v1/hosts?${withFormat(params(query))}`, "hosts.csv"),
-      searchLabel: "호스트 검색", placeholder: "호스트·자산번호·OS·IP 검색",
-      emptyMessage: "조건에 맞는 호스트가 없습니다.",
-      filters: (apply) => <>
-        <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
-          options={[["", "모든 상태"], ...Object.entries(STATUS).map(([key, [label]]) => [key, label])]} />
-        <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
-      </>,
-    });
-  }
-
-  function HostTags({ initial, editable, save }) {
-    const [busy, setBusy] = useState(false);
-    const [message, setMessage] = useState({});
-    async function submit(event) {
-      event.preventDefault();
-      const text = new FormData(event.currentTarget).get("tags");
-      const tags = {};
-      for (const line of text.split("\n").map((value) => value.trim()).filter(Boolean)) {
-        const separator = line.indexOf("=");
-        if (separator < 1) { setMessage({ error: `형식 오류: ${line}` }); return; }
-        tags[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
-      }
-      setBusy(true);
-      try { await save(tags); setMessage({ success: "저장했습니다." }); }
-      catch (err) { setMessage({ error: errMsg(err, "저장 실패") }); }
-      finally { setBusy(false); }
-    }
-    return <section>
-      <h2>태그 (소유팀·환경 등)</h2>
-      <form className="panel" onSubmit={submit}>
-        {adminNote()}
-        <textarea name="tags" aria-label="태그 (key=value, 한 줄에 하나)"
-          placeholder={"key=value (한 줄에 하나)\n예)\nteam=infra\nenv=prod"}
-          defaultValue={Object.entries(initial).map(([key, value]) => `${key}=${value}`).join("\n")}
-          readOnly={!editable} title={!editable ? ADMIN_ONLY : undefined} />
-        <div className="toolbar">
-          <button className="primary" type="submit" disabled={!editable || busy} title={!editable ? ADMIN_ONLY : undefined}>저장</button>
-          {message.success && <span role="status">{message.success}</span>}
-          {message.error && <span className="error" role="alert">{message.error}</span>}
-        </div>
-      </form>
-    </section>;
-  }
-
-  async function softwareAccess(hostId, summary) {
-    const requester = canSubmitSoftware();
-    let allowed = false, scopeMessage = "";
-    if (summary && requester) {
-      try {
-        allowed = requestHostPredicate(await api("/v1/software-request-scopes/me"))(hostId);
-        if (!allowed) scopeMessage = "이 호스트는 요청 권한 범위에 없습니다. 관리자에게 호스트 범위를 요청하세요.";
-      } catch (err) {
-        scopeMessage = `요청 권한 범위를 확인하지 못했습니다: ${errMsg(err)}`;
-      }
-    }
-    return { requester, allowed, scopeMessage };
-  }
-
-  async function hostDetail(hostId, q) {
-    const saved = q.get("saved") === "1";
-    const base = `#/hosts/${enc(hostId)}`;
-    if (saved) history.replaceState(null, "", `${location.pathname}${location.search}${base}`);
-    const data = await api(`/v1/hosts/${enc(hostId)}`);
-    const host = data.host;
-    let summary = null, softwareError = "";
-    try { summary = (await api(`/v1/hosts/${enc(hostId)}/software-summary`)).items; }
-    catch (err) { softwareError = errMsg(err); }
-    const { requester, allowed, scopeMessage } = await softwareAccess(hostId, summary);
-    const errors = Object.entries(host.last_errors || {});
-    const assetNo = data.asset?.asset_no || "";
-    const searchRef = createRef();
-    const softwareSection = createRef();
-    const activeSoftware = q.get("section") === "software";
-    const kernel = data.kernel;
-    const editable = isAdmin();
-    const openSoftware = () => {
-      const section = softwareSection.current;
-      section.open = true;
-      const filters = parseHash().query;
-      replaceQuery(base, { section: "software", software_q: filters.get("software_q") || "", software_filter: filters.get("software_filter") || "" });
-      section.scrollIntoView({ block: "start" });
-      searchRef.current.focus({ preventScroll: true });
-    };
-    const remove = async (event) => {
-      if (!confirm(`'${host.hostname}' 와(과) 모든 이력을 삭제합니다. 계속할까요?\n(같은 서버가 다시 수집되면 새 호스트로 등록됩니다)`)) return;
-      const button = event.currentTarget;
-      button.disabled = true;
-      try {
-        await api(`/v1/hosts/${enc(hostId)}`, { method: "DELETE" });
-        if (button.isConnected) location.hash = "#/hosts";
-      } catch (err) {
-        alert(errMsg(err, "삭제 실패"));
-        button.disabled = !isAdmin();
-      }
-    };
-    const portColumns = [
-      { title: "포트", mono: true, sort: (p) => p.port,
-        render: (p) => <a href={`#/network/ports/${p.proto}/${p.port}?host=${enc(hostId)}`}>{p.proto}/{p.port}</a> },
-      { title: "서비스", sort: (p) => p.service, render: (p) => p.service || "-" },
-      { title: "바인딩", mono: true, sort: (p) => p.bind, render: (p) => p.bind },
-      { title: "노출", sort: (p) => p.exposure, render: (p) => {
-        const [label, kind] = EXPOSURE[p.exposure] || [p.exposure, ""];
-        return <><span className={`badge ${kind}`}>{label}</span>
-          {p.notable && <span className="badge err" title={p.notable_reason}>주의</span>}</>;
-      } },
-    ];
-    const interfaces = [
-      { title: "이름", mono: true, sort: (item) => item.name, render: (item) => item.name },
-      { title: "MAC", mono: true, sort: (item) => item.mac, render: (item) => item.mac || "-" },
-      { title: "상태", sort: (item) => item.state, render: (item) => <span className={`badge ${item.state === "up" ? "ok" : ""}`}>
-        {item.state === "up" || item.state === "down" ? item.state : "알 수 없음"}</span> },
-      { title: "주소", mono: true, render: (item) => item.addresses.length
-        ? <>{item.addresses.map((address) => <div key={address}>{address}</div>)}</>
-        : <span className="muted">전역 주소 없음</span> },
-    ];
-    const [label, status] = STATUS[host.status] || [host.status, ""];
-    return <div data-title={host.hostname}>
-      {saved && <p className="notice" role="status">자산 정보를 저장했습니다.</p>}
-      <a href="#/hosts" className="back-link">← 호스트 목록</a>
-      <div className="page-heading">
-        <h1>{host.hostname} <span className={`badge ${status}`}>{label}</span></h1>
-        <div className="row-actions">
-          <button type="button" onClick={openSoftware}>{allowed ? "SW 사용 신청" : "SW 허용 현황"}</button>
-          <button type="button" className="danger" disabled={!editable} title={!editable ? ADMIN_ONLY : undefined}
-            onClick={remove}>호스트 삭제</button>
-        </div>
-      </div>
-      {errors.length > 0 && <div className="notice"><strong>마지막 수집에서 실패한 수집기</strong>
-        {errors.map(([name, message]) => <div className="mono" key={name}>{name}: {message}</div>)}
-      </div>}
-      <div className="grid2 detail-summary">
-        <div className="panel"><h2>수집 정보</h2><dl className="kv">
-          <dt>host_id</dt><dd className="mono">{host.host_id}</dd>
-          <dt>OS</dt><dd>{host.os_name ? `${host.os_name} (${host.os_version})` : "-"}</dd>
-          <dt>에이전트</dt><dd>{host.agent_version}</dd>
-          <dt>마지막 수집</dt><dd>{host.last_seen ? <time dateTime={host.last_seen} title={fmtFull(host.last_seen)}>{fmtTime(host.last_seen)}</time> : "-"} ({ago(host.last_seen)})</dd>
-          <dt>최초 등록</dt><dd>{host.first_seen ? <time dateTime={host.first_seen} title={fmtFull(host.first_seen)}>{fmtTime(host.first_seen)}</time> : "-"}</dd>
-        </dl></div>
-        <div className="panel"><h2>커널 상태</h2>{kernel ? <dl className="kv">
-          <dt>실행 중 커널</dt><dd className="mono">{kernel.running}</dd>
-          <dt>설치된 최신</dt><dd className="mono">{kernel.latest_installed}</dd>
-          <dt>커널 하한선</dt><dd>{kernel.min_kernel ? <>
-            <span className="mono">{kernel.min_kernel}</span> <span className={`badge ${kernel.compliant ? "ok" : "err"}`}>{kernel.compliant ? "준수" : "미달"}</span>
-          </> : <span className="muted">미설정</span>}</dd>
-          <dt>재부팅</dt><dd><span className={`badge ${kernel.reboot_required ? "warn" : "ok"}`}>{kernel.reboot_required ? "재부팅 필요" : "최신"}</span></dd>
-          <dt>설치된 커널</dt><dd className="mono">{data.kernels.map((entry) => <div key={entry.version}>{entry.version}{entry.is_running ? " ← 실행 중" : ""}</div>)}</dd>
-        </dl> : <span className="muted">커널 정보 없음</span>}</div>
-      </div>
-      <h2>장비·자산</h2>
-      <div className="grid2">{assetPanel(data)}{hardwarePanel(data.hardware)}</div>
-      <details className="inventory-section" data-kind="software" id="host-software" open={activeSoftware} ref={(node) => {
-        softwareSection.current = node;
-        if (node && activeSoftware) setTimeout(() => { if (node.isConnected) node.scrollIntoView({ block: "start" }); }, 0);
-      }}>
-        <summary><h2>설치된 소프트웨어 ({summary?.length ?? data.packages.length})</h2></summary>
-        <HostSoftware summary={summary} summaryError={softwareError} fallback={data.packages} host={host.hostname} assetNo={assetNo}
-          hostId={hostId} role={role} requester={requester} allowed={allowed} scopeMessage={scopeMessage} admin={isAdminSession()}
-          initialQuery={q.get("software_q") || ""} initialFilter={q.get("software_filter") || ""} searchRef={searchRef}
-          setLocation={(software_q, software_filter) => replaceQuery(base, { section: "software", software_q, software_filter })}
-          detailHref={(row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash })}
-          requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel}
-          openRequest={(items, opener, onClear) => openHostRequest(hostId, host.hostname, assetNo, items, opener, onClear)}
-          onPreapprove={isAdminSession() ? (row, opener) => registerPreapproval(opener, () => {
-            const route = parseHash();
-            if (route.segments[0] === "hosts") replaceQuery(base, { ...Object.fromEntries(route.query), section: "software" });
-            render();
-          }, row) : null} />
-      </details>
-      <details className="inventory-section" data-kind="containers">
-        <summary><h2>컨테이너 ({data.containers.length})</h2></summary>{containerPanel(data)}
-      </details>
-      <details className="inventory-section" data-kind="network">
-        <summary><h2>네트워크 인터페이스 ({data.interfaces.length})</h2></summary>
-        <SortableGrid frame={{ title: "인터페이스", icon: "network" }} columns={interfaces} rows={data.interfaces}
-          emptyMessage="네트워크 정보가 아직 수집되지 않았습니다(에이전트 0.2 이상 필요)." />
-      </details>
-      <details className="inventory-section" data-kind="ports">
-        <summary><h2>열린 포트 ({data.ports.length})</h2></summary>
-        <SortableGrid frame={{ title: "포트", icon: "network" }} columns={portColumns} rows={data.ports}
-          emptyMessage="열린 포트가 없거나 아직 수집되지 않았습니다." />
-        <p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>
-      </details>
-      <HostTags initial={data.tags} editable={editable} save={(tags) => api(`/v1/hosts/${enc(hostId)}/tags`, { method: "PUT", body: JSON.stringify(tags) })} />
-      <SortableGrid frame={{ title: "변경 이력", icon: "events",
-        actions: <a className="button-link" href={`#/events?host=${enc(host.host_id)}`}>이 호스트의 전체 이력 →</a> }}
-        columns={eventColumns(false)} rows={data.events} emptyMessage="변경 이력이 없습니다." />
-    </div>;
-  }
-
   const assetOwnerValue = (value) => String(value || "").trim();
   const assetOwnerDetails = (asset) => <>
     <dt>담당자(정)</dt><dd>{assetOwnerValue(asset?.primary_owner) || <span className="muted">미지정</span>}</dd>
@@ -651,7 +465,7 @@ export function startApp(workspace) {
         <dt>상위 호스트</dt><dd>{asset.parent_asset_no ? <>{assetLink(`#/assets/${asset.parent_asset_id}`, asset.parent_asset_no)} {asset.parent_hostname || ""}</> : "-"}</dd>
         <dt>연결 근거</dt><dd>{MATCH_LABELS[asset.match_by] || asset.match_by}{flagBadges(asset.flags)}</dd>
       </>}
-    </dl>{!asset.asset_id && <div className="toolbar"><button className="primary asset-register-button" type="button" disabled={!isAdmin()}
+    </dl>{!assigned && !asset.asset_id && <div className="toolbar"><button className="primary asset-register-button" type="button" disabled={!isAdmin()}
       title={isAdmin() ? undefined : ADMIN_ONLY} onClick={() => {
         location.hash = `#/assets/new?host=${enc(data.host.host_id)}&return=${enc(currentReturn())}`;
       }}><Icon name="plus" />자산으로 등록</button></div>}</div>;
@@ -672,12 +486,12 @@ export function startApp(workspace) {
       { title: "파드", mono: true, sort: (row) => row.pod ? `${row.namespace}/${row.pod}` : null,
         render: (row) => row.pod ? `${row.namespace}/${row.pod}` : "-" },
       { title: "이미지", mono: true, sort: (row) => row.image,
-        render: (row) => link(row.image, `#/containers/images/${enc(row.image.split("@")[0].replace(/:[^:/]*$/, ""))}`) },
+        render: (row) => assigned ? row.image : link(row.image, `#/containers/images/${enc(row.image.split("@")[0].replace(/:[^:/]*$/, ""))}`) },
       { title: "상태", sort: (row) => (CONTAINER_STATE[row.state] || [row.state])[0], render: (row) => stateBadge(row.state) },
       { title: "런타임", sort: (row) => row.runtime, render: (row) => row.runtime },
     ];
     return <>{k && <div className="panel"><dl className="kv">
-      <dt>클러스터</dt><dd>{link(k.cluster_id ? k.cluster_id.slice(0, 8) : "(클러스터 미확인)", `#/containers/clusters/${enc(k.cluster_id || "unknown")}`)}</dd>
+      <dt>클러스터</dt><dd>{assigned ? (k.cluster_id || "미확인") : link(k.cluster_id ? k.cluster_id.slice(0, 8) : "(클러스터 미확인)", `#/containers/clusters/${enc(k.cluster_id || "unknown")}`)}</dd>
       <dt>쿠버네티스</dt><dd className="mono">{k.version || "-"}</dd>
       <dt>API 서버</dt><dd className="mono">{k.api_server || "-"}</dd>
       <dt>런타임</dt><dd className="mono">{k.runtime || "-"}</dd>
@@ -694,358 +508,6 @@ export function startApp(workspace) {
       <dt>시리얼</dt><dd className="mono">{hardware.serial || <span className="muted" title="Linux 는 root 만 읽을 수 있는 경우가 많습니다">읽지 못함</span>}</dd>
       <dt>FQDN</dt><dd className="mono">{hardware.fqdn || "-"}</dd><dt>도메인</dt><dd>{hardware.domain || "-"}</dd>
     </dl></div>;
-  }
-
-  // ---------- 자산 ----------
-  async function viewAssets(rest, q, alive) {
-    if (rest[0] === "new") return assetForm(null, q, alive);
-    if (rest[0] && rest[1] === "edit") return assetForm(rest[0], q, alive);
-    if (rest[0]) return assetDetail(rest[0], q, alive);
-    const st = { kind: q.get("kind") || "", status: q.get("status") || "", q: q.get("q") || "" };
-    const saved = q.get("saved") === "1";
-    const imported = q.get("imported") === "1";
-    if (saved || imported) history.replaceState(null, "", `${location.pathname}${location.search}${hashOf("#/assets", st)}`);
-    const params = (query = st.q) => {
-      const p = new URLSearchParams();
-      if (st.kind) p.set("kind", st.kind);
-      if (st.status) p.set("status", st.status);
-      if (query.trim()) p.set("q", query.trim());
-      return p;
-    };
-    const [first, sum] = await Promise.all([api(`/v1/assets?${params()}`), api("/v1/assets/summary")]);
-    const viewLink = (label, count, status, hint) => <a href={hashOf("#/assets", { status })}
-      title={hint} aria-current={st.status === status ? "page" : undefined}>{label}<span>{count}</span></a>;
-    const rowAction = (row) => {
-      if (row.asset) return <span className="row-actions asset-row-actions">
-        {assetLink(`#/assets/${row.asset.id}`, <><Icon name="eye" />보기</>, "asset-row-action")}
-        {isAdmin() && assetLink(`#/assets/${row.asset.id}/edit`, <><Icon name="edit" />편집</>, "asset-row-action")}
-      </span>;
-      return <span className="row-actions asset-row-actions">
-        {isAdmin() ? assetLink(`#/assets/new?host=${enc(row.host_id)}`, <><Icon name="plus" />등록</>, "asset-row-action")
-          : <span className="asset-row-action is-disabled" title={ADMIN_ONLY} aria-disabled="true"><Icon name="plus" />등록</span>}
-      </span>;
-    };
-    const addBtn = <button className="primary asset-register-button" type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
-      onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}><Icon name="plus" />자산 추가</button>;
-    const importBtn = <button type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
-      onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget} errorMessage={errMsg}
-        submit={(payload) => api("/v1/assets/import", { method: "POST", body: JSON.stringify(payload) })}
-        onClose={(value) => {
-          showDialog(null);
-          if (value === "imported") location.hash = hashOf("#/assets", { ...st, imported: "1" });
-        }} />)}>CSV 가져오기</button>;
-    const columns = [
-      { title: "자산번호", icon: "assets", nowrap: true, sort: (r) => (r.asset ? r.asset.asset_no : null), render: (r) => (r.asset ? assetLink(`#/assets/${r.asset.id}`, r.asset.asset_no) : <span className="muted">-</span>) },
-      { title: "담당자", icon: "accounts", cls: "asset-owners", sort: (r) => `${r.asset?.primary_owner || ""} ${r.asset?.secondary_owner || ""}`, render: (r) => assetOwnerCell(r.asset) },
-      { title: "구분", sort: (r) => kindLabel(r.kind), render: kindBadge },
-      { title: "호스트", icon: "hosts", sort: (r) => r.hostname, render: (r) => (r.host_id ? link(r.hostname, `#/hosts/${enc(r.host_id)}`, "record-link") : <span className="muted" title="에이전트가 아직 수집하지 않음">{r.hostname || "-"}</span>) },
-      { title: "도메인", sort: (r) => r.domain, render: (r) => r.domain || "-" },
-      { title: "IP", icon: "network", mono: true, nowrap: true, sort: (r) => r.ip, render: (r) => r.ip || "-" },
-      { title: "시리얼", mono: true, sort: (r) => r.serial, render: (r) => r.serial || "-" },
-      { title: "상위 호스트", sort: (row) => row.parent_asset_no, render: (row) => row.parent_asset_no
-        ? <>{assetLink(`#/assets/${row.parent_asset_id}`, row.parent_asset_no)} {row.parent_hostname || ""}</>
-        : row.vm_count ? badge(`VM ${row.vm_count}대`, "neutral") : "" },
-      { title: "상태", sort: (row) => (ASSET_STATUS[row.status] || [row.status])[0], render: (row) => <>
-        {badge(...(ASSET_STATUS[row.status] || [row.status]))}
-        {row.match_by && <span className="muted" title="연결 근거"> {MATCH_LABELS[row.match_by]}</span>}{flagBadges(row.flags)}
-      </> },
-      { title: "", srTitle: "작업", nowrap: true, render: rowAction },
-    ];
-    return createElement(InventoryList, {
-      icon: "assets", title: "자산", initialQuery: st.q, initialRows: first, columns,
-      sortMemory: inventorySort,
-      loadRows: (query) => api(`/v1/assets?${params(query)}`),
-      applySearch: (query) => replaceQuery("#/assets", { ...st, q: query }),
-      applyFilters: (patch, query) => setQuery("#/assets", { ...st, q: query.trim(), ...patch }),
-      download: (query) => download(`/v1/assets?${withFormat(params(query))}`, "assets.csv"),
-      searchLabel: "자산 검색", placeholder: "자산번호·호스트·IP·시리얼·도메인·담당자 검색",
-      emptyMessage: "조건에 맞는 자산이 없습니다.",
-      before: imported ? <p className="notice" role="status">CSV 자산 정보를 반영했습니다.</p>
-        : saved ? <p className="notice" role="status">자산 정보를 저장했습니다.</p> : null,
-      actions: <>{importBtn}{addBtn}</>,
-      filters: (apply) => <>
-        <GridSelect label="구분" ariaLabel="구분 필터" value={st.kind} onChange={(kind) => apply({ kind })}
-          options={[["", "전체"], ["physical", "물리"], ["virtual", "VM"], ["container", "컨테이너"], ["unknown", "알 수 없음"]]} />
-        <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
-          options={[["", "전체"], ["registered", "등록 자산"], ["linked", "연결됨"], ["uncollected", "미수집"], ["unregistered", "자산 미등록"], ["mismatch", "불일치"]]} />
-      </>,
-      renderContext: (query) => ({
-        navigation: <nav className="asset-views" aria-label="자산 범위">
-          {viewLink("전체", sum.assets + sum.unregistered, "", "전체 자산과 미등록 호스트")}
-          {viewLink("등록 자산", sum.assets, "registered", "자산 대장")}
-          {viewLink("연결됨", sum.linked, "linked", "수집 호스트와 연결")}
-          {viewLink("미수집", sum.uncollected, "uncollected", "대장에만 있고 에이전트 수집이 없음")}
-          {viewLink("자산 미등록", sum.unregistered, "unregistered", "수집됐지만 대장에 없음")}
-          <a className="asset-kind-count" href="#/assets" title="대장 값, 미등록은 감지 값">물리 {sum.physical} / VM {sum.virtual}</a>
-        </nav>,
-        notice: (sum.kind_mismatch || sum.serial_mismatch || sum.ip_mismatch) ? <div className="notice">
-          대장 값과 수집된 값이 다른 자산: 구분 {sum.kind_mismatch}건 · 시리얼 {sum.serial_mismatch}건 · IP {sum.ip_mismatch}건{" "}
-          <a href={hashOf("#/assets", { ...st, q: query.trim(), status: "mismatch" })}>현재 조건의 불일치 보기</a>
-        </div> : null,
-      }),
-      after: <>{adminNote()}<p className="hint">
-        수집 호스트와의 연결은 시리얼 → 호스트명 → IP 순으로 자동 계산합니다(모호하면 연결하지 않음). 자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정하세요.
-      </p></>,
-    });
-  }
-
-  async function assetDetail(id, q, alive) {
-    const detail = await api(`/v1/assets/${enc(id)}`);
-    let hostDetail = null, hostError = null;
-    if (detail.host_id) {
-      try { hostDetail = await api(`/v1/hosts/${enc(detail.host_id)}`); }
-      catch (err) { hostError = err; }
-    }
-    const tabKey = q.get("tab") || "overview";
-    const softwareState = {
-      q: q.get("software_q") || "", category: q.get("software_category") || "",
-      approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
-    };
-    const cveState = { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page: Math.max(1, Number(q.get("page") || 1)) };
-    let softwareSummary = null, softwareSummaryError = null;
-    let access = {};
-    if (tabKey === "software" && detail.host_id && !hostError) {
-      try { softwareSummary = await api(`/v1/hosts/${enc(detail.host_id)}/software-summary`); }
-      catch (err) { softwareSummaryError = err; }
-      if (softwareSummary) access = await softwareAccess(detail.host_id, softwareSummary.items);
-    }
-    const back = returnHash(q) || "#/assets";
-    const base = `#/assets/${enc(id)}`;
-    const saved = q.get("saved") === "1";
-    if (saved) history.replaceState(null, "", `${location.pathname}${location.search}${hashOfExact(base, {
-      ...Object.fromEntries(q.entries()), return: back, tab: tabKey,
-    })}`);
-    const tabHref = (key) => hashOf(base, {
-      return: back, tab: key, software_q: softwareState.q, software_category: softwareState.category,
-      software_approval: softwareState.approval, software_impact: softwareState.impact,
-      asset_cve_q: cveState.q, asset_cve_impact: cveState.impact, page: cveState.page === 1 ? "" : cveState.page,
-    });
-    const editLink = isAdmin() && <a className="button-link" href={hashOf(`${base}/edit`, { return: back, success: location.hash })}>자산 정보 편집</a>;
-    const asset = detail.asset;
-    const retry = () => setQuery(base, { return: back, tab: tabKey, retry: Date.now() });
-    let content;
-    if (tabKey === "overview") {
-      const errors = Object.entries(hostDetail?.host.last_errors || {});
-      content = <section className="panel">
-        <dl className="kv">
-          <dt>자산번호</dt><dd>{asset.asset_no}</dd><dt>종류</dt><dd>{kindLabel(asset.kind)}</dd>
-          <dt>시리얼</dt><dd>{asset.serial || "-"}</dd>
-          <dt>호스트명 / 도메인</dt><dd>{asset.hostname || "-"} · {asset.domain || "-"}</dd>
-          <dt>대장 관리 IP</dt><dd className="mono">{asset.ip || "-"}</dd>
-          {assetOwnerDetails(asset)}
-          <dt>비고</dt><dd>{asset.note || "-"}</dd>
-          <dt>상태 / 연결 근거</dt><dd>{badge(...(ASSET_STATUS[detail.status] || [detail.status]))}{detail.match_by ? ` · ${MATCH_LABELS[detail.match_by]}` : ""}</dd>
-          <dt>수집 호스트</dt><dd>{detail.host_id ? link(detail.hostname, `#/hosts/${enc(detail.host_id)}`) : <span className="muted">호스트 미수집</span>}</dd>
-          <dt>상위 물리 자산</dt><dd>{detail.parent_asset_no
-            ? <>{assetLink(`#/assets/${detail.parent_asset_id}`, detail.parent_asset_no)} · {detail.parent_hostname || ""}</> : "없음"}</dd>
-          <dt>VM 자산</dt><dd>{detail.vms.length ? detail.vms.map((vm) => <div key={vm.id}>
-            {assetLink(`#/assets/${vm.id}`, `${vm.asset_no} · ${vm.hostname || "호스트 미수집"}`)}
-          </div>) : "없음"}</dd>
-          <dt>마지막 수집</dt><dd>{hostDetail ? timeEl(hostDetail.host.last_seen) : "-"}</dd>
-        </dl>
-        {hostError ? <><div className="error" role="alert">호스트 세부 정보를 불러오지 못했습니다. 대장 정보는 표시했으며 호스트 조회 오류: {hostError.message}</div>
-          <button type="button" onClick={retry}>호스트 정보 다시 시도</button>
-        </> : errors.length > 0 && <div className="notice"><strong>마지막 수집의 항목 오류</strong>
-          {errors.map(([source, error]) => <div key={source}>{source}: {error}</div>)}</div>}
-      </section>;
-    } else if (!detail.host_id) {
-      content = <div className="notice">수집 호스트가 연결되지 않아 설치 소프트웨어·취약점·네트워크·수집 이력을 조회할 수 없습니다. 자산 대장 정보는 계속 확인할 수 있습니다.</div>;
-    } else if (hostError) {
-      content = <div className="error" role="alert">연결된 호스트 {detail.hostname} 정보를 불러오지 못했습니다: {hostError.message}{" "}
-        <button type="button" onClick={retry}>다시 시도</button></div>;
-    } else if (tabKey === "software") {
-      const rows = softwareSummary?.items || [];
-      const hostId = detail.host_id;
-      const searchRef = createRef();
-      const softwareParams = (term, facets) => ({ return: back, tab: "software", software_q: term,
-        software_category: facets.category, software_approval: facets.approval, software_impact: facets.impact,
-        asset_cve_q: cveState.q, asset_cve_impact: cveState.impact });
-      const sourceRows = (hostDetail.source_freshness || []).filter((row) => row.source.startsWith("software."));
-      const freshness = [
-        { title: "수집기", render: (row) => row.source },
-        { title: "상태", render: (row) => <span className={`badge ${row.state === "ok" ? "ok" : "err"}`}>{row.state === "ok" ? "성공" : "실패"}</span> },
-        { title: "마지막 성공", render: (row) => timeEl(row.last_success_at) },
-        { title: "마지막 시도 / 오류", render: (row) => <>{timeEl(row.last_attempt_at)}
-          {row.last_error && <span className="error-text"> · {row.last_error}</span>}</> },
-      ];
-      content = softwareSummaryError ? <div className="error" role="alert">설치 소프트웨어 요약을 불러오지 못했습니다: {errMsg(softwareSummaryError)}</div>
-        : <>
-          <HostSoftware summary={rows} hostId={hostId} role={role} {...access} admin={isAdminSession()}
-            initialQuery={softwareState.q} initialFilter="" searchRef={searchRef}
-            setLocation={(term, _filter, facets) => {
-              Object.assign(softwareState, facets, { q: term });
-              cveState.page = 1;
-              replaceQuery(base, softwareParams(term, facets));
-            }}
-            assetView={{ initial: { ...softwareState }, href: (term, facets) => hashOf(base, softwareParams(term, facets)),
-              impacts: [["", "모든 영향 판정"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])] }}
-            detailHref={(row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash })}
-            requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel}
-            openRequest={(items, opener, onClear) => openHostRequest(hostId, hostDetail.host.hostname || detail.hostname, detail.asset.asset_no, items, opener, onClear)}
-            onPreapprove={isAdminSession() ? (row, opener) => registerPreapproval(opener, render, row) : null} />
-          <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다. 모든 설치 항목은 보안 조회에 포함됩니다.</p>
-          <details className="asset-collection-details"><summary>소프트웨어 수집기 상태</summary>
-            <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={freshness} rows={sourceRows}
-              emptyMessage="소프트웨어 수집기별 성공 시각이 아직 없습니다. 다음 정상 수집 후 표시됩니다." />
-          </details>
-        </>;
-    } else if (tabKey === "cves") {
-      const searchRef = createRef();
-      const stateHash = ({ q: term, impact, page }) => ({
-        return: back, tab: "cves", software_q: softwareState.q, software_category: softwareState.category,
-        software_approval: softwareState.approval, software_impact: softwareState.impact,
-        asset_cve_q: term, asset_cve_impact: impact, page: page === 1 ? "" : page,
-      });
-      const load = async ({ q: term, impact, page }) => {
-        const params = new URLSearchParams({ host: detail.host_id, page: String(page), page_size: "50" });
-        if (term.trim()) params.set("q", term.trim());
-        if (impact) params.set("impact", impact);
-        const result = await api(`/v1/vulnerabilities?${params}`);
-        return { rows: result.items, total: result.total };
-      };
-      const detailHref = (row, status) => hashOf(`#/cves/${enc(row.cve_id)}`, { return: location.hash, host: detail.host_id, impact: status || "" });
-      try {
-        content = <CollectionGrid frame={{ title: "호스트 취약점", icon: "cves", as: "h2", count: null }}
-          initial={cveState} initialResult={await load(cveState)} load={load} pageSize={50} options={vulnerabilityOptions}
-          columns={vulnerabilityColumns(detailHref, compactKstTime)}
-          search={{ label: "자산 CVE 검색", placeholder: "CVE ID·설명·제품 검색", inputRef: searchRef }}
-          replace={(criteria) => { Object.assign(cveState, criteria); replaceQuery(base, stateHash(criteria)); }}
-          navigate={(criteria) => setQuery(base, stateHash(criteria))} emptyMessage="CVE가 없습니다."
-          filters={(criteria, _go, apply, result, resetSearch) => <>
-            <GridSelect label="영향 판정" ariaLabel="자산 CVE 영향 판정 필터" value={criteria.impact}
-              options={[["", "모든 영향 판정"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])]}
-              onChange={(impact) => apply({ impact, page: 1 })} />
-            <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
-            <span className="table-toolbar-result" role="status">전체 {result.total}건</span>
-          </>}
-          after={<p className="table-note">판정별 호스트 수는 설치 제품 매핑 기준입니다. 여러 제품이 설치된 호스트는 상태 간 중복될 수 있습니다.</p>} />;
-      } catch (err) {
-        content = <div className="error" role="alert">취약점 조회 실패: {err.message}</div>;
-      }
-    } else if (tabKey === "network") {
-      const interfaces = [
-        { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => row.name },
-        { title: "MAC", mono: true, sort: (row) => row.mac, render: (row) => row.mac || "-" },
-        { title: "상태", sort: (row) => row.state, render: (row) => row.state },
-        { title: "주소", mono: true, render: (row) => row.addresses.join(", ") || "전역 주소 없음" },
-      ];
-      const ports = [
-        { title: "프로토콜 / 포트", sort: (row) => row.port, render: (row) => `${row.proto}/${row.port}` },
-        { title: "바인딩", mono: true, sort: (row) => row.bind, render: (row) => row.bind },
-        { title: "노출", sort: (row) => row.exposure, render: (row) => exposureBadge(row.exposure) },
-      ];
-      content = <div className="grid-stack">
-        <SortableGrid frame={{ title: "네트워크 인터페이스", icon: "network",
-          actions: <a className="button-link" href={`#/hosts/${enc(detail.host_id)}`}>호스트 상세에서 모든 네트워크 정보 보기 →</a> }}
-          columns={interfaces} rows={hostDetail.interfaces} emptyMessage="수집된 네트워크 인터페이스가 없습니다." />
-        <SortableGrid frame={{ title: "열린 포트", icon: "network" }} columns={ports} rows={hostDetail.ports}
-          emptyMessage="수집된 열린 포트가 없습니다." />
-      </div>;
-    } else if (tabKey === "history") {
-      try {
-        const page = Math.max(1, Number(q.get("page") || 1));
-        const result = await api(`/v1/events?host=${enc(detail.host_id)}&page=${page}&page_size=100`);
-        const columns = [
-          { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
-          { title: "변경", render: (row) => eventBadge(row.event_type) }, { title: "대상", render: (row) => row.subject_key },
-          { title: "이전 / 이후", render: (row) => `${row.old_value || "-"} → ${row.new_value || "-"}` },
-        ];
-        content = <CollectionGrid frame={{ title: "호스트 변경 이력", icon: "events", as: "h2", countUnit: "건" }}
-          initial={{ page }} initialResult={{ rows: result.items, total: result.total }} pageSize={100} columns={columns}
-          navigate={(criteria) => setQuery(base, { return: back, tab: tabKey, ...criteria })}
-          emptyMessage="이 호스트의 변경 이력이 없습니다." />;
-      } catch (err) { content = <div className="error" role="alert">이력 조회 실패: {err.message}</div>; }
-    } else content = empty("알 수 없는 자산 상세 탭입니다.");
-    const osName = hostDetail?.host?.os_name ? `${hostDetail.host.os_name}${hostDetail.host.os_version ? ` ${hostDetail.host.os_version}` : ""}` : "OS 미기록";
-    const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
-      ["network", "네트워크"], ["history", "변경 이력"]];
-    const title = `자산 ${asset.asset_no}`;
-    return <div data-title={title}>
-      {saved && <p className="notice" role="status">자산 정보를 저장했습니다.</p>}
-      <div className="page-heading"><div><h1>{title}</h1><p className="muted">
-        {asset.hostname || detail.hostname || "호스트 미연결"} · {kindLabel(asset.kind)}
-      </p></div><div className="page-actions"><a href={back}>← 이전 화면</a>{editLink}</div></div>
-      <div className="asset-context-strip" aria-label="자산 요약 정보">
-        <span><b>호스트</b>{detail.hostname || asset.hostname || "호스트 미연결"}</span>
-        <span><b>관리 IP</b>{asset.ip || "미기록"}</span>
-        <span><b>OS</b>{osName}</span>
-        <span><b>담당자</b>정 {assetOwnerValue(asset.primary_owner) || "미지정"} · 부 {assetOwnerValue(asset.secondary_owner) || "미지정"}</span>
-        <span><b>연결</b>{ASSET_STATUS[detail.status]?.[0] || detail.status}</span>
-        <span><b>마지막 수집</b>{hostDetail ? compactKstTime(hostDetail.host.last_seen) : <span className="muted">미수집</span>}</span>
-      </div>
-      <nav className="view-tabs" aria-label="자산 상세 보기">
-        {tabs.map(([key, label]) => <a href={tabHref(key)} key={key} className={tabKey === key ? "active" : undefined}
-          aria-current={tabKey === key ? "page" : undefined} onClick={(event) => {
-            event.preventDefault();
-            location.hash = tabHref(key);
-          }}>{label}</a>)}
-      </nav>
-      {content}
-    </div>;
-  }
-
-  async function assetForm(id, q, alive) {
-    const explicitBack = returnHash(q);
-    const back = explicitBack || "#/assets";
-    const path = id ? `/v1/assets/${enc(id)}` : "/v1/assets";
-    const getHost = (hostId) => api(`/v1/hosts/${enc(hostId)}`);
-    const [physical, hosts, row, selectedHost] = await Promise.all([
-      api("/v1/assets?kind=physical"), api("/v1/hosts"), id ? api(path) : null,
-      !id && q.get("host") ? getHost(q.get("host")) : null,
-    ]);
-    const hardware = selectedHost?.hardware;
-    const kindUnclear = !!selectedHost && !["physical", "virtual"].includes(hardware?.kind);
-    const asset = row?.asset || (selectedHost ? {
-      kind: kindUnclear ? "" : hardware.kind, serial: hardware?.serial || "",
-      hostname: selectedHost.host.hostname, domain: hardware?.domain || "", host_id: selectedHost.host.host_id,
-      ip: selectedHost.interfaces.flatMap((item) => item.addresses).map((address) => address.split("/")[0]).find((address) => !address.includes(":")) || "",
-    } : {});
-    let collected = null, collectionError = null;
-    if (row?.host_id) {
-      try { collected = await getHost(row.host_id); }
-      catch (failure) { collectionError = failure; }
-    }
-    const detected = collected?.hardware;
-    const title = id ? `자산 ${asset.asset_no}` : "자산 추가";
-    return <AssetEditor asset={asset} title={title} back={back} backLabel={explicitBack ? "← 돌아가기" : "← 자산 목록"}
-      kindUnclear={kindUnclear} hosts={hosts} physical={physical.filter((item) => item.asset && String(item.asset.id) !== String(id))}
-      collected={collected} kindLabel={kindLabel} disabledReason={isAdmin() ? undefined : ADMIN_ONLY} errorMessage={errMsg}
-      registerDraft={(isDirty) => {
-        const guard = { hash: location.hash, isDirty };
-        assetDraftGuard = guard;
-        return () => { if (assetDraftGuard === guard) assetDraftGuard = null; };
-      }}
-      getLatest={id ? () => api(path) : null}
-      save={async (data, revision) => {
-        await api(path, { method: id ? "PUT" : "POST", body: JSON.stringify({ ...data, ...(id ? { expected_revision: revision } : {}) }) });
-        if (!alive()) return;
-        assetDraftGuard = null;
-        const requested = q.get("success");
-        const target = requested && /^#\//.test(requested) ? requested : back;
-        const [targetPath, query] = target.split("?");
-        const params = new URLSearchParams(query);
-        params.set("saved", "1");
-        location.hash = `${targetPath}?${params}`;
-      }}
-      remove={id ? async () => {
-        await api(path, { method: "DELETE" });
-        if (!alive()) return;
-        assetDraftGuard = null;
-        location.hash = back;
-      } : null}
-      summary={row && <div className="panel"><dl className="kv">
-        <dt>상태</dt><dd>{badge(...(ASSET_STATUS[row.status] || [row.status]))}{flagBadges(row.flags)}</dd>
-        <dt>수집 호스트</dt><dd>{row.host_id ? <>
-          <a href={`#/hosts/${enc(row.host_id)}`}>{row.hostname}</a> · 연결 근거: {MATCH_LABELS[row.match_by]}
-        </> : <span className="muted">아직 연결된 수집 호스트가 없습니다</span>}</dd>
-        {detected && <><dt>수집된 장비</dt><dd>
-          {kindLabel(detected.kind)}{detected.virt ? ` (${detected.virt})` : ""} · {detected.vendor} {detected.model} · 시리얼 {detected.serial || "읽지 못함"}
-        </dd></>}
-        {collectionError && <div className="error full" role="alert">연결된 호스트의 비교 정보를 불러오지 못했습니다: {collectionError.message}. 자산 대장 입력과 저장은 계속할 수 있습니다.</div>}
-        {row.vms?.length > 0 && <><dt>올라간 VM</dt><dd>{row.vms.map((vm) => <div key={vm.id}>
-          <a href={`#/assets/${vm.id}`}>{vm.asset_no}</a> {vm.hostname || ""}
-        </div>)}</dd></>}
-      </dl></div>} />;
   }
 
   // ---------- 컨테이너·쿠버네티스 ----------
@@ -1078,7 +540,7 @@ export function startApp(workspace) {
     const stats = [
       ["클러스터", summary.cluster_count, "노드의 CA 인증서로 구분"],
       ["쿠버네티스 노드", summary.node_count, "에이전트가 설치된 노드"],
-      ["실행 중 컨테이너", summary.running_container_count, "서버 위 도커 포함", "#/containers/list?active=1"],
+      ["실행 중 컨테이너", summary.running_container_count, "서버 위 도커 포함", "#/containers/list?state=running"],
       ["이미지", summary.image_count, "실행 중인 이미지 종류", "#/containers/images"],
     ];
     const columns = [
@@ -1132,7 +594,7 @@ export function startApp(workspace) {
     const target = (namespace) => containerListHash({ cluster: id, namespace, active: "1" });
     const nodeColumns = [
       { title: "노드", icon: "hosts", sort: (n) => n.hostname,
-        render: (n) => <a href={`#/hosts/${enc(n.host_id)}`}>{n.hostname}</a> }, ...assetCols,
+        render: (n) => hostLink(n, "containers") }, ...assetCols,
       { title: "버전", mono: true, sort: (n) => n.version, render: (n) => n.version || "-" },
       { title: "런타임", sort: (n) => n.runtime, render: (n) => n.runtime || "-" },
       { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => n.pod_count },
@@ -1215,7 +677,7 @@ export function startApp(workspace) {
 
   function containerColumns() {
     return [
-      { title: "호스트", sort: (r) => r.hostname, render: (r) => link(r.hostname, `#/hosts/${enc(r.host_id)}`) }, ...assetCols,
+      { title: "호스트", sort: (r) => r.hostname, render: (r) => hostLink(r, "containers") }, ...assetCols,
       { title: "클러스터", sort: (r) => (r.cluster_id === null ? null : r.cluster_id || "미확인"), render: (r) => (r.cluster_id === null ? <span className="muted">-</span> : link((r.cluster_id || "미확인").slice(0, 8), `#/containers/clusters/${enc(r.cluster_id || "unknown")}`)) },
       { title: "파드", mono: true, sort: (r) => (r.pod ? `${r.namespace}/${r.pod}` : null), render: (r) => (r.pod ? `${r.namespace}/${r.pod}` : "-") },
       { title: "컨테이너", mono: true, sort: (r) => r.name, render: (r) => r.name }, { title: "이미지", mono: true, sort: (r) => r.image, render: (r) => r.image },
@@ -1344,7 +806,7 @@ export function startApp(workspace) {
       { title: "IP", mono: true, sort: (r) => r.cidr, render: (r) => r.cidr },
       { title: "지역", sort: (r) => r.region, render: (r) => r.region
         ? <span title={`${r.region_cidr} 대역`}>{r.region}</span> : <span className="muted">미지정</span> },
-      { title: "호스트", sort: (r) => r.hostname, render: (r) => <a href={`#/hosts/${enc(r.host_id)}`}>{r.hostname}</a> },
+      { title: "호스트", sort: (r) => r.hostname, render: (r) => hostLink(r, "network") },
       ...assetCols,
       { title: "인터페이스", mono: true, sort: (r) => r.interface, render: (r) => r.interface },
       { title: "MAC", mono: true, sort: (r) => r.mac, render: (r) => r.mac || "-" },
@@ -1386,7 +848,7 @@ export function startApp(workspace) {
   function listeningColumns() {
     return [
       { title: "포트", mono: true, sort: (r) => r.port, render: (r) => link(`${r.proto}/${r.port}`, `#/network/ports/${r.proto}/${r.port}?host=${enc(r.host_id)}`) },
-      { title: "호스트", sort: (r) => r.hostname, render: (r) => link(r.hostname, `#/hosts/${enc(r.host_id)}`) },
+      { title: "호스트", sort: (r) => r.hostname, render: (r) => hostLink(r, "network") },
       ...assetCols,
       { title: "서비스", sort: (r) => r.service, render: (r) => r.service || "-" },
       { title: "바인딩", mono: true, sort: (r) => r.bind, render: (r) => r.bind },
@@ -1443,7 +905,12 @@ export function startApp(workspace) {
 
   // ---------- 서버 등록 ----------
   async function viewEnroll() {
-    const getHosts = () => api("/v1/hosts");
+    let since = "initial";
+    const getHosts = async () => {
+      const rows = await api("/v1/hosts", { headers: { "X-Registration-Since": since } });
+      if (since === "initial") since = rows.reduce((last, row) => row.first_seen > last ? row.first_seen : last, "0");
+      return rows;
+    };
     const hosts = await getHosts().catch(() => null);
     const known = hosts ? new Set(hosts.map((host) => host.host_id)) : null;
     const columns = [
@@ -1546,7 +1013,7 @@ export function startApp(workspace) {
   }
 
   // ---------- 계정·권한·API 토큰 ----------
-  const roleLabel = (r) => ({ read: "조회", request: "요청자", admin: "관리자", ingest: "수집 전용" })[r] || r;
+  const roleLabel = (r) => ({ read: "조회", request: "담당자", admin: "관리자", ingest: "수집 전용" })[r] || r;
   const showDialog = (dialog) => workspace.update({ dialog });
   const closeDialog = () => showDialog(null);
 
@@ -1570,7 +1037,7 @@ export function startApp(workspace) {
       { title: "작업", render: (user) => <span className="row-actions">
         <button type="button" onClick={(event) => editUser(user, event.currentTarget, refresh, notice)}>권한·계정 변경</button>
         {user.role === "request" && isAdminSession() && <button type="button"
-          onClick={(event) => manageScope(user, event.currentTarget, refresh, notice)}>요청 호스트 범위</button>}
+          onClick={(event) => manageScope(user, event.currentTarget, refresh, notice)}>서버 할당</button>}
       </span> },
     ];
     function editUser(user, opener, refresh, notice) {
@@ -1585,7 +1052,11 @@ export function startApp(workspace) {
           });
           formDrafts.delete(key);
           await refresh();
-          if (alive()) notice(user ? `${user.username} 계정을 변경했습니다.` : `${result.username} 사용자를 생성했습니다.`);
+          if (alive()) {
+            const saved = user ? `${user.username} 계정을 변경했습니다.` : `${result.username} 사용자를 생성했습니다.`;
+            notice(result.role === "request" && user?.role !== "request"
+              ? `${saved} ‘서버 할당’에서 담당 서버를 지정하세요.` : saved);
+          }
         }} />);
     }
     async function manageScope(user, opener, refresh, notice) {
@@ -1597,7 +1068,7 @@ export function startApp(workspace) {
           opener={opener} onClose={closeDialog} errorMessage={errMsg} submit={async (host_ids) => {
             await api(path, { method: "PUT", body: JSON.stringify({ host_ids }) });
             await refresh();
-            if (alive()) notice(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
+            if (alive()) notice(`${user.username} 서버 할당을 저장했습니다.`);
           }} />);
       } catch (failure) { if (alive()) notice(errMsg(failure)); }
     }
@@ -1654,102 +1125,21 @@ export function startApp(workspace) {
       emptyMessage="조건에 맞는 API 토큰이 없습니다." />;
   }
 
-  // ---------- CVE / KEV ----------
-  const loadFeedStatus = () => api("/v1/vulnerability-feeds");
-  const syncVulnerabilityFeeds = () => api("/v1/vulnerabilities/sync", { method: "POST" });
-
-  async function viewVulnerabilities(rest, q, alive) {
-    if (rest[0]) return vulnerabilityDetail(rest[0], q, alive);
-    const exact = ["product_source", "product_name", "product_arch", "product_version"];
-    const initial = {
-      q: q.get("q") || "", kev: q.get("kev") === "true", impact: q.has("impact") ? q.get("impact") : "affected", host: q.get("host") || "",
-      ...Object.fromEntries(exact.map((key) => [key, q.get(key)])), page: Math.max(1, Number(q.get("page") || 1)),
-    };
-    const base = "#/cves";
-    const queryState = (criteria) => ({ ...criteria, kev: criteria.kev ? "true" : "", page: criteria.page === 1 ? "" : criteria.page });
-    const load = async (criteria) => {
-      const params = new URLSearchParams({ page: String(criteria.page), page_size: "50" });
-      const state = queryState(criteria);
-      for (const key of ["q", "kev", "impact", "host"]) if (state[key]) params.set(key, state[key]);
-      for (const key of exact) if (criteria[key] !== null) params.set(key, criteria[key]);
-      const result = await api(`/v1/vulnerabilities?${params}`);
-      return { rows: result.items, total: result.total, feeds: result.feeds || [] };
-    };
-    const hostScope = async () => {
-      if (!initial.host) return "";
-      try {
-        const detail = await api(`/v1/hosts/${enc(initial.host)}`);
-        return [detail.host?.hostname || initial.host, detail.asset?.asset_no ? `자산 ${detail.asset.asset_no}` : ""].filter(Boolean).join(" · ");
-      } catch (_) { return initial.host; }
-    };
-    const [initialResult, hostLabel] = await Promise.all([load(initial), hostScope()]);
-    const actions = ({ refresh, notify }) => isAdminSession() &&
-      <FeedSyncButton sync={syncVulnerabilityFeeds} refresh={refresh} notify={notify} errorMessage={errMsg} />;
-    const detailHref = (row, status) => hashOfExact(`#/cves/${enc(row.cve_id)}`, {
-      return: location.hash, impact: status || "", host: initial.host,
-      ...Object.fromEntries(exact.map((key) => [key, initial[key]])),
-    }, exact);
-    const options = { ...vulnerabilityOptions, rowKey: (row) => row.cve_id,
-      renderExpanded: (row) => <VulnerabilityExpansion cveId={row.cve_id}
-        api={api} errorMessage={errMsg}
-        impactLabel={workflowImpactLabel} owners={assetOwnerCell} time={timeEl}
-        assetLink={(installation) => assetLink(`#/assets/${installation.asset_id}`, installation.asset_no)}
-        detailHref={detailHref(row)} /> };
-    return <CollectionGrid frame={{ title: "취약점 영향 조회", icon: "cves", actions, count: null }}
-      initial={initial} initialResult={initialResult} load={load} pageSize={50} options={options}
-      replace={(criteria) => replaceQueryExact(base, queryState(criteria), exact)}
-      navigate={(criteria) => { location.hash = hashOfExact(base, queryState(criteria), exact); }}
-      search={{ label: "CVE·제품 검색", placeholder: "CVE ID·설명·소프트웨어 이름" }} emptyMessage="검색 결과가 없습니다."
-      columns={(_refresh, criteria) => vulnerabilityColumns((row, status) => hashOfExact(`#/cves/${enc(row.cve_id)}`, {
-        return: location.hash, impact: status || "", host: criteria.host, ...Object.fromEntries(exact.map((key) => [key, criteria[key]])),
-      }, exact), compactKstTime, true)}
-      before={(criteria, apply) => <>
-        <p className="hint">CVE 행을 펼친 뒤 소프트웨어와 버전을 차례로 펼치면 영향 호스트와 담당자를 볼 수 있습니다. 제품명 검색도 지원합니다.</p>
-        {criteria.host && <span className="table-filter-context" title={`호스트 ID: ${criteria.host}`}>호스트: {hostLabel}
-          <button type="button" className="link" aria-label="호스트 필터 해제" onClick={() => apply({ host: "", page: 1 })}>해제</button>
-        </span>}
-        {criteria.product_name !== null && <span className="table-filter-context">
-          제품: {criteria.product_name} {criteria.product_version || ""} · {criteria.product_source || ""} · {criteria.product_arch || ""}
-          <button type="button" className="link" aria-label="제품 영향 범위 해제" onClick={() =>
-            apply({ ...Object.fromEntries(exact.map((key) => [key, null])), page: 1 })}>해제</button>
-        </span>}
-      </>}
-      filters={(criteria, _go, apply, result) => <>
-        <GridSelect label="영향 판정" ariaLabel="CVE 영향 판정" value={criteria.impact}
-          options={[["affected", "영향 확인·확인 필요"], ["", "모든 영향 상태"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])]}
-          onChange={(impact) => apply({ impact, page: 1 })} />
-        <GridToggle label="CISA KEV만" ariaLabel="CISA KEV만 보기" checked={criteria.kev} onChange={(kev) => apply({ kev, page: 1 })} />
-        <span className="table-toolbar-result" role="status">전체 {result.total}건</span>
-      </>}
-      after={(result) => <>
-        <p className="table-note">판정별 수는 설치 제품 매핑 기준입니다. 여러 제품이 설치된 호스트는 서로 다른 상태에 중복 집계될 수 있습니다.</p>
-        <FeedDetails feeds={result.feeds} time={timeEl} />
-      </>} />;
-  }
-
-  async function vulnerabilityDetail(cveId, q) {
-    const path = `/v1/vulnerabilities/${enc(cveId)}`;
-    return <VulnerabilityDetail cveId={cveId} initial={await api(path)} back={returnHash(q) || "#/cves"} scope={q} admin={isAdminSession()}
-      time={timeEl} impactLabel={workflowImpactLabel} owners={assetOwnerCell}
-      assetLink={(row) => assetLink(`#/assets/${row.asset_id}`, row.asset_no)}
-      searchProducts={async (query) => {
-        return (await api(`/v1/vulnerability-products?${new URLSearchParams({ q: query || "", limit: "100" })}`)).items;
-      }}
-      saveMatch={async (payload) => {
-        await api("/v1/vulnerabilities/matches", { method: "PUT", body: JSON.stringify({ cve_id: cveId, ...payload }) });
-        return api(path);
-      }}
-      errorMessage={(failure) => failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure)} />;
-  }
-
   // ---------- 설정 ----------
-  async function viewSettings() {
-    const [policy, ai, initialFeed] = await Promise.all([
-      api("/v1/settings/kernel-policy"), isAdmin() ? api("/v1/settings/ai") : null,
-      loadFeedStatus().then((feeds) => ({ feeds }), (failure) => ({ error: errMsg(failure) })),
+  async function viewSettings(rest) {
+    const section = rest[0] === "feeds" ? "feeds" : rest[0] === "ai" && isAdmin() ? "ai" : "general";
+    const schedulePath = "/v1/settings/vulnerability-sync";
+    const loadSchedule = () => api(schedulePath);
+    const [policy, ai, initialFeed, schedule] = await Promise.all([
+      section === "general" ? api("/v1/settings/kernel-policy") : null,
+      section === "ai" ? api("/v1/settings/ai") : null,
+      section === "feeds" ? loadFeedStatus().then((feeds) => ({ feeds }), (failure) => ({ error: errMsg(failure) })) : null,
+      section === "feeds" ? loadSchedule().then((value) => ({ value }), (failure) => ({ error: errMsg(failure) })) : null,
     ]);
-    return <Settings rules={policy.rules} ai={ai} disabledReason={isAdmin() ? undefined : ADMIN_ONLY} errorMessage={errMsg}
-      feedSettings={{ initial: initialFeed, load: loadFeedStatus, sync: isAdminSession() ? syncVulnerabilityFeeds : null, time: timeEl }}
+    return <Settings section={section} rules={policy?.rules} ai={ai} disabledReason={isAdmin() ? undefined : ADMIN_ONLY} errorMessage={errMsg}
+      feedSettings={{ initial: initialFeed, load: loadFeedStatus, sync: isAdminSession() ? syncVulnerabilityFeeds : null, time: timeEl,
+        schedule: { initial: schedule, load: loadSchedule, save: isAdminSession()
+          ? (data) => api(schedulePath, { method: "PUT", body: JSON.stringify(data) }) : null } }}
       savePolicy={async (rules) => {
         const saved = await api("/v1/settings/kernel-policy", { method: "PUT", body: JSON.stringify({ rules }) });
         const overview = await api("/v1/overview");
@@ -1759,15 +1149,30 @@ export function startApp(workspace) {
       testAi={() => api("/v1/settings/ai/test", { method: "POST" })} />;
   }
 
-  const viewSoftware = createSoftwareView({ api, download, errMsg, assetCols, expandedServers, ServerFilter });
-  const { openHostRequest, viewBusinessSoftware, viewSoftwareRequests } = createApprovalRoutes({
+  const viewSoftware = createSoftwareView({ api, download, errMsg, assetCols, expandedServers, ServerFilter, assignedOnly });
+  const { openHostRequest, registerPreapproval, viewBusinessSoftware, viewSoftwareRequests } = createApprovalRoutes({
     api, getIdentity: () => ({ role, authKind, callerUserId }), isAdminSession, canSubmitSoftware,
     fmtTime, timeEl, showDialog, closeDialog, errMsg,
+  });
+  const { viewHosts, softwareAccess } = createHostRoutes({
+    api, download, errMsg, isAdmin, isAdminSession, canSubmitSoftware, getRole, assignedOnly, ADMIN_ONLY,
+    withReturn, inventorySort, TagFilter, tagList, normTags, STATUS_ORDER, STATUS, statusBadge, EXPOSURE,
+    assetCols, badge, tagsView, stamp, agoEl, timeEl, ago, fmtFull, fmtTime, adminNote, assetPanel,
+    hardwarePanel, containerPanel, eventColumns, openHostRequest, registerPreapproval, render,
+  });
+  const { viewAssets } = createAssetRoutes({
+    api, download, errMsg, isAdmin, isAdminSession, getRole, ADMIN_ONLY, showDialog, render, drafts,
+    assetLink, assetOwnerCell, assetOwnerDetails, assetOwnerValue, kindLabel, kindBadge, link, badge,
+    ASSET_STATUS, MATCH_LABELS, flagBadges, inventorySort, adminNote, softwareAccess, timeEl,
+    openHostRequest, registerPreapproval, exposureBadge, eventBadge, empty,
+  });
+  const { viewVulnerabilities, syncVulnerabilityFeeds, loadFeedStatus } = createVulnerabilityRoutes({
+    api, errMsg, isAdminSession, assetOwnerCell, timeEl, assetLink, assignedOnly,
   });
   const VIEWS = { accounts: viewMyAccount, users: viewUsers, tokens: viewTokens, overview: viewOverview, kernels: viewKernels, software: viewSoftware, hosts: viewHosts, assets: viewAssets, containers: viewContainers, events: viewEvents, reports: viewReports, settings: viewSettings, network: viewNetwork, enroll: viewEnroll, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests, cves: viewVulnerabilities };
 
   workspace.update({ onLogout: async () => {
-    if (assetDraftGuard?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
+    if (drafts.current?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
     try {
       await api("/v1/auth/logout", { method: "POST" });
       logout();

@@ -2,23 +2,44 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
-const menus = [
-  ["현황", [["overview", "개요"]]],
-  ["인벤토리", [
-    ["hosts", "호스트"], ["assets", "자산"], ["software", "소프트웨어"], ["kernels", "커널"],
-    ["containers", "컨테이너"], ["network", "네트워크"],
-  ]],
-  ["보안·승인", [["business-apps", "업무용 앱"], ["sw-requests", "SW 사용 승인", "request"], ["cves", "취약점"]]],
-  ["운영", [["events", "변경 이력"], ["reports", "AI 리포트"], ["enroll", "서버 등록"]]],
-  ["관리", [["users", "사용자 관리", "admin"], ["tokens", "API 토큰", "admin"], ["settings", "설정"]]],
-  ["계정", [["accounts", "내 계정"]]],
-];
+// 경로와 제목은 기존 북마크와 공유한다. 메뉴·하위 탐색·검색은 같은 구조를 사용한다.
+export const screenNames = {
+  overview: "개요", events: "변경 이력", reports: "AI 리포트", hosts: "호스트", assets: "자산",
+  kernels: "커널", enroll: "서버 등록", software: "소프트웨어", "business-apps": "업무용 앱",
+  "business-apps/allowlist": "중앙 허용 목록", containers: "컨테이너", network: "네트워크",
+  cves: "취약점", "sw-requests": "SW 사용 승인", settings: "설정", "settings/feeds": "취약점 동기화",
+  "settings/ai": "AI 연결", users: "사용자 관리", tokens: "API 토큰", accounts: "내 계정",
+};
+const personalNames = { overview: "내 현황", hosts: "내 서버", "sw-requests": "SW 사용 신청" };
+export const screenName = (id, assigned) => (assigned && personalNames[id]) || screenNames[id];
 
-export const screenNames = Object.fromEntries(menus.flatMap(([, links]) => links.map(([route, label]) => [route, label])));
+function navigation(role, assigned, canSubmit) {
+  if (!role) return [];
+  const item = (id, label = screenName(id, assigned), tabs = [], related = []) => ({ id, label, tabs, related });
+  if (assigned) return [
+    [item("overview"), item("hosts", "내 서버", [], ["software", "events"])],
+    [item("cves"), ...(canSubmit ? [item("sw-requests")] : [])],
+  ];
+  const admin = role === "admin";
+  return [
+    [item("overview", "개요", [["overview", "현황"], ["events"], ["reports"]])],
+    [item("hosts", "호스트·자산", [["hosts"], ["assets", "자산대장"], ["kernels"]], ["enroll"]),
+      item("software", "소프트웨어", [["software", "설치 현황"], ["business-apps"], ["business-apps/allowlist"]]),
+      item("containers"), item("network")],
+    [item("cves"), ...(admin ? [item("sw-requests")] : [])],
+    [item("settings", "설정", [["settings", "일반"], ["settings/feeds"], ...(admin ? [["settings/ai"], ["users"], ["tokens"]] : [])])],
+  ];
+}
+
+export function SectionLinks({ label, links }) {
+  return <nav className="section-links" aria-label={label}>
+    {links.map(({ href, title, active }) => <a key={href} href={href} aria-current={active ? "page" : undefined}>{title}</a>)}
+  </nav>;
+}
 
 const roleLabels = {
   admin: ["관리자", "ok", "관리자 권한으로 로그인했습니다"],
-  request: ["요청자", "warn", "요청 범위에서 업무용 SW 사용 승인을 요청할 수 있습니다"],
+  request: ["담당자", "warn", "할당 서버를 조회하고 개인 계정으로 SW 사용을 신청할 수 있습니다"],
   read: ["조회 전용", "neutral", "조회 권한으로 접속했습니다."],
 };
 
@@ -89,7 +110,7 @@ function Login({ message, onAccount, onToken }) {
   );
 }
 
-function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dialog }) {
+function Workspace({ signedIn, route, path, role, assigned, authKind, view, retry, onLogout, dialog }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
@@ -99,13 +120,20 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
   const pickerInput = useRef(null);
   const firstResult = useRef(null);
   const main = useRef(null);
-  const groups = menus.map(([group, links]) => [group, links.filter(([, , access]) => !access || role === "admin"
-    || (access === "request" && role === "request" && authKind === "session"))]);
-  const groupName = groups.find(([, links]) => links.some(([id]) => id === route))?.[0] || "현황";
+  const groups = navigation(role, assigned, role === "request" && authKind === "session");
+  const current = Object.hasOwn(screenNames, path) ? path : route;
+  const section = groups.flat().find(({ id, tabs, related }) =>
+    id === route || related.includes(route) || tabs.some(([key]) => key === current));
+  const tab = section?.tabs.find(([key]) => key === current);
+  const pageName = tab?.[1] || screenName(current, assigned);
   const term = query.trim().toLowerCase();
-  const results = groups.flatMap(([group, links]) => links
-    .filter(([id, label]) => `${group} ${label} ${id}`.toLowerCase().includes(term))
-    .map(([id, label]) => ({ id, label, group })));
+  const catalog = groups.flat().flatMap(({ id, label, tabs, related }) => [
+    { id, label, group: tabs[0]?.[1] || "" },
+    ...tabs.slice(1).map(([key, text]) => ({ id: key, label: text || screenNames[key], group: label })),
+    ...related.filter((key) => key !== "software").map((key) => ({ id: key, label: screenNames[key], group: label })),
+  ]);
+  catalog.push({ id: "accounts", label: "내 계정", group: "" });
+  const results = catalog.filter(({ id, label, group }) => `${group} ${label} ${id}`.toLowerCase().includes(term));
   const [roleLabel, roleClass, roleHint] = roleLabels[role] || [];
 
   useLayoutEffect(() => {
@@ -124,6 +152,11 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
 
   useEffect(() => {
     function keydown(event) {
+      if (event.key === "Escape" && !event.isComposing && picker.current.open) {
+        event.preventDefault();
+        picker.current.close();
+        return;
+      }
       if (event.key === "Escape" && sidebar.current.classList.contains("nav-open")) {
         setMenuOpen(false);
         menuButton.current.focus();
@@ -168,12 +201,11 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
         </div>
         <div className="sidebar-wrapper">
           <nav id="nav" className="sidebar-menu" aria-label="주 메뉴">
-            {groups.map(([group, links]) => (
-              <div className={`nav-group${group === "계정" ? " mobile-personal" : ""}`} key={group}>
-                <span className="nav-label nav-header">{group}</span>
-                {links.map(([id, label]) => (
-                  <a className={`nav-link${route === id ? " active" : ""}`} href={`#/${id}`} data-route={id}
-                    aria-current={route === id ? "page" : undefined} key={id}><Icon name={id} />{label}</a>
+            {groups.map((links) => (
+              <div className={`nav-group${links[0].id === "settings" ? " nav-settings" : ""}`} key={links[0].id}>
+                {links.map(({ id, label }) => (
+                  <a className={`nav-link${section?.id === id ? " active" : ""}`} href={`#/${id}`} data-route={id}
+                    aria-current={section?.id === id ? "page" : undefined} key={id}><Icon name={id} />{label}</a>
                 ))}
               </div>
             ))}
@@ -182,7 +214,8 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
       </header>
       <header id="workspace-bar" className="app-header">
         <div className="workspace-path" aria-label="현재 위치">
-          <span id="nav-section">{groupName}</span><span aria-hidden="true">/</span><strong id="nav-page">{screenNames[route]}</strong>
+          {section && section.label !== pageName && <><span id="nav-section">{section.label}</span><span aria-hidden="true">/</span></>}
+          <strong id="nav-page">{pageName}</strong>
         </div>
         <button id="find-screen" type="button" aria-haspopup="dialog" aria-controls="screen-picker"
           onClick={openPicker}>
@@ -199,6 +232,8 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
           {view.login && <Login key={view.login.id} {...view.login} />}
           {view.loading && <div className="muted" role="status">불러오는 중…</div>}
           {view.error && <><div className="error" role="alert">불러오지 못했습니다: {view.error}</div><button type="button" onClick={retry}>다시 시도</button></>}
+          {signedIn && section?.tabs.length > 0 && <SectionLinks label={section.label + " 하위 메뉴"}
+            links={section.tabs.map(([id, title]) => ({ href: "#/" + id, title: title || screenNames[id], active: id === current }))} />}
           {view.element}
           {dialog}
         </main>
@@ -215,7 +250,7 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
       <nav id="picker-results" aria-label="검색 결과">
         {results.length ? results.map(({ id, label, group }, index) => (
           <a href={`#/${id}`} key={id} ref={index === 0 ? firstResult : null} onClick={() => picker.current.close()}>
-            <Icon name={id} />{label}<small>{group}</small>
+            <Icon name={id.split("/")[0]} />{label}<small>{group}</small>
           </a>
         )) : <div className="empty">일치하는 메뉴가 없습니다.</div>}
       </nav>

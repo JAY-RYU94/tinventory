@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ipaddress
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
@@ -37,7 +38,7 @@ class _Host:
 
 class AssetBook:
     def __init__(self, assets: Iterable[dict[str, Any]], hosts: Iterable[dict[str, Any]],
-                 hardware: dict[str, HardwareInfo], ips: dict[str, set[str]]):
+                 hardware: dict[str, HardwareInfo], ips: dict[str, set[str]], *, visible: frozenset[str] | None = None):
         self._assets = sorted((dict(a) for a in assets), key=lambda a: a["id"])
         self._asset_by_id = {a["id"]: a for a in self._assets}
         self._hosts: dict[str, _Host] = {}
@@ -51,33 +52,58 @@ class AssetBook:
         self._link: dict[int, tuple[str, str]] = {}
         self._of_host: dict[str, int] = {}
         self._resolve()
+        # 전체 후보로 연결을 확정한 후에 범위를 좁혀야 동명이 호스트를 잘못 연결하지 않는다.
+        if visible is not None:
+            self._hosts = {hid: host for hid, host in self._hosts.items() if hid in visible}
+            self._of_host = {hid: aid for hid, aid in self._of_host.items() if hid in visible}
+            self._link = {aid: link for aid, link in self._link.items() if link[0] in visible}
+            self._assets = [asset for asset in self._assets if asset["id"] in self._link]
+            self._asset_by_id = {a["id"]: a for a in self._assets}
+            for asset in self._assets:
+                if asset.get("parent_asset_id") not in self._asset_by_id:
+                    asset["parent_asset_id"] = None
+                if asset.get("host_id") not in visible:
+                    asset["host_id"] = None
 
     # --- 연결 -------------------------------------------------------------
     def _claim(self, asset_id: int, host_id: str, by: str) -> None:
         self._link[asset_id] = (host_id, by)
         self._of_host[host_id] = asset_id
 
-    def _pair(self, matcher: Callable[[dict[str, Any], _Host], bool], by: str) -> None:
-        """아직 연결되지 않은 자산·호스트 사이에서 서로 유일하게 맞는 쌍만 연결한다."""
-        assets = [a for a in self._assets if a["id"] not in self._link]
-        hosts = [h for h in self._hosts.values() if h.host_id not in self._of_host]
-        cands: dict[int, list[str]] = {a["id"]: [h.host_id for h in hosts if matcher(a, h)] for a in assets}
-        back: dict[str, list[int]] = {}
-        for aid, hids in cands.items():
-            for hid in hids:
-                back.setdefault(hid, []).append(aid)
-        for aid, hids in cands.items():
-            if len(hids) == 1 and len(back[hids[0]]) == 1:
-                self._claim(aid, hids[0], by)
+    def _pair(self, by: str, host_keys: Callable[[_Host], Iterable[str]],
+              asset_key: Callable[[dict[str, Any]], str]) -> None:
+        """우선순위마다 남은 후보만 색인하고 양방향으로 유일한 쌍을 동시에 확정한다."""
+        index = defaultdict(list)
+        for host in self._hosts.values():
+            if host.host_id not in self._of_host:
+                for key in host_keys(host):
+                    if key:
+                        index[key].append(host)
+        unique = {}
+        back = Counter()
+        for asset in self._assets:
+            if asset["id"] in self._link:
+                continue
+            candidates = index.get(asset_key(asset), ())
+            if by == "hostname":
+                candidates = [host for host in candidates if self._name_matches(asset, host)]
+            # 후보가 여럿인 자산도 역방향 유일성에 영향을 준다.
+            back.update(host.host_id for host in candidates)
+            if len(candidates) == 1:
+                unique[asset["id"]] = candidates[0].host_id
+        for aid, hid in unique.items():
+            if back[hid] == 1:
+                self._claim(aid, hid, by)
 
     def _resolve(self) -> None:
         for a in self._assets:  # 명시 연결: 호스트가 사라졌으면(삭제) 무시한다
             hid = a.get("host_id")
             if hid and hid in self._hosts and hid not in self._of_host:
                 self._claim(a["id"], hid, "explicit")
-        self._pair(lambda a, h: bool(h.serial) and normalize_serial(a.get("serial")) == h.serial, "serial")
-        self._pair(self._name_matches, "hostname")
-        self._pair(lambda a, h: bool(canonical_ip(a.get("ip"))) and canonical_ip(a.get("ip")) in h.ips, "ip")
+        self._pair("serial", lambda h: (h.serial,), lambda a: normalize_serial(a.get("serial")))
+        self._pair("hostname", lambda h: h.names | h.shorts,
+                   lambda a: (a.get("hostname") or "").strip().lower().rstrip("."))
+        self._pair("ip", lambda h: h.ips, lambda a: canonical_ip(a.get("ip")))
 
     @staticmethod
     def _name_matches(a: dict[str, Any], h: _Host) -> bool:

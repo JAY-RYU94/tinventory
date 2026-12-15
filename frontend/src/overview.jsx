@@ -1,3 +1,4 @@
+import { FeedNotice } from "./vulnerabilities";
 import { SortableGrid } from "./ui-table";
 
 function CollectionHealth({ overview }) {
@@ -94,7 +95,7 @@ const vulnerabilitySeverities = [
   ["LOW", "낮음", "low"], ["UNSCORED", "심각도 미산정", "unscored"],
 ];
 
-function VulnerabilityDistribution({ summary }) {
+function VulnerabilityDistribution({ summary, feeds }) {
   const counts = Object.fromEntries((summary.severity_distribution || []).map(({ severity, cve_count }) => [severity, cve_count]));
   const maximum = Math.max(1, ...vulnerabilitySeverities.map(([severity]) => Number(counts[severity]) || 0));
   return <section className="panel vulnerability-overview" aria-labelledby="vulnerability-overview-title">
@@ -103,6 +104,7 @@ function VulnerabilityDistribution({ summary }) {
         <p>정확한 설치 버전과 현재 제품 영향 판정 기준</p></div>
       <a className="button-link" href="#/cves?impact=confirmed">영향 확인 {summary.confirmed_cve_count || 0}건</a>
     </div>
+    <FeedNotice feeds={feeds} />
     <div className="vulnerability-severity-chart" role="list" aria-label="영향 확인 CVE의 심각도별 분포">
       {vulnerabilitySeverities.map(([severity, label, tone]) => {
         const count = Number(counts[severity]) || 0;
@@ -123,6 +125,31 @@ function VulnerabilityDistribution({ summary }) {
   </section>;
 }
 
+export function AssignedOverview({ overview, pending, eventColumns }) {
+  const impact = overview.vulnerability_summary;
+  const cards = [
+    ["할당 서버", overview.host_count, `정상 ${overview.healthy_count}대`, "#/hosts"],
+    ["영향 확인 취약점", impact.confirmed_cve_count, `확인 필요 ${impact.needs_review_cve_count}건`, "#/cves"],
+    ["재부팅 필요", overview.reboot_required_count, "커널 업데이트", "#/hosts?reboot=1"],
+    ...(pending === undefined ? [] : [["승인 대기", pending ?? "—", pending === null ? "신청 내역에서 확인" : "내 SW 사용 신청", "#/sw-requests?scope=pending"]]),
+  ];
+  return <div className="overview-page">
+    <div className="page-heading"><h1>내 현황</h1>
+      {pending !== undefined && overview.host_count > 0 && <a className="button-link" href="#/sw-requests/new">SW 사용 신청</a>}
+    </div>
+    {!overview.host_count && <p className="notice">할당된 서버가 없습니다. 관리자에게 서버 할당을 요청하세요.</p>}
+    <div className="cards stat-strip">{cards.map(([label, value, sub, href]) => (
+      <a className="card" href={href} key={label}><div className="label">{label}</div><div className="value">{value}</div><div className="sub">{sub}</div></a>
+    ))}</div>
+    <div className="assigned-health">
+      <CollectionHealth overview={overview} />
+      <VulnerabilityDistribution feeds={overview.vulnerability_feeds} summary={impact} />
+    </div>
+    <SortableGrid frame={{ title: "최근 변경", icon: "events", actions: <a href="#/events" className="button-link">변경 이력</a> }}
+      columns={eventColumns} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
+  </div>;
+}
+
 export function Overview({ overview, attention, eventColumns }) {
   const columns = [
     { title: "항목", render: (row) => <a href={row.href} className="attention-link">{row.label}</a> },
@@ -133,7 +160,7 @@ export function Overview({ overview, attention, eventColumns }) {
   const cards = [
     ["전체 서버", overview.host_count, "", "#/hosts"],
     ["등록 자산", overview.assets.assets, `호스트 연결 ${overview.assets.linked}대`, "#/assets?status=registered"],
-    ["실행 중 컨테이너", overview.containers.running_container_count, "", "#/containers/list?active=1"],
+    ["실행 중 컨테이너", overview.containers.running_container_count, "", "#/containers/list?state=running"],
     ["클러스터", overview.containers.cluster_count, `노드 ${overview.containers.node_count}대`, "#/containers"],
   ];
   return <div className="overview-page">
@@ -155,7 +182,7 @@ export function Overview({ overview, attention, eventColumns }) {
           columns={eventColumns} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
       </section>
     </div>
-    <VulnerabilityDistribution summary={overview.vulnerability_summary || {}} />
+    <VulnerabilityDistribution feeds={overview.vulnerability_feeds} summary={overview.vulnerability_summary || {}} />
     <h2>실행 중 커널 분포</h2>
     <KernelDistribution entries={overview.kernel_distribution} change={(version) => { location.hash = `#/kernels?running=${encodeURIComponent(version)}`; }} />
   </div>;

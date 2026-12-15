@@ -12,6 +12,7 @@ from swinventory.server.api.params import FORMAT, parse_tags
 from swinventory.server.netview import annotate_port, ip_conflicts, matches_exposure
 from swinventory.server.assets import AssetService
 from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.auth import require_global_view
 from swinventory.server.ip_ranges import SETTING_KEY, IpRangeSettings, IpRangeUpdate, annotate_ip_regions, normalize_rules
 from swinventory.server.timeutil import normalize_ts
 
@@ -48,7 +49,7 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None], a
             return csv_response(out, ["ip", "cidr", "region", "region_cidr", "family", "interface", "mac", "state", "hostname", "host_id", "asset_no", "kind", "duplicate"], "ips.csv")
         return out
 
-    @router.get("/ip-ranges")
+    @router.get("/ip-ranges", dependencies=[Depends(require_global_view)])
     def ip_ranges() -> IpRangeSettings:
         """IPv4 대역과 표시할 지역명, 저장 충돌 확인용 버전."""
         return IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY))

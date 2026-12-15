@@ -79,7 +79,8 @@ export function HostSoftware({
   const [selected, setSelected] = useState(() => new Map());
   const [limitMessage, setLimitMessage] = useState("");
   const matching = (row, value) => value === "allowed" ? row.approval_status === "active"
-    : value !== "requestable" || requestableSoftware(row);
+    : value === "requestable" ? requestableSoftware(row)
+    : !value || row.category === value;
   const term = query.trim().toLocaleLowerCase("ko-KR");
   const filtered = summary ? summary.filter((row) =>
     matching(row, filter) && (!facets.category || row.category === facets.category)
@@ -186,7 +187,7 @@ export function HostSoftware({
         </a>)}
     </nav>}
     {!assetView && summary && <div className="software-filter-bar" role="group" aria-label="호스트 소프트웨어 목록">
-      {[["", "설치 전체"], ["allowed", "허용 목록"], ["requestable", "신청 대상"]].map(([key, label]) => <button type="button" key={key}
+      {[["", "설치 전체"], ["allowed", "허용 목록"], ["requestable", "신청 대상"], ["os_package", "OS 패키지"], ["development_dependency", "개발 의존성"]].map(([key, label]) => <button type="button" key={key}
         data-filter={key} aria-pressed={filter === key} onClick={() => change(query, key)}>
         {label}<span>{summary.filter((row) => matching(row, key)).length}</span>
       </button>)}

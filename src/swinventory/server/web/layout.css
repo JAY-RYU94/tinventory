@@ -50,7 +50,6 @@
 }
 #nav a:hover { background: rgb(255 255 255 / 8%); color: #fff; }
 #nav a[aria-current="page"] { border-left-color: #8c959f; background: #3b434b; color: #fff; }
-.mobile-personal { display: none; }
 .app-header {
   display: flex;
   min-width: 0;
@@ -115,7 +114,6 @@ body:not(.signed-in) .app-content { min-height: 100vh; padding: 20px 24px; }
   #top.nav-open .sidebar-wrapper { display: flex; }
   #nav { padding: 12px 9px; }
   #nav a { min-height: 40px; }
-  .mobile-personal { display: grid; }
   .app-header { min-height: 48px; padding: 0 18px; }
   .app-content { padding: 20px 18px 28px; }
   body:not(.signed-in) .app-content { padding: 18px 14px; }

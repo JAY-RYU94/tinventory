@@ -173,6 +173,9 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     assert own_exact["request_status"] == "approved" and own_exact["request_no"] == exact["request_no"]
     other = _user(client, "summary-other", "request")
     other_headers = _login(client, "summary-other")
+    assert client.get("/v1/hosts/host-a/software-summary", headers=other_headers).status_code == 404
+    assert client.put(f"/v1/software-request-scopes/{other['id']}", headers=admin,
+        json={"host_ids": ["host-a"]}).status_code == 200
     other_view = client.get("/v1/hosts/host-a/software-summary", headers=other_headers).json()
     other_exact = next(row for row in other_view["items"] if row["source"] == "dpkg" and row["version"] == "1.2.3")
     assert other_exact["request_status"] is None and other_exact["request_no"] is None
@@ -221,6 +224,8 @@ def test_request_queue_pending_first_filters_and_request_number_search(repo, clo
     admin = _login(client, "queue-admin")
     at = normalize_ts(clock())
 
+    assert client.put(f"/v1/software-request-scopes/{requester['id']}", headers=admin,
+        json={"host_ids": ["queue-host"]}).status_code == 200
     # The only pending row is deliberately the oldest, after it 50 needs_changes rows are inserted.
     pending_id = repo.create_software_request(_request_values(requester["id"], "queue-app-00"),
         ["queue-host"], requester["id"], at)

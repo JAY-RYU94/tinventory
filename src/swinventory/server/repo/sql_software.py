@@ -10,8 +10,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset
-from swinventory.server.repo.sql_query import escape_like
+from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, PackageType
+from swinventory.server.repo.sql_query import escape_like, visible_host
 
 
 def _linked_asset_rows(assets: list[LinkedAsset], dialect: str):
@@ -29,13 +29,15 @@ def _linked_asset_rows(assets: list[LinkedAsset], dialect: str):
 
 class SqlSoftwareMethods:
     @staticmethod
-    def _catalog(q: str, host_id: str | None):
+    def _catalog(q: str, host_id: str | None, package_type: PackageType | None = None):
         p = S.installed_packages
         stmt = (select(p.c.name, func.count(distinct(p.c.host_id)).label("host_count"),
                        func.count(distinct(p.c.version)).label("version_count"))
-                .group_by(p.c.name))
+                .where(visible_host(p.c.host_id)).group_by(p.c.name))
         if q:
             stmt = stmt.where(func.lower(p.c.name).like(f"%{escape_like(q.lower())}%", escape="\\"))
+        if package_type:
+            stmt = stmt.where(p.c.package_type == package_type)
         if host_id is not None:
             stmt = stmt.where(p.c.host_id == host_id)
         return stmt
@@ -46,8 +48,8 @@ class SqlSoftwareMethods:
             return [dict(r) for r in c.execute(stmt).mappings()]
 
     def software_catalog(self, q: str, host: str | None, sort: CatalogSort, direction: Direction,
-                         offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
-        products = self._catalog(q, host).subquery()
+                         offset: int, limit: int, package_type: PackageType | None = None) -> tuple[int, list[dict[str, Any]]]:
+        products = self._catalog(q, host, package_type).subquery()
         key = {"name": func.lower(products.c.name), "versions": products.c.version_count,
                "hosts": products.c.host_count}[sort]
         order = key.desc() if direction == "desc" else key.asc()
@@ -56,10 +58,12 @@ class SqlSoftwareMethods:
             rows = connection.execute(select(products).order_by(order, products.c.name).offset(offset).limit(limit))
             return total, [dict(row) for row in rows.mappings()]
 
-    def software_versions(self, name: str, host: str | None) -> list[dict[str, Any]]:
+    def software_versions(self, name: str, host: str | None, package_type: PackageType | None = None) -> list[dict[str, Any]]:
         p = S.installed_packages
         stmt = (select(p.c.version, func.count(distinct(p.c.host_id)).label("host_count"))
-                .where(p.c.name == name).group_by(p.c.version))
+                .where(p.c.name == name, visible_host(p.c.host_id)).group_by(p.c.version))
+        if package_type:
+            stmt = stmt.where(p.c.package_type == package_type)
         if host is not None:
             stmt = stmt.where(p.c.host_id == host)
         with self._conn() as connection:
@@ -68,9 +72,11 @@ class SqlSoftwareMethods:
 
     def software_installations(self, name: str, version: str, *, host: str | None, q: str,
                                sort: InstallationSort, direction: Direction, offset: int, limit: int,
-                               linked_assets: list[LinkedAsset]) -> tuple[int, int, list[dict[str, Any]]]:
+                               linked_assets: list[LinkedAsset], package_type: PackageType | None = None) -> tuple[int, int, list[dict[str, Any]]]:
         p, h = S.installed_packages, S.hosts
-        match = [p.c.name == name, p.c.version == version]
+        match = [visible_host(p.c.host_id), p.c.name == name, p.c.version == version]
+        if package_type:
+            match.append(p.c.package_type == package_type)
         if host is not None:
             match.append(p.c.host_id == host)
         from_clause = p.join(h, h.c.host_id == p.c.host_id)
@@ -102,7 +108,7 @@ class SqlSoftwareMethods:
         p, h = S.installed_packages, S.hosts
         stmt = (select(p.c.host_id, h.c.hostname, func.count().label("package_count"))
                 .select_from(p.join(h, h.c.host_id == p.c.host_id))
-                .group_by(p.c.host_id, h.c.hostname).order_by(h.c.hostname, p.c.host_id))
+                .where(visible_host(p.c.host_id)).group_by(p.c.host_id, h.c.hostname).order_by(h.c.hostname, p.c.host_id))
         if q:
             stmt = stmt.where(func.lower(p.c.name).like(f"%{escape_like(q.lower())}%", escape="\\"))
         if host_id is not None:
@@ -116,7 +122,7 @@ class SqlSoftwareMethods:
             hosts = c.execute(
                 select(p.c.host_id, h.c.hostname, p.c.version, p.c.arch, p.c.source)
                 .select_from(p.join(h, h.c.host_id == p.c.host_id))
-                .where(p.c.name == name).order_by(p.c.host_id, p.c.version)).mappings().all()
+                .where(p.c.name == name, visible_host(p.c.host_id)).order_by(p.c.host_id, p.c.version)).mappings().all()
         if not hosts:
             return None
         counts: dict[str, set[str]] = defaultdict(set)

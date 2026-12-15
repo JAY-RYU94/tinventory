@@ -82,3 +82,23 @@ def test_other_dpkg_failure_is_a_real_failure():
     }))
     res = c.collect()
     assert not res.ok and "corrupted" in res.error
+
+
+def test_signed_kernel_uses_only_unambiguous_explicit_source_version():
+    assert "${Built-Using}" in DPKG_LIST_CMD[-1]
+    raw = ("linux-image-6.1.0-sample\t6.1.8+1\tamd64\tii \tlinux-signed-amd64\t6.1.8+1\tlinux (= 6.1.8)\n"
+           "linux-image-6.2.0-other\t6.2+1\tamd64\tii \tlinux-signed\t6.2+1\tlinux (= 6.2), linux-oem (= 6.3)\n"
+           "linux-image-generic\t7\tamd64\tii \tlinux-signed\t7\tlinux (= 7.0)\n")
+    result = DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: CommandResult(0, raw)})).collect()
+    assert result.ok
+    assert [(p.source_name, p.source_version) for p in result.value] == [
+        ("linux", "6.1.8"), ("linux-signed", "6.2+1"), ("linux-signed", "7")]
+    assert result.value[0].version == "6.1.8+1"
+
+
+def test_unsigned_kernel_image_and_metapackage():
+    runner = FakeCommandRunner({
+        UNAME: CommandResult(0, "6.1.0-demo\n"),
+        DPKG_KERNEL_CMD: CommandResult(0, "linux-image-unsigned-6.1.0-demo\t1\tii \nlinux-image-generic\t2\tii \n"),
+    })
+    assert DebianKernel(runner).collect().value.installed == ("6.1.0-demo",)

@@ -18,14 +18,17 @@ class Login(Input):
     password: SecretStr
 
 
+UserRole = Literal["read", "request", "admin"]
+
+
 class NewUser(Input):
     username: str = Field(min_length=3, max_length=64)
     password: SecretStr
-    role: Literal["read", "request", "admin"] = "read"
+    role: UserRole = "read"
 
 
 class ChangeUser(Input):
-    role: Literal["read", "admin"] | None = None
+    role: UserRole | None = None
     active: bool | None = None
     password: SecretStr | None = None
 
@@ -70,7 +73,10 @@ def build_router(accounts: Accounts, require_read, require_admin, require_scoped
             return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID}
         p = accounts.principal(token)
         if p:
-            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"]}
+            info = {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"]}
+            if p["user_role"] == "request" and p["role"] == "read":
+                info["assigned_only"] = True
+            return info
         return {"username": None, "kind": "legacy", "user_id": None}
 
     @router.post("/auth/logout", dependencies=[Depends(require_read)])

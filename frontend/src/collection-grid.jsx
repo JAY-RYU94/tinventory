@@ -101,7 +101,7 @@ export function CollectionGrid({
       {download && <button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>}
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, criteria, notify) : columns;
-  const errorView = error ? <div className="error" role="alert">{error}</div> : null;
+  const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
     {typeof before === "function" ? before(criteria, apply) : before}
@@ -110,7 +110,7 @@ export function CollectionGrid({
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} /> :
-      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} sortMemory={sortMemory} options={options}
+      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} sortMemory={sortMemory} options={typeof options === "function" ? options(criteria, result) : options}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyMessage} footer={pager} pageKey={criteria.q} status={errorView} />}
     {feedback}

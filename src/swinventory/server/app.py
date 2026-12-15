@@ -41,6 +41,7 @@ from swinventory.server.middleware import BodySizeLimitMiddleware, RejectNulMidd
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.secrets import SecretBox
+from swinventory.server.services.feed_schedule import FeedSchedule
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
 
@@ -86,7 +87,9 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     accounts = Accounts(repo, clock, box, env)
     auth = Authenticator(settings, accounts)
     accounts.legacy_roles = auth.static_roles_of
-    app = InventoryApp(title="swinventory", version="0.1.0",
+    vulnerability_feeds = VulnerabilityFeedService(repo, clock, nvd_api_key=env.get("SWINV_NVD_API_KEY"))
+    schedule = FeedSchedule(repo, accounts, vulnerability_feeds, clock)
+    app = InventoryApp(lifespan=schedule.lifespan, title="swinventory", version="0.1.0",
         description="서버·소프트웨어·네트워크·컨테이너 인벤토리 API. "
         "로그인은 /v1/auth/login, 인증은 Authorize에 Bearer 토큰을 입력하세요. "
         "MCP 조회 연동 주소는 /mcp 입니다.",
@@ -94,6 +97,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         redoc_url="/redoc" if api_docs_enabled else None,
         openapi_url="/openapi.json" if api_docs_enabled else None,
         swagger_ui_parameters={"persistAuthorization": False})
+    app.state.feed_schedule = schedule
     app.max_body_bytes = settings.max_body_bytes
     app.add_middleware(SecurityHeadersMiddleware)
 
@@ -122,24 +126,24 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
 
     include_router(ingest_api.build_router(IngestService(repo, clock, max_future_seconds=settings.max_future_seconds), auth.ingest_credential()))
     include_router(whoami_api.build_router(auth.caller_role()))
-    include_router(accounts_api.build_router(accounts, auth.require("read"), auth.require("admin"), settings.require_scoped_ingest))
+    inventory_read = auth.inventory_read()
+    include_router(accounts_api.build_router(accounts, inventory_read, auth.require("admin"), settings.require_scoped_ingest))
     asset_service = AssetService(repo)
     include_router(read_api.build_router(
-        repo, auth.require("read"), auth.require("admin"), clock, settings.stale_after_hours, policy_store.load, asset_service))
-    include_router(software_inventory_api.build_router(repo, auth.require("read"), asset_service))
-    include_router(containers_api.build_router(repo, asset_service, auth.require("read"), auth.require("admin"), clock))
-    include_router(assets_api.build_router(repo, asset_service, auth.require("read"), auth.require("admin"), clock))
+        repo, inventory_read, auth.require("admin"), clock, settings.stale_after_hours, policy_store.load, asset_service))
+    include_router(software_inventory_api.build_router(repo, inventory_read, asset_service))
+    include_router(containers_api.build_router(repo, asset_service, inventory_read, auth.require("admin"), clock))
+    include_router(assets_api.build_router(repo, asset_service, inventory_read, auth.require("admin"), clock))
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
     enroll_tokens = () if settings.require_scoped_ingest else settings.ingest_tokens
     include_router(enroll_api.build_router(catalog, enroll_tokens, settings.public_url, auth.require("read"), auth.require("admin")))
-    include_router(network_api.build_router(repo, auth.require("read"), asset_service, auth.require("admin"), clock))
+    include_router(network_api.build_router(repo, inventory_read, asset_service, auth.require("admin"), clock))
     include_router(settings_api.build_router(auth.require("read"), auth.require("admin"), policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, auth.require("read"), auth.require("admin"), reports))
-    include_router(software_requests_api.build_router(repo, accounts, asset_service, auth.require("read"),
+    include_router(software_requests_api.build_router(repo, accounts, asset_service, inventory_read,
         auth.require("admin"), auth.caller_role(), clock))
-    vulnerability_feeds = VulnerabilityFeedService(repo, clock, nvd_api_key=env.get("SWINV_NVD_API_KEY"))
-    include_router(vulnerabilities_api.build_router(repo, accounts, vulnerability_feeds,
-        auth.require("read"), auth.require("admin"), clock))
+    include_router(vulnerabilities_api.build_router(repo, accounts, schedule,
+        inventory_read, auth.require("admin"), clock))
     install_mcp(app, auth, settings.public_url)
     # 화면(정적 파일). API 라우트 뒤에 마운트해야 /v1·/healthz 와 선택적 문서 경로가 가려지지 않는다.
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

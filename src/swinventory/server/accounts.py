@@ -196,7 +196,10 @@ class Accounts:
             return None
 
     def roles(self, token: str) -> set[str]:
-        principal = self.principal(token)
+        return self.principal_roles(self.principal(token))
+
+    @staticmethod
+    def principal_roles(principal: dict | None) -> set[str]:
         if not principal:
             return set()
         if principal["role"] == "admin":

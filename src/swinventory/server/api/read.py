@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 
 from swinventory.server.api.csvutil import csv_response
@@ -14,7 +14,7 @@ from swinventory.server.assets import AssetService
 from swinventory.server.api.params import FORMAT as _FORMAT
 from swinventory.server.api.params import parse_tags as _parse_tags
 from swinventory.server.policy import KernelPolicy
-from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 _HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
@@ -43,7 +43,7 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
 
     def with_status(host: dict[str, Any], cutoff: str) -> dict[str, Any]:
         """status: stale(수집이 끊김) > error(마지막 수집에 실패한 수집기가 있음) > ok."""
-        host["stale"] = host["last_seen"] < cutoff
+        host["stale"] = min(host["last_snapshot_at"], host["last_seen"]) < cutoff
         host["status"] = "stale" if host["stale"] else ("error" if host["last_errors"] else "ok")
         return host
 
@@ -56,7 +56,8 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
     def overview() -> dict:
         data = repo.overview(stale_before())
         data["stale_after_hours"] = stale_after_hours
-        book = assets.book()
+        hosts = repo.list_hosts()
+        book = assets.book(hosts)
         assets.annotate(data["recent_events"], book)
         data["containers"] = containerview.summary(repo.list_k8s_nodes(), repo.list_containers())
         data["assets"] = book.summary()                                                    # 자산 미등록·미수집 카드용
@@ -66,23 +67,30 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
         data["ip_conflict_count"] = len(ip_conflicts(ips))                               # 같은 IP 를 둘 이상의 호스트가 쓰는 IP 수
         data["notable_exposed_host_count"] = len({r["host_id"] for r in ports if r["notable"]})   # 주의 포트를 비루프백 주소로 연 호스트 수
         data["noncompliant_count"] = sum(
-            1 for h in repo.list_hosts() if policy.evaluate(h["os_family"], h["running"])[1] is False) if policy.active else 0
+            1 for h in hosts if policy.evaluate(h["os_family"], h["running"])[1] is False) if policy.active else 0
         return data
 
     @router.get("/hosts", dependencies=read, response_model=None)
-    def hosts(tag: list[str] = Query(default=[]), ip: str | None = Query(None, max_length=64, description="이 IP 를 가진 호스트(정확히 일치)"),
+    def hosts(registrations: str | None = Header(None, alias="X-Registration-Since", max_length=32),
+              tag: list[str] = Query(default=[]), ip: str | None = Query(None, max_length=64, description="이 IP 를 가진 호스트(정확히 일치)"),
               q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·OS 이름·자산번호·도메인·IP 부분 일치(대소문자 무시)"),
+              reboot_required: bool | None = None,
               status: str | None = Query(None, pattern="^(ok|error|stale)$", description="ok=정상, error=마지막 수집에 실패한 수집기가 있음, stale=수집이 끊김"),
               fmt: str = _FORMAT) -> Response | list[dict]:
+        if registrations:
+            return repo.registration_hosts(None if registrations == "initial" else registrations)
         cutoff, policy = stale_before(), load_policy()
         out = []
-        for h in repo.list_hosts(_parse_tags(tag)):
+        inventory = repo.list_hosts(_parse_tags(tag))
+        for h in inventory:
+            if reboot_required is not None and h["reboot_required"] != reboot_required:
+                continue
             if ip is not None and ip not in h["ips"]:
                 continue
             with_status(h, cutoff)
             h["min_kernel"], h["kernel_compliant"] = policy.evaluate(h["os_family"], h["running"])
             out.append(h)
-        assets.annotate(out)
+        assets.annotate(out, assets.book(None if tag else inventory))
         needle = (q or "").strip().lower()   # 자산번호·도메인은 annotate 로 붙는 열이라 q·status 는 그 뒤에 거른다
         out = [h for h in out if (status is None or h["status"] == status) and (not needle or _host_matches(h, needle))]
         if fmt == "csv":
@@ -94,7 +102,10 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
         detail = repo.host_detail(host_id)
         if detail is None:
             raise HTTPException(404, "host not found")
-        with_status(detail["host"], stale_before())
+        cutoff = stale_before()
+        with_status(detail["host"], cutoff)
+        for source in detail["source_freshness"]:
+            source["stale"] = not source["last_success_at"] or source["last_success_at"] < cutoff
         detail["ports"] = [annotate_port(p) for p in detail["ports"]]
         detail["asset"] = assets.book().host_view(host_id)
         if detail["kernel"]:
@@ -115,7 +126,11 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
     @router.delete("/hosts/{host_id}", dependencies=[Depends(require_admin)])
     def delete_host(host_id: str) -> dict:
         """폐기된 서버 정리. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""
-        if not repo.delete_host(host_id):
+        try:
+            deleted = repo.delete_host(host_id)
+        except ConflictError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not deleted:
             raise HTTPException(404, "host not found")
         return {"deleted": host_id}
 

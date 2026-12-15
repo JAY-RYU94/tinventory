@@ -37,7 +37,7 @@ def build_facts(repo: InventoryRepository, policy: KernelPolicy, *, now: datetim
     by_team: dict[str, dict[str, int]] = defaultdict(lambda: {"hosts": 0, "noncompliant": 0, "reboot_required": 0, "stale": 0, "error": 0})
     os_counts: dict[str, int] = defaultdict(int)
     for h in hosts:
-        status = "stale" if h["last_seen"] < cutoff else ("error" if h["last_errors"] else "ok")
+        status = "stale" if min(h["last_snapshot_at"], h["last_seen"]) < cutoff else ("error" if h["last_errors"] else "ok")
         minimum, compliant = policy.evaluate(h["os_family"], h["running"])
         totals[status] += 1
         totals["reboot_required"] += bool(h["reboot_required"])
@@ -134,8 +134,8 @@ def build_facts(repo: InventoryRepository, policy: KernelPolicy, *, now: datetim
         "vulnerabilities": {
             "confirmed_count": confirmed_cve_count, "confirmed": confirmed_cves,
             "confirmed_truncated": confirmed_cve_count > len(confirmed_cves),
-            "needs_review_count": len(review_cves), "needs_review": review_cves,
-            "needs_review_truncated": review_cve_count > CAP_ACTION_CVES,
+            "needs_review_count": review_cve_count, "needs_review": review_cves,
+            "needs_review_truncated": review_cve_count > len(review_cves),
         },
         "network": network,
         "stale_after_hours": stale_after_hours,
@@ -152,7 +152,7 @@ def build_facts(repo: InventoryRepository, policy: KernelPolicy, *, now: datetim
                          "errors": {clean(k, 64): clean(v) for k, v in h["last_errors"].items()}}
                         for h, *_ in errors[:CAP_STALE_ERR]],
         "error_hosts_truncated": len(errors) > CAP_STALE_ERR,
-        "stale_hosts": [{"hostname": clean(h["hostname"]), "team": team_of(h), "last_seen": h["last_seen"]}
+        "stale_hosts": [{"hostname": clean(h["hostname"]), "team": team_of(h), "last_seen": h["last_seen"], "last_snapshot_at": h["last_snapshot_at"]}
                         for h, *_ in stale[:CAP_STALE_ERR]],
         "stale_hosts_truncated": len(stale) > CAP_STALE_ERR,
         "kernel_distribution": [{"version": clean(k["version"]), "host_count": k["host_count"]}
@@ -192,7 +192,7 @@ def build_action_facts(facts: dict[str, Any]) -> dict[str, Any]:
             "type": "cve_impact_review",
             "title": "설치 버전 영향 판정 재검토 필요",
             "count": vulnerabilities["needs_review_count"],
-            "count_label": "표시된 CVE" if vulnerabilities["needs_review_truncated"] else "CVE",
+            "count_label": "CVE",
             "cves": vulnerabilities["needs_review"],
             "details_truncated": vulnerabilities["needs_review_truncated"],
             "recommended_action": "제품·버전 근거를 확인해 영향 여부를 확정하고, 제품 매핑 상태를 갱신한다.",

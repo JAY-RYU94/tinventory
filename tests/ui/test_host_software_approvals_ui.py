@@ -392,7 +392,7 @@ def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_
         playwright.expect(admin.get_by_role("button", name="Unclassified Demo 승인", exact=True)).to_be_disabled()
         playwright.expect(admin.get_by_text("승인하려면 제품을 업무용 앱으로 분류하세요.", exact=True)).to_be_visible()
         receipt.get_by_role("link", name="이 호스트의 신청 목록 보기").click()
-        playwright.expect(page.get_by_role("heading", name="호스트별 승인 요청")).to_be_visible()
+        playwright.expect(page.get_by_role("heading", name="SW 사용 신청")).to_be_visible()
         browser.close()
 
 
@@ -559,14 +559,14 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             # 범위 밖 호스트는 요청할 수 없지만, 자산 미등록이어도 허용 범위면 선택할 수 있다.
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['outside_host_id']}?section=software")
-            expect(page.get_by_role("heading", name="batch-ui-02.corp.example")).to_be_visible()
-            expect(page.get_by_text("이 호스트는 요청 권한 범위에 없습니다.", exact=False)).to_be_visible()
+            expect(page.get_by_role("alert")).to_contain_text("불러오지 못했습니다")
+            expect(page.get_by_text("batch-ui-02.corp.example")).to_have_count(0)
             expect(page.locator(".batch-selection-checkbox")).to_have_count(0)
-            expect(page.get_by_role("button", name="선택 항목 승인 요청", exact=True)).to_be_disabled()
+            expect(page.get_by_role("button", name="선택 항목 승인 요청", exact=True)).to_have_count(0)
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}?section=software")
             expect(page.get_by_role("heading", name="batch-ui-unregistered.corp.example")).to_be_visible()
             expect(page.locator(".batch-selection-checkbox:enabled")).to_have_count(2)
-            expect(page.get_by_text("자산 대장에 없음", exact=True)).to_be_visible()
+            expect(page.get_by_text("자산 미등록", exact=False)).to_be_visible()
 
             # 별도 관리자 세션에서 큐→일괄 배정→SW별 승인/반려를 실제 화면과 HTTP로 검증한다.
             admin_context = browser.new_context(viewport={"width": 1440, "height": 900},

@@ -12,6 +12,7 @@ from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
 from swinventory.server.repo.approval import SoftwareApprovalRepository
+from swinventory.server.auth import require_global_view
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, DecisionConflict,
                                                  RequestNotFound, SoftwareApprovalService)
@@ -290,9 +291,10 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
     def describe_batch(batch: dict, authorization: str | None, now: str) -> dict:
         access = approval_access(authorization)
         batch["items"] = [service.describe(item, access, now) for item in batch["items"]]
+        batch["vulnerability_feeds"] = repo.vulnerability_feed_status()
         return enrich_batch(batch)
 
-    def approval_role(role: str = Depends(caller_role)) -> str:
+    def approval_role(role: str = Depends(caller_role), _=Depends(require_read)) -> str:
         if role not in {"admin", "request"}:
             raise HTTPException(403, "요청 권한 또는 관리자 권한이 필요합니다.")
         return role
@@ -316,17 +318,20 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         include_request_state = role in {"admin", "request"}
         requester_id = None
         if role == "request":
-            requester_id = _actor(accounts, authorization, "request")["user_id"]
+            principal = accounts.principal(_bearer(authorization))
+            include_request_state = bool(principal and principal["kind"] == "session")
+            if include_request_state:
+                requester_id = principal["user_id"]
         items = repo.host_software_summary(host_id, normalize_ts(clock()), requester_id=requester_id,
                                            include_request_state=include_request_state)
         return {"host_id": host_id, "last_seen": host.last_seen, "items": items}
 
-    @router.get("/software-classification-history", dependencies=[Depends(require_read)])
+    @router.get("/software-classification-history", dependencies=[Depends(require_read), Depends(require_global_view)])
     def classification_history(source: str = Query(min_length=1, max_length=64),
                                name: str = Query(min_length=1, max_length=512), arch: str = Query("", max_length=32)):
         return repo.software_classification_history(source, name, arch)
 
-    @router.get("/software-preapprovals", dependencies=[Depends(require_read)])
+    @router.get("/software-preapprovals", dependencies=[Depends(require_read), Depends(require_global_view)])
     def preapprovals(q: str = Query("", max_length=200), page: int = Query(1, ge=1),
                      page_size: int = Query(50, ge=1, le=200)):
         total, items = repo.list_software_preapprovals(q.strip(), (page - 1) * page_size, page_size)
@@ -512,7 +517,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         asset_book = asset_service.book()
         for item in items:
             enrich_batch(item, asset_book)
-        return {"items": items, "total": total, "page": page, "page_size": page_size}
+        return {"items": items, "total": total, "page": page, "page_size": page_size,
+                "vulnerability_feeds": repo.vulnerability_feed_status()}
 
     @router.get("/software-request-batches/{batch_id}", dependencies=[Depends(require_read)])
     def request_batch_detail(batch_id: int, role: str = Depends(approval_role),

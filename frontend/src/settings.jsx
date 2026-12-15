@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { FormField, FormMessage } from "./form-controls";
+import { FeedSchedule } from "./feed-schedule";
 import { FeedStatus, FeedSyncButton } from "./vulnerabilities";
 
 const families = { "*": "* 전체(기본)", debian: "Debian / Ubuntu", rhel: "RHEL 계열", windows: "Windows" };
@@ -265,7 +266,7 @@ function AiSettings({ config, save, test, errorMessage }) {
   </form></div>;
 }
 
-function VulnerabilityFeedSettings({ initial, load, sync, time, errorMessage }) {
+function VulnerabilityFeedSettings({ initial, load, sync, time, schedule, errorMessage }) {
   const [feeds, setFeeds] = useState(initial.feeds);
   const [loadError, setLoadError] = useState(initial.error);
   const [message, setMessage] = useState({});
@@ -279,7 +280,8 @@ function VulnerabilityFeedSettings({ initial, load, sync, time, errorMessage }) 
   return <div role="region" aria-labelledby={heading}>
     <h2 id={heading}>취약점 피드</h2>
     <div className="panel">
-      <p className="hint">CISA KEV·NVD 취약점 데이터를 가져오고 Linux 배포판과 Windows OS 빌드의 자동 영향 판정을 갱신합니다.</p>
+      <p className="hint">Linux 커널·OS 패키지, 프로젝트 라이브러리, Windows 빌드와 설치 프로그램을 자동으로 대조합니다. OSV 조회 시 대상 패키지의 생태계·이름·버전을 외부로 전송합니다.</p>
+      <FeedSchedule {...schedule} refreshFeeds={refresh} errorMessage={errorMessage} />
       <div className="form-actions">
         <FeedSyncButton sync={sync} refresh={refresh} errorMessage={errorMessage}
           notify={(text, role) => setMessage(role === "alert" ? { error: text } : { success: text })} />
@@ -292,12 +294,11 @@ function VulnerabilityFeedSettings({ initial, load, sync, time, errorMessage }) 
   </div>;
 }
 
-export function Settings({ rules, ai, savePolicy, saveAi, testAi, feedSettings, disabledReason, errorMessage }) {
+export function Settings({ section, rules, ai, savePolicy, saveAi, testAi, feedSettings, disabledReason, errorMessage }) {
   return <div className="settings-page"><div className="page-heading"><h1>설정</h1></div>
     {disabledReason && <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {disabledReason}.</p>}
-    <KernelPolicy initial={rules} save={savePolicy} disabledReason={disabledReason} errorMessage={errorMessage} />
-    <VulnerabilityFeedSettings {...feedSettings} errorMessage={errorMessage} />
-    {ai ? <AiSettings config={ai} save={saveAi} test={testAi} errorMessage={errorMessage} />
-      : <div><h2>AI 연결</h2><div className="notice">AI 연결 설정을 보려면 {disabledReason}.</div></div>}
+    {section === "general" && <KernelPolicy initial={rules} save={savePolicy} disabledReason={disabledReason} errorMessage={errorMessage} />}
+    {section === "feeds" && <VulnerabilityFeedSettings {...feedSettings} errorMessage={errorMessage} />}
+    {ai && <AiSettings config={ai} save={saveAi} test={testAi} errorMessage={errorMessage} />}
   </div>;
 }

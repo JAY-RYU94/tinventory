@@ -232,10 +232,7 @@ export function createApprovalRoutes({
     }
     const canSubmit = canSubmitSoftware();
     return <CollectionGrid frame={{ title: "업무용 앱", icon: "business-apps", countUnit: "건",
-      actions: <>
-        <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
-        {canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
-      </> }}
+      actions: canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a> }}
       before={!canSubmit && <p className="notice">{softwareRequestAccessHint}</p>}
       initial={initial} initialResult={await load(initial)} columns={columns} pageSize={pageSize}
       load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
@@ -288,7 +285,7 @@ export function createApprovalRoutes({
       direction: q.get("direction") || "asc", page: Math.max(1, Number(q.get("page") || 1)),
     };
     return createElement(ApprovalQueue, {
-      initialFilters, allowedScopes, canSubmit: canSubmitSoftware(), accessHint: !canSubmitSoftware() && softwareRequestAccessHint,
+      initialFilters, allowedScopes, personal: role === "request", canSubmit: canSubmitSoftware(), accessHint: !canSubmitSoftware() && softwareRequestAccessHint,
       api, errorMessage: errMsg, hashOf, replaceQuery,
       requestStatuses: REQUEST_STATUS, impacts: IMPACT_STATUS,
       href: (row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`,
@@ -350,5 +347,5 @@ export function createApprovalRoutes({
       }} />;
   }
 
-  return { openHostRequest, viewBusinessSoftware, viewSoftwareRequests };
+  return { openHostRequest, registerPreapproval, viewBusinessSoftware, viewSoftwareRequests };
 }

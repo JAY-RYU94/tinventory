@@ -10,9 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
+from swinventory.server.auth import require_global_view
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
-from swinventory.server.vulnerabilities import VulnerabilityFeedService
+from swinventory.server.services.feed_schedule import FeedSchedule, ScheduleState, ScheduleUpdate
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
 _IMPACT = {"affected", "confirmed", "needs_review", "no_observed_match", "not_assessed", "not_affected"}
@@ -55,10 +56,29 @@ def _bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def build_router(repo: InventoryRepository, accounts: Accounts, feeds: VulnerabilityFeedService,
+def build_router(repo: InventoryRepository, accounts: Accounts, schedule: FeedSchedule,
                  require_read: Callable[..., None], require_admin: Callable[..., None],
                  clock: Callable) -> APIRouter:
     router = APIRouter(prefix="/v1")
+
+    def personal_admin(authorization: str | None):
+        principal = accounts.principal(_bearer(authorization))
+        if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
+            raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
+        return principal
+
+    @router.get("/settings/vulnerability-sync", dependencies=[Depends(require_read), Depends(require_global_view)])
+    def schedule_status() -> ScheduleState:
+        return schedule.load()
+
+    @router.put("/settings/vulnerability-sync", dependencies=[Depends(require_admin)])
+    def update_schedule(body: ScheduleUpdate, authorization: str | None = Header(None)) -> ScheduleState:
+        with accounts.admin(_bearer(authorization)):
+            personal_admin(authorization)
+            try:
+                return schedule.update(body)
+            except ConflictError as exc:
+                raise HTTPException(409, str(exc)) from None
 
     @router.get("/vulnerability-feeds", dependencies=[Depends(require_read)])
     def feeds_status():
@@ -71,12 +91,16 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
     @router.post("/vulnerabilities/sync", dependencies=[Depends(require_admin)])
     def sync(authorization: str | None = Header(None)):
         # 개인 관리자 세션만 호출 가능하다. 환경 API 키/토큰은 URL·응답·감사 기록에 넣지 않는다.
-        principal = accounts.principal(_bearer(authorization))
-        if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
-            raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
-        with accounts.admin(_bearer(authorization)):
-            pass
-        return feeds.sync()
+        principal = personal_admin(authorization)
+        with repo.vulnerability_sync_lock() as acquired:
+            if not acquired:
+                raise HTTPException(409, "취약점 동기화가 이미 진행 중입니다.")
+            # 외부 요청 중에는 계정 변경 잠금을 유지하지 않는다.
+            with accounts.admin(_bearer(authorization)):
+                at = normalize_ts(clock())
+                accounts.ensure_admin_token_actor(at)
+                repo.set_setting("vulnerability_sync_requested_by", principal["user_id"], at)
+            return schedule.feeds.sync()
 
     @router.get("/vulnerabilities", dependencies=[Depends(require_read)])
     def vulnerabilities(q: str = Query("", max_length=200), kev: bool = False,
@@ -85,6 +109,9 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
                         product_name: str | None = Query(None, min_length=1, max_length=512),
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
+                        sort: Literal["cve", "score", "kev", "confirmed", "needs_review",
+                                      "not_affected", "no_observed_match", "modified"] | None = None,
+                        direction: Literal["asc", "desc"] = "asc",
                         page: int = Query(1, ge=1),
                         page_size: int = Query(50, ge=1, le=200)):
         if impact is not None and impact not in _IMPACT:
@@ -92,7 +119,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
         total, items = repo.list_vulnerabilities(q=q.strip(), kev_only=kev, impact_status=impact,
             offset=(page - 1) * page_size, limit=page_size, host_id=host,
             product_source=product_source, product_name=product_name, product_arch=product_arch,
-            product_version=product_version)
+            product_version=product_version, sort=sort, direction=direction)
         return {"items": items, "total": total, "page": page, "page_size": page_size,
                 "feeds": repo.vulnerability_feed_status()}
 
@@ -131,6 +158,6 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
                 raise HTTPException(404, "CVE를 찾을 수 없습니다.") from None
             raise HTTPException(404, "설치 소프트웨어를 찾을 수 없습니다.") from None
         except ConflictError:
-            raise HTTPException(409, "영향 판정이 다른 관리자로부터 변경되었습니다. 최신 근거를 다시 불러오세요.") from None
+            raise HTTPException(409, "동기화 또는 다른 관리자의 수정으로 영향 판정이 변경되었습니다. 최신 근거를 다시 불러오세요.") from None
 
     return router

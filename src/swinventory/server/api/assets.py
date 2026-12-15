@@ -115,6 +115,32 @@ def _matches(row: dict[str, Any], needle: str) -> bool:
     return any(needle in h.lower() for h in hay)
 
 
+class _AssetIndex:
+    """일괄 처리 중 앞선 행의 연결·상위 자산 변경도 검증에 반영한다."""
+
+    def __init__(self, rows):
+        self.by_id = {}
+        self.by_no = {}
+        self.by_host = {}
+        self.children = {}
+        for row in rows:
+            self.put(row)
+
+    def put(self, row):
+        key = row["id"]
+        previous = self.by_id.get(key)
+        if previous:
+            self.by_no.pop(previous["asset_no"].casefold())
+            self.by_host.pop(previous["host_id"], None)
+            self.children.get(previous["parent_asset_id"], {}).pop(key, None)
+        self.by_id[key] = row
+        self.by_no[row["asset_no"].casefold()] = row
+        if row["host_id"]:
+            self.by_host[row["host_id"]] = key
+        if row["parent_asset_id"] is not None:
+            self.children.setdefault(row["parent_asset_id"], {})[key] = row["asset_no"]
+
+
 def build_router(repo: InventoryRepository, service: AssetService, require_read: Callable[..., None],
                  require_admin: Callable[..., None], clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1/assets")
@@ -123,32 +149,28 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
     def now() -> str:
         return normalize_ts(clock())
 
-    def validate(body: AssetIn, self_id: int | None) -> dict[str, Any]:
+    def validate(body: AssetIn, self_id: int | None, index: _AssetIndex | None = None) -> dict[str, Any]:
         values = body.model_dump()
-        assets = repo.list_assets()
-        by_id = {a["id"]: a for a in assets}
+        index = index or _AssetIndex(repo.list_assets())
         if body.parent_asset_id is not None:
-            parent = by_id.get(body.parent_asset_id)
+            parent = index.by_id.get(body.parent_asset_id)
             if parent is None or body.parent_asset_id == self_id:
                 raise HTTPException(422, "상위 호스트로 지정한 자산이 없거나 자기 자신이다")
             if parent["kind"] != "physical":
                 raise HTTPException(422, "상위 호스트는 물리 장비 자산이어야 한다")
         key = body.asset_no.casefold()
-        if any(a["id"] != self_id and a["asset_no"].casefold() == key for a in assets):
+        if key in index.by_no and index.by_no[key]["id"] != self_id:
             raise HTTPException(409, f"자산번호 {body.asset_no!r} 가 이미 있다")
         if body.host_id is not None:
             if repo.get_host(body.host_id) is None:
                 raise HTTPException(422, "명시 연결로 지정한 호스트가 없다")
-            if any(a["id"] != self_id and a["host_id"] == body.host_id for a in assets):
+            if index.by_host.get(body.host_id) not in (None, self_id):
                 raise HTTPException(409, "그 호스트는 이미 다른 자산에 연결돼 있다")
         if self_id is not None and body.kind != "physical":
-            children = [a["asset_no"] for a in assets if a["parent_asset_id"] == self_id]
+            children = list(index.children.get(self_id, {}).values())
             if children:
                 raise HTTPException(409, f"이 장비 위에 VM 이 있어 가상으로 바꿀 수 없다: {', '.join(children[:10])}")
         return values
-
-    def row_of(asset_id: int) -> dict[str, Any] | None:
-        return next((r for r in service.book().rows() if r["asset"] and r["asset"]["id"] == asset_id), None)
 
     @router.get("", dependencies=read, response_model=None)
     def list_(kind: str | None = _KIND, status: str | None = _STATUS, q: str | None = Query(None, max_length=200),
@@ -167,7 +189,6 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
 
     @router.post("/import", dependencies=admin)
     def import_csv(body: AssetCsvImportIn) -> dict[str, Any]:
-        assets_by_no = {asset["asset_no"].casefold(): asset for asset in repo.list_assets()}
         normalized_rows: list[dict[str, Any]] = []
         seen: dict[str, int] = {}
         for index, raw in enumerate(body.rows):
@@ -190,11 +211,6 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
             if key in seen:
                 raise HTTPException(422, f"CSV {seen[key]}행과 {line}행의 자산번호가 중복된다: {asset_no}")
             seen[key] = line
-            existing = assets_by_no.get(key)
-            if body.mode == "insert" and existing is not None:
-                raise HTTPException(409, f"CSV {line}행: 자산번호 {asset_no!r} 가 이미 있어 추가할 수 없다")
-            if body.mode == "update" and existing is None:
-                raise HTTPException(404, f"CSV {line}행: 수정할 자산번호 {asset_no!r} 를 찾지 못했다")
             normalized_rows.append({"line": line, "row": row})
 
         def priority(item: dict[str, Any]) -> int:
@@ -203,10 +219,12 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
             kind = row.get("kind", existing["kind"] if existing else "")
             return 0 if kind == "physical" else 1 if kind == "virtual" else 2
 
-        normalized_rows.sort(key=lambda item: (priority(item), item["line"]))
         imported: list[dict[str, Any]] = []
         try:
             with repo.transaction():
+                batch = _AssetIndex(repo.list_assets())
+                assets_by_no = batch.by_no
+                normalized_rows.sort(key=lambda item: (priority(item), item["line"]))
                 for item in normalized_rows:
                     line, row = item["line"], item["row"]
                     asset_no = row["asset_no"]
@@ -242,7 +260,7 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
 
                     try:
                         body_row = AssetIn.model_validate(values)
-                        clean_values = validate(body_row, existing["id"] if existing else None)
+                        clean_values = validate(body_row, existing["id"] if existing else None, batch)
                     except ValidationError as exc:
                         messages = "; ".join(error["msg"] for error in exc.errors())
                         raise HTTPException(422, f"CSV {line}행 ({asset_no}): {messages}") from None
@@ -260,9 +278,7 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
                         except ConflictError as exc:
                             raise HTTPException(409, f"CSV {line}행 ({asset_no}): 자산이 변경되었거나 중복 정보가 있다") from exc
                         action = "updated"
-                    saved = repo.get_asset(asset_id)
-                    if saved is not None:
-                        assets_by_no[saved["asset_no"].casefold()] = saved
+                    batch.put({**clean_values, "id": asset_id, "revision": (body_row.expected_revision or 0) + 1})
                     imported.append({"line": line, "asset_no": asset_no, "action": action})
         except HTTPException:
             raise
@@ -276,11 +292,12 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
 
     @router.get("/{asset_id}", dependencies=read)
     def detail(asset_id: int) -> dict:
-        row = row_of(asset_id)
+        rows = service.book().rows()
+        row = next((r for r in rows if r["asset"] and r["asset"]["id"] == asset_id), None)
         if row is None:
             raise HTTPException(404, "asset not found")
         row["vms"] = [{"id": a["id"], "asset_no": a["asset_no"], "hostname": a["hostname"]}
-                      for a in repo.list_assets() if a["parent_asset_id"] == asset_id]
+                      for a in (r["asset"] for r in rows) if a and a["parent_asset_id"] == asset_id]
         return row
 
     @router.post("", dependencies=admin, status_code=201)

@@ -34,13 +34,14 @@ services:
       SWINV_ADMIN_USERNAME: ${SWINV_ADMIN_USERNAME:-}  # 첫 계정이 없을 때만 생성
       SWINV_ADMIN_PASSWORD: ${SWINV_ADMIN_PASSWORD:-}
       SWINV_JWT_SECRET: ${SWINV_JWT_SECRET:-}          # 선택: 32바이트 이상. 비우면 보존된 secret.key 에서 파생
+      SWINV_NVD_API_KEY: ${SWINV_NVD_API_KEY:-}
       SWINV_STALE_AFTER_HOURS: ${SWINV_STALE_AFTER_HOURS:-48}
-      SWINV_SECRET_KEY: ${SWINV_SECRET_KEY:-}          # 설정(AI API 키) 암호화 키. 비우면 /data/secret.key 를 만들어 쓴다
+      SWINV_SECRET_KEY: ${SWINV_SECRET_KEY:-}          # AI 설정·민감 데이터 암호화 키. 비우면 /data/secret.key 를 만들어 쓴다
       SWINV_PUBLIC_URL: ${SWINV_PUBLIC_URL:-}                # 프록시 뒤라면 설치 명령에 넣을 서버 주소(예: https://inventory.corp.example)
       SWINV_AI_ENDPOINT_ALLOWLIST: ${SWINV_AI_ENDPOINT_ALLOWLIST:-}   # AI 엔드포인트 호스트 허용 목록(쉼표). 비우면 공식 OpenAI API만 허용
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}              # 설정에 키가 없을 때의 폴백
     volumes:
-      - appdata:/data                                  # 암호화 키 보존(컨테이너를 재생성해도 유지)
+      - appdata:/data                                  # 암호화 키 보존(운영 백업은 DB 백업과 분리)
     ports:
       # 기본은 로컬만. 사내망에 열려면 SWINV_BIND=0.0.0.0 — 이때는 반드시 TLS 종단(리버스 프록시) 뒤에 둔다.
       - "${SWINV_BIND:-127.0.0.1}:${SWINV_PORT:-8000}:8000"

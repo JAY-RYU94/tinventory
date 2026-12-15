@@ -5,7 +5,7 @@ import { GridFrame, SortableGrid } from "./ui-table";
 
 const enc = encodeURIComponent;
 
-export function createSoftwareView({ api, download, errMsg, assetCols, expandedServers, ServerFilter }) {
+export function createSoftwareView({ api, download, errMsg, assetCols, expandedServers, ServerFilter, assignedOnly }) {
   async function viewSoftware(rest, q) {
     if (rest[0]) return softwareDetail(rest.join("/"), q);
     const initial = catalogCriteria(q);
@@ -24,7 +24,7 @@ export function createSoftwareView({ api, download, errMsg, assetCols, expandedS
     const path = `/v1/software/${enc(name)}`;
     const base = `#/software/${enc(name)}`;
     const params = () => new URLSearchParams(Object.entries(initial).filter(([, value]) => value));
-    const softwareList = explicitReturn || `#/software${initial.host ? `?host=${enc(initial.host)}` : ""}`;
+    const softwareList = explicitReturn || (assignedOnly() ? "#/hosts" : `#/software${initial.host ? `?host=${enc(initial.host)}` : ""}`);
     const versionList = hashOf(base, { host: initial.host, return: softwareList });
     const navigate = (criteria) => setQuery(base, { ...criteria, ...(explicitReturn ? { return: explicitReturn } : {}) });
     if (!initial.version && !initial.below) {
@@ -42,7 +42,7 @@ export function createSoftwareView({ api, download, errMsg, assetCols, expandedS
           render: (row) => row.host_count.toLocaleString("ko-KR") },
       ];
       return <div className="list-workspace" data-title={name}>
-        <a className="back-link" href={softwareList}>← 소프트웨어 목록</a>
+        <a className="back-link" href={softwareList}>← {assignedOnly() ? "내 서버" : "소프트웨어 목록"}</a>
         <GridFrame as="h1" title={name} icon="software" count={versions.length} countUnit="개">
           <p className="hint">버전별 설치 호스트 수입니다. 버전을 선택하면 해당 버전이 설치된 호스트를 확인할 수 있습니다.</p>
           <form className="grid-inline-form" onSubmit={(event) => {

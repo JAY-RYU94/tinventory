@@ -195,9 +195,32 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary { padding: 8px 0; cursor: pointer; }
 .read-value { display: block; min-height: 36px; padding: 8px 10px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+.feed-schedule { margin-bottom: 16px; }
+.schedule-fields, .schedule-summary, .schedule-state, .schedule-summary dl, .schedule-summary dl > div {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+}
+.schedule-fields { align-items: end; margin-bottom: 10px; }
+.schedule-fields label { display: grid; min-width: 0; gap: 5px; color: var(--muted); }
+.schedule-fields .schedule-toggle { display: flex; align-items: center; min-height: 37px; color: var(--text); font-weight: 600; }
+.schedule-toggle input { width: 16px; height: 16px; margin: 0 3px 0 0; }
+.schedule-fields input:not([type=checkbox]), .schedule-fields select { min-width: 0; width: 100%; }
+.schedule-summary { margin-top: 6px; padding: 10px 12px; background: var(--toolbar-bg); font-size: 13px; }
+.schedule-summary dl, .schedule-summary dd { margin: 0; font-variant-numeric: tabular-nums; }
+.schedule-summary dt { color: var(--muted); }
+.schedule-summary dl > div, .schedule-state { gap: 4px 8px; }
+.schedule-summary > .muted { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .schedule-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .schedule-fields .schedule-toggle, .schedule-fields label:has(input[type=text]) { grid-column: 1 / -1; }
+  .schedule-fields label:has(select) { grid-area: 2 / 2; }
+  .schedule-fields button { grid-column: 1 / -1; }
+  .schedule-summary dl { width: 100%; display: grid; }
+  .schedule-summary dl > div { justify-content: space-between; }
+}
 .feed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
 .feed-status { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
-.feed-status > span { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status > .badge { justify-self: start; }
+.feed-status > span:not(.badge) { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }
@@ -429,3 +452,55 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .package-grid td:not(.mono) { overflow-wrap: anywhere; }
 .package-grid td:is(.pkg-arch, .pkg-source) { color: var(--muted); }
 .package-host-link { font-size: 12px; }
+
+.feed-caution {
+  margin: 8px 0; padding: 8px 12px; border-inline-start: 3px solid var(--warn);
+  color: var(--text); background: var(--toolbar-bg); font-size: 13px; line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.feed-caution strong { margin-inline-end: 10px; color: var(--warn); }
+.drilldown-installations { display: none; }
+.drilldown-products { min-width: 0; }
+
+@media (max-width: 760px) {
+  .data-grid:is(.vulnerability-table, .installation-impact-table),
+  :is(.vulnerability-table, .installation-impact-table) > tbody {
+    display: block; width: 100%; min-width: 0;
+  }
+  :is(.vulnerability-table, .installation-impact-table) > thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  :is(.vulnerability-table, .installation-impact-table) > thead button { display: none; }
+  :is(.vulnerability-table, .installation-impact-table) > tbody > tr:not(.expanded-detail-row) {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 5px 12px; padding: 12px; border-bottom: 1px solid var(--line);
+  }
+  :is(.vulnerability-table, .installation-impact-table) > tbody > tr > .grid-value {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    width: auto; min-width: 0; height: auto; min-height: 24px; position: static; padding: 0;
+    border: none; overflow-wrap: anywhere; white-space: normal; background: transparent;
+  }
+  .vulnerability-table > tbody > tr:hover > .grid-value { background: transparent; }
+  .vulnerability-table .vulnerability-id .row-expand-toggle { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  .vulnerability-table > tbody > tr > .vulnerability-severity { justify-content: flex-end; }
+  .vulnerability-table > tbody > tr > .vulnerability-kev { grid-row: 4; }
+  .vulnerability-table > tbody > tr > .vulnerability-sync { grid-row: 4; justify-content: flex-end; color: var(--muted); font-size: 12px; }
+  .vulnerability-table .vulnerability-confirmed::before { content: "영향 확인"; }
+  .vulnerability-table .vulnerability-review::before { content: "확인 필요"; }
+  .vulnerability-table .vulnerability-not-affected::before { content: "영향 없음 판정"; }
+  .vulnerability-table .vulnerability-unmatched::before { content: "확정 일치 없음"; }
+  .vulnerability-table .numeric::before { color: var(--muted); font-size: 12px; }
+  .vulnerability-table .workflow-impact-link { padding: 5px 0 5px 5px; }
+  .vulnerability-table .expanded-detail-row, .vulnerability-table .expanded-detail-cell { display: block; }
+  .vulnerability-table .expanded-detail-content { padding: 10px; }
+  .drilldown-products { display: none; }
+  .drilldown-installations { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+  .drilldown-installations li {
+    display: grid; gap: 5px; padding: 10px; font-size: 13px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: var(--radius-control); overflow-wrap: anywhere;
+  }
+  .drilldown-installations li > div { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+  .drilldown-installations li > span { color: var(--muted); }
+  .installation-impact-table > tbody > tr > :nth-child(n+3) { grid-column: 1 / -1; }
+  .installation-impact-table .grid-value:nth-child(6)::before { content: "마지막 수집"; color: var(--muted); }
+}

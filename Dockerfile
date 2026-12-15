@@ -32,7 +32,7 @@ RUN pip install ".[server,postgres]" \
  && mkdir -p /data && chown swinv /data
 COPY --from=winagent /out/ /opt/swinventory/agents/
 USER swinv
-# /data 에는 설정 암호화 키(secret.key)가 생긴다. 볼륨을 잃으면 저장된 AI API 키를 복호화할 수 없다(재입력 필요).
+# /data 에는 암호화 키(secret.key)가 생긴다. DB와 함께 보존해야 민감 데이터와 AI API 키를 복호화할 수 있다.
 VOLUME /data
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \

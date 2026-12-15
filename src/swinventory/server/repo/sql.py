@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import threading
 from collections import defaultdict
@@ -10,7 +11,8 @@ from contextvars import ContextVar
 from typing import Any, Iterable, Iterator
 
 from sqlalchemy import (
-    Connection, Engine, Float, Numeric, String, Text, and_, bindparam, case, cast, create_engine, delete, distinct, event, exists, func, insert, inspect, literal, or_, select, text, union_all, update,
+    Connection, Engine, and_, bindparam, case, create_engine, delete, distinct, event, exists,
+    func, insert, or_, select, union_all, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
@@ -20,11 +22,14 @@ import ipaddress
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
 from swinventory.common.versioning import version_key
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
+from swinventory.server.repo.crypto import active_data_box
+from swinventory.server.repo.migrations import SqlMigrations
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.sql_query import visible_host
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, InventoryRepository
 from swinventory.server.repo.sql_approval import SqlApprovalMethods
-from swinventory.server.repo.sql_query import escape_like
 from swinventory.server.repo.sql_software import SqlSoftwareMethods
+from swinventory.server.repo.sql_vulnerabilities import SqlVulnerabilityMethods
 
 _MEMORY_URLS = {"sqlite://", "sqlite:///:memory:"}
 
@@ -43,22 +48,21 @@ def _bind_key(bind: str) -> tuple[int, int]:
     return ip.version, int(ip)
 
 
-class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRepository):
-    def __init__(self, engine: Engine):
+class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, SqlVulnerabilityMethods, SqlMigrations, InventoryRepository):
+    def __init__(self, engine: Engine, *, secret_box=None):  # noqa: ANN001
         self._engine = engine
+        self._secret_box = secret_box
+        self._data_box = secret_box.derive_box(b"swinventory/data-at-rest/v1") if secret_box is not None else None
+        self._asset_index_key = (secret_box.derive_key(b"swinventory/asset-no-index/v1")
+                                 if secret_box is not None else None)
+        self._data_key_check = (hmac.new(secret_box.derive_key(b"swinventory/data-key-check/v1"),
+                                         b"swinventory encrypted fields v1", hashlib.sha256).hexdigest()
+                                if secret_box is not None else None)
         self._auth_thread_lock = threading.RLock()
+        self._feed_lock = threading.Lock()
         self._tx: ContextVar[Connection | None] = ContextVar(f"inventory_tx_{id(self)}", default=None)
         S.metadata.create_all(engine)
-        # create_all 은 기존 테이블의 새 컬럼을 추가하지 않는다. 관리 자산 잠금·담당자 열은
-        # 이전 SQLite/PostgreSQL DB 에 값 보존하며 반복 안전하게 추가한다.
-        with engine.begin() as c:
-            self._migrate_assets(c)
-            self._migrate_vulnerability_feed_data_version(c)
-            self._migrate_vulnerability_match_origins(c)
-            self._migrate_removed_license_evidence(c)
-            if "host_id" not in {column["name"] for column in inspect(c).get_columns("access_tokens")}:
-                suffix = " IF NOT EXISTS" if c.dialect.name == "postgresql" else ""
-                c.execute(text(f"ALTER TABLE access_tokens ADD COLUMN{suffix} host_id VARCHAR(128)"))
+        self._migrate(engine)
         # 첫 행 생성도 여러 프로세스에서 멱등이다. 아래 UPDATE 가 DB 간 공통 쓰기 잠금이다.
         if engine.dialect.name == "postgresql":
             from sqlalchemy.dialects.postgresql import insert as guard_insert
@@ -67,95 +71,8 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
         with engine.begin() as c:
             c.execute(guard_insert(S.auth_guard).values(id=1, revision=0).on_conflict_do_nothing())
 
-    @staticmethod
-    def _vulnerability_packages():
-        """Installed packages plus a CVE-only virtual package for each Windows OS build."""
-        p, h, k = S.installed_packages, S.hosts, S.host_kernel_state
-        packages = select(p.c.host_id, p.c.source, p.c.name, p.c.arch, p.c.version)
-        windows = (select(h.c.host_id, literal("windows_os").label("source"), h.c.os_name.label("name"),
-                          literal("").label("arch"), k.c.running.label("version"))
-                   .select_from(h.join(k, k.c.host_id == h.c.host_id))
-                   .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != "")))
-        return union_all(packages, windows).subquery("vulnerability_packages")
-
-    @staticmethod
-    def _migrate_assets(conn: Connection) -> None:
-        """기존 자산 행을 유지하며 누락된 revision·담당자 컬럼을 추가한다."""
-        inspector = inspect(conn)
-        if "assets" not in inspector.get_table_names():
-            return
-        columns = {column["name"] for column in inspector.get_columns("assets")}
-        if "revision" not in columns:
-            conn.execute(text("ALTER TABLE assets ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"))
-        if "primary_owner" not in columns:
-            conn.execute(text("ALTER TABLE assets ADD COLUMN primary_owner VARCHAR(128) NOT NULL DEFAULT ''"))
-        if "secondary_owner" not in columns:
-            conn.execute(text("ALTER TABLE assets ADD COLUMN secondary_owner VARCHAR(128) NOT NULL DEFAULT ''"))
-
-    @staticmethod
-    def _migrate_vulnerability_feed_data_version(conn: Connection) -> None:
-        """기존 PostgreSQL 의 VARCHAR(64) 를 무손실 TEXT 로 넓힌다.
-
-        SQLite 는 VARCHAR(n) 길이를 제한하지 않아 기존 파일도 긴 커서를 저장할 수
-        있으므로 재작성하지 않는다. PostgreSQL 에서만 실제 bounded 컬럼일 때 ALTER 한다.
-        """
-        if conn.dialect.name != "postgresql":
-            return
-        inspector = inspect(conn)
-        if "vulnerability_feed_status" not in inspector.get_table_names():
-            return
-        columns = {column["name"]: column for column in inspector.get_columns("vulnerability_feed_status")}
-        column = columns.get("data_version")
-        if column is None:
-            return
-        column_type = column["type"]
-        if isinstance(column_type, String) and not isinstance(column_type, Text) and column_type.length is not None:
-            conn.execute(text("ALTER TABLE vulnerability_feed_status ALTER COLUMN data_version TYPE TEXT"))
-
-    @staticmethod
-    def _migrate_vulnerability_match_origins(conn: Connection) -> None:
-        """기존 수동 판정을 보존하면서 자동 출처와 버전별 검토 상태를 추가한다."""
-        inspector = inspect(conn)
-        tables = set(inspector.get_table_names())
-        if "vulnerability_product_matches" in tables:
-            columns = {column["name"] for column in inspector.get_columns("vulnerability_product_matches")}
-            if "match_source" not in columns:
-                conn.execute(text("ALTER TABLE vulnerability_product_matches ADD COLUMN match_source VARCHAR(16) NOT NULL DEFAULT 'manual'"))
-        if "vulnerability_match_versions" in tables:
-            columns = {column["name"] for column in inspector.get_columns("vulnerability_match_versions")}
-            if "status" not in columns:
-                conn.execute(text("ALTER TABLE vulnerability_match_versions ADD COLUMN status VARCHAR(24) NOT NULL DEFAULT 'affected_confirmed'"))
-        if "installed_packages" in tables:
-            columns = {column["name"] for column in inspector.get_columns("installed_packages")}
-            if "source_name" not in columns:
-                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN source_name VARCHAR(512) NOT NULL DEFAULT ''"))
-            if "source_version" not in columns:
-                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN source_version VARCHAR(256) NOT NULL DEFAULT ''"))
-            if "package_type" not in columns:
-                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN package_type VARCHAR(24) NOT NULL DEFAULT ''"))
-            if "dependency_scope" not in columns:
-                conn.execute(text("ALTER TABLE installed_packages ADD COLUMN dependency_scope VARCHAR(24) NOT NULL DEFAULT ''"))
-            conn.execute(text("""UPDATE installed_packages SET package_type='os'
-                WHERE package_type='' AND source IN ('dpkg','rpm','win_hotfix')"""))
-            conn.execute(text("""UPDATE installed_packages SET package_type='application'
-                WHERE package_type='' AND source='win_registry'"""))
-            conn.execute(text("""UPDATE installed_packages SET package_type='library'
-                WHERE package_type='' AND source IN ('npm','pypi','cargo','composer','nuget','rubygems','maven')"""))
-
-    @staticmethod
-    def _migrate_removed_license_evidence(conn: Connection) -> None:
-        """기존 두 요청 테이블에서 사용하지 않는 근거 열만 제거한다."""
-        inspector = inspect(conn)
-        tables = set(inspector.get_table_names())
-        for table_name in ("software_requests", "software_request_batches"):
-            if table_name not in tables:
-                continue
-            columns = {column["name"] for column in inspector.get_columns(table_name)}
-            if "license_evidence" in columns:
-                conn.execute(text(f"ALTER TABLE {table_name} DROP COLUMN license_evidence"))
-
     @classmethod
-    def from_url(cls, url: str) -> "SqlInventoryRepository":
+    def from_url(cls, url: str, *, secret_box=None) -> "SqlInventoryRepository":  # noqa: ANN001
         if url in _MEMORY_URLS:  # 인메모리는 커넥션 하나를 스레드 간 공유해야 테이블이 유지된다
             engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=StaticPool)
         else:
@@ -164,7 +81,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
             @event.listens_for(engine, "connect")
             def _fk_on(dbapi_conn, _record):  # noqa: ANN001
                 dbapi_conn.execute("PRAGMA foreign_keys=ON")
-        return cls(engine)
+        return cls(engine, secret_box=secret_box)
 
     # --- 트랜잭션 ---------------------------------------------------------
     @contextmanager
@@ -184,12 +101,13 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
 
     @contextmanager
     def _conn(self, write: bool = False) -> Iterator[Connection]:
-        active = self._tx.get()
-        if active is not None:
-            yield active
-            return
-        with (self._engine.begin() if write else self._engine.connect()) as conn:
-            yield conn
+        with active_data_box(self._data_box):
+            active = self._tx.get()
+            if active is not None:
+                yield active
+                return
+            with (self._engine.begin() if write else self._engine.connect()) as conn:
+                yield conn
 
     def ping(self) -> None:
         with self._conn() as c:
@@ -211,10 +129,11 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
 
     def get_host(self, host_id: str) -> HostRecord | None:
         with self._conn() as c:
-            row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()
+            row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id, visible_host(S.hosts.c.host_id))).mappings().first()
         if row is None:
             return None
         d = dict(row)
+        d.pop("has_errors", None)
         d["last_errors"] = json.loads(d["last_errors"])
         return HostRecord(**d)
 
@@ -223,6 +142,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
             "hostname": host.hostname, "os_family": host.os_family, "os_name": host.os_name,
             "os_version": host.os_version, "agent_version": host.agent_version,
             "last_seen": host.last_seen, "last_snapshot_at": host.last_snapshot_at,
+            "has_errors": bool(host.last_errors),
             "last_errors": json.dumps(host.last_errors, sort_keys=True),
         }
         with self._conn(write=True) as c:
@@ -386,6 +306,19 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
             row = c.execute(select(S.host_hardware).where(S.host_hardware.c.host_id == host_id)).mappings().first()
         return HardwareInfo.from_dict(dict(row)) if row else None
 
+    def asset_host_identities(self) -> list[dict[str, Any]]:
+        """자동 연결의 중복 후보 판정에 필요한 전체 식별자만 읽는다."""
+        h, a = S.hosts, S.host_addresses
+        with self._conn() as c:
+            rows = c.execute(select(h.c.host_id, h.c.hostname, a.c.ip)
+                             .select_from(h.outerjoin(a, a.c.host_id == h.c.host_id)))
+            hosts = {}
+            for hid, hostname, ip in rows:
+                entry = hosts.setdefault(hid, {"host_id": hid, "hostname": hostname, "ips": []})
+                if ip:
+                    entry["ips"].append(ip)
+            return list(hosts.values())
+
     def list_hardware(self) -> dict[str, HardwareInfo]:
         with self._conn() as c:
             return {r["host_id"]: HardwareInfo.from_dict(dict(r)) for r in c.execute(select(S.host_hardware)).mappings()}
@@ -429,7 +362,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def list_containers(self) -> list[dict[str, Any]]:
         t, h = S.host_containers, S.hosts
         with self._conn() as c:
-            rows = c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
+            rows = c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id)).where(visible_host(t.c.host_id))
                              .order_by(h.c.hostname, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)).mappings().all()
         return [dict(r) for r in rows]
 
@@ -437,7 +370,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
         t, h = S.host_k8s, S.hosts
         with self._conn() as c:
             rows = c.execute(select(t.c.host_id, h.c.hostname, t.c.cluster_id, t.c.api_server, t.c.version, t.c.runtime)
-                             .select_from(t.join(h, h.c.host_id == t.c.host_id)).order_by(h.c.hostname)).mappings().all()
+                             .select_from(t.join(h, h.c.host_id == t.c.host_id)).where(visible_host(t.c.host_id)).order_by(h.c.hostname)).mappings().all()
         return [dict(r) for r in rows]
 
     def add_events(self, host_id: str, snapshot_id: int | None, occurred_at: str,
@@ -463,10 +396,20 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
 
     def delete_host(self, host_id: str) -> bool:
         with self.transaction(), self._conn(write=True) as c:
-            if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id)).first() is None:
+            if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id).with_for_update()).first() is None:
                 return False
+            references = self._host_references(c, host_id)
+            if references:
+                raise ConflictError("SW 신청 범위 또는 신청·승인 이력이 연결된 호스트는 삭제할 수 없습니다.")
             self._delete_host_rows(c, host_id)
         return True
+
+    @staticmethod
+    def _host_references(c: Connection, host_id: str | None = None) -> set[str]:
+        tables = (S.software_request_host_scopes, S.software_request_hosts, S.software_approvals)
+        queries = [select(t.c.host_id) if host_id is None else
+                   select(t.c.host_id).where(t.c.host_id == host_id) for t in tables]
+        return set(c.scalars(union_all(*queries)))
 
     @staticmethod
     def _delete_host_rows(c: Connection, host_id: str) -> None:
@@ -482,10 +425,16 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
         e, s = S.change_events, S.snapshots
         with self.transaction(), self._conn(write=True) as c:
             if hosts_before:
-                ids = [r[0] for r in c.execute(select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before))]
+                candidates = (select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before)
+                              .order_by(S.hosts.c.host_id).with_for_update())
+                ids = c.scalars(candidates).all()
+                protected = self._host_references(c)
                 for host_id in ids:
+                    if host_id in protected:
+                        out["hosts_skipped"] = out.get("hosts_skipped", 0) + 1
+                        continue
                     self._delete_host_rows(c, host_id)
-                out["hosts"] = len(ids)
+                    out["hosts"] += 1
             if events_before:
                 out["events"] = c.execute(delete(e).where(e.c.occurred_at < events_before)).rowcount
             if snapshots_before:
@@ -544,6 +493,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     @staticmethod
     def _host_dict(row: Any) -> dict[str, Any]:
         d = dict(row)
+        d.pop("has_errors", None)
         d["last_errors"] = json.loads(d["last_errors"])
         return d
 
@@ -553,17 +503,34 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
         return [exists().where(and_(t.c.host_id == host_col, t.c.key == k, t.c.value == v))
                 for k, v in (tags or {}).items()]
 
+    def registration_hosts(self, since: str | None = None) -> list[dict[str, Any]]:
+        h, a = S.hosts, S.host_addresses
+        stmt = select(h.c.host_id, h.c.hostname, h.c.os_name, h.c.first_seen).where(visible_host(h.c.host_id))
+        if since:
+            stmt = stmt.where(h.c.first_seen >= since)
+        with self._conn() as c:
+            rows = [dict(r, ips=[]) for r in c.execute(stmt.order_by(h.c.host_id)).mappings()]
+            if since and rows:
+                ips = defaultdict(set)
+                for hid, ip in c.execute(select(a.c.host_id, a.c.ip).join(h, h.c.host_id == a.c.host_id)
+                                         .where(h.c.first_seen >= since, visible_host(h.c.host_id))):
+                    ips[hid].add(ip)
+                for row in rows:
+                    row["ips"] = sorted(ips[row["host_id"]], key=_ip_sort_key)
+            return rows
+
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
         stmt = (select(h, k.c.running, k.c.latest_installed, k.c.reboot_required)
                 .select_from(h.outerjoin(k, k.c.host_id == h.c.host_id)).order_by(h.c.host_id))
-        for cond in self._tag_filters(h.c.host_id, tags):
+        for cond in [visible_host(h.c.host_id), *self._tag_filters(h.c.host_id, tags)]:
             stmt = stmt.where(cond)
         with self._conn() as c:
             rows = c.execute(stmt).mappings().all()
             tags = self._tags_for(c, [r["host_id"] for r in rows])
             ips: dict[str, set[str]] = defaultdict(set)
-            for r in c.execute(select(S.host_addresses.c.host_id, S.host_addresses.c.ip)):
+            for r in c.execute(select(S.host_addresses.c.host_id, S.host_addresses.c.ip)
+                               .where(visible_host(S.host_addresses.c.host_id))):
                 ips[r.host_id].add(r.ip)
         out = []
         for r in rows:
@@ -575,7 +542,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
 
     def host_detail(self, host_id: str) -> dict[str, Any] | None:
         with self._conn() as c:
-            host = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()
+            host = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id, visible_host(S.hosts.c.host_id))).mappings().first()
             if host is None:
                 return None
             ks = c.execute(select(S.host_kernel_state).where(S.host_kernel_state.c.host_id == host_id)).mappings().first()
@@ -611,11 +578,12 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def overview(self, stale_before: str) -> dict[str, Any]:
         h, k = S.hosts, S.host_kernel_state
         with self._conn() as c:
-            total = c.execute(select(func.count()).select_from(h)).scalar_one()
-            healthy = c.execute(select(func.count()).select_from(h).where(and_(
-                h.c.last_errors == "{}", h.c.last_seen >= stale_before))).scalar_one()
-            stale = c.execute(select(func.count()).select_from(h).where(h.c.last_seen < stale_before)).scalar_one()
-            reboot = c.execute(select(func.count()).select_from(k).where(k.c.reboot_required.is_(True))).scalar_one()
+            total = c.execute(select(func.count()).select_from(h).where(visible_host(h.c.host_id))).scalar_one()
+            healthy = c.execute(select(func.count()).select_from(h).where(visible_host(h.c.host_id)).where(and_(
+                h.c.has_errors.is_(False), h.c.last_seen >= stale_before, h.c.last_snapshot_at >= stale_before))).scalar_one()
+            stale = c.execute(select(func.count()).select_from(h).where(visible_host(h.c.host_id)).where(or_(
+                h.c.last_seen < stale_before, h.c.last_snapshot_at < stale_before))).scalar_one()
+            reboot = c.execute(select(func.count()).select_from(k).where(visible_host(k.c.host_id), k.c.reboot_required.is_(True))).scalar_one()
         return {
             "host_count": total, "healthy_count": healthy,
             "stale_count": stale, "error_count": total - healthy - stale,  # error = 최근 수집됐지만 실패한 수집기가 있음
@@ -623,65 +591,14 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
             "reboot_required_count": reboot,
             "kernel_distribution": self.kernel_distribution(),
             "vulnerability_summary": self.vulnerability_overview(),
+            "vulnerability_feeds": self.vulnerability_feed_status(),
             "recent_events": self.list_events(limit=20),
-        }
-
-    def vulnerability_overview(self) -> dict[str, Any]:
-        """현재 설치 버전과 저장된 CVE 제품 판정을 기준으로 개요 집계를 만든다."""
-        cve, kev = S.vulnerability_cves, S.kev_entries
-        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, self._vulnerability_packages()
-        confirmed_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == m.c.source,
-            p.c.name == m.c.name, p.c.arch == m.c.arch, p.c.version == v.c.version))
-        confirmed = exists(select(m.c.cve_id).select_from(confirmed_from).where(and_(
-            m.c.cve_id == cve.c.cve_id, m.c.status == "affected_confirmed",
-            v.c.status == "affected_confirmed")).correlate(cve))
-        review_from = m.join(p, and_(p.c.source == m.c.source, p.c.name == m.c.name,
-            p.c.arch == m.c.arch))
-        needs_review_product = exists(select(m.c.cve_id).select_from(review_from).where(and_(
-            m.c.cve_id == cve.c.cve_id, m.c.status == "needs_review")).correlate(cve))
-        review_version_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == v.c.source,
-            p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
-        needs_review_version = exists(select(v.c.cve_id).select_from(review_version_from).where(and_(
-            m.c.cve_id == cve.c.cve_id, v.c.status == "needs_review")).correlate(cve))
-        needs_review = or_(needs_review_product, needs_review_version)
-        is_kev = exists(select(kev.c.cve_id).where(kev.c.cve_id == cve.c.cve_id).correlate(cve))
-        severity_value = func.upper(func.trim(func.coalesce(cve.c.cvss_severity, "")))
-        severity = case((severity_value.in_(("CRITICAL", "HIGH", "MEDIUM", "LOW")), severity_value),
-                        else_="UNSCORED").label("severity")
-        impact = case((confirmed, "confirmed"), (needs_review, "needs_review"),
-                      else_="other").label("impact")
-        classified = select(severity, impact, is_kev.label("is_kev")).select_from(cve).subquery()
-        stmt = (select(classified.c.severity, classified.c.impact, classified.c.is_kev,
-                       func.count().label("cve_count")).group_by(
-                           classified.c.severity, classified.c.impact, classified.c.is_kev))
-        counts = {name: 0 for name in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSCORED")}
-        confirmed_count = review_count = kev_count = 0
-        with self._conn() as c:
-            rows = c.execute(stmt).mappings().all()
-        for row in rows:
-            count = int(row["cve_count"])
-            if row["impact"] == "confirmed":
-                counts[row["severity"]] += count
-                confirmed_count += count
-                kev_count += count if row["is_kev"] else 0
-            elif row["impact"] == "needs_review":
-                review_count += count
-        return {
-            "confirmed_cve_count": confirmed_count,
-            "needs_review_cve_count": review_count,
-            "confirmed_kev_cve_count": kev_count,
-            "severity_distribution": [
-                {"severity": severity, "cve_count": counts[severity]}
-                for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNSCORED")
-            ],
         }
 
     def kernel_distribution(self) -> list[dict[str, Any]]:
         k = S.host_kernel_state
         with self._conn() as c:
-            rows = c.execute(select(k.c.running, func.count().label("n")).group_by(k.c.running)).all()
+            rows = c.execute(select(k.c.running, func.count().label("n")).where(visible_host(k.c.host_id)).group_by(k.c.running)).all()
         return [{"version": r.running, "host_count": r.n}
                 for r in sorted(rows, key=lambda r: (-r.n, r.running))]
 
@@ -695,7 +612,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
             q = q.where(k.c.reboot_required.is_(reboot_required))
         if running is not None:
             q = q.where(k.c.running == running)
-        for cond in self._tag_filters(h.c.host_id, tags):
+        for cond in [visible_host(h.c.host_id), *self._tag_filters(h.c.host_id, tags)]:
             q = q.where(cond)
         with self._conn() as c:
             rows = c.execute(q).mappings().all()
@@ -706,7 +623,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
                     since: str | None = None, limit: int | None = 100, offset: int = 0) -> list[dict[str, Any]]:
         e, h = S.change_events, S.hosts
-        q = select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id)).order_by(e.c.id.desc())
+        q = select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id)).where(visible_host(e.c.host_id)).order_by(e.c.id.desc())
         if host_id:
             q = q.where(e.c.host_id == host_id)
         if event_type:
@@ -729,7 +646,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
                      since: str | None = None) -> int:
         e = S.change_events
-        stmt = select(func.count()).select_from(e)
+        stmt = select(func.count()).select_from(e).where(visible_host(e.c.host_id))
         if host_id:
             stmt = stmt.where(e.c.host_id == host_id)
         if event_type:
@@ -775,7 +692,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
         stmt = (select(a.c.host_id, h.c.hostname, a.c.interface, i.c.mac, i.c.state, a.c.address, a.c.ip, a.c.family)
                 .select_from(a.join(h, h.c.host_id == a.c.host_id)
                              .join(i, and_(i.c.host_id == a.c.host_id, i.c.name == a.c.interface))))
-        for cond in self._tag_filters(h.c.host_id, tags):
+        for cond in [visible_host(h.c.host_id), *self._tag_filters(h.c.host_id, tags)]:
             stmt = stmt.where(cond)
         with self._conn() as c:
             rows = [dict(r) for r in c.execute(stmt).mappings()]
@@ -784,7 +701,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def list_ports(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         p, h = S.host_ports, S.hosts
         stmt = select(p.c.host_id, h.c.hostname, p.c.proto, p.c.port, p.c.bind).select_from(p.join(h, h.c.host_id == p.c.host_id))
-        for cond in self._tag_filters(h.c.host_id, tags):
+        for cond in [visible_host(h.c.host_id), *self._tag_filters(h.c.host_id, tags)]:
             stmt = stmt.where(cond)
         with self._conn() as c:
             rows = [dict(r) for r in c.execute(stmt).mappings()]
@@ -797,7 +714,7 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def _asset_values(self, values: dict[str, Any]) -> dict[str, Any]:
         # 구형 저장소 호출자도 담당자 없이 자산을 저장할 수 있다.
         out = {k: values.get(k, "") if k in {"primary_owner", "secondary_owner"} else values[k] for k in self._ASSET_FIELDS}
-        out["asset_no_key"] = values["asset_no"].casefold()
+        out["asset_no_key"] = self._asset_no_digest(values["asset_no"])
         return out
 
     def list_assets(self) -> list[dict[str, Any]]:
@@ -833,411 +750,6 @@ class SqlInventoryRepository(SqlApprovalMethods, SqlSoftwareMethods, InventoryRe
     def delete_asset(self, asset_id: int) -> bool:
         with self.transaction(), self._conn(write=True) as c:
             return c.execute(delete(S.assets).where(S.assets.c.id == asset_id)).rowcount > 0
-
-    # --- CVE / KEV -------------------------------------------------------
-    def _vulnerability_query(self, q: str, kev_only: bool, impact_status: str | None,
-                             host_id: str | None = None, product_source: str | None = None,
-                             product_name: str | None = None, product_arch: str | None = None,
-                             product_version: str | None = None):
-        cve, kev = S.vulnerability_cves, S.kev_entries
-        m, v, p = S.vulnerability_product_matches, S.vulnerability_match_versions, self._vulnerability_packages()
-
-        def product_filters(mapping, package, *, include_host: bool = True):
-            conditions = [mapping.c.cve_id == cve.c.cve_id,
-                package.c.source == mapping.c.source, package.c.name == mapping.c.name,
-                package.c.arch == mapping.c.arch]
-            for column, value in ((mapping.c.source, product_source), (mapping.c.name, product_name),
-                                  (mapping.c.arch, product_arch), (package.c.version, product_version)):
-                if value is not None:
-                    conditions.append(column == value)
-            if include_host and host_id is not None:
-                conditions.append(package.c.host_id == host_id)
-            return conditions
-
-        mapped_from = m.join(p, and_(p.c.source == m.c.source, p.c.name == m.c.name,
-                                     p.c.arch == m.c.arch))
-        review_version_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == v.c.source,
-            p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
-        needs_review_version = exists(select(v.c.cve_id).select_from(review_version_from).where(and_(
-            m.c.cve_id == cve.c.cve_id, v.c.status == "needs_review")).correlate(cve))
-        scoped_product = host_id is not None or any(value is not None for value in
-            (product_source, product_name, product_arch, product_version))
-        if scoped_product:
-            mapped_conditions = product_filters(m, p)
-            has_mapping = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(*mapped_conditions)))
-            review_product = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(
-                *mapped_conditions, m.c.status == "needs_review")))
-            review_version_conditions = product_filters(m, p)
-            has_review_version = exists(select(v.c.cve_id).select_from(review_version_from).where(and_(
-                *review_version_conditions, v.c.status == "needs_review")))
-            has_review = or_(review_product, has_review_version)
-            has_non_negative = exists(select(m.c.cve_id).select_from(mapped_from).where(and_(
-                *mapped_conditions, m.c.status != "not_affected")))
-        else:
-            has_mapping = exists(select(m.c.cve_id).where(m.c.cve_id == cve.c.cve_id))
-            review_product = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
-                m.c.status == "needs_review")))
-            has_review = or_(review_product, needs_review_version)
-            has_non_negative = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
-                m.c.status != "not_affected")))
-
-        confirmed_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == v.c.source,
-            p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
-        confirmed_conditions = product_filters(m, p)
-        has_confirmed = exists(select(m.c.cve_id).select_from(confirmed_from).where(and_(
-            *confirmed_conditions, m.c.status == "affected_confirmed", v.c.status == "affected_confirmed")))
-        impact = case((has_confirmed, "confirmed"), (has_review, "needs_review"),
-                      (and_(has_mapping, ~has_non_negative), "not_affected"),
-                      (has_mapping, "no_observed_match"), else_="not_assessed").label("impact_status")
-
-        all_confirmed_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch)).join(p, and_(p.c.source == v.c.source,
-            p.c.name == v.c.name, p.c.arch == v.c.arch, p.c.version == v.c.version))
-        legacy_conditions = product_filters(m, p, include_host=False)
-        confirmed_host_count = (select(func.count(distinct(p.c.host_id))).select_from(all_confirmed_from)
-            .where(and_(*legacy_conditions, m.c.status == "affected_confirmed", v.c.status == "affected_confirmed"))
-            .correlate(cve).scalar_subquery().label("host_count"))
-        filtered_confirmed_host_count = (select(func.count(distinct(p.c.host_id))).select_from(all_confirmed_from)
-            .where(and_(*product_filters(m, p), m.c.status == "affected_confirmed", v.c.status == "affected_confirmed"))
-            .correlate(cve).scalar_subquery().label("confirmed_host_count"))
-        install_count = (select(func.count()).select_from(all_confirmed_from)
-            .where(and_(*product_filters(m, p), m.c.status == "affected_confirmed", v.c.status == "affected_confirmed"))
-            .correlate(cve).scalar_subquery().label("install_count"))
-
-        def mapped_host_count(status: str, *, unmatched: bool = False, label: str):
-            conditions = product_filters(m, p)
-            conditions.append(m.c.status == status)
-            if unmatched:
-                has_exact_version = exists(select(v.c.version).where(and_(v.c.cve_id == m.c.cve_id,
-                    v.c.source == m.c.source, v.c.name == m.c.name, v.c.arch == m.c.arch,
-                    v.c.version == p.c.version, v.c.status == "affected_confirmed")))
-                conditions.append(~has_exact_version)
-            return (select(func.count(distinct(p.c.host_id))).select_from(mapped_from)
-                    .where(and_(*conditions)).correlate(cve).scalar_subquery().label(label))
-
-        review_match_host_count = mapped_host_count("needs_review", label="needs_review_host_count")
-        review_version_host_count = (select(func.count(distinct(p.c.host_id))).select_from(review_version_from)
-            .where(and_(*product_filters(m, p), v.c.status == "needs_review", m.c.status != "needs_review"))
-            .correlate(cve).scalar_subquery())
-        review_host_count = (review_match_host_count + review_version_host_count).label("needs_review_host_count")
-        not_affected_host_count = mapped_host_count("not_affected", label="not_affected_host_count")
-        unmatched_host_count = mapped_host_count("affected_confirmed", unmatched=True,
-                                                  label="no_observed_match_host_count")
-        stmt = select(cve.c.cve_id, cve.c.description, cve.c.published_at, cve.c.modified_at, cve.c.cvss_score,
-                      cve.c.cvss_severity, cve.c.nvd_status, kev.c.vendor, kev.c.product, kev.c.date_added,
-                      kev.c.due_date, kev.c.ransomware_use, kev.c.catalog_version, impact,
-                      confirmed_host_count, filtered_confirmed_host_count, review_host_count,
-                      not_affected_host_count, unmatched_host_count, install_count).select_from(
-                          cve.outerjoin(kev, kev.c.cve_id == cve.c.cve_id))
-        if q:
-            pattern = f"%{escape_like(q.casefold())}%"
-            mapped_product_match = exists(select(m.c.cve_id).where(and_(m.c.cve_id == cve.c.cve_id,
-                func.lower(m.c.name).like(pattern, escape="\\"))))
-            stmt = stmt.where(or_(func.lower(cve.c.cve_id).like(pattern, escape="\\"),
-                                  func.lower(cve.c.description).like(pattern, escape="\\"),
-                                  func.lower(kev.c.vendor).like(pattern, escape="\\"),
-                                  func.lower(kev.c.product).like(pattern, escape="\\"), mapped_product_match))
-        if kev_only:
-            stmt = stmt.where(kev.c.cve_id.is_not(None))
-        if scoped_product:
-            stmt = stmt.where(has_mapping)
-        if impact_status == "affected":
-            stmt = stmt.where(impact.in_(("confirmed", "needs_review")))
-        elif impact_status:
-            stmt = stmt.where(impact == impact_status)
-        return stmt, cve, kev
-
-    def list_vulnerabilities(self, *, q: str = "", kev_only: bool = False, impact_status: str | None = None,
-                             offset: int = 0, limit: int = 50, host_id: str | None = None,
-                             product_source: str | None = None, product_name: str | None = None,
-                             product_arch: str | None = None, product_version: str | None = None) -> tuple[int, list[dict[str, Any]]]:
-        stmt, cve, kev = self._vulnerability_query(q, kev_only, impact_status, host_id, product_source,
-            product_name, product_arch, product_version)
-        total_query = stmt.with_only_columns(cve.c.cve_id).order_by(None).subquery()
-        priority = case((kev.c.cve_id.is_not(None), 0), else_=1)
-        if self._engine.dialect.name == "postgresql":
-            valid_score = cve.c.cvss_score.op("~")(r"^[0-9]+(\.[0-9]+)?$")
-            numeric_score = case((valid_score, cast(cve.c.cvss_score, Numeric())), else_=None)
-        else:
-            score_text = cve.c.cvss_score
-            valid_score = and_(score_text.is_not(None), score_text != "",
-                score_text.op("NOT GLOB")("*[^0-9.]*"),
-                func.length(score_text) - func.length(func.replace(score_text, ".", "")) <= 1,
-                func.replace(score_text, ".", "") != "")
-            numeric_score = case((valid_score, cast(score_text, Float())), else_=None)
-
-        with self._conn() as c:
-            total = int(c.execute(select(func.count()).select_from(total_query)).scalar_one())
-            rows = c.execute(stmt.order_by(priority, kev.c.date_added.desc(), numeric_score.desc().nulls_last(),
-                                           cve.c.cve_id).offset(offset).limit(limit)).mappings().all()
-            return total, [dict(r) for r in rows]
-
-    def vulnerability_detail(self, cve_id: str) -> dict[str, Any] | None:
-        c, k, m, v, p, h = (S.vulnerability_cves, S.kev_entries, S.vulnerability_product_matches,
-                            S.vulnerability_match_versions, S.installed_packages, S.hosts)
-        with self._conn() as conn:
-            row = conn.execute(select(c).where(c.c.cve_id == cve_id)).mappings().first()
-            if row is None:
-                return None
-            data = dict(row)
-            for key in ("cvss_metrics", "references", "configurations"):
-                data[key] = json.loads(data[key] or ("{}" if key == "cvss_metrics" else "[]"))
-            kev = conn.execute(select(k).where(k.c.cve_id == cve_id)).mappings().first()
-            data["kev"] = dict(kev) if kev else None
-            maps = conn.execute(select(m).where(m.c.cve_id == cve_id).order_by(m.c.name, m.c.source)).mappings().all()
-            details = []
-            for mapping in maps:
-                item = dict(mapping)
-                version_rows = conn.execute(select(v.c.version, v.c.status).where(and_(v.c.cve_id == cve_id,
-                    v.c.source == item["source"], v.c.name == item["name"], v.c.arch == item["arch"])).order_by(v.c.version)).all()
-                version_assessments = [dict(version=row[0], status=row[1]) for row in version_rows]
-                versions = [row["version"] for row in version_assessments if row["status"] == "affected_confirmed"]
-                item["affected_versions"] = versions
-                item["needs_review_versions"] = [row["version"] for row in version_assessments if row["status"] == "needs_review"]
-                if item["source"] == "windows_os":
-                    kernel = S.host_kernel_state
-                    stmt = (select(h.c.host_id, h.c.hostname, h.c.last_seen,
-                                   literal("windows_os").label("source"), h.c.os_name.label("name"),
-                                   literal("").label("arch"), kernel.c.running.label("version"))
-                            .select_from(h.join(kernel, kernel.c.host_id == h.c.host_id))
-                            .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name == item["name"],
-                                        kernel.c.running != ""))
-                            .order_by(h.c.hostname, kernel.c.running))
-                else:
-                    stmt = (select(p.c.host_id, h.c.hostname, h.c.last_seen, p.c.source, p.c.name, p.c.arch, p.c.version)
-                            .select_from(p.join(h, h.c.host_id == p.c.host_id))
-                            .where(and_(p.c.source == item["source"], p.c.name == item["name"], p.c.arch == item["arch"]))
-                            .order_by(h.c.hostname, p.c.version))
-                observed = [dict(r) for r in conn.execute(stmt).mappings()]
-                for installation in observed:
-                    version_status = next((row["status"] for row in version_assessments
-                                           if row["version"] == installation["version"]), None)
-                    installation["impact_status"] = ("confirmed" if version_status == "affected_confirmed"
-                        else "needs_review" if version_status == "needs_review"
-                        else "no_observed_match" if item["status"] == "affected_confirmed" else item["status"])
-                item["observed_installations"] = observed
-                item["installations"] = ([row.copy() for row in observed if row["impact_status"] == "confirmed"]
-                    if item["status"] == "affected_confirmed" and versions else [row.copy() for row in observed])
-                details.append(item)
-            data["matches"] = details
-            data["feed_status"] = [dict(r) for r in conn.execute(select(S.vulnerability_feed_status).order_by(
-                S.vulnerability_feed_status.c.source)).mappings()]
-            return data
-
-    def update_vulnerability_match(self, cve_id: str, source: str, name: str, arch: str,
-                                   values: dict[str, Any], actor_id: str, at: str,
-                                   expected_revision: int | None) -> dict[str, Any]:
-        m, ev, v, cve, p = (S.vulnerability_product_matches, S.vulnerability_match_events,
-                            S.vulnerability_match_versions, S.vulnerability_cves, self._vulnerability_packages())
-        with self.transaction(), self._conn(write=True) as conn:
-            if conn.execute(select(cve.c.cve_id).where(cve.c.cve_id == cve_id)).first() is None:
-                raise KeyError("CVE not found")
-            if conn.execute(select(p.c.host_id).where(and_(p.c.source == source, p.c.name == name,
-                    p.c.arch == arch)).limit(1)).first() is None:
-                raise KeyError("software product not found")
-            current = conn.execute(select(m).where(and_(m.c.cve_id == cve_id, m.c.source == source,
-                m.c.name == name, m.c.arch == arch))).mappings().first()
-            if current is None:
-                if expected_revision is not None:
-                    raise ConflictError("vulnerability match changed")
-                revision, old = 1, None
-                conn.execute(insert(m).values(cve_id=cve_id, source=source, name=name, arch=arch,
-                    **{k: value for k, value in values.items() if k != "affected_versions"},
-                    affected_versions=json.dumps(values.get("affected_versions", [])),
-                    match_source="manual", updated_by=actor_id, updated_at=at, revision=revision))
-            else:
-                if expected_revision is None or current["revision"] != expected_revision:
-                    raise ConflictError("vulnerability match changed")
-                revision, old = expected_revision + 1, current["status"]
-                result = conn.execute(update(m).where(and_(m.c.cve_id == cve_id, m.c.source == source,
-                    m.c.name == name, m.c.arch == arch, m.c.revision == expected_revision)).values(
-                    **{k: value for k, value in values.items() if k != "affected_versions"},
-                    affected_versions=json.dumps(values.get("affected_versions", [])),
-                    match_source="manual", updated_by=actor_id, updated_at=at, revision=revision))
-                if result.rowcount != 1:
-                    raise ConflictError("vulnerability match changed")
-            conn.execute(delete(v).where(and_(v.c.cve_id == cve_id, v.c.source == source,
-                v.c.name == name, v.c.arch == arch)))
-            versions = values.get("affected_versions", [])
-            if versions:
-                conn.execute(insert(v), [dict(cve_id=cve_id, source=source, name=name, arch=arch, version=version,
-                                              status="affected_confirmed")
-                                         for version in versions])
-            conn.execute(insert(ev).values(cve_id=cve_id, source=source, name=name, arch=arch,
-                old_status=old, new_status=values["status"], evidence=values["evidence"],
-                changed_by=actor_id, changed_at=at))
-            return {"cve_id": cve_id, "source": source, "name": name, "arch": arch, **values,
-                    "updated_by": actor_id, "updated_at": at, "revision": revision}
-
-    def vulnerability_feed_status(self) -> list[dict[str, Any]]:
-        with self._conn() as c:
-            return [dict(r) for r in c.execute(select(S.vulnerability_feed_status).order_by(
-                S.vulnerability_feed_status.c.source)).mappings()]
-
-    def replace_cisa_kev(self, values: list[dict[str, Any]], catalog_version: str, fetched_at: str) -> None:
-        k, cve = S.kev_entries, S.vulnerability_cves
-        with self.transaction(), self._conn(write=True) as conn:
-            conn.execute(delete(k))
-            for value in values:
-                cid = value["cve_id"]
-                current = conn.execute(select(cve.c.cve_id).where(cve.c.cve_id == cid)).first()
-                if current:
-                    conn.execute(update(cve).where(cve.c.cve_id == cid).values(
-                        description=value["description"], modified_at=value.get("modified_at"),
-                        references=json.dumps(value.get("references", []), sort_keys=True)))
-                else:
-                    conn.execute(insert(cve).values(cve_id=cid, description=value["description"], published_at=None,
-                        modified_at=value.get("modified_at"), cvss_score=None, cvss_severity=None,
-                        cvss_metrics="{}", nvd_status="", references=json.dumps(value.get("references", []), sort_keys=True),
-                        configurations="[]", nvd_fetched_at=None))
-                conn.execute(insert(k).values(cve_id=cid, vendor=value["vendor"], product=value["product"],
-                    vulnerability_name=value["vulnerability_name"], date_added=value["date_added"], due_date=value["due_date"],
-                    ransomware_use=value["ransomware_use"], required_action=value["required_action"], notes=value["notes"],
-                    catalog_version=catalog_version, fetched_at=fetched_at))
-
-    def upsert_nvd_vulnerabilities(self, values: list[dict[str, Any]], fetched_at: str) -> None:
-        t = S.vulnerability_cves
-        with self.transaction(), self._conn(write=True) as conn:
-            for value in values:
-                data = {**value, "cvss_metrics": json.dumps(value["cvss_metrics"], sort_keys=True),
-                        "references": json.dumps(value["references"], sort_keys=True),
-                        "configurations": json.dumps(value["configurations"], sort_keys=True),
-                        "nvd_fetched_at": fetched_at}
-                if conn.execute(select(t.c.cve_id).where(t.c.cve_id == value["cve_id"])).first():
-                    conn.execute(update(t).where(t.c.cve_id == value["cve_id"]).values(**{k: v for k, v in data.items() if k != "cve_id"}))
-                else:
-                    conn.execute(insert(t).values(**data))
-
-    def vulnerability_mapping_inputs(self) -> list[dict[str, Any]]:
-        p, h = S.installed_packages, S.hosts
-        stmt = (select(p.c.source, p.c.name, p.c.arch, p.c.version, p.c.source_name, p.c.source_version,
-                       h.c.os_family, h.c.os_name, h.c.os_version)
-                .select_from(p.join(h, h.c.host_id == p.c.host_id))
-                .order_by(p.c.source, p.c.name, p.c.arch, p.c.version, h.c.os_name, h.c.os_version))
-        with self._conn() as conn:
-            return [dict(row) for row in conn.execute(stmt).mappings()]
-
-    def windows_vulnerability_inputs(self) -> list[dict[str, Any]]:
-        h, k = S.hosts, S.host_kernel_state
-        stmt = (select(literal("windows_os").label("source"), h.c.os_name.label("name"),
-                       literal("").label("arch"), k.c.running.label("version"), h.c.os_family,
-                       h.c.os_name, h.c.os_version)
-                .select_from(h.join(k, k.c.host_id == h.c.host_id))
-                .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != ""))
-                .order_by(h.c.os_name, k.c.running))
-        with self._conn() as conn:
-            return [dict(row) for row in conn.execute(stmt).mappings()]
-
-    def windows_vulnerability_cves(self) -> list[dict[str, Any]]:
-        table = S.vulnerability_cves
-        stmt = select(table.c.cve_id, table.c.configurations).where(table.c.configurations != "[]")
-        with self._conn() as conn:
-            rows = []
-            for row in conn.execute(stmt).mappings():
-                try:
-                    configurations = json.loads(row["configurations"] or "[]")
-                except (ValueError, TypeError):
-                    continue
-                if isinstance(configurations, list) and configurations:
-                    rows.append({"cve_id": row["cve_id"], "configurations": configurations})
-            return rows
-
-    def vulnerability_product_search(self, q: str, limit: int = 100) -> list[dict[str, Any]]:
-        p, h, k = S.installed_packages, S.hosts, S.host_kernel_state
-        needle = q.casefold().strip()
-        pattern = f"%{escape_like(needle)}%"
-        stmt = (select(p.c.source, p.c.name, p.c.arch)
-                .group_by(p.c.source, p.c.name, p.c.arch)
-                .order_by(p.c.name, p.c.source, p.c.arch))
-        if needle:
-            stmt = stmt.where(func.lower(p.c.name).like(pattern, escape="\\"))
-        windows_stmt = (select(h.c.os_name.label("name"))
-                        .select_from(h.join(k, k.c.host_id == h.c.host_id))
-                        .where(and_(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != ""))
-                        .group_by(h.c.os_name))
-        if needle:
-            windows_stmt = windows_stmt.where(func.lower(h.c.os_name).like(pattern, escape="\\"))
-        with self._conn() as conn:
-            products = [dict(row) for row in conn.execute(stmt).mappings()]
-            products.extend({"source": "windows_os", "name": row["name"], "arch": ""}
-                            for row in conn.execute(windows_stmt).mappings())
-        return sorted(products, key=lambda row: (row["name"].casefold(), row["source"], row["arch"]))[:limit]
-
-    def upsert_osv_vulnerabilities(self, values: list[dict[str, Any]], fetched_at: str) -> None:
-        """OSV에서 발견된 CVE를 조회 가능하게 추가하되 기존 NVD 원자료는 덮지 않는다."""
-        table = S.vulnerability_cves
-        with self.transaction(), self._conn(write=True) as conn:
-            for value in values:
-                if conn.execute(select(table.c.cve_id).where(table.c.cve_id == value["cve_id"])).first():
-                    continue
-                conn.execute(insert(table).values(cve_id=value["cve_id"],
-                    description=value.get("description", ""), published_at=None,
-                    modified_at=value.get("modified_at"), cvss_score=None, cvss_severity=None,
-                    cvss_metrics="{}", nvd_status="", references=json.dumps(value.get("references", []), sort_keys=True),
-                    configurations="[]", nvd_fetched_at=None))
-
-    def replace_automated_vulnerability_matches(self, values: list[dict[str, Any]], actor_id: str,
-                                                at: str, match_source: str = "osv") -> int:
-        matches, versions = S.vulnerability_product_matches, S.vulnerability_match_versions
-        with self.transaction(), self._conn(write=True) as conn:
-            old = conn.execute(select(matches.c.cve_id, matches.c.source, matches.c.name, matches.c.arch)
-                               .where(matches.c.match_source == match_source)).mappings().all()
-            for row in old:
-                key = and_(versions.c.cve_id == row["cve_id"], versions.c.source == row["source"],
-                           versions.c.name == row["name"], versions.c.arch == row["arch"])
-                conn.execute(delete(versions).where(key))
-            conn.execute(delete(matches).where(matches.c.match_source == match_source))
-            inserted = 0
-            for value in values:
-                key = and_(matches.c.cve_id == value["cve_id"], matches.c.source == value["source"],
-                           matches.c.name == value["name"], matches.c.arch == value["arch"])
-                # 사람의 판정은 피드 동기화가 수정하거나 제거하지 않는다.
-                if conn.execute(select(matches.c.cve_id).where(key)).first():
-                    continue
-                confirmed = sorted(set(value.get("confirmed_versions", [])))
-                review = sorted(set(value.get("review_versions", [])) - set(confirmed))
-                if not confirmed and not review:
-                    continue
-                conn.execute(insert(matches).values(cve_id=value["cve_id"], source=value["source"],
-                    name=value["name"], arch=value["arch"],
-                    status="affected_confirmed" if confirmed else "needs_review",
-                    evidence=value["evidence"], conditions=value.get("conditions", ""),
-                    affected_versions=json.dumps(confirmed), match_source=match_source, updated_by=actor_id,
-                    updated_at=at, revision=1))
-                version_rows = [dict(cve_id=value["cve_id"], source=value["source"], name=value["name"],
-                                     arch=value["arch"], version=version, status="affected_confirmed")
-                                for version in confirmed]
-                version_rows.extend(dict(cve_id=value["cve_id"], source=value["source"], name=value["name"],
-                                         arch=value["arch"], version=version, status="needs_review")
-                                    for version in review)
-                if version_rows:
-                    conn.execute(insert(versions), version_rows)
-                inserted += 1
-            return inserted
-
-    def record_vulnerability_feed(self, source: str, state: str, attempted_at: str, succeeded_at: str | None,
-                                  error: str, data_version: str, records: int) -> None:
-        t = S.vulnerability_feed_status
-        with self.transaction(), self._conn(write=True) as conn:
-            current = conn.execute(select(t).where(t.c.source == source)).mappings().first()
-            if current is None:
-                values = dict(source=source, state=state, last_success_at=succeeded_at,
-                    last_attempt_at=attempted_at, last_error=error, data_version=data_version, records=records)
-                conn.execute(insert(t).values(**values))
-            elif succeeded_at:
-                conn.execute(update(t).where(t.c.source == source).values(state=state,
-                    last_success_at=succeeded_at, last_attempt_at=attempted_at, last_error=error,
-                    data_version=data_version, records=records))
-            elif state == "partial":
-                conn.execute(update(t).where(t.c.source == source).values(state=state,
-                    last_attempt_at=attempted_at, last_error=error, data_version=data_version, records=records))
-            else:
-                # 실패 시 이전 성공 데이터와 버전은 보존한다.
-                conn.execute(update(t).where(t.c.source == source).values(state="failed",
-                    last_attempt_at=attempted_at, last_error=error))
-
 
     @contextmanager
     def auth_lock(self):

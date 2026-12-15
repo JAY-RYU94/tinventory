@@ -4,6 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Literal, TypedDict
 
+PackageType = Literal["os", "library", "application"]
 CatalogSort = Literal["name", "versions", "hosts"]
 InstallationSort = Literal["hostname", "asset_no", "owners", "arch", "source"]
 Direction = Literal["asc", "desc"]
@@ -28,12 +29,12 @@ class SoftwareInventoryRepository(ABC):
 
     @abstractmethod
     def software_catalog(self, q: str, host: str | None, sort: CatalogSort, direction: Direction,
-                         offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
+                         offset: int, limit: int, package_type: PackageType | None = None) -> tuple[int, list[dict[str, Any]]]: ...
 
     @abstractmethod
-    def software_versions(self, name: str, host: str | None) -> list[dict[str, Any]]: ...
+    def software_versions(self, name: str, host: str | None, package_type: PackageType | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
     def software_installations(self, name: str, version: str, *, host: str | None, q: str,
                                sort: InstallationSort, direction: Direction, offset: int, limit: int,
-                               linked_assets: list[LinkedAsset]) -> tuple[int, int, list[dict[str, Any]]]: ...
+                               linked_assets: list[LinkedAsset], package_type: PackageType | None = None) -> tuple[int, int, list[dict[str, Any]]]: ...

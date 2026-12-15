@@ -63,3 +63,14 @@ def test_rpm_real_error_is_failure():
         rpm_kernel_cmd("kernel-core"): CommandResult(1, "error: cannot open Packages database\n"),
     }))
     assert not c.collect().ok
+
+
+def test_source_rpm_preserves_epoch_and_source_names_with_hyphens():
+    assert "%{SOURCERPM}" in RPM_LIST_CMD[-1]
+    raw = ("sample-core\t2:1.2-3.el9\tx86_64\tsample-suite-1.2-3.el9.src.rpm\n"
+           "second\t0:1.0-1.el9\tnoarch\tsecond-1.0-1.el9.nosrc.rpm\n"
+           "third\t0:1.0-1.el9\tnoarch\t(none)\n")
+    result = RpmSoftware(FakeCommandRunner({RPM_LIST_CMD: CommandResult(0, raw)})).collect()
+    assert result.ok
+    assert [(p.source_name, p.source_version) for p in result.value] == [
+        ("sample-suite", "2:1.2-3.el9"), ("second", "1.0-1.el9"), ("", "")]

@@ -32,9 +32,12 @@ export function UserDialog({ user, initial, remember, roleLabel, submit, onClose
     </FormField>}
     <FormField label={user ? "사용자 권한" : "초기 권한"}>
       <select value={draft.role} onChange={(event) => change({ role: event.target.value })}>
-        {["read", "request", "admin"].map((role) => <option value={role} key={role}>{roleLabel(role)}</option>)}
+        {["read", "request", "admin"].map((role) => <option value={role} key={role}>{role === "read" ? "전체 조회" : roleLabel(role)}</option>)}
       </select>
     </FormField>
+    <p className="hint full">{{ read: "모든 서버를 조회할 수 있습니다. SW 사용 신청은 할 수 없습니다.",
+      request: "할당된 서버만 조회하고 SW 사용을 신청할 수 있습니다. 사용자 목록의 서버 할당에서 범위를 지정하세요.",
+      admin: "전체 서버와 사용자, 설정을 관리할 수 있습니다." }[draft.role]}</p>
     {user && <>
       <FormField label="계정 활성"><input type="checkbox" checked={draft.active} onChange={(event) => change({ active: event.target.checked })} /></FormField>
       <FormField label="비밀번호 초기화" hint="비워 두면 유지합니다.">
@@ -57,14 +60,14 @@ export function ScopeDialog({ user, hosts, initialIds, history, time, opener, on
     { title: "이전 범위", render: (row) => `${row.old_host_ids.length}대` },
     { title: "새 범위", render: (row) => `${row.new_host_ids.length}대` },
   ];
-  return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} opener={opener} onClose={onClose}
+  return <ActionFormDialog title={`${user.username} · 서버 할당`} opener={opener} onClose={onClose}
     submit={() => submit([...selected])} errorMessage={errorMessage} label="범위 저장">
     <div className="full">
-      <p className="hint">요청 가능한 호스트를 지정합니다. 업무용 앱은 지정된 호스트에서 승인 요청할 수 있습니다.</p>
+      <p className="hint">담당자는 할당된 서버만 조회하고 SW 사용을 신청할 수 있습니다. 할당을 해제하면 해당 서버의 기존 신청 내역도 보이지 않습니다.</p>
       <input type="search" aria-label="호스트 범위 검색" placeholder="호스트명·호스트 ID·자산번호·IP 검색"
         value={search} onChange={(event) => setSearch(event.target.value)} />
       <p className="hint" role="status">선택 {selected.size}대</p>
-      <div className="scope-list" role="group" aria-label="요청 가능 호스트">
+      <div className="scope-list" role="group" aria-label="할당할 서버">
         {!filtered.length && <div className="empty">조건에 맞는 호스트가 없습니다.</div>}
         {filtered.map((host) => <label className="scope-row" key={host.host_id}>
           <input type="checkbox" aria-label={`${host.hostname} (${host.host_id})`} checked={selected.has(host.host_id)}
@@ -150,7 +153,8 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
       {ingest && <FormField label="호스트 ID" hint="호스트 상세의 ID를 입력하세요. 새 호스트는 Linux machine-id 또는 Windows MachineGuid를 사용합니다.">
         <input type="text" required maxLength={128} value={draft.hostId || ""} onChange={(event) => change({ hostId: event.target.value })} />
       </FormField>}
-      <p className="hint full">{{ read: "서버·소프트웨어·네트워크 정보를 조회합니다.",
+      <p className="hint full">{{ read: users.find((user) => user.id === draft.owner)?.role === "request"
+        ? "이 담당자에게 할당된 서버만 조회할 수 있습니다." : "전체 서버·소프트웨어·네트워크 정보를 조회합니다.",
         admin: "사용자·권한·설정 변경과 데이터 삭제를 포함한 관리 작업을 허용합니다.", ingest: "지정한 호스트의 수집 정보만 전송할 수 있습니다." }[draft.role]}</p>
       <FormField label="만료 기간"><select value={draft.hours} onChange={(event) => change({ hours: event.target.value })}>
         {[["24", "1일"], ["168", "7일"], ["720", "30일"], ["custom", "직접 입력"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}

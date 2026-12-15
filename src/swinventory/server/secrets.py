@@ -62,5 +62,10 @@ class SecretBox:
 
 
     def derive_key(self, purpose: bytes) -> bytes:
-        """서명 키는 암호화 키와 용도를 분리해 파생한다. 원본 키는 노출하지 않는다."""
+        """원본 비밀에서 용도를 분리한 키를 파생한다. 원본 키는 노출하지 않는다."""
         return hmac.new(self._key, purpose, hashlib.sha256).digest()
+
+    def derive_box(self, purpose: bytes) -> "SecretBox":
+        """독립 용도의 암호화 키를 파생해 사용한다."""
+        derived = base64.urlsafe_b64encode(self.derive_key(purpose))
+        return SecretBox(derived)

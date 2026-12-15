@@ -11,7 +11,7 @@ from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.params import FORMAT
 from swinventory.server.assets import AssetService
 from swinventory.server.assetview import AssetBook
-from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, SoftwareInventoryRepository
+from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, PackageType, SoftwareInventoryRepository
 
 
 class CatalogItem(BaseModel):
@@ -64,20 +64,20 @@ def build_router(repo: SoftwareInventoryRepository, require_read: Callable[..., 
 
     @router.get("/software-catalog", dependencies=read, response_model=Page[CatalogItem])
     def software_catalog(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128),
-                         sort: CatalogSort = "name", direction: Direction = "asc",
+                         package_type: PackageType | None = None, sort: CatalogSort = "name", direction: Direction = "asc",
                          page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200)) -> dict:
-        total, rows = repo.software_catalog(q.strip(), host, sort, direction, (page - 1) * page_size, page_size)
+        total, rows = repo.software_catalog(q.strip(), host, sort, direction, (page - 1) * page_size, page_size, package_type)
         return {"items": rows, "total": total, "page": page, "page_size": page_size}
 
     @router.get("/software-versions", dependencies=read, response_model=list[VersionItem])
     def software_versions(name: str = Query(min_length=1, max_length=512),
-                          host: str | None = Query(None, max_length=128)) -> list[dict]:
-        return repo.software_versions(name, host)
+                          host: str | None = Query(None, max_length=128), package_type: PackageType | None = None) -> list[dict]:
+        return repo.software_versions(name, host, package_type)
 
     @router.get("/software-installations", dependencies=read, response_model=InstallationPage)
     def software_installations(name: str = Query(min_length=1, max_length=512), version: str = Query(max_length=256),
                                host: str | None = Query(None, max_length=128), q: str = Query("", max_length=200),
-                               sort: InstallationSort = "hostname", direction: Direction = "asc",
+                               package_type: PackageType | None = None, sort: InstallationSort = "hostname", direction: Direction = "asc",
                                page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200)) -> dict:
         term = q.strip()
         book = assets.book() if term or sort in {"asset_no", "owners"} else None
@@ -89,7 +89,7 @@ def build_router(repo: SoftwareInventoryRepository, require_read: Callable[..., 
                       for host_id, asset in book.linked_assets()]
         total, host_count, rows = repo.software_installations(
             name, version, host=host, q=term, sort=sort, direction=direction,
-            offset=(page - 1) * page_size, limit=page_size, linked_assets=linked)
+            offset=(page - 1) * page_size, limit=page_size, linked_assets=linked, package_type=package_type)
         annotate_hosts(rows, book)
         return {"items": rows, "total": total, "host_count": host_count, "page": page, "page_size": page_size}
 

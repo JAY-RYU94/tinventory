@@ -83,6 +83,9 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
     def get_hardware(self, host_id: str) -> HardwareInfo | None: ...
 
     @abstractmethod
+    def asset_host_identities(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
     def list_hardware(self) -> dict[str, HardwareInfo]: ...
 
     @abstractmethod
@@ -116,12 +119,12 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
 
     @abstractmethod
     def delete_host(self, host_id: str) -> bool:
-        """폐기된 호스트와 그 이력을 모두 지운다. 없으면 False."""
+        """SW 신청 범위·신청·승인 이력에 연결된 호스트는 ConflictError. 없으면 False."""
 
     @abstractmethod
     def prune(self, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
-        """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다."""
+        """보존 기간을 넘긴 행만 지우고 참조 때문에 건너뛴 호스트가 있으면 hosts_skipped를 반환한다."""
 
     @abstractmethod
     def get_setting(self, key: str) -> str | None: ...
@@ -141,6 +144,9 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
     def delete_report(self, report_id: int) -> bool: ...
 
     # --- 조회(읽기) -------------------------------------------------------
+    @abstractmethod
+    def registration_hosts(self, since: str | None = None) -> list[dict[str, Any]]: ...
+
     @abstractmethod
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
 
@@ -208,7 +214,8 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
     def list_vulnerabilities(self, *, q: str, kev_only: bool, impact_status: str | None,
                              offset: int, limit: int, host_id: str | None = None,
                              product_source: str | None = None, product_name: str | None = None,
-                             product_arch: str | None = None, product_version: str | None = None) -> tuple[int, list[dict[str, Any]]]: ...
+                             product_arch: str | None = None, product_version: str | None = None,
+                             sort: str | None = None, direction: str = "asc") -> tuple[int, list[dict[str, Any]]]: ...
 
     @abstractmethod
     def vulnerability_detail(self, cve_id: str) -> dict[str, Any] | None: ...
@@ -216,6 +223,10 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
     @abstractmethod
     def update_vulnerability_match(self, cve_id: str, source: str, name: str, arch: str, values: dict[str, Any],
                                    actor_id: str, at: str, expected_revision: int | None) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def vulnerability_sync_lock(self) -> ContextManager[bool]:
+        """다른 동기화가 실행 중이면 대기하지 않고 False를 반환한다."""
 
     @abstractmethod
     def vulnerability_feed_status(self) -> list[dict[str, Any]]: ...
@@ -233,7 +244,7 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
     def windows_vulnerability_inputs(self) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def windows_vulnerability_cves(self) -> list[dict[str, Any]]: ...
+    def windows_vulnerability_cves(self) -> Iterable[dict[str, Any]]: ...
 
     @abstractmethod
     def replace_automated_vulnerability_matches(self, values: list[dict[str, Any]], actor_id: str,

@@ -1,3 +1,4 @@
+import { FeedNotice } from "./vulnerabilities";
 import { useEffect, useRef, useState } from "react";
 import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortableGrid, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
@@ -45,7 +46,7 @@ export function RequestHostPicker({ hosts, href, emptyMessage }) {
 }
 
 export function ApprovalQueue({
-  initialFilters, allowedScopes, canSubmit, accessHint, api, errorMessage, hashOf, replaceQuery,
+  initialFilters, allowedScopes, personal, canSubmit, accessHint, api, errorMessage, hashOf, replaceQuery,
   requestStatuses, impacts, href, statusSummary, securitySummary, compactTime,
 }) {
   const [filters, setFilters] = useState(initialFilters);
@@ -126,11 +127,12 @@ export function ApprovalQueue({
   const label = hostInfo?.host?.hostname || hostInfo?.hostname || "선택한 호스트";
   const assetNo = hostInfo?.asset?.asset_no || hostInfo?.asset_no;
   const actions = <>
-    <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
+    {!personal && <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>}
     {canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
   </>;
   return <div className="workflow-page batch-queue-page list-workspace">
-    <div className="page-heading"><h1><Icon name="sw-requests" />호스트별 승인 요청</h1></div>
+    <div className="page-heading"><h1><Icon name="sw-requests" />{personal ? "SW 사용 신청" : "호스트별 승인 요청"}</h1></div>
+    <FeedNotice feeds={result.vulnerability_feeds} />
     {accessHint && <p className="notice">{accessHint}</p>}
     <nav className="view-tabs" aria-label="승인 요청 범위">
       {allowedScopes.map((scope) => <a key={scope} className={scope === filters.scope ? "active" : undefined}

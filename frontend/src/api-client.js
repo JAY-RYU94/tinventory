@@ -6,7 +6,7 @@ export class ApiError extends Error {
 
 export function createApiClient({ getToken, onUnauthorized }) {
   async function request(path, opts = {}) {
-    const headers = { Authorization: `Bearer ${getToken()}` };
+    const headers = { ...opts.headers, Authorization: `Bearer ${getToken()}` };
     if (opts.body) headers["Content-Type"] = "application/json";
     let res;
     try { res = await fetch(path, { ...opts, headers }); } catch (_) { throw new ApiError(0, NET_DOWN); }

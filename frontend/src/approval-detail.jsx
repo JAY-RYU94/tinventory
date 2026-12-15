@@ -1,3 +1,4 @@
+import { FeedNotice } from "./vulnerabilities";
 import { useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
 import { SortableGrid } from "./ui-table";
@@ -168,6 +169,7 @@ export function BatchDetail({
       beforeRows={() => selectionTools} options={{ fixed: true, wrapClass: "batch-item-grid",
         tableClass: hasActions ? "batch-item-table batch-item-table-with-actions" : "batch-item-table",
         ariaLabel: "소프트웨어 승인 요청 항목", caption: "소프트웨어별 요청 상태" }} emptyMessage="요청 항목이 없습니다." />
+    <FeedNotice feeds={batch.vulnerability_feeds} />
     <details className="batch-history-details"><summary>각 소프트웨어 요청의 처리 이력</summary>
       <p>요청 번호를 열면 해당 항목의 판정·승인·변경 이력을 확인할 수 있습니다.</p>
     </details>

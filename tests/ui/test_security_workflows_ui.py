@@ -54,7 +54,7 @@ def app_site(tmp_path_factory):
         containers=[], k8s=None, collected=["os", "kernel", "software.dpkg"], errors={})
     IngestService(repo, clock=lambda: now).ingest(snapshot)
     feed_env = {"SWINV_JWT_SECRET": "security-ui-test-key-" + "x" * 40}
-    settings = ApiSettings(admin_tokens=(ADMIN_TOKEN,))
+    settings = ApiSettings(admin_tokens=(ADMIN_TOKEN,), read_tokens=("ui-global-reader",))
     setup_app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root)
     with TestClient(setup_app) as client:
         headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
@@ -179,8 +179,8 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
     monkeypatch.setattr(VulnerabilityFeedService, "sync", sync)
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
-        settings_url = f"{app_site['base']}/#/settings"
-        for token in (app_site["request_token"], ADMIN_TOKEN, app_site["admin_token"]):
+        settings_url = f"{app_site['base']}/#/settings/feeds"
+        for token in ("ui-global-reader", ADMIN_TOKEN, app_site["admin_token"]):
             context = browser.new_context()
             context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
             page = context.new_page()
@@ -190,6 +190,8 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
             button = section.get_by_role("button", name="피드 동기화")
             if token != app_site["admin_token"]:
                 expect(button).to_be_disabled()
+                expect(section.get_by_label("매일 자동 동기화")).to_be_disabled()
+                expect(section.get_by_role("button", name="일정 저장")).to_have_count(0)
                 expect(section.get_by_text("개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.")).to_be_visible()
             else:
                 button.click()
@@ -201,6 +203,47 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
                 expect(page.get_by_role("button", name="피드 동기화")).to_be_enabled()
             context.close()
         assert len(attempts) == 2
+        browser.close()
+
+
+def test_settings_daily_schedule_persists_on_mobile(app_site, tmp_path):
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
+        page = context.new_page()
+        page.goto(f"{app_site['base']}/#/settings/feeds")
+        panel = page.get_by_role("region", name="취약점 피드")
+        form = panel.get_by_role("form", name="자동 동기화 일정")
+        toggle = form.get_by_label("매일 자동 동기화")
+        save = form.get_by_role("button", name="일정 저장")
+        expect(toggle).to_be_checked()
+        expect(form.get_by_label("실행 시각")).to_have_value("03:00")
+        expect(form.get_by_label("시간대")).to_have_value("Asia/Seoul")
+        expect(form.get_by_label("실패 시 재시도")).to_have_value("3")
+        expect(save).to_be_disabled()
+        form.get_by_label("실행 시각").fill("05:45")
+        form.get_by_label("시간대").fill("UTC")
+        form.get_by_label("실패 시 재시도").select_option("1")
+        save.click()
+        expect(form.get_by_text("일정을 저장했습니다.")).to_be_visible()
+        expect(form.get_by_text("UTC 기준")).to_be_visible()
+        expect(form.get_by_text("05:45", exact=False)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        panel.screenshot(path=tmp_path / "mobile-schedule.png")
+        page.reload()
+        expect(form.get_by_label("실행 시각")).to_have_value("05:45")
+        expect(form.get_by_label("시간대")).to_have_value("UTC")
+        expect(form.get_by_label("실패 시 재시도")).to_have_value("1")
+        toggle.uncheck()
+        save.click()
+        expect(form.get_by_text("꺼짐", exact=True)).to_be_visible()
+        page.reload()
+        expect(toggle).not_to_be_checked()
+        expect(panel.get_by_role("button", name="피드 동기화")).to_be_enabled()
+        page.set_viewport_size({"width": 1440, "height": 960})
+        panel.screenshot(path=tmp_path / "desktop-schedule.png")
+        context.close()
         browser.close()
 
 
@@ -312,7 +355,7 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
@@ -369,6 +412,10 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         expect(admin_page.get_by_text("기존 비고", exact=True)).to_be_visible()
         admin_page.screenshot(path=str(ARTIFACT_DIR / "asset-detail-live-desktop.png"), full_page=True)
 
+        reader = browser.new_context()
+        reader.add_init_script("sessionStorage.setItem('swinv.token', 'ui-global-reader')")
+        page = reader.new_page()
+        page.on("pageerror", lambda err: errors.append(str(err)))
         # 조회 전용 세션에서도 비활성화된 VM 상위 자산 값은 표시되어야 한다.
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}/edit")
         parent_select = page.get_by_label("상위 호스트")
@@ -435,4 +482,139 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         assert errors == [], errors
         admin_context.close()
         context.close()
+        browser.close()
+
+
+def test_cve_mobile_scope_and_filter_recovery(app_site, tmp_path):
+    """동일한 제품을 설치한 다른 호스트가 펼침 화면에 섞이지 않아야 한다."""
+    seeded = _seed_v4_workflows(app_site)
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 390, "height": 840}, timezone_id="Asia/Seoul")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
+        page = context.new_page()
+        page.goto(f"{app_site['base']}/#/cves?host={seeded['host_id']}")
+        toggle = page.get_by_role("button", name=CVE_ID, exact=True)
+        expect(toggle).to_be_visible()
+        expect(page.locator(".vulnerability-confirmed a")).to_have_text("1대")
+        toggle.click()
+        expect(page.locator(".vulnerability-drilldown-heading strong")).to_have_text("1대 영향 확인")
+        cards = page.locator(".drilldown-installations")
+        expect(cards).to_contain_text("정 담당자")
+        expect(cards).not_to_contain_text("ui01.corp.example")
+        assert page.locator(".vulnerability-grid .scroll").first.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        page.screenshot(path=str(tmp_path / "mobile.png"), full_page=True)
+        choose_grid_option(page, "CVE 영향 판정", "모든 영향 상태")
+        expect(page).to_have_url(re.compile(r"[?&]impact=(&|$)"))
+        page.reload()
+        expect(page.get_by_role("button", name="CVE 영향 판정: 모든 영향 상태")).to_be_visible()
+        browser.close()
+
+
+def test_host_search_error_retry_and_back_link(app_site):
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context()
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
+        page = context.new_page()
+        page.goto(f"{app_site['base']}/#/hosts")
+        search = page.get_by_label("호스트 검색", exact=True)
+        host = page.get_by_role("link", name="ui01.corp.example", exact=True)
+        expect(host).to_be_visible()
+        for term in ("retry", "ui01"):
+            page.route(f"**/v1/hosts?q={term}", lambda route: route.fulfill(
+                status=503, json={"detail": "일시 오류"}), times=1)
+            search.fill(term)
+            expect(page.get_by_role("alert")).to_contain_text("일시 오류")
+            if term == "retry":
+                search.fill("")
+                expect(host).to_be_visible()
+            else:
+                page.get_by_role("button", name="다시 시도").click()
+        host.click()
+        page.get_by_role("link", name="← 호스트 목록").click()
+        expect(search).to_have_value("ui01")
+        expect(host).to_be_focused()
+        browser.close()
+
+
+def test_automatic_kernel_evidence_is_visible_to_reader(app_site):
+    from tests.server.test_package_mapping import CVE, DEBIAN, PackageFeed, install
+
+    service = VulnerabilityFeedService(app_site["repo"], lambda: app_site["now"], PackageFeed())
+    install(service, DEBIAN, PackageRecord("dpkg", "linux-image-6.1.0-test", "1", "amd64", "linux", "1"),
+            PackageRecord("dpkg", "linux-image-6.1.0-next", "2", "amd64", "linux", "2"),
+            host="cd" * 16, installed=("6.1.0-test", "6.1.0-next"))
+    for version in ("1", "2"):
+        service.fetcher.answers[("Debian:12", "linux", version)] = ["DEBIAN-" + CVE]
+    service.fetcher.details["DEBIAN-" + CVE] = {"upstream": [CVE]}
+    assert service.sync_automated_matches(app_site["admin_user_id"])["records"] == 2
+    _api_json(app_site["base"], app_site["admin_token"], "/v1/software-request-scopes/" + app_site["request_user_id"],
+              method="PUT", body={"host_ids": ["cd" * 16]})
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context()
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
+        page = context.new_page()
+        page.goto(f"{app_site['base']}/#/cves/{CVE}")
+        expect(page.get_by_text("실행 커널과 릴리스 일치 · 6.1.0-test", exact=True)).to_be_visible()
+        expect(page.get_by_text("다른 커널 실행 중 · 6.1.0-next", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="판정 근거 편집")).to_have_count(0)
+        context.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_assigned_navigation_and_revocation(app_site, width):
+    base = app_site["base"]
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": width, "height": 768})
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(f"{base}/#/settings")
+        expect(page).to_have_url(re.compile(r"#/overview$"))
+        expect(page.get_by_role("heading", name="내 현황")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        expect(page.locator(".stat-strip .value")).to_have_text(["1", "1", "0", "0"])
+        if width < 900:
+            page.get_by_role("button", name="메뉴", exact=True).click()
+        nav = page.locator("#nav a")
+        expect(nav).to_have_text(["내 현황", "내 서버", "취약점", "SW 사용 신청"])
+        nav.nth(1).click()
+        expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
+        page.keyboard.press("Control+k")
+        page.locator("#picker-query").fill("사용자 관리")
+        expect(page.locator("#picker-results a")).to_have_count(0)
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="ui01.corp.example", exact=True).click()
+        tabs = page.get_by_role("navigation", name="서버 상세")
+        expect(tabs.locator("[aria-current]")).to_have_text("기본 정보")
+        expect(page.get_by_text("UI-PHYS-01")).to_have_count(0)
+        expect(page.get_by_role("button", name="호스트 삭제")).to_have_count(0)
+        tabs.get_by_role("link", name="취약점").click()
+        page.get_by_role("link", name=CVE_ID, exact=True).click()
+        expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
+        expect(page.get_by_role("link", name="ui01.corp.example")).to_be_visible()
+        admin_context = browser.new_context(viewport={"width": width, "height": 768})
+        admin_context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
+        admin = admin_context.new_page()
+        admin.goto(f"{base}/#/settings")
+        admin.get_by_role("link", name="사용자 관리", exact=True).click()
+        admin.get_by_role("button", name="서버 할당", exact=True).click()
+        dialog = admin.get_by_role("dialog", name="ui-requester · 서버 할당")
+        target = dialog.get_by_role("checkbox", name=re.compile("ui01.corp.example"))
+        expect(target).to_be_checked()
+        target.uncheck()
+        dialog.get_by_role("button", name="범위 저장").click()
+        expect(admin.get_by_text("ui-requester 서버 할당을 저장했습니다.")).to_be_visible()
+        page.reload()
+        expect(page.get_by_role("alert")).to_be_visible()
+        expect(page.get_by_text("ui01.corp.example")).to_have_count(0)
+        page.goto(f"{base}/#/overview")
+        expect(page.get_by_text("할당된 서버가 없습니다.", exact=False)).to_be_visible()
+        expect(page.locator(".stat-strip .value")).to_have_text(["0", "0", "0", "0"])
+        assert errors == []
         browser.close()

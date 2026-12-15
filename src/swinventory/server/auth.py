@@ -7,6 +7,13 @@ from typing import Callable
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer
 
+from swinventory.server.visibility import HostScope, host_scope
+
+
+def require_global_view() -> None:
+    if host_scope.get() is not None:
+        raise HTTPException(403, "전체 조회 권한이 필요합니다.")
+
 
 class _BearerHeader(HTTPBearer):
     """OpenAPI에 보안 스키마를 제공하고 기존 인증 오류 계약은 그대로 유지한다."""
@@ -84,7 +91,43 @@ class Authenticator:
         if role not in self._caller_roles(authorization):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role")
 
+    def _read_scope(self, authorization: str | None = Depends(bearer_header)) -> HostScope:
+        token = self._token(authorization)
+        roles = self.static_roles_of(token)
+        principal = None
+        if not roles and self.accounts:
+            principal = self.accounts.principal(token)
+            roles = self.accounts.principal_roles(principal)
+        if not roles:
+            raise HTTPException(401, "invalid token", headers={"WWW-Authenticate": "Bearer"})
+        if "read" not in roles:
+            raise HTTPException(403, "insufficient role")
+        # 권한을 낮춰 발급한 read 토큰도 소유 계정의 범위를 벗어나지 않는다.
+        if principal and principal["user_role"] == "request":
+            return frozenset(self.accounts.repo.get_software_request_scope(principal["user_id"]))
+        return None
+
+    def inventory_read(self):
+        # 동기 엔드포인트가 실행되는 작업 스레드로 전파되도록 비동기 의존성에서 설정한다.
+        async def dependency(scope: HostScope = Depends(self._read_scope)):
+            handle = host_scope.set(scope)
+            try:
+                yield
+            finally:
+                host_scope.reset(handle)
+
+        dependency.required_role = "read"
+        return dependency
+
     def require(self, role: str) -> Callable[..., None]:
+        if role == "read":
+            def global_read(scope: HostScope = Depends(self._read_scope)) -> None:
+                if scope is not None:
+                    raise HTTPException(403, "전체 조회 권한이 필요합니다.")
+
+            global_read.required_role = role
+            return global_read
+
         def dependency(authorization: str | None = Depends(bearer_header)) -> None:
             self.check(authorization, role)
 
@@ -109,7 +152,7 @@ class Authenticator:
         return dependency
 
     def caller_role(self) -> Callable[..., str]:
-        """조회 권한 이상인 호출자의 가장 높은 역할("admin" 또는 "read")을 돌려주는 의존성. 수집 전용 토큰은 403.
+        """조회 권한 이상인 호출자의 가장 높은 역할("admin", "request", "read")을 돌려주는 의존성. 수집 전용 토큰은 403.
         화면이 관리자 전용 버튼을 보일지 정하는 안내일 뿐이다 — 실제 차단은 각 라우트의 require 가 따로 한다."""
         def dependency(authorization: str | None = Depends(bearer_header)) -> str:
             roles = self._caller_roles(authorization)
