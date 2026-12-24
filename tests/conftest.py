@@ -1,0 +1,29 @@
+"""모든 테스트가 공유하는 설정.
+
+비밀번호 해시는 운영 반복 횟수(60만 회)를 쓰면 계정을 만드는 테스트마다 수백 ms 가 들어 전체 시간을 지배한다.
+해시 강도 자체를 보는 테스트만 `real_kdf` 로 표시해 운영 값을 쓰고, 나머지는 적은 반복 횟수로 같은 경로를 지난다.
+"""
+from __future__ import annotations
+
+import pytest
+
+try:
+    from swinventory.server import accounts
+except ImportError:  # 에이전트만 설치한 환경(server extra 없음)에서도 tests/agent 는 돌아야 한다
+    accounts = None
+
+PRODUCTION_KDF_ITERATIONS = accounts.ITERATIONS if accounts else None
+TEST_KDF_ITERATIONS = 1_000
+
+if accounts:  # 모듈·세션 범위 픽스처가 만든 해시와도 맞아야 하므로 테스트마다가 아니라 처음 한 번 바꾼다
+    accounts.ITERATIONS = TEST_KDF_ITERATIONS
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_kdf: 운영과 같은 비밀번호 해시 반복 횟수를 쓴다")
+
+
+@pytest.fixture(autouse=True)
+def _production_kdf(request, monkeypatch):
+    if "real_kdf" in request.keywords and accounts:
+        monkeypatch.setattr(accounts, "ITERATIONS", PRODUCTION_KDF_ITERATIONS)

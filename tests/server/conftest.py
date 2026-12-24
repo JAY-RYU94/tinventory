@@ -29,6 +29,29 @@ def clock():
 TEST_DB_URL = os.environ.get("SWINV_TEST_DB_URL")  # 예: postgresql+psycopg://u:p@127.0.0.1:55432/swinv_test
 
 
+def _worker_db_url(url: str) -> str:
+    """pytest-xdist 워커마다 PostgreSQL 스키마를 따로 쓴다. 매 테스트가 테이블을 지우므로 나눠 쓰면 서로 깨뜨린다."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    if not worker or not url.startswith("postgresql"):
+        return url
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(url)
+    if "options" in parsed.query:  # 이미 이 워커의 스키마로 바꾼 주소다
+        return url
+    engine = create_engine(parsed)
+    with engine.begin() as c:
+        c.execute(text(f'CREATE SCHEMA IF NOT EXISTS "test_{worker}"'))
+    engine.dispose()
+    return parsed.update_query_dict({"options": f"-csearch_path=test_{worker}"}).render_as_string(hide_password=False)
+
+
+if TEST_DB_URL:
+    # 환경변수를 직접 읽는 테스트도 같은 스키마를 보게 한다
+    TEST_DB_URL = os.environ["SWINV_TEST_DB_URL"] = _worker_db_url(TEST_DB_URL)
+
+
 @pytest.fixture
 def repo():
     """기본은 SQLite 인메모리. SWINV_TEST_DB_URL 이 있으면 그 DB(PostgreSQL 등)로 같은 테스트를 돌린다."""

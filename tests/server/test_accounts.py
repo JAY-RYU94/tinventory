@@ -129,6 +129,7 @@ def test_bootstrap_is_once_only_and_last_admin_cannot_be_removed(repo,clock):
     assert login(c,'root',password='new-password-1234').status_code == 200
 
 
+@pytest.mark.real_kdf
 def test_secrets_are_hashed_and_validation_errors_do_not_reflect_passwords(client,repo):
     import hashlib
     u=account(client)
