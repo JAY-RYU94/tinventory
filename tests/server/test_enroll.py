@@ -1,6 +1,14 @@
 """서버 등록: 서버가 에이전트·설치 스크립트를 배포하고 sha256 이 고정된 설치 명령을 만들어 준다."""
 import hashlib
+import os
 import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -102,10 +110,11 @@ def test_enrollment_requires_auth_and_describes_both_platforms(client):
 def test_linux_command_pins_the_hash_and_masks_the_token_by_default(client):
     cmd = enroll(client, base_url="https://inv.example.com").json()["commands"]["linux"]
     assert "ing-secret" not in cmd
-    parts = shlex.split(cmd.replace("&&", " && ").replace("|", " | "))
-    assert "https://inv.example.com/install/linux.sh" in parts
+    assert cmd.isascii() and "\n" not in cmd                                       # 어떤 터미널 인코딩에서 붙여 넣어도 같다
+    parts = shlex.split(cmd)
+    assert parts[:3] == ["python3", "-I", "-c"]
+    assert parts[4:6] == ["https://inv.example.com/install/linux.sh", sha(client.get("/install/linux.sh").content)]
     assert parts[parts.index("--sha256") + 1] == sha(PYZ)
-    assert sha(client.get("/install/linux.sh").content) in parts and "sha256sum" in parts
     assert "--token-file" in parts and "--token-stdin" not in parts
     assert parts[parts.index("--agent-url") + 1] == "https://inv.example.com/download/swinventory-agent.pyz"
     assert parts[parts.index("--server-url") + 1] == "https://inv.example.com"
@@ -142,11 +151,81 @@ def test_plain_http_enrollment_is_rejected(client):
 
 def test_private_ca_adds_ca_arguments(client):
     b = enroll(client, base_url="https://inv.example.com", ca="true").json()
-    parts = shlex.split(b["commands"]["linux"].replace("&&", " && ").replace("|", " | "))
-    assert "--cacert" in parts and "--ca-file" in parts                            # curl 과 설치 스크립트 모두
+    parts = shlex.split(b["commands"]["linux"])
+    assert parts[-2:] == ["--ca-file", "/path/to/ca.pem"] and b["commands"]["linux"].count("/path/to/ca.pem") == 1      # 바꿀 곳은 하나다
     assert "-CaFile" in b["commands"]["windows"]
     plain = enroll(client, base_url="https://inv.example.com").json()
-    assert "--cacert" not in plain["commands"]["linux"] and "-CaFile" not in plain["commands"]["windows"]
+    assert "/path/to/ca.pem" not in plain["commands"]["linux"] and "-CaFile" not in plain["commands"]["windows"]
+
+
+class Target:
+    """설치할 서버. python3 와 sh, sudo 만 있다(curl·wget·sha256sum 이 없는 최소 설치)."""
+
+    def __init__(self, folder: Path, client: TestClient, url: str, cert: Path):
+        self.client, self.url, self.cert = client, url, cert
+        self.bin, self.tmp = folder / "bin", folder / "tmp"
+        self.bin.mkdir()
+        self.tmp.mkdir()
+        (self.bin / "sh").symlink_to("/bin/sh")
+        (self.bin / "python3").symlink_to(Path(sys.base_prefix) / "bin" / "python3")
+        (self.bin / "sudo").write_text('#!/bin/sh\necho "SUDO $1"\nexec "$@"\n')
+        (self.bin / "sudo").chmod(0o755)
+
+    def command(self, **params) -> str:
+        return enroll(self.client, **params).json()["commands"]["linux"]
+
+    def paste(self, command: str, **env) -> subprocess.CompletedProcess:
+        return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=60,
+                              env={"PATH": str(self.bin), "TMPDIR": str(self.tmp), **env})
+
+
+@pytest.fixture
+def target(repo, clock, agents, tmp_path):
+    uvicorn = pytest.importorskip("uvicorn", reason="uvicorn 이 필요하다")
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl 이 필요하다")
+    (agents / "install.sh").write_text('#!/bin/sh\nprintf "%s\\n" INSTALLER "$@"\nexit 6\n')
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-keyout", tmp_path / "key.pem", "-out", tmp_path / "ca.pem"], check=True, capture_output=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"https://localhost:{sock.getsockname()[1]}"
+    client = make(repo, clock, agents, public_url=url)
+    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=int(url.rpartition(":")[2]), log_level="warning",
+                                           ssl_certfile=tmp_path / "ca.pem", ssl_keyfile=tmp_path / "key.pem"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+        time.sleep(0.02)
+    yield Target(tmp_path, client, url, tmp_path / "ca.pem")
+    server.should_exit = True
+    thread.join(10)
+
+
+@pytest.mark.parametrize("private_ca", [False, True])
+def test_linux_command_runs_as_given_on_a_minimal_server(target, private_ca):
+    if private_ca:
+        r = target.paste(target.command(ca="true").replace("/path/to/ca.pem", str(target.cert)))
+    else:
+        r = target.paste(target.command(), SSL_CERT_FILE=str(target.cert))          # 이 CA 를 믿는 서버
+    expected = ["--token-file", "/path/to/ingest-token", "--server-url", target.url,
+                "--agent-url", f"{target.url}/download/swinventory-agent.pyz", "--sha256", sha(PYZ)] + ["--ca-file", str(target.cert)] * private_ca
+    assert r.stdout.splitlines() == ["SUDO sh"] * (os.getuid() != 0) + ["INSTALLER", *expected], r.stderr
+    assert r.returncode == 6 and list(target.tmp.iterdir()) == []                   # 설치 스크립트의 종료 코드로 끝나고 사본을 남기지 않는다
+
+
+def test_linux_command_does_not_run_a_changed_installer(target, agents):
+    command = target.command()
+    (agents / "install.sh").write_text("#!/bin/sh\necho INSTALLER\n")
+    r = target.paste(command, SSL_CERT_FILE=str(target.cert))
+    assert r.returncode == 1 and r.stdout == "" and "SHA-256" in r.stderr and list(target.tmp.iterdir()) == []
+
+
+@pytest.mark.parametrize("params,reason", [({}, "CERTIFICATE_VERIFY_FAILED"), ({"ca": "true"}, "'/path/to/ca.pem'")])
+def test_linux_command_explains_why_it_could_not_download(target, params, reason):
+    r = target.paste(target.command(**params))
+    assert r.returncode == 1 and r.stdout == "" and reason in r.stderr and "Traceback" not in r.stderr
 
 
 @pytest.mark.parametrize("bad", [
