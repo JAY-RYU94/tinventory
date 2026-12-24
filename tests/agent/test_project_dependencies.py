@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import tempfile
+import tracemalloc
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest
 
 from swinventory.agent.collectors import project_dependencies
 from swinventory.agent.collectors.project_dependencies import ProjectDependencyCollector, default_project_scan_roots
-from swinventory.agent.runtime.directory import FileTooLargeError, LocalDirectoryScanner
+from swinventory.agent.runtime.directory import DirectoryEntry, FileTooLargeError, LocalDirectoryScanner
 from tests.agent.test_lockfiles import VECTORS
 from tests.fakes import FakeDirectoryScanner
 
@@ -72,7 +73,7 @@ def test_reaching_a_limit_exactly_is_complete(monkeypatch):
     assert names(result) == ["a", "b"] and result.warning is None
 
 
-@pytest.mark.parametrize("limit, expected", [(1, ["a1"]), (3, ["a1", "a2", "b"])])
+@pytest.mark.parametrize("limit, expected", [(1, ["a1"]), (3, ["a1", "b", "c"])])
 def test_lockfile_limit_picks_the_same_files_every_time(monkeypatch, limit, expected):
     """폴더와 파일을 이름순으로 훑는다. 회차마다 다른 파일이 뽑히면 서버에 가짜 설치·제거 이벤트가 쌓인다."""
     monkeypatch.setattr(project_dependencies, "_MAX_LOCKFILES", limit)
@@ -82,17 +83,115 @@ def test_lockfile_limit_picks_the_same_files_every_time(monkeypatch, limit, expe
     assert names(result) == expected and result.warning == f"잠금 파일 수 한도({limit}개)에서 멈춤"
 
 
+def test_folder_limit_does_not_drop_files_already_found(monkeypatch):
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 4)
+    result = collect(FakeDirectoryScanner({"/srv/b/requirements-1.txt": pinned("one"), "/srv/b/requirements-2.txt": pinned("two")},
+                                          folders=["/srv/a/1", "/srv/a/2"]))
+    assert names(result) == ["one", "two"] and result.warning == "폴더 수 한도(4개)에서 멈춤"
+
+
 def test_package_limit_truncates_instead_of_failing(monkeypatch):
     monkeypatch.setattr(project_dependencies, "_MAX_PACKAGES", 3)
-    scanner = FakeDirectoryScanner({"/srv/a/requirements.txt": "".join(map(pinned, "edcba")), "/srv/b/requirements.txt": pinned("z")})
+    scanner = FakeDirectoryScanner({"/srv/a/requirements.txt": "".join(map(pinned, "edcba")), "/srv/a/x/requirements.txt": pinned("x")})
     result = collect(scanner)
     assert names(result) == ["a", "b", "c"] and result.warning == "의존성 수 한도(3개)에서 멈춤"
-    assert "/srv/b/requirements.txt" not in scanner.read
+    assert "/srv/a/x/requirements.txt" not in scanner.read
 
 
-@pytest.mark.parametrize("expires_after, expected", [(2, []), (3, ["a"]), (4, ["a"]), (5, ["a", "b"])])
+HOARD = {  # 한 사용자가 자기 폴더에 둘 수 있는 것
+    "폴더": {f"/home/alice/{n:03}/x": "" for n in range(200)},
+    "잠금 파일": {f"/home/alice/requirements-{n:03}.txt": pinned(f"a{n}") for n in range(200)},
+    "의존성": {"/home/alice/requirements.txt": "".join(pinned(f"a{n:03}") for n in range(200))},
+}
+
+
+@pytest.mark.parametrize("hoard", HOARD)
+def test_one_users_folder_cannot_use_up_the_limits(monkeypatch, hoard):
+    """한도에 밀려 빠진 의존성은 서버에 제거된 것으로 남는다. 다른 사용자의 프로젝트를 그렇게 지울 수 있으면 안 된다."""
+    for limit in ("_MAX_DIRECTORIES", "_MAX_LOCKFILES", "_MAX_PACKAGES"):
+        monkeypatch.setattr(project_dependencies, limit, 40)
+    result = collect(FakeDirectoryScanner({**HOARD[hoard], "/home/bob/work/api/requirements.txt": pinned("django"),
+                                           "/srv/team/shop/web/requirements.txt": pinned("flask")}), ["/home", "/srv"])
+    assert {"django", "flask"} <= set(names(result)) and result.warning.startswith(f"{hoard} 수 한도(40개)")
+
+
+@pytest.mark.parametrize("limit", ["_MAX_DIRECTORIES", "_MAX_LOCKFILES", "_MAX_PACKAGES"])
+def test_a_path_with_many_folders_leaves_room_for_the_other_paths(monkeypatch, limit):
+    """사용자가 수백 명인 서버. 폴더마다 똑같이 나누면 /srv 의 서비스는 몇 걸음 나아가지 못한다."""
+    monkeypatch.setattr(project_dependencies, limit, 60)
+    homes = {f"/home/user{n:03}/requirements-{i}.txt": pinned(f"u{n}-{i}") for n in range(100) for i in range(3)}
+    service = {f"/srv/shop/requirements-{i}.txt": pinned(f"shop-{i}") for i in range(9)}
+    result = collect(FakeDirectoryScanner({**homes, **service, "/srv/shop/web/api/v1/requirements.txt": pinned("shop-9")}), ["/home", "/srv"])
+    assert {f"shop-{i}" for i in range(10)} <= set(names(result)) and result.warning.endswith("한도(60개)에서 멈춤")
+
+
+def test_one_users_lockfiles_do_not_end_the_scan_before_the_others(monkeypatch):
+    """폴더가 많은 사용자의 프로젝트는 한참 뒤에 나온다. 그 전에 남의 잠금 파일만으로 한도가 차면 안 된다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_LOCKFILES", 40)
+    monkeypatch.setattr(project_dependencies, "_AREA_LOCKFILES", 10)
+    result = collect(FakeDirectoryScanner({**HOARD["잠금 파일"], "/home/bob/work/api/requirements.txt": pinned("django")},
+                                          folders=[f"/home/bob/{n:03}" for n in range(300)]), ["/home"])
+    assert "django" in names(result) and len(result.value) == 40 and result.warning == "잠금 파일 수 한도(40개)에서 멈춤"
+
+
+def test_one_users_slow_files_cannot_use_up_the_time():
+    """줄바꿈만 8 MiB 인 파일은 읽는 데 1초가 넘는다. 하드 링크로 이름만 늘리면 디스크도 거의 쓰지 않는다."""
+    now = [0.0]
+
+    class Slow(FakeDirectoryScanner):
+        def read_bytes(self, path, limit):
+            now[0] += 1 if path.startswith("/home/alice/") else 0
+            return super().read_bytes(path, limit)
+    scanner = Slow({**HOARD["잠금 파일"], "/home/bob/work/api/requirements.txt": pinned("django")},
+                   folders=[f"/home/bob/{n:03}" for n in range(300)])
+    result = collect(scanner, ["/home"], clock=lambda: now[0])
+    assert "django" in names(result) and result.warning == "시간 한도(60초)에서 멈춤"
+    assert len(result.value) == 1 + 60, "남은 시간은 미뤄 둔 폴더에 쓴다"
+
+
+def test_a_folder_with_countless_entries_does_not_fill_the_memory(monkeypatch):
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 100)
+    monkeypatch.setattr(project_dependencies, "_MAX_LOCKFILES", 100)
+
+    class Countless(FakeDirectoryScanner):
+        def entries(self, directory):
+            if directory.startswith("/srv/a/"):
+                return
+            yield from super().entries(directory)
+            if directory == "/srv/a":
+                yield from (DirectoryEntry(f"{n:06}", f"/srv/a/{n:06}", True) for n in range(60_000))
+    scanner = Countless({"/srv/a/requirements.txt": pinned("django")})
+    tracemalloc.start()
+    try:
+        result = collect(scanner)
+        assert tracemalloc.get_traced_memory()[1] < 2_000_000
+    finally:
+        tracemalloc.stop()
+    assert names(result) == ["django"] and result.warning == "폴더 수 한도(100개)에서 멈춤"
+
+
+def test_listing_one_folder_has_a_limit(monkeypatch):
+    """폴더 하나에 이름을 수천만 개 만들어 두면 그 폴더를 읽는 데만 시간 한도를 다 쓴다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_LISTING", 3)
+    files = {f"/srv/a/z{n}.log": "" for n in range(3)}  # 대역은 이름의 역순으로 낸다
+    result = collect(FakeDirectoryScanner({**files, "/srv/a/requirements.txt": pinned("hidden"), "/srv/b/requirements.txt": pinned("django")}))
+    assert names(result) == ["django"] and result.warning == "항목이 너무 많은 폴더 1개"
+
+
+def test_folders_and_files_are_read_only_while_running():
+    """_run 이 끝난 뒤에는 폴더와 파일을 다시 보지 않는다. _parse 는 모아 온 것을 바꾸지도 않는다."""
+    scanner = FakeDirectoryScanner({"/srv/a/requirements.txt": pinned("django")}, unreadable=["/srv/b"])
+    collector = ProjectDependencyCollector(scanner, ["/srv"])
+    raw = collector._run()
+    scanner.unreadable.update(["/srv", "/srv/a", "/srv/a/requirements.txt"])
+    for _ in range(2):
+        parsed = collector._parse(raw)
+        assert [p.name for p in parsed.value] == ["django"] and parsed.reason == "읽지 못한 폴더 1개"
+
+
+@pytest.mark.parametrize("expires_after, expected", [(2, []), (3, ["a"]), (4, ["a", "b"])])
 def test_time_limit_returns_what_was_found_so_far(expires_after, expected):
-    """시계를 읽는 순서: 시작 → /srv → /srv/a → a 의 파일 → /srv/b → b 의 파일."""
+    """시작할 때 한 번, 그 뒤로 /srv → /srv/a → /srv/b → a 의 파일 → b 의 파일을 볼 때마다 시계를 읽는다."""
     ticks = iter(range(100))
     result = collect(FakeDirectoryScanner({"/srv/a/requirements.txt": pinned("a"), "/srv/b/requirements.txt": pinned("b")}),
                      clock=lambda: 1000.0 if next(ticks) <= expires_after else 1000.0 + 60)
@@ -106,6 +205,14 @@ def test_unreadable_and_oversized_files_are_skipped_alone(monkeypatch):
         "/srv/a/requirements.txt": pinned("django"), "/srv/b/requirements.txt": pinned("private"), "/srv/c/requirements.txt": pinned("big") * 20},
         unreadable=["/srv/b/requirements.txt"]))
     assert names(result) == ["django"] and result.warning == "읽지 못한 잠금 파일 1개, 너무 큰 잠금 파일 1개"
+
+
+def test_running_out_of_memory_fails_the_collection():
+    """파일 탓으로 넘기면 뒤의 프로젝트가 모두 제거된 것으로 남는다. 실패로 알리면 서버가 이전 값을 지킨다."""
+    class Exhausted(FakeDirectoryScanner):
+        def read_bytes(self, path, limit):
+            raise MemoryError
+    assert not collect(Exhausted({"/srv/a/requirements.txt": pinned("django")})).ok
 
 
 def test_reasons_are_joined_in_a_fixed_order():

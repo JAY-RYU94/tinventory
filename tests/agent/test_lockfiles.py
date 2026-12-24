@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from swinventory.agent.collectors import lockfiles
 from swinventory.agent.collectors.lockfiles import Lockfile, LockfileError, is_lockfile, parse_lockfile
 from swinventory.agent.collectors.project_dependencies import ProjectDependencyCollector
 from tests.fakes import FakeDirectoryScanner
@@ -61,6 +62,13 @@ def test_overlong_names_and_versions_are_dropped_alone(name, version, accepted):
     assert (len(packages), rejected) == ((2, 0) if accepted else (1, 1))
 
 
+@pytest.mark.parametrize("name, accepted", [("@scope/real.name~1!*'()", True), ('quo"te', False), ("back\\slash", False), ("\x7f", False)])
+def test_names_use_only_characters_that_json_sends_as_they_are(name, accepted):
+    """따옴표·역슬래시로 채운 이름은 전송할 때 두 배로 늘어난다. 항목 수가 한도 안이어도 본문이 서버의 한도를 넘어 수집 전체가 거절된다."""
+    packages, rejected = parse_lockfile(Lockfile("package-lock.json", _npm({f"node_modules/{name}": {"version": "1.0.0"}})))
+    assert (len(packages), rejected) == ((1, 0) if accepted else (0, 1))
+
+
 @pytest.mark.parametrize("version, accepted", [
     ("1", True), ("v1.2.3", True), ("1.2.3rc1", True), ("1rc1", True), ("2.0.0-beta.1+build.5", True), ("1.0_1", True), ("1.0.post2", True),
     ("33.2.1-jre", True), ("1.16.7-x86_64-linux", True), ("", False), ("latest", False), ("1.", False), (">=1.0", False),
@@ -75,6 +83,16 @@ def test_long_integers_are_not_converted():
     """Python 은 4300자리를 넘는 정수를 거절하거나(최신) 자릿수의 제곱만큼 시간을 쓴다(옛 버전). 쓰지 않는 숫자가 파일을 버리게 하지 않는다."""
     text = '{"lockfileVersion": %s, "packages": {"node_modules/ms": {"version": "2.1.3"}}}' % ("9" * 5000)
     assert [p.name for p in parse_lockfile(Lockfile("package-lock.json", text))[0]] == ["ms"]
+
+
+@pytest.mark.parametrize("line", ["a==1\n", "a\n"])
+def test_a_file_with_too_many_entries_is_refused(monkeypatch, line):
+    """항목마다 객체를 만들므로 8 MiB 를 짧은 줄로 채운 파일 하나가 몇 초와 수백 MB 를 쓰게 된다."""
+    monkeypatch.setattr(lockfiles, "_MAX_ENTRIES", 3)
+    packages, rejected = parse_lockfile(Lockfile("requirements.txt", line * 3))
+    assert len(packages) + rejected == 3
+    with pytest.raises(LockfileError):
+        parse_lockfile(Lockfile("requirements.txt", line * 4))
 
 
 # 길이의 제곱으로 느려지면 수십 초, 비례하면 수십 밀리초가 걸리는 크기다.

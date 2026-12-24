@@ -15,11 +15,15 @@ from swinventory.common.models import PackageRecord
 
 RUNTIME, DEVELOPMENT, UNKNOWN = "runtime", "development", "unknown"
 
-# 공백·제어문자·비ASCII 문자는 어느 저장소도 이름에 쓰지 않는다. 길이는 서버가 받는 범위 안으로 묶는다.
-_NAME = re.compile(r"[!-~]{1,256}")
+# 공백·제어문자·비ASCII 문자와 따옴표·역슬래시는 어느 저장소도 이름에 쓰지 않는다. 뒤의 둘은 JSON 에서 두 배로 늘어나, 그것으로 채운
+# 이름들이 스냅샷을 서버의 본문 한도 밖으로 밀어낸다. 길이도 서버가 받는 범위 안으로 묶는다.
+_NAME = re.compile(r"[!#-\[\]-~]{1,256}")
 _VERSION = re.compile(r"v?[0-9]+(?:(?:a|b|rc|alpha|beta|post|dev)[0-9]*|[-+._][0-9a-z][0-9a-z.+_-]*)?",
                       re.IGNORECASE | re.ASCII)
 _MAX_VERSION = 128
+_MAX_ENTRIES = 50_000  # 아주 큰 모노레포도 만 건 남짓이다
+
+NPM_LOCKFILES = frozenset({"package-lock.json", "npm-shrinkwrap.json"})
 
 
 class LockfileError(ValueError):
@@ -46,7 +50,9 @@ def parse_lockfile(file: Lockfile) -> tuple[list[PackageRecord], int]:
     source, parse = _FORMATS[_format_key(file.name)]
     packages: list[PackageRecord] = []
     rejected = 0
-    for name, version, scope in parse(file):
+    for count, (name, version, scope) in enumerate(parse(file)):
+        if count == _MAX_ENTRIES:
+            raise LockfileError("항목이 너무 많다")
         if _valid(name, version):
             packages.append(PackageRecord(source, _normalize(source, name), version,
                                           package_type="library", dependency_scope=scope))
@@ -111,8 +117,8 @@ def _text(value: Any) -> str:
 
 
 def _npm(file: Lockfile) -> Iterator[_Entry]:
+    direct = _npm_direct_scopes(file.manifest)  # 먼저 끝내 두 파일의 객체가 함께 메모리에 올라가지 않게 한다
     lock = _object(file.text)
-    direct = _npm_direct_scopes(file.manifest)
 
     def scope(folder: str, top_level: bool, dev: Any) -> str:
         flagged = DEVELOPMENT if dev is True else RUNTIME if dev is False else UNKNOWN
@@ -178,7 +184,7 @@ def _nuget(file: Lockfile) -> Iterator[_Entry]:
 # --- 줄 단위 잠금 파일 ---
 
 def _lines(text: str) -> list[str]:
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if any(line.startswith(("<<<<<<< ", ">>>>>>> ")) for line in lines):
         raise LockfileError("병합 충돌이 풀리지 않았다")
     return lines
@@ -300,7 +306,7 @@ def _joined(lines: list[str]) -> Iterator[str]:
 
 
 _FORMATS: dict[str, tuple[str, _Parser]] = {
-    "package-lock.json": ("npm", _npm), "npm-shrinkwrap.json": ("npm", _npm),
+    **dict.fromkeys(NPM_LOCKFILES, ("npm", _npm)),
     "pipfile.lock": ("pypi", _pipfile), "poetry.lock": ("pypi", _poetry), "requirements.txt": ("pypi", _requirements),
     "cargo.lock": ("cargo", _cargo), "composer.lock": ("composer", _composer),
     "packages.lock.json": ("nuget", _nuget), "gemfile.lock": ("rubygems", _gemfile),
