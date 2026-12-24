@@ -1,4 +1,4 @@
-import { eventBadge, eventLabel, flagBadges, kindBadge, kindLabel } from "./labels";
+import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
 import { stamp, timeEl } from "./time";
 
@@ -36,6 +36,17 @@ export const ownerLines = (asset) => <span className="asset-owner-cell">
 </span>;
 export const assetOwnerCell = (asset) => assetOwnerValue(asset?.primary_owner) || assetOwnerValue(asset?.secondary_owner)
   ? ownerLines(asset) : <span className="muted">미지정</span>;
+
+// 재부팅과 커널 하한선은 필요·준수 말고도 '알 수 없음'이 있다. 빈칸이나 아님으로 두면 확인한 것으로 읽힌다.
+export const rebootOrder = (required) => (required === null ? null : Number(required));
+export const rebootState = (required) => (required ? badge("필요", "warn")
+  : <span className={`nobreak${required === false ? "" : " muted"}`}>{required === false ? "필요 없음" : "확인하지 못함"}</span>);
+export const ruleName = (rule) => (rule === "*" ? "* (나머지 모든 OS)" : rule);
+export function complianceState(compliant, rule, family) {
+  if (compliant !== null) return compliant ? badge("준수", "ok") : badge("미달", "err");
+  if (!rule) return <span className="muted nobreak">적용할 기준 없음</span>;
+  return <span className="muted"><span className="nobreak">판정할 수 없음</span> <span className="nobreak">({family === "windows" ? "수정 번호" : "커널 버전"}를 모름)</span></span>;
+}
 
 export function eventColumns(withAsset = true) {
   return [
