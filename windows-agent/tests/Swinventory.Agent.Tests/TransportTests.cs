@@ -327,6 +327,16 @@ public class SpoolingTransportTests : IDisposable
     }
 
     [Fact]
+    public void An_explicit_flush_also_moves_past_what_the_server_cannot_process()
+    {
+        var (t, inner, sp) = Make(s => Second(s) is "01" or "03" ? Error500() : null);
+        foreach (var n in new[] { 1, 2, 3, 4 }) sp.Put(Fx.Snap(n), failures: n % 2 * 2);
+        t.Flush();
+        Assert.Equal(new[] { "02", "04" }, inner.Sent);
+        Assert.Equal((0, 2), (sp.Count, sp.RejectedCount));
+    }
+
+    [Fact]
     public void An_outage_never_quarantines_healthy_snapshots()
     {
         var down = true;
@@ -432,6 +442,19 @@ public class SpoolingTransportTests : IDisposable
         Assert.Equal(new[] { "02" }, inner.Sent);
         Assert.Equal(new[] { "01" }, Waiting(sp));
         Assert.Contains("순서를 건너뛰고 바로 보냅니다", _log.ToString());
+    }
+
+    [Fact]
+    public void A_spool_that_cannot_be_opened_does_not_hold_back_the_current_snapshot()
+    {
+        var (t, inner, _) = Make(_ => null);
+        var expired = Path.Combine(_dir, "s", "rejected", "old.json");
+        Directory.CreateDirectory(expired + ".reason.txt");          // 지울 때가 됐지만 지워지지 않는다(시험을 root 로 돌리면 권한으로는 막을 수 없다)
+        File.WriteAllText(expired, "{}");
+        File.SetLastWriteTimeUtc(expired, DateTime.UtcNow.AddDays(-15));
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(1)));
+        Assert.Equal(new[] { "01" }, inner.Sent);
+        Assert.Contains("현재 스냅샷은 바로 보냅니다", _log.ToString());
     }
 
     [Fact]

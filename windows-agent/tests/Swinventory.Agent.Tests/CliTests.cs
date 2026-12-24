@@ -252,7 +252,7 @@ public class CliTests : IDisposable
     public void The_default_runtime_reports_the_dns_host_name_not_the_15_character_netbios_name()
     {
         var rt = CliRuntime.Default();
-        Assert.Equal(System.Net.Dns.GetHostName(), rt.Hostname());
+        Assert.Equal(nameof(System.Net.Dns.GetHostName), rt.Hostname.Method.Name);          // 이름이 짧거나 Linux 이면 값이 같아서 어느 함수를 쓰는지 본다
         Assert.Equal(OperatingSystem.IsWindows(), rt.LogFile is not null);
         Assert.Contains(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), rt.DefaultScanRoots);
     }
