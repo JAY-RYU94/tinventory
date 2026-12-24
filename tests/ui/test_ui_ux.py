@@ -410,6 +410,13 @@ def test_read_token_inputs_are_blocked_so_nobody_fills_a_form_for_a_403(site, ma
         expect(sel).to_be_disabled()
 
 
+def test_only_accounts_that_cannot_submit_are_told_which_account_to_use(site, make_page):
+    for token, shown in ((ADM, 0), (RD, 1)):
+        page = make_page(token=token)
+        open_route(page, site.base, "#/business-apps")
+        expect(page.get_by_text("SW 사용 승인을 신청하려면")).to_have_count(shown)
+
+
 def test_every_403_is_the_same_single_message(site, make_page):
     """서버가 403 을 주는 모든 쓰기 경로가 같은 한 문장(상수)으로 안내한다."""
     page = make_page(token=ADM)
@@ -1083,6 +1090,24 @@ def test_rapid_successive_filter_changes_still_end_with_focus_on_the_select(site
     expect(grid_trigger(page, "상태 필터")).to_be_focused()
 
 
+def test_a_late_response_never_replaces_the_screen_opened_after_it(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/kernels")
+    held = []
+    page.route("**/v1/assets*", held.append)
+    nav = page.get_by_role("navigation", name="주 메뉴")
+    with page.expect_request("**/v1/assets*"):
+        nav.get_by_role("link", name="자산", exact=True).click()
+    nav.get_by_role("link", name="호스트", exact=True).click()
+    title = page.locator("#app h1").first
+    expect(title).to_have_text(re.compile(r"호스트 \("))
+    with page.expect_response("**/v1/assets*") as late:
+        held[0].continue_()
+    late.value.finished()
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    expect(title).to_have_text(re.compile(r"호스트 \("))     # 먼저 연 자산 화면이 덮어쓰지 않았다
+
+
 def press_and_wait_for_rerender(page, control, key: str) -> None:
     """키를 누르고, 그 컨트롤이 다시 그려질 때까지(옛 요소가 DOM 에서 빠질 때까지) 기다린다. 눌린 직후의 옛 요소는 '체크됨·초점 있음'이라
     기다리지 않으면 다시 그리기 전에 단언이 먼저 통과하고, 다음 키가 사라지는 중인 화면(초점이 body)에 들어가 간헐적으로 실패한다."""
@@ -1591,6 +1616,24 @@ def test_asset_owner_draft_and_revision_conflicts_keep_or_restore_the_selected_v
         call(site.base, f"/v1/assets/{asset_id}", method="DELETE")
 
 
+def test_asset_detail_tabs_keep_each_others_search_conditions(site, make_page):
+    page = make_page()
+    open_route(page, site.base, f"#/assets/{site.linked_asset}?tab=software", expand_inventory=False)
+    tabs = page.get_by_role("navigation", name="자산 상세 보기")
+    software, cves = page.get_by_label("설치 소프트웨어 검색", exact=True), page.get_by_label("자산 CVE 검색", exact=True)
+    software.fill("ssl")
+    tabs.get_by_role("link", name="취약점", exact=True).click()
+    cves.fill("CVE-2026")
+    expect(page).to_have_url(re.compile("asset_cve_q=CVE-2026"))
+    tabs.get_by_role("link", name="변경 이력", exact=True).click()
+    expect(page.get_by_role("heading", name=re.compile("호스트 변경 이력"))).to_be_visible()
+    tabs.get_by_role("link", name="설치 소프트웨어", exact=True).click()
+    expect(software).to_have_value("ssl")
+    tabs.get_by_role("link", name="취약점", exact=True).click()
+    expect(cves).to_have_value("CVE-2026")
+    assert page.problems == []
+
+
 def test_asset_edit_returns_to_the_list_it_came_from(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/assets?status=mismatch")
@@ -2005,14 +2048,20 @@ def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(s
 # --------------------------------------------------------------------------- 전체 순회
 
 def test_traversing_every_screen_with_both_tokens_raises_no_console_errors_or_literal_null(site, make_page):
+    host_ids, linked = {row["host_id"] for row in call(site.base, "/v1/hosts")}, set()
     for token in (ADM, RD):
         page = make_page(token=token)
         for route in all_routes(site):
             open_route(page, site.base, route)
+            targets = set(page.locator("#app a[href^='#/hosts/']").evaluate_all(
+                "links => links.map(a => decodeURIComponent(a.hash.split('?')[0].slice('#/hosts/'.length)))"))
+            assert targets <= host_ids, (token, route)     # 호스트 링크는 이름이 아니라 ID 로 연결한다
+            linked |= targets
             text = page.locator("#app").inner_text()
             assert not re.search(r"(^|\s)null(\s|$)", text), (token, route)     # append(null) → 'null' 글자 함정(CLAUDE.md)
             assert "undefined" not in text, (token, route)
         assert page.problems == [], (token, page.problems)
+    assert len(linked) > 1
     # 서버 등록(에이전트 파일 있음)도
     page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
     expect(page.locator(".enroll-grid")).to_be_visible()
@@ -2401,6 +2450,25 @@ def test_console_user_draft_never_retains_password_and_escape_cancels(site,make_
     expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('')
     expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('read')
     assert 'private-password-1234' not in str(page.evaluate('({...sessionStorage})'))
+
+
+def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/users")
+    create = page.get_by_role("button", name="사용자 추가", exact=True)
+    create.click()
+    page.get_by_role("dialog").get_by_label("새 사용자 ID", exact=True).fill("left-behind")
+    page.evaluate("() => { location.hash = '#/tokens'; }")
+    expect(page.get_by_role("heading", name="API 토큰", exact=True)).to_be_visible()
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.get_by_label("ID", exact=True)).to_be_visible()
+    assert page.evaluate("() => sessionStorage.getItem('swinv.token')") is None
+    page.locator("details.token-login > summary").click()
+    page.get_by_label("토큰").fill(ADM)
+    page.get_by_role("button", name="토큰으로 접속").click()
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="사용자 관리", exact=True).click()
+    create.click()
+    expect(page.get_by_role("dialog").get_by_label("새 사용자 ID", exact=True)).to_have_value("")
 
 
 def test_console_token_filter_stays_after_revoke_and_reload(site,make_page):
