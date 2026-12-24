@@ -35,8 +35,10 @@ def servers(repos, clock):
 
 @pytest.fixture
 def overlap(repos, servers, monkeypatch):
-    """첫 서버의 요청이 저장소의 after 를 times 번째로 부른 뒤 멈춘 사이에 둘째 서버로 요청을 보낸다. 그 요청이 끝났거나 막혀 있으면 첫 요청을 잇는다."""
-    def run(first, second, *, after="list_assets", times=1):
+    """첫 서버의 요청이 저장소의 after 를 times 번째로 부른 뒤 멈춘 사이에 둘째 서버로 요청을 보내고, 첫 요청을 잇는다.
+
+    첫 요청이 대장을 잠그고 있으면(locked) 둘째는 기다려야 하므로 끼어들 틈만 준다. 아니면 둘째가 끝난 뒤에 잇는다."""
+    def run(first, second, *, after="list_assets", times=1, locked=True):
         original, calls, paused, resume = getattr(repos[0], after), count(1), Event(), Event()
 
         def pausing(*args):
@@ -51,7 +53,7 @@ def overlap(repos, servers, monkeypatch):
             earlier = pool.submit(first, servers[0])
             assert paused.wait(20), earlier
             later = pool.submit(second, servers[1])
-            wait([later], timeout=0.3)
+            wait([later], timeout=0.3 if locked else 20)
             resume.set()
             return earlier.result(40), later.result(40)
     return run
@@ -103,14 +105,16 @@ NEW_VM, VM_ROW = create("V-1", "virtual", parent_asset_id=1), load({"asset_no": 
 TO_VM, TO_VM_ROW, REMOVED = change(1, "P-1", "virtual"), load({"asset_no": "P-1", "kind": "virtual"}), remove(1)
 
 
-@pytest.mark.parametrize("first, second, times", [
-    pytest.param(NEW_VM, TO_VM, 1, id="VM 등록 중에 상위 장비를 VM 으로"), pytest.param(TO_VM, NEW_VM, 1, id="상위 장비를 VM 으로 바꾸는 중에 VM 등록"),
-    pytest.param(NEW_VM, REMOVED, 1, id="VM 등록 중에 상위 장비 삭제"), pytest.param(REMOVED, NEW_VM, 1, id="상위 장비 삭제 중에 VM 등록"),
-    pytest.param(VM_ROW, TO_VM, 1, id="VM 파일을 검사하는 중에 상위 장비를 VM 으로"), pytest.param(VM_ROW, REMOVED, 1, id="VM 파일을 검사하는 중에 상위 장비 삭제"),
-    pytest.param(VM_ROW, TO_VM_ROW, 2, id="VM 파일을 저장하는 중에 상위 장비를 VM 으로 바꾸는 파일"), pytest.param(REMOVED, VM_ROW, 1, id="상위 장비 삭제 중에 VM 파일"),
+@pytest.mark.parametrize("first, second, moment", [
+    pytest.param(NEW_VM, TO_VM, {}, id="VM 등록 중에 상위 장비를 VM 으로"), pytest.param(TO_VM, NEW_VM, {}, id="상위 장비를 VM 으로 바꾸는 중에 VM 등록"),
+    pytest.param(NEW_VM, REMOVED, {}, id="VM 등록 중에 상위 장비 삭제"), pytest.param(REMOVED, NEW_VM, {}, id="상위 장비 삭제 중에 VM 등록"),
+    pytest.param(VM_ROW, TO_VM, {"locked": False}, id="VM 파일을 검사하는 중에 상위 장비를 VM 으로"),
+    pytest.param(VM_ROW, REMOVED, {"locked": False}, id="VM 파일을 검사하는 중에 상위 장비 삭제"),
+    pytest.param(VM_ROW, TO_VM_ROW, {"times": 2}, id="VM 파일을 저장하는 중에 상위 장비를 VM 으로 바꾸는 파일"),
+    pytest.param(REMOVED, VM_ROW, {}, id="상위 장비 삭제 중에 VM 파일"),
 ])
-def test_a_vm_never_ends_up_on_something_that_is_not_a_physical_asset(repos, rack, overlap, first, second, times):
-    responses = overlap(first, second, times=times)
+def test_a_vm_never_ends_up_on_something_that_is_not_a_physical_asset(repos, rack, overlap, first, second, moment):
+    responses = overlap(first, second, **moment)
     refused = [r.json()["detail"] for r in responses if r.status_code in (409, 422)]
     assert (len(refused), sum(r.is_success for r in responses)) == (1, 1), [r.text for r in responses]
     assert ("P-1" in refused[0] or "V-1" in refused[0] or "상위 자산" in refused[0]) and refused[0].endswith("요."), "무엇이 막는지 알려 준다"
@@ -140,11 +144,11 @@ def test_a_file_is_checked_again_when_the_ledger_changed_while_it_was_being_chec
     for asset_no in ("P-1", "P-2", "P-3"):
         create(asset_no)(servers[0])
     rows = [{"asset_no": "P-1", "note": "내 메모", "revision": "1"}, {"asset_no": "P-2", "note": "내 메모", "revision": "1"}, {"asset_no": "P-9", "kind": "physical"}]
-    refused, _ = overlap(load(*rows), change(2, "P-2", note="동료"))
+    refused, _ = overlap(load(*rows), change(2, "P-2", note="동료"), locked=False)
     assert refused.status_code == 409 and refused.json()["detail"].startswith("3행 P-2: 파일을 내려받은 뒤에"), "그 사이 바뀐 행을 바로 알려 준다"
     assert [(a["asset_no"], a["note"]) for a in repos[0].list_assets()] == [("P-1", ""), ("P-2", "동료"), ("P-3", "")]
     assert repos[0].list_audit()[0] == 4, "취소한 가져오기는 기록에도 없다"
-    imported, _ = overlap(load(rows[0], rows[2]), change(3, "P-3", note="동료"))
+    imported, _ = overlap(load(rows[0], rows[2]), change(3, "P-3", note="동료"), locked=False)
     assert imported.status_code == 200, "다른 자산이 바뀐 것은 문제가 아니다"
     assert [(a["asset_no"], a["note"]) for a in repos[0].list_assets()] == [("P-1", "내 메모"), ("P-2", "동료"), ("P-3", "동료"), ("P-9", "")]
 
