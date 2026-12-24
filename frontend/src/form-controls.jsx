@@ -1,5 +1,5 @@
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ADMIN_ONLY, isAdmin } from "./session";
+import { ADMIN_ONLY, errMsg, isAdmin } from "./session";
 
 export function FormField({ label, hint, error, children }) {
   const id = useId();
@@ -54,7 +54,7 @@ export function useFeedback() {
 }
 
 export function ActionFormDialog({
-  title, opener, onClose, submit, label, errorMessage, children, className, danger, canSubmit = true, clearPasswordOnError,
+  title, opener, onClose, submit, label, children, className, danger, canSubmit = true, clearPasswordOnError,
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
@@ -70,7 +70,7 @@ export function ActionFormDialog({
         close("saved");
       } catch (error) {
         if (clearPasswordOnError) for (const input of form.querySelectorAll("input[type=password]")) input.value = "";
-        setMessage({ error: errorMessage(error) });
+        setMessage({ error: errMsg(error) });
       } finally { setBusy(false); }
     }}>
       {typeof children === "function" ? children(busy) : children}

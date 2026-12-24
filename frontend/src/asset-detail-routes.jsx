@@ -1,13 +1,13 @@
 import { createRef } from "react";
-import { openHostRequest, registerPreapproval, softwareAccess } from "./approval-actions";
-import { assetLink, assetOwnerDetails, assetOwnerValue, link } from "./cells";
+import { softwareAccess } from "./approval-actions";
+import { assetLink, assetOwnerDetails, assetOwnerValue, hostLink } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { HostSoftware } from "./host-software";
 import {
-  ASSET_STATUS, badge, eventBadge, exposureBadge, IMPACT_STATUS, kindLabel, MATCH_LABELS, workflowImpactLabel, workflowRequestLabel,
+  assetStatusBadge, assetStatusLabel, eventBadge, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
-import { enc, hashOf, hashOfExact, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
-import { api, errMsg, isAdmin, isAdminSession, session } from "./session";
+import { enc, hashOf, reloadScreen, replaceQuery, replaceQueryExact, returnHash, setQuery } from "./navigation";
+import { api, errMsg, isAdmin } from "./session";
 import { compactKstTime, timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
@@ -35,9 +35,7 @@ export async function assetDetail(id, q) {
   const back = returnHash(q) || "#/assets";
   const base = `#/assets/${enc(id)}`;
   const saved = q.get("saved") === "1";
-  if (saved) history.replaceState(null, "", `${location.pathname}${location.search}${hashOfExact(base, {
-    ...Object.fromEntries(q.entries()), return: back, tab: tabKey,
-  })}`);
+  if (saved) replaceQueryExact(base, { ...Object.fromEntries(q), return: back, tab: tabKey });
   const tabHref = (key) => hashOf(base, {
     return: back, tab: key, software_q: softwareState.q, software_category: softwareState.category,
     software_approval: softwareState.approval, software_impact: softwareState.impact,
@@ -57,8 +55,8 @@ export async function assetDetail(id, q) {
         <dt>대장 관리 IP</dt><dd className="mono">{asset.ip || "-"}</dd>
         {assetOwnerDetails(asset)}
         <dt>비고</dt><dd>{asset.note || "-"}</dd>
-        <dt>상태 / 연결 근거</dt><dd>{badge(...(ASSET_STATUS[detail.status] || [detail.status]))}{detail.match_by ? ` · ${MATCH_LABELS[detail.match_by]}` : ""}</dd>
-        <dt>수집 호스트</dt><dd>{detail.host_id ? link(detail.hostname, `#/hosts/${enc(detail.host_id)}`) : <span className="muted">호스트 미수집</span>}</dd>
+        <dt>상태 / 연결 근거</dt><dd>{assetStatusBadge(detail.status)}{detail.match_by ? ` · ${MATCH_LABELS[detail.match_by]}` : ""}</dd>
+        <dt>수집 호스트</dt><dd>{detail.host_id ? hostLink(detail) : <span className="muted">호스트 미수집</span>}</dd>
         <dt>상위 물리 자산</dt><dd>{detail.parent_asset_no
           ? <>{assetLink(`#/assets/${detail.parent_asset_id}`, detail.parent_asset_no)} · {detail.parent_hostname || ""}</> : "없음"}</dd>
         <dt>VM 자산</dt><dd>{detail.vms.length ? detail.vms.map((vm) => <div key={vm.id}>
@@ -93,19 +91,15 @@ export async function assetDetail(id, q) {
     ];
     content = softwareSummaryError ? <div className="error" role="alert">설치 소프트웨어 요약을 불러오지 못했습니다: {errMsg(softwareSummaryError)}</div>
       : <>
-        <HostSoftware summary={rows} hostId={hostId} role={session.role} {...access} admin={isAdminSession()}
+        <HostSoftware summary={rows} hostId={hostId} host={hostDetail.host.hostname} assetNo={asset.asset_no} {...access}
           initialQuery={softwareState.q} initialFilter="" searchRef={searchRef}
           setLocation={(term, _filter, facets) => {
             Object.assign(softwareState, facets, { q: term });
             cveState.page = 1;
             replaceQuery(base, softwareParams(term, facets));
           }}
-          assetView={{ initial: { ...softwareState }, href: (term, facets) => hashOf(base, softwareParams(term, facets)),
-            impacts: [["", "모든 영향 판정"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])] }}
-          detailHref={(row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash })}
-          requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel}
-          openRequest={(items, opener, onClear) => openHostRequest(hostId, hostDetail.host.hostname || detail.hostname, detail.asset.asset_no, items, opener, onClear)}
-          onPreapprove={isAdminSession() ? (row, opener) => registerPreapproval(opener, reloadScreen, row) : null} />
+          assetView={{ initial: { ...softwareState }, href: (term, facets) => hashOf(base, softwareParams(term, facets)) }}
+          onPreapproved={reloadScreen} />
         <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다. 모든 설치 항목은 보안 조회에 포함됩니다.</p>
         <details className="asset-collection-details"><summary>소프트웨어 수집기 상태</summary>
           <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={freshness} rows={sourceRows}
@@ -130,13 +124,13 @@ export async function assetDetail(id, q) {
     try {
       content = <CollectionGrid frame={{ title: "호스트 취약점", icon: "cves", as: "h2", count: null }}
         initial={cveState} initialResult={await load(cveState)} load={load} pageSize={50} options={vulnerabilityOptions}
-        columns={vulnerabilityColumns(detailHref, compactKstTime)}
+        columns={vulnerabilityColumns(detailHref)}
         search={{ label: "자산 CVE 검색", placeholder: "CVE ID·설명·제품 검색", inputRef: searchRef }}
         replace={(criteria) => { Object.assign(cveState, criteria); replaceQuery(base, stateHash(criteria)); }}
         navigate={(criteria) => setQuery(base, stateHash(criteria))} emptyMessage="CVE가 없습니다."
         filters={(criteria, _go, apply, result, resetSearch) => <>
           <GridSelect label="영향 판정" ariaLabel="자산 CVE 영향 판정 필터" value={criteria.impact}
-            options={[["", "모든 영향 판정"], ...Object.entries(IMPACT_STATUS).map(([key, [label]]) => [key, label])]}
+            options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]}
             onChange={(impact) => apply({ impact, page: 1 })} />
           <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
           <span className="table-toolbar-result" role="status">전체 {result.total}건</span>
@@ -193,7 +187,7 @@ export async function assetDetail(id, q) {
       <span><b>관리 IP</b>{asset.ip || "미기록"}</span>
       <span><b>OS</b>{osName}</span>
       <span><b>담당자</b>정 {assetOwnerValue(asset.primary_owner) || "미지정"} · 부 {assetOwnerValue(asset.secondary_owner) || "미지정"}</span>
-      <span><b>연결</b>{ASSET_STATUS[detail.status]?.[0] || detail.status}</span>
+      <span><b>연결</b>{assetStatusLabel(detail.status)}</span>
       <span><b>마지막 수집</b>{hostDetail ? compactKstTime(hostDetail.host.last_seen) : <span className="muted">미수집</span>}</span>
     </div>
     <nav className="view-tabs" aria-label="자산 상세 보기">

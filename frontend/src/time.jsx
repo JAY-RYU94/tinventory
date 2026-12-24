@@ -10,11 +10,16 @@ export function fmtFull(iso) {
   const d = new Date(iso);
   return isNaN(d) ? String(iso) : d.toLocaleString("ko-KR", { hour12: false });
 }
+// 서버에 보내는 UTC 시각(초 단위, …Z). 시각으로 읽을 수 없으면 빈 문자열이다.
+export function utcTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
 // 날짜 입력(YYYY-MM-DD)은 '브라우저 로컬 자정'이다 — 표의 시각(fmtTime)도 로컬로 보인다. 시간대 없이 보내면 서버가 UTC 로 읽어(한국은 9시간 어긋남)
 // 로컬 자정~UTC 자정 사이의 이벤트가 빠진다. 그래서 그 순간을 UTC 시각(Z)으로 바꿔 보낸다. 형식이 틀린 값은 그대로 보내 서버가 422 로 알리게 한다.
 export function localMidnightUtc(ymd) {
-  const d = new Date(`${ymd}T00:00:00`); // 오프셋 없는 날짜-시각 문자열은 로컬 시각으로 해석된다(ES 명세)
-  return Number.isNaN(d.getTime()) ? `${ymd}T00:00:00` : d.toISOString().replace(/\.\d{3}Z$/, "Z");
+  const midnight = `${ymd}T00:00:00`; // 오프셋 없는 날짜-시각 문자열은 로컬 시각으로 해석된다(ES 명세)
+  return utcTime(midnight) || midnight;
 }
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
 export const stamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };

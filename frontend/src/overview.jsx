@@ -1,3 +1,5 @@
+import { eventColumns } from "./cells";
+import { enc } from "./navigation";
 import { SortableGrid } from "./ui-table";
 
 function CollectionHealth({ overview }) {
@@ -123,7 +125,7 @@ function VulnerabilityDistribution({ summary }) {
   </section>;
 }
 
-export function Overview({ overview, attention, eventColumns }) {
+export function Overview({ overview, attention }) {
   const columns = [
     { title: "항목", render: (row) => <a href={row.href} className="attention-link">{row.label}</a> },
     { title: "영향", render: (row) => row.detail },
@@ -152,11 +154,11 @@ export function Overview({ overview, attention, eventColumns }) {
       </div>
       <section className="overview-events">
         <SortableGrid frame={{ title: "최근 변경", icon: "events", actions: <a href="#/events" className="button-link">전체 변경 이력</a> }}
-          columns={eventColumns} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
+          columns={eventColumns()} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
       </section>
     </div>
     <VulnerabilityDistribution summary={overview.vulnerability_summary || {}} />
     <h2>실행 중 커널 분포</h2>
-    <KernelDistribution entries={overview.kernel_distribution} change={(version) => { location.hash = `#/kernels?running=${encodeURIComponent(version)}`; }} />
+    <KernelDistribution entries={overview.kernel_distribution} change={(version) => { location.hash = `#/kernels?running=${enc(version)}`; }} />
   </div>;
 }

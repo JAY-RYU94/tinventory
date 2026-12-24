@@ -1,11 +1,9 @@
-import { createElement } from "react";
-import { assetCols, link, tagsView } from "./cells";
+import { assetCols, hostColumn, tagsView } from "./cells";
 import { InventoryList } from "./inventory-list";
 import { badge } from "./labels";
 import { normTags, TagFilter, tagList } from "./list-controls";
-import { enc, parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
+import { parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
 import { KernelDistribution } from "./overview";
-import { inventorySort } from "./screen-state";
 import { api, download } from "./session";
 import { collator, GridSelect, GridToggle } from "./ui-table";
 
@@ -48,8 +46,7 @@ export async function viewKernels(_, q) {
     return version && !name.toLocaleLowerCase().includes(version.toLocaleLowerCase()) ? `${name} · ${version}` : name;
   };
   const columns = [
-    { title: "호스트", sort: (r) => r.hostname, render: (r) => link(r.hostname, `#/hosts/${enc(r.host_id)}`) },
-    ...assetCols,
+    hostColumn, ...assetCols,
     { title: "OS 계열", sort: (r) => r.platform, render: platformCell },
     { title: "배포판 / 제품·버전", cls: "kernel-distribution", sort: (r) => `${r.os_name || ""} ${r.os_version || ""}`, render: distributionCell },
     { title: "실행 중 커널", mono: true, sort: (r) => r.running, render: (r) => r.running },
@@ -59,19 +56,16 @@ export async function viewKernels(_, q) {
     { title: "재부팅", desc: true, sort: (r) => Number(!!r.reboot_required), render: (r) => (r.reboot_required ? badge("재부팅 필요", "warn") : badge("최신", "ok")) },
     { title: "태그", render: (r) => tagsView(r.tags) },
   ];
-  return createElement(InventoryList, {
-    icon: "kernels", title: "커널 버전", sectionTitle: "호스트별 커널", initialQuery: st.q, initialRows: first, columns,
-    leading: [createElement("h2", { key: "heading" }, "실행 중 커널 분포"), createElement(KernelDistribution, {
-      key: "distribution", entries: dist, selected: st.running,
-      change: (version) => setQuery("#/kernels", { ...st, q: parseHash().query.get("q") || "", running: st.running === version ? "" : version }),
-    })],
-    sortMemory: inventorySort, searchLabel: "호스트 검색", placeholder: "호스트·자산번호 검색",
-    emptyMessage: "조건에 맞는 호스트가 없습니다.",
-    loadRows: (query) => api(`/v1/kernels/hosts?${params(query)}`),
-    applySearch: (query) => replaceQuery("#/kernels", { ...st, q: query }),
-    applyFilters: (patch, query) => setQuery("#/kernels", { ...st, q: query.trim(), ...patch }),
-    download: (query) => download(`/v1/kernels/hosts?${withFormat(params(query))}`, "kernels-hosts.csv"),
-    filters: (apply) => <>
+  return <InventoryList icon="kernels" title="커널 버전" sectionTitle="호스트별 커널" initialQuery={st.q} initialRows={first} columns={columns}
+    leading={<><h2>실행 중 커널 분포</h2><KernelDistribution entries={dist} selected={st.running}
+      change={(version) => setQuery("#/kernels", { ...st, q: parseHash().query.get("q") || "", running: st.running === version ? "" : version })} /></>}
+    searchLabel="호스트 검색" placeholder="호스트·자산번호 검색"
+    emptyMessage="조건에 맞는 호스트가 없습니다."
+    loadRows={(query) => api(`/v1/kernels/hosts?${params(query)}`)}
+    applySearch={(query) => replaceQuery("#/kernels", { ...st, q: query })}
+    applyFilters={(patch, query) => setQuery("#/kernels", { ...st, q: query.trim(), ...patch })}
+    download={(query) => download(`/v1/kernels/hosts?${withFormat(params(query))}`, "kernels-hosts.csv")}
+    filters={(apply) => <>
       <GridSelect label="OS 계열" ariaLabel="OS 계열 필터" value={st.platform}
         options={[["", "모든 OS"], ["linux", "Linux"], ["windows", "Windows"], ["unknown", "미확인"]]}
         onChange={(platform) => apply({ platform, distribution: "" })} />
@@ -84,6 +78,5 @@ export async function viewKernels(_, q) {
       <GridToggle label="재부팅 필요만" checked={!!st.reboot} onChange={(value) => apply({ reboot: value ? "1" : "" })} />
       <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
       {!hasPolicy && <span className="muted">하한선이 설정되지 않았습니다 — <a href="#/settings">설정에서 지정</a></span>}
-    </>,
-  });
+    </>} />;
 }

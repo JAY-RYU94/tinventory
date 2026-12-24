@@ -1,17 +1,15 @@
-import { createElement, createRef, useState } from "react";
-import { openHostRequest, registerPreapproval, softwareAccess } from "./approval-actions";
-import { assetCols, assetLink, assetOwnerDetails, eventColumns, link, tagsView } from "./cells";
+import { createRef, useState } from "react";
+import { softwareAccess } from "./approval-actions";
+import { assetCols, assetLink, assetOwnerDetails, eventColumns, hostColumn, hostLink, link, tagsView } from "./cells";
 import { AdminNote } from "./form-controls";
 import { HostSoftware } from "./host-software";
 import { InventoryList } from "./inventory-list";
 import {
-  badge, CONTAINER_STATE, exposureCell, flagBadges, kindBadge, MATCH_LABELS, stateBadge, STATUS, STATUS_ORDER, statusBadge,
-  workflowImpactLabel, workflowRequestLabel,
+  badge, containerStateBadge, containerStateLabel, exposureCell, flagBadges, kindBadge, labelOptions, MATCH_LABELS, STATUS, STATUS_ORDER, statusBadge,
 } from "./labels";
 import { normTags, TagFilter, tagList } from "./list-controls";
-import { currentReturn, enc, hashOf, parseHash, reloadScreen, replaceQuery, setQuery, withFormat } from "./navigation";
-import { inventorySort } from "./screen-state";
-import { ADMIN_ONLY, api, download, errMsg, isAdmin, isAdminSession, session } from "./session";
+import { currentReturn, enc, parseHash, reloadScreen, replaceQuery, setQuery, withFormat } from "./navigation";
+import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { ago, agoEl, stamp, timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
@@ -29,7 +27,7 @@ export async function viewHosts(rest, q) {
   const first = await api(`/v1/hosts?${params()}`);
   const columns = [
     { title: "상태", sort: (x) => STATUS_ORDER[x.status] ?? 9, render: statusBadge },
-    { title: "호스트", icon: "hosts", sort: (x) => x.hostname, render: (x) => link(x.hostname, `#/hosts/${enc(x.host_id)}`, "record-link") },
+    { ...hostColumn, render: (x) => hostLink(x, "record-link") },
     ...assetCols,
     { title: "도메인", sort: (x) => x.domain, render: (x) => x.domain || "-" },
     { title: "IP", mono: true, sort: (x) => x.ips[0] || null, render: (x) => (x.ips.length ? [x.ips.slice(0, 2).join(", "), x.ips.length > 2 ? ` +${x.ips.length - 2}` : ""] : "-") },
@@ -39,40 +37,35 @@ export async function viewHosts(rest, q) {
     { title: "마지막 수집", sort: (x) => stamp(x.last_seen), render: (x) => agoEl(x.last_seen) },
     { title: "태그", render: (x) => tagsView(x.tags) },
   ];
-  return createElement(InventoryList, {
-    icon: "hosts", title: "호스트", initialQuery: st.q, initialRows: first, columns,
-    sortMemory: inventorySort,
-    loadRows: (query) => api(`/v1/hosts?${params(query)}`),
-    applySearch: (query) => replaceQuery("#/hosts", { ...st, q: query }),
-    applyFilters: (patch, query) => setQuery("#/hosts", { ...st, q: query.trim(), ...patch }),
-    download: (query) => download(`/v1/hosts?${withFormat(params(query))}`, "hosts.csv"),
-    searchLabel: "호스트 검색", placeholder: "호스트·자산번호·OS·IP 검색",
-    emptyMessage: "조건에 맞는 호스트가 없습니다.",
-    filters: (apply) => <>
+  return <InventoryList icon="hosts" title="호스트" initialQuery={st.q} initialRows={first} columns={columns}
+    loadRows={(query) => api(`/v1/hosts?${params(query)}`)}
+    applySearch={(query) => replaceQuery("#/hosts", { ...st, q: query })}
+    applyFilters={(patch, query) => setQuery("#/hosts", { ...st, q: query.trim(), ...patch })}
+    download={(query) => download(`/v1/hosts?${withFormat(params(query))}`, "hosts.csv")}
+    searchLabel="호스트 검색" placeholder="호스트·자산번호·OS·IP 검색"
+    emptyMessage="조건에 맞는 호스트가 없습니다."
+    filters={(apply) => <>
       <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
-        options={[["", "모든 상태"], ...Object.entries(STATUS).map(([key, [label]]) => [key, label])]} />
+        options={[["", "모든 상태"], ...labelOptions(STATUS)]} />
       <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
-    </>,
-  });
+    </>} />;
 }
 
 async function hostDetail(hostId, q) {
   const saved = q.get("saved") === "1";
   const base = `#/hosts/${enc(hostId)}`;
-  if (saved) history.replaceState(null, "", `${location.pathname}${location.search}${base}`);
+  if (saved) replaceQuery(base, {});
   const data = await api(`/v1/hosts/${enc(hostId)}`);
   const host = data.host;
   let summary = null, softwareError = "";
   try { summary = (await api(`/v1/hosts/${enc(hostId)}/software-summary`)).items; }
   catch (err) { softwareError = errMsg(err); }
-  const { requester, allowed, scopeMessage } = await softwareAccess(hostId, summary);
+  const access = await softwareAccess(hostId, summary);
   const errors = Object.entries(host.last_errors || {});
-  const assetNo = data.asset?.asset_no || "";
   const searchRef = createRef();
   const softwareSection = createRef();
   const activeSoftware = q.get("section") === "software";
   const kernel = data.kernel;
-  const editable = isAdmin();
   const openSoftware = () => {
     const section = softwareSection.current;
     section.open = true;
@@ -115,8 +108,8 @@ async function hostDetail(hostId, q) {
     <div className="page-heading">
       <h1>{host.hostname} {statusBadge(host)}</h1>
       <div className="row-actions">
-        <button type="button" onClick={openSoftware}>{allowed ? "SW 사용 신청" : "SW 허용 현황"}</button>
-        <button type="button" className="danger" disabled={!editable} title={!editable ? ADMIN_ONLY : undefined}
+        <button type="button" onClick={openSoftware}>{access.allowed ? "SW 사용 신청" : "SW 허용 현황"}</button>
+        <button type="button" className="danger" disabled={!isAdmin()} title={adminOnlyReason()}
           onClick={remove}>호스트 삭제</button>
       </div>
     </div>
@@ -148,18 +141,15 @@ async function hostDetail(hostId, q) {
       if (node && activeSoftware) setTimeout(() => { if (node.isConnected) node.scrollIntoView({ block: "start" }); }, 0);
     }}>
       <summary><h2>설치된 소프트웨어 ({summary?.length ?? data.packages.length})</h2></summary>
-      <HostSoftware summary={summary} summaryError={softwareError} fallback={data.packages} host={host.hostname} assetNo={assetNo}
-        hostId={hostId} role={session.role} requester={requester} allowed={allowed} scopeMessage={scopeMessage} admin={isAdminSession()}
+      <HostSoftware summary={summary} summaryError={softwareError} fallback={data.packages}
+        hostId={hostId} host={host.hostname} assetNo={data.asset?.asset_no || ""} {...access}
         initialQuery={q.get("software_q") || ""} initialFilter={q.get("software_filter") || ""} searchRef={searchRef}
         setLocation={(software_q, software_filter) => replaceQuery(base, { section: "software", software_q, software_filter })}
-        detailHref={(row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash })}
-        requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel}
-        openRequest={(items, opener, onClear) => openHostRequest(hostId, host.hostname, assetNo, items, opener, onClear)}
-        onPreapprove={isAdminSession() ? (row, opener) => registerPreapproval(opener, () => {
+        onPreapproved={() => {
           const route = parseHash();
           if (route.segments[0] === "hosts") replaceQuery(base, { ...Object.fromEntries(route.query), section: "software" });
           reloadScreen();
-        }, row) : null} />
+        }} />
     </details>
     <details className="inventory-section" data-kind="containers">
       <summary><h2>컨테이너 ({data.containers.length})</h2></summary>{containerPanel(data)}
@@ -175,14 +165,14 @@ async function hostDetail(hostId, q) {
         emptyMessage="열린 포트가 없거나 아직 수집되지 않았습니다." />
       <p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>
     </details>
-    <HostTags initial={data.tags} editable={editable} save={(tags) => api(`/v1/hosts/${enc(hostId)}/tags`, { method: "PUT", body: JSON.stringify(tags) })} />
+    <HostTags initial={data.tags} save={(tags) => api(`/v1/hosts/${enc(hostId)}/tags`, { method: "PUT", body: JSON.stringify(tags) })} />
     <SortableGrid frame={{ title: "변경 이력", icon: "events",
       actions: <a className="button-link" href={`#/events?host=${enc(host.host_id)}`}>이 호스트의 전체 이력 →</a> }}
       columns={eventColumns(false)} rows={data.events} emptyMessage="변경 이력이 없습니다." />
   </div>;
 }
 
-function HostTags({ initial, editable, save }) {
+function HostTags({ initial, save }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
   async function submit(event) {
@@ -206,9 +196,9 @@ function HostTags({ initial, editable, save }) {
       <textarea name="tags" aria-label="태그 (key=value, 한 줄에 하나)"
         placeholder={"key=value (한 줄에 하나)\n예)\nteam=infra\nenv=prod"}
         defaultValue={Object.entries(initial).map(([key, value]) => `${key}=${value}`).join("\n")}
-        readOnly={!editable} title={!editable ? ADMIN_ONLY : undefined} />
+        readOnly={!isAdmin()} title={adminOnlyReason()} />
       <div className="toolbar">
-        <button className="primary" type="submit" disabled={!editable || busy} title={!editable ? ADMIN_ONLY : undefined}>저장</button>
+        <button className="primary" type="submit" disabled={!isAdmin() || busy} title={adminOnlyReason()}>저장</button>
         {message.success && <span role="status">{message.success}</span>}
         {message.error && <span className="error" role="alert">{message.error}</span>}
       </div>
@@ -228,7 +218,7 @@ function assetPanel(data) {
       <dt>연결 근거</dt><dd>{MATCH_LABELS[asset.match_by] || asset.match_by}{flagBadges(asset.flags)}</dd>
     </>}
   </dl>{!asset.asset_id && <div className="toolbar"><button className="primary asset-register-button" type="button" disabled={!isAdmin()}
-    title={isAdmin() ? undefined : ADMIN_ONLY} onClick={() => {
+    title={adminOnlyReason()} onClick={() => {
       location.hash = `#/assets/new?host=${enc(data.host.host_id)}&return=${enc(currentReturn())}`;
     }}><Icon name="plus" />자산으로 등록</button></div>}</div>;
 }
@@ -251,7 +241,7 @@ function containerPanel(data) {
       render: (row) => row.pod ? `${row.namespace}/${row.pod}` : "-" },
     { title: "이미지", mono: true, sort: (row) => row.image,
       render: (row) => link(row.image, `#/containers/images/${enc(row.image.split("@")[0].replace(/:[^:/]*$/, ""))}`) },
-    { title: "상태", sort: (row) => (CONTAINER_STATE[row.state] || [row.state])[0], render: (row) => stateBadge(row.state) },
+    { title: "상태", sort: (row) => containerStateLabel(row.state), render: (row) => containerStateBadge(row.state) },
     { title: "런타임", sort: (row) => row.runtime, render: (row) => row.runtime },
   ];
   return <>{k && <div className="panel"><dl className="kv">

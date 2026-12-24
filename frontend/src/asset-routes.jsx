@@ -1,14 +1,13 @@
-import { createElement } from "react";
 import { AssetCsvImportDialog } from "./asset-csv-import";
 import { assetDetail } from "./asset-detail-routes";
 import { AssetEditor } from "./asset-editor";
-import { assetLink, assetOwnerCell, link } from "./cells";
+import { assetLink, assetOwnerCell, hostColumn, hostLink } from "./cells";
 import { AdminNote } from "./form-controls";
 import { InventoryList } from "./inventory-list";
-import { ASSET_STATUS, badge, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
+import { assetStatusBadge, assetStatusLabel, badge, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
 import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
-import { inventorySort, unsavedAsset } from "./screen-state";
-import { ADMIN_ONLY, api, download, errMsg, isAdmin } from "./session";
+import { unsavedAsset } from "./screen-state";
+import { ADMIN_ONLY, adminOnlyReason, api, download, isAdmin } from "./session";
 import { GridSelect } from "./ui-table";
 import { Icon, showDialog } from "./workspace";
 
@@ -19,7 +18,7 @@ export async function viewAssets(rest, q, alive) {
   const st = { kind: q.get("kind") || "", status: q.get("status") || "", q: q.get("q") || "" };
   const saved = q.get("saved") === "1";
   const imported = q.get("imported") === "1";
-  if (saved || imported) history.replaceState(null, "", `${location.pathname}${location.search}${hashOf("#/assets", st)}`);
+  if (saved || imported) replaceQuery("#/assets", st);
   const params = (query = st.q) => {
     const p = new URLSearchParams();
     if (st.kind) p.set("kind", st.kind);
@@ -40,10 +39,10 @@ export async function viewAssets(rest, q, alive) {
         : <span className="asset-row-action is-disabled" title={ADMIN_ONLY} aria-disabled="true"><Icon name="plus" />등록</span>}
     </span>;
   };
-  const addBtn = <button className="primary asset-register-button" type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
+  const addBtn = <button className="primary asset-register-button" type="button" disabled={!isAdmin()} title={adminOnlyReason()}
     onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}><Icon name="plus" />자산 추가</button>;
-  const importBtn = <button type="button" disabled={!isAdmin()} title={isAdmin() ? undefined : ADMIN_ONLY}
-    onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget} errorMessage={errMsg}
+  const importBtn = <button type="button" disabled={!isAdmin()} title={adminOnlyReason()}
+    onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget}
       submit={(payload) => api("/v1/assets/import", { method: "POST", body: JSON.stringify(payload) })}
       onClose={(value) => {
         showDialog(null);
@@ -53,38 +52,36 @@ export async function viewAssets(rest, q, alive) {
     { title: "자산번호", icon: "assets", nowrap: true, sort: (r) => (r.asset ? r.asset.asset_no : null), render: (r) => (r.asset ? assetLink(`#/assets/${r.asset.id}`, r.asset.asset_no) : <span className="muted">-</span>) },
     { title: "담당자", icon: "accounts", cls: "asset-owners", sort: (r) => `${r.asset?.primary_owner || ""} ${r.asset?.secondary_owner || ""}`, render: (r) => assetOwnerCell(r.asset) },
     { title: "구분", sort: (r) => kindLabel(r.kind), render: kindBadge },
-    { title: "호스트", icon: "hosts", sort: (r) => r.hostname, render: (r) => (r.host_id ? link(r.hostname, `#/hosts/${enc(r.host_id)}`, "record-link") : <span className="muted" title="에이전트가 아직 수집하지 않음">{r.hostname || "-"}</span>) },
+    { ...hostColumn, render: (r) => (r.host_id ? hostLink(r, "record-link") : <span className="muted" title="에이전트가 아직 수집하지 않음">{r.hostname || "-"}</span>) },
     { title: "도메인", sort: (r) => r.domain, render: (r) => r.domain || "-" },
     { title: "IP", icon: "network", mono: true, nowrap: true, sort: (r) => r.ip, render: (r) => r.ip || "-" },
     { title: "시리얼", mono: true, sort: (r) => r.serial, render: (r) => r.serial || "-" },
     { title: "상위 호스트", sort: (row) => row.parent_asset_no, render: (row) => row.parent_asset_no
       ? <>{assetLink(`#/assets/${row.parent_asset_id}`, row.parent_asset_no)} {row.parent_hostname || ""}</>
       : row.vm_count ? badge(`VM ${row.vm_count}대`, "neutral") : "" },
-    { title: "상태", sort: (row) => (ASSET_STATUS[row.status] || [row.status])[0], render: (row) => <>
-      {badge(...(ASSET_STATUS[row.status] || [row.status]))}
+    { title: "상태", sort: (row) => assetStatusLabel(row.status), render: (row) => <>
+      {assetStatusBadge(row.status)}
       {row.match_by && <span className="muted" title="연결 근거"> {MATCH_LABELS[row.match_by]}</span>}{flagBadges(row.flags)}
     </> },
     { title: "", srTitle: "작업", nowrap: true, render: rowAction },
   ];
-  return createElement(InventoryList, {
-    icon: "assets", title: "자산", initialQuery: st.q, initialRows: first, columns,
-    sortMemory: inventorySort,
-    loadRows: (query) => api(`/v1/assets?${params(query)}`),
-    applySearch: (query) => replaceQuery("#/assets", { ...st, q: query }),
-    applyFilters: (patch, query) => setQuery("#/assets", { ...st, q: query.trim(), ...patch }),
-    download: (query) => download(`/v1/assets?${withFormat(params(query))}`, "assets.csv"),
-    searchLabel: "자산 검색", placeholder: "자산번호·호스트·IP·시리얼·도메인·담당자 검색",
-    emptyMessage: "조건에 맞는 자산이 없습니다.",
-    before: imported ? <p className="notice" role="status">CSV 자산 정보를 반영했습니다.</p>
-      : saved ? <p className="notice" role="status">자산 정보를 저장했습니다.</p> : null,
-    actions: <>{importBtn}{addBtn}</>,
-    filters: (apply) => <>
+  return <InventoryList icon="assets" title="자산" initialQuery={st.q} initialRows={first} columns={columns}
+    loadRows={(query) => api(`/v1/assets?${params(query)}`)}
+    applySearch={(query) => replaceQuery("#/assets", { ...st, q: query })}
+    applyFilters={(patch, query) => setQuery("#/assets", { ...st, q: query.trim(), ...patch })}
+    download={(query) => download(`/v1/assets?${withFormat(params(query))}`, "assets.csv")}
+    searchLabel="자산 검색" placeholder="자산번호·호스트·IP·시리얼·도메인·담당자 검색"
+    emptyMessage="조건에 맞는 자산이 없습니다."
+    before={imported ? <p className="notice" role="status">CSV 자산 정보를 반영했습니다.</p>
+      : saved ? <p className="notice" role="status">자산 정보를 저장했습니다.</p> : null}
+    actions={<>{importBtn}{addBtn}</>}
+    filters={(apply) => <>
       <GridSelect label="구분" ariaLabel="구분 필터" value={st.kind} onChange={(kind) => apply({ kind })}
         options={[["", "전체"], ["physical", "물리"], ["virtual", "VM"], ["container", "컨테이너"], ["unknown", "알 수 없음"]]} />
       <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
         options={[["", "전체"], ["registered", "등록 자산"], ["linked", "연결됨"], ["uncollected", "미수집"], ["unregistered", "자산 미등록"], ["mismatch", "불일치"]]} />
-    </>,
-    renderContext: (query) => ({
+    </>}
+    renderContext={(query) => ({
       navigation: <nav className="asset-views" aria-label="자산 범위">
         {viewLink("전체", sum.assets + sum.unregistered, "", "전체 자산과 미등록 호스트")}
         {viewLink("등록 자산", sum.assets, "registered", "자산 대장")}
@@ -97,11 +94,10 @@ export async function viewAssets(rest, q, alive) {
         대장 값과 수집된 값이 다른 자산: 구분 {sum.kind_mismatch}건 · 시리얼 {sum.serial_mismatch}건 · IP {sum.ip_mismatch}건{" "}
         <a href={hashOf("#/assets", { ...st, q: query.trim(), status: "mismatch" })}>현재 조건의 불일치 보기</a>
       </div> : null,
-    }),
-    after: <><AdminNote /><p className="hint">
+    })}
+    after={<><AdminNote /><p className="hint">
       수집 호스트와의 연결은 시리얼 → 호스트명 → IP 순으로 자동 계산합니다(모호하면 연결하지 않음). 자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정하세요.
-    </p></>,
-  });
+    </p></>} />;
 }
 
 async function assetForm(id, q, alive) {
@@ -129,7 +125,7 @@ async function assetForm(id, q, alive) {
   const title = id ? `자산 ${asset.asset_no}` : "자산 추가";
   return <AssetEditor asset={asset} title={title} back={back} backLabel={explicitBack ? "← 돌아가기" : "← 자산 목록"}
     kindUnclear={kindUnclear} hosts={hosts} physical={physical.filter((item) => item.asset && String(item.asset.id) !== String(id))}
-    collected={collected} kindLabel={kindLabel} disabledReason={isAdmin() ? undefined : ADMIN_ONLY} errorMessage={errMsg}
+    collected={collected}
     registerDraft={(isDirty) => {
       const guard = { hash: location.hash, isDirty };
       unsavedAsset.current = guard;
@@ -154,9 +150,9 @@ async function assetForm(id, q, alive) {
       location.hash = back;
     } : null}
     summary={row && <div className="panel"><dl className="kv">
-      <dt>상태</dt><dd>{badge(...(ASSET_STATUS[row.status] || [row.status]))}{flagBadges(row.flags)}</dd>
+      <dt>상태</dt><dd>{assetStatusBadge(row.status)}{flagBadges(row.flags)}</dd>
       <dt>수집 호스트</dt><dd>{row.host_id ? <>
-        <a href={`#/hosts/${enc(row.host_id)}`}>{row.hostname}</a> · 연결 근거: {MATCH_LABELS[row.match_by]}
+        {hostLink(row)} · 연결 근거: {MATCH_LABELS[row.match_by]}
       </> : <span className="muted">아직 연결된 수집 호스트가 없습니다</span>}</dd>
       {detected && <><dt>수집된 장비</dt><dd>
         {kindLabel(detected.kind)}{detected.virt ? ` (${detected.virt})` : ""} · {detected.vendor} {detected.model} · 시리얼 {detected.serial || "읽지 못함"}

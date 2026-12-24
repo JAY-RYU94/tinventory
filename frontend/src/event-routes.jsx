@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { eventColumns } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { hostOptions } from "./host-groups";
-import { EVENT_LABELS } from "./labels";
+import { EVENT_LABELS, labelOptions } from "./labels";
 import { setQuery, withFormat } from "./navigation";
 import { api, download } from "./session";
 import { localMidnightUtc } from "./time";
@@ -60,7 +60,7 @@ export async function viewEvents(_, q) {
       const apply = (patch) => go({ ...patch, page: 1 });
       return <>
         <GridSelect label="유형" ariaLabel="이벤트 유형" value={criteria.type} onChange={(type) => apply({ type })}
-          options={[["", "모든 유형"], ...Object.entries(EVENT_LABELS).map(([key, [label]]) => [key, label])]} />
+          options={[["", "모든 유형"], ...labelOptions(EVENT_LABELS)]} />
         <EventHostFilter hosts={hosts} selected={criteria.host} apply={apply} />
         <label>이후<input type="date" defaultValue={criteria.since} onChange={(event) => apply({ since: event.target.value })} /></label>
         <GridSelect label="페이지 크기" value={criteria.page_size} onChange={(page_size) => apply({ page_size })}

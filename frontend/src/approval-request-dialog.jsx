@@ -1,4 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { impactLabel } from "./labels";
+import { session } from "./session";
+import { utcTime } from "./time";
 
 function canDiscardReasons(dialog) {
   const changed = [...dialog.querySelectorAll("textarea")].some((field) => field.value !== field.defaultValue);
@@ -6,7 +9,7 @@ function canDiscardReasons(dialog) {
 }
 
 export function ApprovalRequestDialog({
-  items, hostName, assetNo, impactLabel, submit, onAccepted, onClose, opener, receiptLink, queueLink,
+  items, hostName, assetNo, submit, onAccepted, onClose, opener, receiptLink, queueLink,
 }) {
   const id = useId();
   const dialog = useRef(null);
@@ -112,11 +115,6 @@ function localDateInput(iso) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function utcDate(value) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
 function commonValue(items, key) {
   const value = items[0]?.[key];
   return value && items.every((item) => item[key] === value) ? value : "";
@@ -143,7 +141,7 @@ function DeadlineField({ id, label, name, initial, days, hint, busy }) {
   </>;
 }
 
-export function ApprovalActionDialog({ action, label, admins, items, batch, opener, submit, onClose, callerUserId }) {
+export function ApprovalActionDialog({ action, label, admins, items, batch, opener, submit, onClose }) {
   const id = useId();
   const dialog = useRef(null);
   const assignee = useRef(null);
@@ -156,13 +154,13 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
   const oneItem = items.length === 1;
   const reason = reasonLabels[action];
   const assignedId = commonValue(items, "assignee_id");
-  const canAssignSelf = admins.some((user) => user.id === callerUserId);
+  const canAssignSelf = admins.some((user) => user.id === session.userId);
 
   async function onSubmit(event) {
     event.preventDefault();
     if (busy) return;
     const payload = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [
-      key, key === "due_at" || key === "approval_until" ? utcDate(value) : String(value).trim(),
+      key, key === "due_at" || key === "approval_until" ? utcTime(value) : String(value).trim(),
     ]));
     setBusy(true);
     setError("");
@@ -185,7 +183,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
             {admins.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
           </select>
           {canAssignSelf && <button type="button" disabled={busy} onClick={() => {
-            assignee.current.value = callerUserId;
+            assignee.current.value = session.userId;
             assignee.current.focus();
           }}>나에게 배정</button>}
         </div>

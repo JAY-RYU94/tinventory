@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
+import { impactLabel, requestLabel } from "./labels";
+import { enc } from "./navigation";
+import { compactKstTime, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
 const num = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
 const counts = (batch) => batch.status_counts || {};
 const impactCounts = (batch) => batch.security_impact_counts || {};
 
-export function batchStatusSummary(batch, requestLabel) {
+export function batchStatusSummary(batch) {
   const c = counts(batch);
   const total = num(batch.item_count);
   const approved = num(c.approved), rejected = num(c.rejected), withdrawn = num(c.withdrawn);
@@ -58,9 +61,7 @@ function backLabel(back) {
   return path === "#/sw-requests" ? "승인 요청 목록" : "이전 화면";
 }
 
-export function BatchDetail({
-  initial, admins, callerUserId, back, requestLabel, impactLabel, compactTime, cveHref, childHref, submit,
-}) {
+export function BatchDetail({ initial, admins, back, cveHref, childHref, submit }) {
   const [batch, setBatch] = useState(initial);
   const [selected, setSelected] = useState(() => new Set());
   const [dialog, setDialog] = useState(null);
@@ -107,7 +108,7 @@ export function BatchDetail({
       </details>}
     </> },
     { title: "현재 승인", cls: "batch-item-approval", render: (row) => row.centrally_allowed ? "중앙 사전 허용"
-      : row.approval_status === "active" ? <>승인됨{row.current_approval_until && <> · {compactTime(row.current_approval_until)}</>}</>
+      : row.approval_status === "active" ? <>승인됨{row.current_approval_until && <> · {compactKstTime(row.current_approval_until)}</>}</>
         : row.approval_status === "not_active" ? "미승인" : "확인 필요" },
     { title: "보안 영향", cls: "batch-item-impact", render: (row) => {
       const status = row.security_impact?.status || row.security_impact;
@@ -120,7 +121,7 @@ export function BatchDetail({
       </span>)}
     </span> : "매핑 없음" },
     { title: "담당 / 기한", cls: "batch-item-assignment", render: (row) => <>
-      {row.assignee_name || "미배정"}<span className="batch-item-sub">{compactTime(row.due_at)}</span>
+      {row.assignee_name || "미배정"}<span className="batch-item-sub">{compactKstTime(row.due_at)}</span>
     </> },
     { title: "작업", cls: "batch-item-actions", render: (item) => <div className="batch-item-action-list">
       {visibleActions([item]).map((action) => <button type="button" key={action} className={`batch-item-action${danger(action) ? " danger" : ""}`}
@@ -155,10 +156,10 @@ export function BatchDetail({
     <div className="page-heading"><div><h1>{batch.batch_no || `요청 ${batch.id}`}</h1><p className="muted">
       {hostName}{host.asset_no ? ` · 자산 ${host.asset_no}` : ""}</p></div></div>
     <div className="batch-detail-context">
-      <div><strong><a href={`#/hosts/${encodeURIComponent(batch.host_id)}?section=software`}>{hostName}</a></strong>
-        <span className="batch-detail-meta">{host.asset_no ? `자산 ${host.asset_no} · ` : ""}{batch.requester_name || "요청자 미상"} · {compactTime(batch.created_at)}</span>
+      <div><strong><a href={`#/hosts/${enc(batch.host_id)}?section=software`}>{hostName}</a></strong>
+        <span className="batch-detail-meta">{host.asset_no ? `자산 ${host.asset_no} · ` : ""}{batch.requester_name || "요청자 미상"} · {compactKstTime(batch.created_at)}</span>
       </div>
-      <div className="batch-detail-status"><strong>{batchStatusSummary(batch, requestLabel)}</strong>
+      <div className="batch-detail-status"><strong>{batchStatusSummary(batch)}</strong>
         <span className="batch-detail-meta">소프트웨어 {batch.item_count || items.length}개 · {batch.batch_no || `요청 ${batch.id}`}</span>
       </div>
     </div>
@@ -172,7 +173,7 @@ export function BatchDetail({
       <p>요청 번호를 열면 해당 항목의 판정·승인·변경 이력을 확인할 수 있습니다.</p>
     </details>
     {message && <div className="feedback" role="status">{message}<button type="button" aria-label="알림 닫기" onClick={() => setMessage("")}>닫기</button></div>}
-    {dialog && <ApprovalActionDialog {...dialog} label={labels[dialog.action]} admins={admins} batch={batch} callerUserId={callerUserId}
+    {dialog && <ApprovalActionDialog {...dialog} label={labels[dialog.action]} admins={admins} batch={batch}
       onClose={() => setDialog(null)} submit={async (payload) => {
         const updated = await submit(dialog.action, dialog.items, payload);
         setBatch(updated);
@@ -183,20 +184,20 @@ export function BatchDetail({
   </div>;
 }
 
-export function RequestDetail({ initial, back, admins, callerUserId, requestLabel, time, submit }) {
+export function RequestDetail({ initial, back, admins, submit }) {
   const [item, setItem] = useState(initial);
   const [dialog, setDialog] = useState(null);
   const label = (action) => action === "assign" && item.assignee_id ? "담당 재배정"
     : action === "revoke_approval" ? "승인 범위 취소" : labels[action];
   const approvalColumns = [
-    { title: "호스트", render: (row) => <a href={`#/hosts/${encodeURIComponent(row.host_id)}`}>{row.host_id}</a> },
+    { title: "호스트", render: (row) => <a href={`#/hosts/${enc(row.host_id)}`}>{row.host_id}</a> },
     { title: "승인 버전", render: (row) => row.version },
-    { title: "유효 기간", render: (row) => <>{time(row.valid_from)} – {time(row.valid_until)}</> },
+    { title: "유효 기간", render: (row) => <>{timeEl(row.valid_from)} – {timeEl(row.valid_until)}</> },
     { title: "상태", render: (row) => <span className={`badge ${row.effective_state === "active" ? "ok" : "neutral"}`}>{row.effective_state}</span> },
     { title: "결정자 / 사유", render: (row) => `${row.decided_by_name} · ${row.reason}` },
   ];
   const historyColumns = [
-    { title: "시각", sort: (row) => row.occurred_at, render: (row) => time(row.occurred_at) },
+    { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
     { title: "변경자", render: (row) => row.actor_name },
     { title: "작업", render: (row) => row.action },
     { title: "상태", render: (row) => `${row.from_status || "-"} → ${row.to_status}` },
@@ -221,21 +222,21 @@ export function RequestDetail({ initial, back, admins, callerUserId, requestLabe
     </div>
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
-        <dt>제품</dt><dd><a href={`#/software/${encodeURIComponent(item.name)}`}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
+        <dt>제품</dt><dd><a href={`#/software/${enc(item.name)}`}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
         <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
-        <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <a key={host.host_id} href={`#/hosts/${encodeURIComponent(host.host_id)}`}>{host.hostname}</a>)}</dd>
+        <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <a key={host.host_id} href={`#/hosts/${enc(host.host_id)}`}>{host.hostname}</a>)}</dd>
         <dt>요청 사유</dt><dd>{item.purpose}</dd>
-        <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {time(item.due_at)}</dd>
-        <dt>승인 유효 기한</dt><dd>{time(item.approval_until)}</dd>
+        <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {timeEl(item.due_at)}</dd>
+        <dt>승인 유효 기한</dt><dd>{timeEl(item.approval_until)}</dd>
         <dt>최근 판정 사유</dt><dd>{item.decision_reason || "-"}</dd>
-        <dt>생성 / 갱신</dt><dd>{time(item.created_at)} · {time(item.updated_at)}</dd>
+        <dt>생성 / 갱신</dt><dd>{timeEl(item.created_at)} · {timeEl(item.updated_at)}</dd>
       </dl></section>
       <SortableGrid frame={{ title: "유효 승인 범위", icon: "sw-requests" }} columns={approvalColumns} rows={item.approvals}
         emptyMessage="승인 기록이 없습니다." />
     </div>
     <SortableGrid frame={{ title: "변경 이력", icon: "events" }} columns={historyColumns} rows={item.history} emptyMessage="요청 이력이 없습니다." />
     {dialog && <ApprovalActionDialog {...dialog} label={label(dialog.action)} admins={admins} batch={item} items={[item]}
-      callerUserId={callerUserId} onClose={() => setDialog(null)} submit={async (payload) => {
+      onClose={() => setDialog(null)} submit={async (payload) => {
         const updated = await submit(dialog.action, item, payload);
         if (updated) setItem(updated);
         setDialog(null);

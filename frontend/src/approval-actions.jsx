@@ -1,10 +1,18 @@
 import { ApprovalRequestDialog } from "./approval-request-dialog";
 import { PreapprovalDialog } from "./business-dialogs";
-import { requestableSoftware } from "./host-software";
-import { workflowImpactLabel } from "./labels";
 import { currentReturn, enc, hashOf } from "./navigation";
 import { api, canSubmitSoftware, errMsg } from "./session";
 import { closeDialog, showDialog } from "./workspace";
+
+export const SubmitAccessNote = () => canSubmitSoftware() ? null
+  : <p className="notice">SW 사용 승인을 신청하려면 요청자 또는 관리자 계정으로 접속하세요.</p>;
+
+export const pendingRequest = (row) => ["submitted", "reviewing", "needs_changes"].includes(row.request_status);
+export const requestableSoftware = (row) => ["business_app", "needs_review"].includes(row.category)
+  && !!String(row.version || "").trim()
+  && ((row.category === "business_app" && row.approval_status === "not_active")
+    || (row.category === "needs_review" && row.approval_status === "classification_required"))
+  && !pendingRequest(row);
 
 export const requestHostPredicate = (scope) => {
   const ids = new Set(scope.host_ids);
@@ -28,7 +36,7 @@ export async function softwareAccess(hostId, summary) {
 export function openHostRequest(hostId, hostname, assetNo, items, opener, onClear) {
   const queueLink = hashOf("#/sw-requests", { host: hostId, scope: "all" });
   showDialog(<ApprovalRequestDialog items={items} opener={opener} hostName={hostname || hostId} assetNo={assetNo}
-    impactLabel={workflowImpactLabel} onClose={closeDialog} queueLink={queueLink}
+    onClose={closeDialog} queueLink={queueLink}
     receiptLink={(item) => hashOf(`#/sw-requests/batches/${item.id}`, { return: queueLink })}
     submit={async (payload) => {
       if (!opener.isConnected || items.some((row) => !requestableSoftware(row))) {
@@ -57,7 +65,7 @@ export function openHostRequest(hostId, hostname, assetNo, items, opener, onClea
 }
 
 export function registerPreapproval(opener, onSaved, item = {}) {
-  showDialog(<PreapprovalDialog item={item} opener={opener} errorMessage={errMsg}
+  showDialog(<PreapprovalDialog item={item} opener={opener}
     onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(); }}
     submit={(payload) => api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) })} />);
 }

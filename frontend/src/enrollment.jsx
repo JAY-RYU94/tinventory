@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FormMessage } from "./form-controls";
+import { adminOnlyReason } from "./session";
 import { SortableGrid } from "./ui-table";
 
 const sizeLabel = (size) => size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`;
@@ -82,7 +83,8 @@ function RegistrationMonitor({ initialHosts, getHosts, columns }) {
   </section>;
 }
 
-export function Enrollment({ initialHosts, load, getHosts, columns, disabledReason, errorMessage }) {
+export function Enrollment({ initialHosts, load, getHosts, columns, errorMessage }) {
+  const disabledReason = adminOnlyReason();
   const [base, setBase] = useState(null);
   const [options, setOptions] = useState({ base_url: "", ca: false, include_token: false });
   const [data, setData] = useState(null);

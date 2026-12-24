@@ -4,12 +4,12 @@ import { roleLabel } from "./labels";
 import { enc, replaceQuery } from "./navigation";
 import { formDrafts } from "./screen-state";
 import { ADMIN_ONLY, api, endSession, errMsg, isAdmin, isAdminSession } from "./session";
-import { fmtTime, timeEl } from "./time";
+import { timeEl } from "./time";
 import { closeDialog, showDialog } from "./workspace";
 
 export async function viewMyAccount() {
   const me = await api("/v1/auth/me");
-  return <PersonalAccount account={me} errorMessage={errMsg} changePassword={async (data) => {
+  return <PersonalAccount account={me} changePassword={async (data) => {
     await api("/v1/auth/password", { method: "POST", body: JSON.stringify(data) });
     endSession("비밀번호를 변경했습니다. 새 비밀번호로 로그인하세요.");
   }} />;
@@ -33,7 +33,7 @@ export async function viewUsers(_, q, alive) {
   function editUser(user, opener, refresh, notice) {
     const key = user ? `user:${user.id}` : "new-user";
     const initial = formDrafts.get(key) || (user ? { role: user.role, active: user.active } : { username: "", role: "read" });
-    showDialog(<UserDialog user={user} initial={initial} opener={opener} roleLabel={roleLabel} errorMessage={errMsg}
+    showDialog(<UserDialog user={user} initial={initial} opener={opener}
       remember={(draft) => formDrafts.set(key, draft)}
       onClose={() => { formDrafts.delete(key); closeDialog(); }}
       submit={async (payload) => {
@@ -50,8 +50,8 @@ export async function viewUsers(_, q, alive) {
       const path = `/v1/software-request-scopes/${enc(user.id)}`;
       const [hosts, current, history] = await Promise.all([api("/v1/hosts"), api(path), api(`${path}/history`)]);
       if (!alive() || !opener.isConnected) return;
-      showDialog(<ScopeDialog user={user} hosts={hosts} initialIds={current.host_ids} history={history} time={timeEl}
-        opener={opener} onClose={closeDialog} errorMessage={errMsg} submit={async (host_ids) => {
+      showDialog(<ScopeDialog user={user} hosts={hosts} initialIds={current.host_ids} history={history}
+        opener={opener} onClose={closeDialog} submit={async (host_ids) => {
           await api(path, { method: "PUT", body: JSON.stringify({ host_ids }) });
           await refresh();
           if (alive()) notice(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
@@ -79,8 +79,8 @@ export async function viewTokens(_, q, alive) {
     { title: "만료", icon: "events", sort: (row) => row.expires_at, render: (row) => timeEl(new Date(row.expires_at * 1000).toISOString()) },
     { title: "상태", sort: (row) => row.status, render: (row) => <span className={`badge ${row.status === "유효" ? "ok" : "neutral"}`}>{row.status}</span> },
     { title: "작업", render: (row) => <span className="row-actions"><button type="button" disabled={row.status !== "유효"}
-      onClick={(event) => showDialog(<RevokeTokenDialog token={row} owner={ownerName(row)} roleLabel={roleLabel}
-        opener={event.currentTarget} onClose={closeDialog} errorMessage={errMsg} submit={async () => {
+      onClick={(event) => showDialog(<RevokeTokenDialog token={row} owner={ownerName(row)}
+        opener={event.currentTarget} onClose={closeDialog} submit={async () => {
           await api(`/v1/tokens/${enc(row.id)}`, { method: "DELETE" });
           await refresh();
           if (alive()) notice(`${row.name} 토큰을 회수했습니다.`);
@@ -89,8 +89,8 @@ export async function viewTokens(_, q, alive) {
   function issue(opener, refresh, notice) {
     const key = "new-token";
     const initial = formDrafts.get(key) || { name: "", role: "read", owner: "", hours: "24", custom: 24 };
-    showDialog(<IssueTokenDialog users={users} initial={initial} opener={opener} roleLabel={roleLabel} time={fmtTime}
-      errorMessage={errMsg} remember={(draft) => formDrafts.set(key, draft)}
+    showDialog(<IssueTokenDialog users={users} initial={initial} opener={opener}
+      remember={(draft) => formDrafts.set(key, draft)}
       onClose={() => { formDrafts.delete(key); closeDialog(); }}
       submit={async (payload) => {
         const result = await api("/v1/tokens", { method: "POST", body: JSON.stringify(payload) });

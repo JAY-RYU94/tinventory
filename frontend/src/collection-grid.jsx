@@ -35,7 +35,7 @@ function Pagination({ page, size, total, navigate }) {
 
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
-  load, replace, navigate, search, download, emptyMessage, pageSize, sortMemory, sortControl, sortLabel, options,
+  load, replace, navigate, search, download, emptyMessage, pageSize, sortControl, sortLabel, options,
 }) {
   const [criteria, setCriteria] = useState(() => initialResult.page == null ? initial : { ...initial, page: initialResult.page });
   const [result, setResult] = useState(initialResult);
@@ -111,7 +111,7 @@ export function CollectionGrid({
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} /> :
-      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} sortMemory={sortMemory} options={options}
+      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyMessage} footer={pager} pageKey={criteria.q} status={errorView} />}
     {feedback}

@@ -1,18 +1,15 @@
-import { createElement } from "react";
 import { ApiError } from "./api-client";
-import { registerPreapproval, requestHostPredicate } from "./approval-actions";
-import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
+import { registerPreapproval, requestHostPredicate, SubmitAccessNote } from "./approval-actions";
+import { BatchDetail, RequestDetail } from "./approval-detail";
 import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices } from "./business-dialogs";
 import { CollectionGrid } from "./collection-grid";
-import { IMPACT_STATUS, PRODUCT_CATEGORIES, productLabel, REQUEST_STATUS, workflowImpactLabel, workflowRequestLabel } from "./labels";
+import { PRODUCT_CATEGORIES, productLabel } from "./labels";
 import { currentReturn, enc, hashOf, hashOfExact, replaceQuery, returnHash, setQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg, isAdminSession, session } from "./session";
-import { compactKstTime, fmtTime, timeEl } from "./time";
+import { fmtTime, timeEl } from "./time";
 import { collator, GridSelect } from "./ui-table";
 import { closeDialog, showDialog } from "./workspace";
-
-const softwareRequestAccessHint = "SW 사용 승인을 신청하려면 요청자 또는 관리자 계정으로 접속하세요.";
 
 async function viewPreapprovals(q) {
   const base = "#/business-apps/allowlist";
@@ -111,9 +108,9 @@ export async function viewBusinessSoftware(rest, q, alive) {
     try {
       const [latest] = await productHistory(product);
       if (!alive() || !opener.isConnected) return;
-      showDialog(<ClassificationDialog product={product} categories={PRODUCT_CATEGORIES} opener={opener}
+      showDialog(<ClassificationDialog product={product} opener={opener}
         lastChange={latest ? `${latest.changed_by_name} · ${fmtTime(latest.changed_at)}` : ""}
-        onClose={closeDialog} errorMessage={errMsg} submit={async (payload) => {
+        onClose={closeDialog} submit={async (payload) => {
           await api("/v1/software-products/classification", { method: "PUT", body: JSON.stringify(payload) });
           if (alive()) {
             refresh();
@@ -126,8 +123,7 @@ export async function viewBusinessSoftware(rest, q, alive) {
     try {
       const rows = await productHistory(product);
       if (!alive() || !opener.isConnected) return;
-      showDialog(<ClassificationHistory product={product} rows={rows} productLabel={productLabel} time={timeEl}
-        opener={opener} onClose={closeDialog} />);
+      showDialog(<ClassificationHistory product={product} rows={rows} opener={opener} onClose={closeDialog} />);
     } catch (failure) { if (alive()) notice(errMsg(failure), "alert"); }
   }
   async function requestProduct(product, opener) {
@@ -158,13 +154,12 @@ export async function viewBusinessSoftware(rest, q, alive) {
       showDialog(<HostRequestChoices product={product} choices={choices} opener={opener} onClose={closeDialog} />);
     } catch (err) { if (alive()) alert(`요청 대상 호스트를 불러오지 못했습니다: ${errMsg(err)}`); }
   }
-  const canSubmit = canSubmitSoftware();
   return <CollectionGrid frame={{ title: "업무용 앱", icon: "business-apps", countUnit: "건",
     actions: <>
       <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
-      {canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
+      {canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
     </> }}
-    before={!canSubmit && <p className="notice">{softwareRequestAccessHint}</p>}
+    before={<SubmitAccessNote />}
     initial={initial} initialResult={await load(initial)} columns={columns} pageSize={pageSize}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     search={{ label: "업무용 앱 검색", placeholder: "패키지 이름 검색" }}
@@ -180,7 +175,7 @@ export async function viewSoftwareRequests(rest, q, alive) {
     return <div className="list-workspace">
       <a className="back-link" href="#/business-apps">← 업무용 앱</a>
       <div className="page-heading"><h1>호스트에서 신청</h1></div>
-      <p className="notice">{softwareRequestAccessHint}</p>
+      <SubmitAccessNote />
     </div>;
   }
   const { role, authKind } = session;
@@ -195,10 +190,9 @@ async function viewRequestHosts() {
   const [hosts, scope] = await Promise.all([api("/v1/hosts"), api("/v1/software-request-scopes/me")]);
   const permitted = requestHostPredicate(scope);
   const scopedHosts = hosts.filter((host) => permitted(host.host_id));
-  const emptyHostMessage = scope.all_hosts ? "등록된 호스트가 없습니다." : "신청 권한이 지정된 호스트가 없습니다. 관리자에게 호스트 범위를 요청하세요.";
-  return createElement(RequestHostPicker, { hosts: scopedHosts, emptyMessage: emptyHostMessage,
-    href: (host) => hashOf(`#/hosts/${enc(host.host_id)}`, { section: "software", software_filter: "requestable" }),
-  });
+  return <RequestHostPicker hosts={scopedHosts}
+    emptyMessage={scope.all_hosts ? "등록된 호스트가 없습니다." : "신청 권한이 지정된 호스트가 없습니다. 관리자에게 호스트 범위를 요청하세요."}
+    href={(host) => hashOf(`#/hosts/${enc(host.host_id)}`, { section: "software", software_filter: "requestable" })} />;
 }
 
 function viewSoftwareRequestBatches(q) {
@@ -215,13 +209,8 @@ function viewSoftwareRequestBatches(q) {
     scope: scope === "pending" && status ? "all" : scope, sort: q.get("sort") || "",
     direction: q.get("direction") || "asc", page: Math.max(1, Number(q.get("page") || 1)),
   };
-  return createElement(ApprovalQueue, {
-    initialFilters, allowedScopes, canSubmit: canSubmitSoftware(), accessHint: !canSubmitSoftware() && softwareRequestAccessHint,
-    api, errorMessage: errMsg, hashOf, replaceQuery,
-    requestStatuses: REQUEST_STATUS, impacts: IMPACT_STATUS,
-    href: (row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`,
-    statusSummary: (batch) => batchStatusSummary(batch, workflowRequestLabel), securitySummary: batchSecuritySummary, compactTime: compactKstTime,
-  });
+  return <ApprovalQueue initialFilters={initialFilters} allowedScopes={allowedScopes}
+    href={(row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`} />;
 }
 
 const activeAdmins = async () => (await api("/v1/users")).filter((user) => user.active && user.role === "admin");
@@ -233,8 +222,7 @@ async function softwareRequestBatchDetail(batchId, q, alive) {
   const back = returnHash(q) || "#/sw-requests";
   const admin = isAdminSession();
   const [batch, admins] = await Promise.all([api(path), admin ? activeAdmins().catch(() => []) : []]);
-  return <BatchDetail initial={batch} admins={admins} back={back} callerUserId={session.userId}
-    requestLabel={workflowRequestLabel} impactLabel={workflowImpactLabel} compactTime={compactKstTime}
+  return <BatchDetail initial={batch} admins={admins} back={back}
     childHref={(item) => `#/sw-requests/${enc(item.id)}?return=${enc(batchHash)}`}
     cveHref={(item, cve, current) => hashOfExact(`#/cves/${enc(cve.cve_id)}`, {
       return: batchHash, host: current.host_id,
@@ -260,8 +248,7 @@ async function softwareRequestDetail(requestId, q, alive) {
   const back = returnHash(q) || "#/sw-requests";
   const admin = isAdminSession();
   const [item, admins] = await Promise.all([api(path), admin ? activeAdmins() : []]);
-  return <RequestDetail initial={item} back={back} admins={admins} callerUserId={session.userId}
-    requestLabel={workflowRequestLabel} time={timeEl}
+  return <RequestDetail initial={item} back={back} admins={admins}
     submit={async (action, current, payload) => {
       try {
         if (current.batch_id) {

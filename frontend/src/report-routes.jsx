@@ -1,7 +1,7 @@
-import { AdminNote } from "./form-controls";
 import { enc } from "./navigation";
 import { ReportMarkdown, ReportsList } from "./reports";
-import { ADMIN_ONLY, api, errMsg, isAdmin } from "./session";
+import { saveFile } from "./save-file";
+import { adminOnlyReason, api, errMsg, isAdmin } from "./session";
 import { fmtFull, fmtTime, stamp } from "./time";
 import { Icon } from "./workspace";
 
@@ -16,11 +16,10 @@ export async function viewReports(rest, _query, alive) {
     { title: "토큰(입력/출력)", desc: true, sort: (r) => r.prompt_tokens,
       render: (r) => r.prompt_tokens == null ? "-" : `${r.prompt_tokens} / ${r.completion_tokens ?? "-"}` },
   ];
-  return <ReportsList rows={reports} columns={columns} adminNotice={<AdminNote />}
-    disabledReason={isAdmin() ? undefined : ADMIN_ONLY} create={async () => {
-      const result = await api("/v1/reports", { method: "POST" });
-      if (alive()) location.hash = `#/reports/${result.id}`;
-    }} errorMessage={(err) => err.status === 409 ? `${err.message} (설정 화면에서 AI 연결을 입력하세요)` : errMsg(err)} />;
+  return <ReportsList rows={reports} columns={columns} create={async () => {
+    const result = await api("/v1/reports", { method: "POST" });
+    if (alive()) location.hash = `#/reports/${result.id}`;
+  }} errorMessage={(err) => err.status === 409 ? `${err.message} (설정 화면에서 AI 연결을 입력하세요)` : errMsg(err)} />;
 }
 
 async function reportDetail(id, alive) {
@@ -48,19 +47,14 @@ async function reportDetail(id, alive) {
       `- 작성 시각: ${fmtFull(report.created_at)}`,
       `- 작성 방식: ${method}`, "", report.markdown,
     ].join("\n");
-    const href = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = href;
-    link.download = `swinventory-report-${report.id}.md`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    saveFile(new Blob([content], { type: "text/markdown;charset=utf-8" }), `swinventory-report-${report.id}.md`);
   };
   return <div className="report-detail-screen" data-title={`${title} #${report.id}`}>
     <div className="toolbar report-toolbar screen-only"><a href="#/reports">← 리포트 목록</a><span className="spacer" />
       <button type="button" onClick={save}>마크다운 저장</button>
       <button type="button" onClick={() => window.print()}>PDF 저장 / 인쇄</button>
       <button className="danger" type="button" onClick={remove} disabled={!isAdmin()}
-        title={isAdmin() ? undefined : ADMIN_ONLY}>삭제</button>
+        title={adminOnlyReason()}>삭제</button>
     </div>
     <article className="report-document">
       <header className="report-document-header">

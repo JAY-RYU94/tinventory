@@ -1,8 +1,10 @@
-import { EVENT_LABELS, eventBadge, flagBadges, kindBadge, kindLabel } from "./labels";
+import { eventBadge, eventLabel, flagBadges, kindBadge, kindLabel } from "./labels";
 import { enc, withReturn } from "./navigation";
 import { stamp, timeEl } from "./time";
 
 export const link = (text, hash, cls) => <a href={hash} className={cls}>{text}</a>;
+export const hostLink = (row, cls) => link(row.hostname || row.host_id, `#/hosts/${enc(row.host_id)}`, cls);
+export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
@@ -24,21 +26,21 @@ export const assetOwnerDetails = (asset) => <>
   <dt>담당자(정)</dt><dd>{assetOwnerValue(asset?.primary_owner) || <span className="muted">미지정</span>}</dd>
   <dt>담당자(부)</dt><dd>{assetOwnerValue(asset?.secondary_owner) || <span className="muted">미지정</span>}</dd>
 </>;
-export const assetOwnerCell = (asset) => {
-  const owners = [["정", assetOwnerValue(asset?.primary_owner)], ["부", assetOwnerValue(asset?.secondary_owner)]];
-  if (owners.every(([, name]) => !name)) return <span className="muted">미지정</span>;
-  return <div className="asset-owner-cell">{owners.map(([label, value]) => <div className="asset-owner-line" key={label}>
-    <span className="asset-owner-label">{label}</span>
-    <span className={value ? "asset-owner-value" : "asset-owner-value muted"} title={value || "미지정"}>{value || "미지정"}</span>
-  </div>)}</div>;
-};
+// 표 칸과 접힌 묶음의 요약 줄(<summary>)이 함께 쓴다. 요약 줄에는 div 를 넣지 않는다.
+export const ownerLines = (asset) => <span className="asset-owner-cell">
+  {[["정", assetOwnerValue(asset.primary_owner)], ["부", assetOwnerValue(asset.secondary_owner)]].map(([label, name]) =>
+    <span className="asset-owner-line" key={label}><span className="asset-owner-label">{label}</span>
+      <span className={name ? "asset-owner-value" : "asset-owner-value muted"} title={name || "미지정"}>{name || "미지정"}</span></span>)}
+</span>;
+export const assetOwnerCell = (asset) => assetOwnerValue(asset?.primary_owner) || assetOwnerValue(asset?.secondary_owner)
+  ? ownerLines(asset) : <span className="muted">미지정</span>;
 
 export function eventColumns(withAsset = true) {
   return [
     { title: "시각", desc: true, sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-    { title: "호스트", sort: (e) => e.hostname, render: (e) => link(e.hostname, `#/hosts/${enc(e.host_id)}`) },
+    hostColumn,
     ...(withAsset ? assetCols : []),
-    { title: "유형", sort: (e) => (EVENT_LABELS[e.event_type] || [e.event_type])[0], render: (e) => eventBadge(e.event_type) },
+    { title: "유형", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
     { title: "대상", mono: true, sort: (e) => e.subject_key, render: (e) => e.subject_key },
     { title: "변경", mono: true, render: (e) => `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },
   ];

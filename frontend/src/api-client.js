@@ -1,3 +1,5 @@
+import { saveFile } from "./save-file";
+
 export const NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도).";
 
 export class ApiError extends Error {
@@ -23,14 +25,6 @@ export function createApiClient({ getToken, onUnauthorized }) {
     return res;
   }
   const api = async (path, opts) => (await request(path, opts)).json();
-  async function download(path, filename) {
-    const blob = await (await request(path)).blob();
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.download = filename;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
-  }
+  const download = async (path, filename) => saveFile(await (await request(path)).blob(), filename);
   return { api, download };
 }

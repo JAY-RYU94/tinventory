@@ -1,13 +1,12 @@
 import { useState } from "react";
-import { assetCols, link } from "./cells";
+import { assetCols, hostColumn, link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { AdminNote } from "./form-controls";
-import { badge, CONTAINER_STATE, stateBadge } from "./labels";
+import { badge, containerStateBadge, containerStateLabel } from "./labels";
 import { FilterChip, ServerFilter, ViewTabs } from "./list-controls";
 import { enc, hashOf, replaceQuery, setQuery, withFormat } from "./navigation";
 import { Distribution } from "./overview";
-import { expandedServers } from "./screen-state";
-import { ADMIN_ONLY, api, download, errMsg, isAdmin } from "./session";
+import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 
 // 이미지 태그는 현재 클러스터 범위를 유지하며 컨테이너 목록을 연다.
@@ -67,7 +66,6 @@ async function clustersView() {
 function ClusterNameForm({ cluster, save }) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({});
-  const editable = isAdmin();
   return <form className="toolbar" onSubmit={async (event) => {
     event.preventDefault();
     const name = new FormData(event.currentTarget).get("name").trim();
@@ -78,8 +76,8 @@ function ClusterNameForm({ cluster, save }) {
   }}>
     <label htmlFor="cluster-name">이름</label>
     <input id="cluster-name" name="name" type="text" defaultValue={cluster.name} maxLength={64}
-      placeholder={cluster.name} size={28} disabled={!editable} title={editable ? undefined : ADMIN_ONLY} />
-    <button className="primary" type="submit" disabled={!editable || saving} title={editable ? undefined : ADMIN_ONLY}>저장</button>
+      placeholder={cluster.name} size={28} disabled={!isAdmin()} title={adminOnlyReason()} />
+    <button className="primary" type="submit" disabled={!isAdmin() || saving} title={adminOnlyReason()}>저장</button>
     <span role="status">{message.ok}</span><span className="error" role="alert" hidden={!message.error}>{message.error}</span>
   </form>;
 }
@@ -88,8 +86,7 @@ async function clusterDetail(id) {
   const d = await api(`/v1/k8s/clusters/${enc(id)}`);
   const target = (namespace) => containerListHash({ cluster: id, namespace, active: "1" });
   const nodeColumns = [
-    { title: "노드", icon: "hosts", sort: (n) => n.hostname,
-      render: (n) => <a href={`#/hosts/${enc(n.host_id)}`}>{n.hostname}</a> }, ...assetCols,
+    { ...hostColumn, title: "노드", icon: "hosts" }, ...assetCols,
     { title: "버전", mono: true, sort: (n) => n.version, render: (n) => n.version || "-" },
     { title: "런타임", sort: (n) => n.runtime, render: (n) => n.runtime || "-" },
     { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => n.pod_count },
@@ -164,7 +161,7 @@ async function imageDetail(repo, q) {
   return <CollectionGrid before={back} title={detail.repo} titleClass="mono" documentTitle={detail.repo}
     frame={{ title: "이 이미지를 쓰는 컨테이너", icon: "containers", actions: <a className="button-link" href={href}>목록에서 검색·CSV 내보내기 →</a> }}
     initial={{}} initialResult={{ rows: detail.containers }} columns={containerColumns()}
-    groups={{ expandedServers, label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
+    groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
     summary={<>{scope && <div className="toolbar">{scope}</div>}<h2>태그 분포</h2>
       <Distribution entries={detail.tags} labelOf={(tag) => tag.tag || "(태그 없음)"} countOf={(tag) => tag.host_count}
         change={(tag) => { location.hash = containerListHash({ image: imageRef(detail.repo, tag.tag), cluster, active: "1" }); }} />
@@ -173,11 +170,11 @@ async function imageDetail(repo, q) {
 
 function containerColumns() {
   return [
-    { title: "호스트", sort: (r) => r.hostname, render: (r) => link(r.hostname, `#/hosts/${enc(r.host_id)}`) }, ...assetCols,
+    hostColumn, ...assetCols,
     { title: "클러스터", sort: (r) => (r.cluster_id === null ? null : r.cluster_id || "미확인"), render: (r) => (r.cluster_id === null ? <span className="muted">-</span> : link((r.cluster_id || "미확인").slice(0, 8), `#/containers/clusters/${enc(r.cluster_id || "unknown")}`)) },
     { title: "파드", mono: true, sort: (r) => (r.pod ? `${r.namespace}/${r.pod}` : null), render: (r) => (r.pod ? `${r.namespace}/${r.pod}` : "-") },
     { title: "컨테이너", mono: true, sort: (r) => r.name, render: (r) => r.name }, { title: "이미지", mono: true, sort: (r) => r.image, render: (r) => r.image },
-    { title: "상태", sort: (r) => (CONTAINER_STATE[r.state] || [r.state])[0], render: (r) => stateBadge(r.state) },
+    { title: "상태", sort: (r) => containerStateLabel(r.state), render: (r) => containerStateBadge(r.state) },
   ];
 }
 
@@ -197,7 +194,7 @@ async function containersList(q) {
   ];
   return <CollectionGrid title="컨테이너·쿠버네티스" tabs={containerTabs("list")}
     frame={{ title: "호스트별 컨테이너", icon: "containers" }} initial={initial} initialResult={initialResult}
-    columns={containerColumns()} groups={{ expandedServers, label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
+    columns={containerColumns()} groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     download={(criteria) => download(`/v1/containers?${withFormat(params(criteria))}`, "containers.csv")}
     search={{ label: "컨테이너 검색", placeholder: "컨테이너·이미지·파드 검색" }}

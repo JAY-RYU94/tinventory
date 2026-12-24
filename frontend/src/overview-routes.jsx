@@ -1,5 +1,3 @@
-import { createElement } from "react";
-import { eventColumns } from "./cells";
 import { Overview } from "./overview";
 import { api } from "./session";
 
@@ -15,5 +13,5 @@ export async function viewOverview() {
     { label: "자산 미등록", count: o.assets.unregistered, detail: "자산 대장에 없는 서버", level: "", href: "#/assets?status=unregistered" },
     { label: "자산 미수집", count: o.assets.uncollected, detail: "대장에 있지만 수집되지 않은 자산", level: "", href: "#/assets?status=uncollected" },
   ].filter((row) => row.count > 0);
-  return createElement(Overview, { overview: o, attention, eventColumns: eventColumns() });
+  return <Overview overview={o} attention={attention} />;
 }

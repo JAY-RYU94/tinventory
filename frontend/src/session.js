@@ -12,6 +12,7 @@ export const ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다";
 export const errMsg = (err, prefix) => (err.status === 403 ? ADMIN_ONLY : prefix ? `${prefix}: ${err.message}` : err.message);
 
 export const isAdmin = () => session.role === "admin";
+export const adminOnlyReason = () => (isAdmin() ? undefined : ADMIN_ONLY); // 꺼진 컨트롤의 title 로 쓴다
 // 누가 했는지 남겨야 하는 업무(승인·사전 허용·피드 동기화)는 공용 토큰이 아니라 개인 로그인으로만 한다.
 export const isAdminSession = () => isAdmin() && session.authKind === "session";
 export const canSubmitSoftware = () => isAdmin() || (session.role === "request" && session.authKind === "session");

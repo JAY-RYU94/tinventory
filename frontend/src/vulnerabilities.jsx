@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
+import { assetLink, assetOwnerCell, hostColumn } from "./cells";
 import { EditorDialog, FormField, FormMessage } from "./form-controls";
+import { impactLabel } from "./labels";
+import { enc } from "./navigation";
+import { api, errMsg, isAdminSession } from "./session";
+import { compactKstTime, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
+import { feedTone } from "./vulnerability-feeds";
 
 export const vulnerabilityOptions = {
   fixed: true, pinFirst: true, wrapClass: "vulnerability-grid", tableClass: "vulnerability-table",
@@ -15,7 +21,7 @@ const impacts = [
 ];
 const statusKey = { confirmed: "confirmed", review: "needs_review", "not-affected": "not_affected", unmatched: "no_observed_match" };
 
-export function vulnerabilityColumns(detailHref, compactTime, expandable = false) {
+export function vulnerabilityColumns(detailHref, expandable = false) {
   return [
     { title: "CVE", cls: "vulnerability-id", sort: (row) => row.cve_id,
       render: (row, { expanded, toggle }) => expandable
@@ -37,56 +43,16 @@ export function vulnerabilityColumns(detailHref, compactTime, expandable = false
           : <span className="tabular-nums">{count}대</span>;
       },
     })),
-    { title: "취약점 갱신", cls: "vulnerability-sync", sort: (row) => row.modified_at, render: (row) => compactTime(row.modified_at) },
+    { title: "취약점 갱신", cls: "vulnerability-sync", sort: (row) => row.modified_at, render: (row) => compactKstTime(row.modified_at) },
   ];
-}
-
-export function FeedStatus({ feeds, time }) {
-  const states = { ok: "완료", failed: "실패", partial: "일부 완료" };
-  const names = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑", nvd_cpe: "Windows NVD CPE 자동 판정" };
-  return <div className="feed-grid">{feeds.length ? feeds.map((feed) => <div className="feed-status" key={feed.source}>
-      <strong>{names[feed.source] || feed.source}</strong>
-      <span className={`badge ${feed.state === "ok" ? "ok" : feed.state === "failed" ? "err" : "warn"}`}>
-        {states[feed.state] || feed.state}</span>
-      <span>항목 {feed.records} · 데이터 버전 {feed.data_version || "-"}</span>
-      <span>마지막 성공 {time(feed.last_success_at)} · 시도 {time(feed.last_attempt_at)}</span>
-      {feed.last_error && <span className="error-text">{feed.last_error}</span>}
-    </div>) : <div className="empty">피드 동기화를 실행하지 않았습니다.</div>}</div>;
-}
-
-export function FeedDetails({ feeds, time }) {
-  return <details className="feed-details"><summary>KEV·NVD·OSV·Windows 판정 상태</summary>
-    <FeedStatus feeds={feeds} time={time} />
-  </details>;
-}
-
-export function FeedSyncButton({ sync, refresh, notify, errorMessage }) {
-  const [busy, setBusy] = useState(false);
-  return <button className="primary" type="button" disabled={!sync || busy} onClick={async () => {
-    setBusy(true);
-    notify("");
-    try {
-      const { feeds } = await sync();
-      await refresh();
-      const failed = feeds.filter((feed) => feed.state === "failed");
-      if (failed.length) {
-        const feedNames = { cisa_kev: "CISA KEV", nvd: "NVD", osv: "OSV 자동 매핑", nvd_cpe: "Windows NVD CPE 자동 판정" };
-        const failedNames = failed.map((feed) => feedNames[feed.source] || feed.source).join(", ");
-        notify(`${failedNames} 동기화에 실패했습니다. 마지막 성공 데이터는 유지됩니다.`, "alert");
-      } else if (feeds.some((feed) => feed.state === "partial")) {
-        notify("일부 NVD 항목을 동기화했습니다. 다음 NVD 페이지를 가져오려면 다시 실행하세요.");
-      } else {
-        notify("CISA KEV·NVD 피드와 Linux OSV·Windows CPE 자동 판정을 동기화했습니다.");
-      }
-    } catch (failure) { notify(errorMessage(failure), "alert"); }
-    finally { setBusy(false); }
-  }}>{busy ? "피드 동기화 중…" : "피드 동기화"}</button>;
 }
 
 const productKey = (product) => [product.source, product.name, product.arch || ""].join("\u001f");
 const fallbackStatus = { affected_confirmed: "confirmed", needs_review: "needs_review", not_affected: "not_affected" };
 
-function MatchEditor({ match, opener, onClose, searchProducts, save, errorMessage }) {
+const matchError = (failure) => failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure);
+
+function MatchEditor({ match, opener, onClose, searchProducts, save }) {
   const [query, setQuery] = useState(match?.name || "");
   const [products, setProducts] = useState([]);
   const [product, setProduct] = useState(match ? productKey(match) : "");
@@ -109,11 +75,11 @@ function MatchEditor({ match, opener, onClose, searchProducts, save, errorMessag
         if (ignore) return;
         setProducts([]);
         setLoading(false);
-        setMessage({ error: errorMessage(failure) });
+        setMessage({ error: matchError(failure) });
       });
     }, 250);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [query, searchProducts, errorMessage]);
+  }, [query, searchProducts]);
   return <EditorDialog title={match ? "CVE 제품 영향 판정 편집" : "CVE 제품 영향 판정 추가"} opener={opener} busy={busy} onClose={onClose}>
     {(close) => <form className="form" onSubmit={async (event) => {
       event.preventDefault();
@@ -128,7 +94,7 @@ function MatchEditor({ match, opener, onClose, searchProducts, save, errorMessag
         await save({ source, name, arch, status: state, evidence: data.get("evidence").trim(), conditions: data.get("conditions").trim(),
           affected_versions: affectedVersions, expected_revision: match?.revision ?? null });
         close("saved");
-      } catch (failure) { setMessage({ error: errorMessage(failure) }); }
+      } catch (failure) { setMessage({ error: matchError(failure) }); }
       finally { setBusy(false); }
     }}>
       <FormField label="제품 검색"><input type="search" aria-label="영향 제품 검색" placeholder="패키지명 검색"
@@ -157,21 +123,19 @@ function MatchEditor({ match, opener, onClose, searchProducts, save, errorMessag
   </EditorDialog>;
 }
 
-function impactBadge(status, impactLabel) {
-  const tone = status === "confirmed" ? "err" : status === "needs_review" ? "warn" : "neutral";
-  return <span className={`badge ${tone}`}>{impactLabel(status)}</span>;
-}
+const impactTones = { confirmed: "err", needs_review: "warn", not_affected: "ok" };
+const impactBadge = (status) => <span className={`badge ${impactTones[status] || "neutral"}`}>{impactLabel(status)}</span>;
+const installationAsset = (row) => assetLink(`#/assets/${row.asset_id}`, row.asset_no);
 
-function VulnerabilityHosts({ rows, impactLabel, owners, time, assetLink }) {
+function VulnerabilityHosts({ rows }) {
   const columns = [
-    { title: "호스트", icon: "hosts", sort: (row) => row.hostname,
-      render: (row) => <a href={`#/hosts/${encodeURIComponent(row.host_id)}`}>{row.hostname || row.host_id}</a> },
+    hostColumn,
     { title: "자산번호", icon: "assets", sort: (row) => row.asset_no,
-      render: (row) => row.asset_id ? assetLink(row) : <span className="muted">미등록</span> },
-    { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impactBadge(row.impact_status, impactLabel) },
+      render: (row) => row.asset_id ? installationAsset(row) : <span className="muted">미등록</span> },
+    { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impactBadge(row.impact_status) },
     { title: "담당자(정/부)", icon: "accounts", sort: (row) => `${row.primary_owner || ""} ${row.secondary_owner || ""}`,
-      render: owners },
-    { title: "마지막 수집", sort: (row) => row.last_seen, render: (row) => time(row.last_seen) },
+      render: assetOwnerCell },
+    { title: "마지막 수집", sort: (row) => row.last_seen, render: (row) => timeEl(row.last_seen) },
   ];
   return <SortableGrid frame={{ title: "영향 호스트", icon: "hosts", count: new Set(rows.map((row) => row.host_id)).size, countUnit: "대" }}
     columns={columns} rows={rows}
@@ -180,7 +144,7 @@ function VulnerabilityHosts({ rows, impactLabel, owners, time, assetLink }) {
     emptyMessage="영향 호스트가 없습니다." />;
 }
 
-function VulnerabilityVersions({ product, impactLabel, owners, time, assetLink }) {
+function VulnerabilityVersions({ product }) {
   const versionsByKey = new Map();
   for (const row of product.installations) {
     const key = `${row.version || ""}\u001f${row.impact_status}`;
@@ -192,7 +156,7 @@ function VulnerabilityVersions({ product, impactLabel, owners, time, assetLink }
     { title: "설치 버전", mono: true, rowHeader: true, sort: (row) => row.version,
       render: (row, { expanded, toggle }) => <button type="button" className="row-expand-toggle"
         aria-expanded={expanded} onClick={toggle}>{row.version || "버전 미기록"}</button> },
-    { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impactBadge(row.impact_status, impactLabel) },
+    { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impactBadge(row.impact_status) },
     { title: "호스트 수", align: "right", sort: (row) => new Set(row.hosts.map((host) => host.host_id)).size,
       render: (row) => `${new Set(row.hosts.map((host) => host.host_id)).size.toLocaleString("ko-KR")}대` },
   ];
@@ -200,12 +164,11 @@ function VulnerabilityVersions({ product, impactLabel, owners, time, assetLink }
     columns={columns} rows={versions}
     options={{ fixed: true, tableClass: "vulnerability-version-grid", ariaLabel: `${product.name} 영향 설치 버전`,
       rowKey: (row) => row.key,
-      renderExpanded: (row) => <VulnerabilityHosts rows={row.hosts} impactLabel={impactLabel} owners={owners}
-        time={time} assetLink={assetLink} /> }}
+      renderExpanded: (row) => <VulnerabilityHosts rows={row.hosts} /> }}
     emptyMessage="영향 설치 버전이 없습니다." />;
 }
 
-function VulnerabilityProducts({ rows, impactLabel, owners, time, assetLink }) {
+function VulnerabilityProducts({ rows }) {
   const productsByKey = new Map();
   for (const row of rows) {
     const key = productKey({ source: row.source, name: row.name, arch: row.arch });
@@ -228,23 +191,22 @@ function VulnerabilityProducts({ rows, impactLabel, owners, time, assetLink }) {
     columns={columns} rows={products}
     options={{ fixed: true, tableClass: "vulnerability-product-grid", ariaLabel: "영향 소프트웨어 목록",
       rowKey: (row) => row.key,
-      renderExpanded: (row) => <VulnerabilityVersions product={row} impactLabel={impactLabel} owners={owners}
-        time={time} assetLink={assetLink} /> }}
+      renderExpanded: (row) => <VulnerabilityVersions product={row} /> }}
     emptyMessage="영향 확인 또는 검토가 필요한 설치 제품이 없습니다." />;
 }
 
-export function VulnerabilityExpansion({ cveId, api, errorMessage, impactLabel, owners, time, assetLink, detailHref }) {
+export function VulnerabilityExpansion({ cveId, detailHref }) {
   const [state, setState] = useState({ loading: true, item: null, error: "" });
   useEffect(() => {
     let ignore = false;
     setState({ loading: true, item: null, error: "" });
-    api(`/v1/vulnerabilities/${encodeURIComponent(cveId)}`).then((item) => {
+    api(`/v1/vulnerabilities/${enc(cveId)}`).then((item) => {
       if (!ignore) setState({ loading: false, item, error: "" });
     }).catch((failure) => {
-      if (!ignore) setState({ loading: false, item: null, error: errorMessage(failure) });
+      if (!ignore) setState({ loading: false, item: null, error: errMsg(failure) });
     });
     return () => { ignore = true; };
-  }, [cveId, api, errorMessage]);
+  }, [cveId]);
 
   if (state.loading) return <p className="hint" role="status">설치 제품과 영향 호스트를 불러오는 중…</p>;
   if (state.error) return <div className="error" role="alert">영향 정보를 불러오지 못했습니다: {state.error}</div>;
@@ -261,18 +223,17 @@ export function VulnerabilityExpansion({ cveId, api, errorMessage, impactLabel, 
       <a className="button-link" href={detailHref}>CVE 전체 상세 보기</a>
     </div>
     <p className="hint">제품을 펼쳐 영향 버전을 확인하고, 버전을 펼치면 호스트와 정·부 담당자가 표시됩니다.</p>
-    <VulnerabilityProducts rows={rows} impactLabel={impactLabel} owners={owners} time={time} assetLink={assetLink} />
+    <VulnerabilityProducts rows={rows} />
   </div>;
 }
 
-export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, impactLabel, owners, assetLink,
-  searchProducts, saveMatch, errorMessage }) {
+export function VulnerabilityDetail({ cveId, initial, back, scope, searchProducts, saveMatch }) {
   const [item, setItem] = useState(initial);
   const [editor, setEditor] = useState(null);
   const matches = item.matches || [];
   const references = item.references || [];
   const kev = item.kev;
-  const stamp = time;
+  const admin = isAdminSession();
   const scopeFields = { host: "host_id", product_source: "source", product_name: "name", product_arch: "arch", product_version: "version" };
   const installations = matches.flatMap((record) => {
     const rows = Array.isArray(record.observed_installations) ? record.observed_installations : record.installations || [];
@@ -281,27 +242,26 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
   }).filter((row) => (!scope.get("impact") || (scope.get("impact") === "affected"
       ? ["confirmed", "needs_review"].includes(row.impact_status) : row.impact_status === scope.get("impact"))) &&
     Object.entries(scopeFields).every(([query, key]) => !scope.has(query) || String(row[key] ?? "") === scope.get(query)));
-  const impact = (key) => <span className={`badge ${key === "confirmed" ? "err" : key === "needs_review" ? "warn" : key === "not_affected" ? "ok" : "neutral"}`}>{impactLabel(key)}</span>;
   const columns = [
-    { title: "호스트", sort: (row) => row.hostname, render: (row) => <a href={`#/hosts/${encodeURIComponent(row.host_id)}`}>{row.hostname || row.host_id}</a> },
-    { title: "자산번호", render: (row) => row.asset_no ? assetLink(row) : "미등록" },
-    { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impact(row.impact_status) },
+    hostColumn,
+    { title: "자산번호", render: (row) => row.asset_no ? installationAsset(row) : "미등록" },
+    { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impactBadge(row.impact_status) },
     { title: "소프트웨어 · 설치 버전", render: (row) => `${row.product_name || row.name || "제품명 미기록"} · ${row.version || "버전 미기록"}` },
-    { title: "담당자(정/부)", render: owners },
-    { title: "마지막 수집", sort: (row) => row.last_seen, render: (row) => time(row.last_seen) },
+    { title: "담당자(정/부)", render: assetOwnerCell },
+    { title: "마지막 수집", sort: (row) => row.last_seen, render: (row) => timeEl(row.last_seen) },
     { title: "근거", render: (row) => row.evidence ? <details className="evidence-disclosure"><summary>근거 보기</summary><p>{row.evidence}</p></details>
       : <span className="muted">근거 미기록</span> },
   ];
   const feeds = [
     { title: "출처", render: (row) => row.source },
-    { title: "상태", render: (row) => <span className={`badge ${row.state === "ok" ? "ok" : row.state === "failed" ? "err" : "warn"}`}>{row.state}</span> },
-    { title: "마지막 성공", render: (row) => time(row.last_success_at) },
-    { title: "마지막 시도", render: (row) => time(row.last_attempt_at) },
+    { title: "상태", render: (row) => <span className={`badge ${feedTone(row)}`}>{row.state}</span> },
+    { title: "마지막 성공", render: (row) => timeEl(row.last_success_at) },
+    { title: "마지막 시도", render: (row) => timeEl(row.last_attempt_at) },
     { title: "데이터 버전 / 오류", render: (row) => `${row.data_version || "-"}${row.last_error ? ` · ${row.last_error}` : ""}` },
   ];
   return <div data-title={cveId} className="grid-stack">
     <div className="page-heading"><div><h1>{cveId}</h1>
-      <p className="muted">NVD 상태 {item.nvd_status || "-"} · 발행 {stamp(item.published_at)} · 갱신 {stamp(item.modified_at)}</p></div>
+      <p className="muted">NVD 상태 {item.nvd_status || "-"} · 발행 {timeEl(item.published_at)} · 갱신 {timeEl(item.modified_at)}</p></div>
       <a className="button-link" href={back}>← 취약점 목록</a></div>
     {kev && <section className="kev-banner">
       <div><span className="badge err">CISA KEV</span><strong>{kev.vendor} · {kev.product}</strong></div>
@@ -312,7 +272,7 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
       <section className="panel"><h2>취약점 정보</h2><p>{item.description || "설명이 없습니다."}</p>
         <dl className="detail-list">
           <dt>CVSS</dt><dd>{item.cvss_score == null ? "점수 없음" : `${item.cvss_score} · ${item.cvss_severity || ""}`}</dd>
-          <dt>취약점 데이터 수정</dt><dd>{stamp(item.modified_at)}</dd><dt>NVD 수집</dt><dd>{stamp(item.nvd_fetched_at)}</dd>
+          <dt>취약점 데이터 수정</dt><dd>{timeEl(item.modified_at)}</dd><dt>NVD 수집</dt><dd>{timeEl(item.nvd_fetched_at)}</dd>
         </dl>
         {references.length > 0 ? <details><summary>참고 자료 {references.length}건</summary><ul>
           {references.map((row, index) => <li key={index}><a href={row.url} target="_blank" rel="noopener noreferrer">{row.url}</a>
@@ -323,13 +283,13 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
       </section>
       <section className="panel"><h2>제품 영향 판정</h2>
         {matches.length ? matches.map((row) => <article className="match-card" key={productKey(row)}>
-          <div className="section-heading"><strong>{row.source === "windows_os" ? `${row.name} · Windows OS` : <a href={`#/software/${encodeURIComponent(row.name)}`}>{row.name} · {row.source} · {row.arch}</a>}</strong>
+          <div className="section-heading"><strong>{row.source === "windows_os" ? `${row.name} · Windows OS` : <a href={`#/software/${enc(row.name)}`}>{row.name} · {row.source} · {row.arch}</a>}</strong>
             <div className="row-actions"><span className="badge neutral">{row.match_source === "osv" ? "OSV 자동 매핑" : row.match_source === "nvd_cpe" ? "Windows NVD CPE 자동 판정" : "수동 판정"}</span>
-              {impact(fallbackStatus[row.status] || "not_affected")}</div></div>
+              {impactBadge(fallbackStatus[row.status] || "not_affected")}</div></div>
           <p>{row.evidence}</p>{row.conditions && <p className="muted">적용 조건: {row.conditions}</p>}
           {row.affected_versions?.length > 0 && <p>영향 확정 버전: {row.affected_versions.join(", ")}</p>}
           {row.needs_review_versions?.length > 0 && <p>확인 필요 버전: {row.needs_review_versions.join(", ")}</p>}
-          <p className="muted">근거 갱신 {row.match_source === "osv" ? "OSV 자동 동기화" : row.match_source === "nvd_cpe" ? "NVD CPE 동기화" : row.updated_by} · {stamp(row.updated_at)} · revision {row.revision}</p>
+          <p className="muted">근거 갱신 {row.match_source === "osv" ? "OSV 자동 동기화" : row.match_source === "nvd_cpe" ? "NVD CPE 동기화" : row.updated_by} · {timeEl(row.updated_at)} · revision {row.revision}</p>
           {admin && <button type="button" onClick={(event) => setEditor({ match: row, opener: event.currentTarget })}>판정 근거 편집</button>}
         </article>) : <div className="empty">제품 영향 판정이 없습니다. 미평가를 영향 없음으로 간주하지 않습니다.</div>}
         {admin && <button type="button" className="primary" onClick={(event) => setEditor({ match: null, opener: event.currentTarget })}>제품 영향 판정 추가</button>}
@@ -347,7 +307,7 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, admin, time, 
     </section>
     <SortableGrid frame={{ title: "피드 상태", icon: "cves" }} columns={feeds} rows={item.feed_status || []}
       emptyMessage="피드 수집을 실행하지 않았습니다." />
-    {editor && <MatchEditor {...editor} onClose={() => setEditor(null)} searchProducts={searchProducts} errorMessage={errorMessage}
+    {editor && <MatchEditor {...editor} onClose={() => setEditor(null)} searchProducts={searchProducts}
       save={async (payload) => setItem(await saveMatch(payload))} />}
   </div>;
 }

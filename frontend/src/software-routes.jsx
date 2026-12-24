@@ -1,21 +1,20 @@
-import { assetCols } from "./cells";
+import { assetCols, hostColumn } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { ServerFilter } from "./list-controls";
 import { enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
-import { expandedServers } from "./screen-state";
-import { api, download, errMsg } from "./session";
+import { api, download } from "./session";
 import { catalogCriteria, loadSoftwareCatalog, SoftwareInventory } from "./software-inventory";
 import { GridFrame, SortableGrid } from "./ui-table";
 
 export async function viewSoftware(rest, q) {
   if (rest[0]) return softwareDetail(rest.join("/"), q);
   const initial = catalogCriteria(q);
-  const [hosts, initialResult] = await Promise.all([api("/v1/hosts"), loadSoftwareCatalog(api, initial)]);
+  const [hosts, initialResult] = await Promise.all([api("/v1/hosts"), loadSoftwareCatalog(initial)]);
   function urlCriteria(criteria) {
     return { ...criteria, page: criteria.page > 1 ? criteria.page : "" };
   }
-  return <SoftwareInventory hosts={hosts} initial={initial} initialResult={initialResult} api={api}
-    errorMessage={errMsg} replace={(criteria) => replaceQuery("#/software", urlCriteria(criteria))}
+  return <SoftwareInventory hosts={hosts} initial={initial} initialResult={initialResult}
+    replace={(criteria) => replaceQuery("#/software", urlCriteria(criteria))}
     navigate={(criteria) => setQuery("#/software", urlCriteria(criteria))} />;
 }
 
@@ -65,8 +64,7 @@ async function softwareDetail(name, q) {
   const [detail, hosts] = await Promise.all([api(`${path}?${params()}`), api("/v1/hosts")]);
   const back = explicitReturn || versionList;
   const columns = [
-    { title: "호스트", sort: (r) => r.hostname, render: (r) => <a href={`#/hosts/${enc(r.host_id)}`}>{r.hostname}</a> },
-    ...assetCols,
+    hostColumn, ...assetCols,
     { title: "버전", mono: true, sort: (r) => r.version, render: (r) => r.version || "-" },
     { title: "아키텍처", sort: (r) => r.arch, render: (r) => r.arch || "-" },
     { title: "출처", sort: (r) => r.source, render: (r) => r.source },
@@ -76,7 +74,7 @@ async function softwareDetail(name, q) {
   return <CollectionGrid documentTitle={name} title={name} titleClass="mono" before={<a className="back-link" href={back}>← 이전 화면</a>}
     frame={{ title: <>{hostViewTitle} <span className="list-count">({hostCount})</span></>, icon: "software", count: null }}
     initial={initial} initialResult={{ rows: detail.hosts }} columns={columns} navigate={navigate}
-    groups={{ expandedServers, label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
+    groups={{ label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
     download={() => download(`${path}?${withFormat(params())}`, `${name}-hosts.csv`)}
     summary={<p className="hint">선택한 버전이 설치된 호스트입니다. 호스트 행을 펼치면 설치 정보를 확인할 수 있습니다.</p>}
     filters={(criteria, go) => <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />} />;
