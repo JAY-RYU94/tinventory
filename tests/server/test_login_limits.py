@@ -268,7 +268,7 @@ def test_waiting_too_long_for_a_turn_is_told_to_come_back(busy_app, monkeypatch)
             kdf.wait_until_started()
         refused = login(client)
         assert refused.status_code == 503 and int(refused.headers["retry-after"]) > 0
-        assert "잠시 뒤" in refused.json()["detail"] and kdf.running == passwords.WORKERS
+        assert "잠시 뒤" in refused.json()["detail"] and kdf.running == passwords.WORKERS <= 4
         kdf.release()
         assert {job.result(20).status_code for job in running} == {200}, "시작한 계산은 기다린 시간과 관계없이 끝까지 간다"
 
