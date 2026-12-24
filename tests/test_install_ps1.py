@@ -126,6 +126,13 @@ def test_http_404_and_unreachable_server_exit_1(server):
     assert pwsh(f"-DownloadOnly -AgentUrl http://127.0.0.1:1/agent.exe -Sha256 {GOOD} -AllowInsecureHttp")[0] == 1
 
 
+def test_the_script_that_only_runs_on_windows_has_no_syntax_error():
+    parse = "$errors = $null; [void][Management.Automation.Language.Parser]::ParseFile('/s/e2e_windows_install.ps1', [ref]$null, [ref]$errors); $errors | Out-String; exit $errors.Count"
+    r = subprocess.run(["docker", "run", "--rm", "-v", f"{ROOT / 'scripts'}:/s:ro", IMAGE, "pwsh", "-NoProfile", "-Command", parse],
+                       capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 # --- 설치·갱신·제거 --------------------------------------------------------------------
 
 @pytest.fixture
