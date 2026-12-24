@@ -229,7 +229,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
                                                       allow_self_approval=settings.allow_self_approval))
     include_router(software_approvals_api.build_router(repo, access, asset_service, clock))
     include_router(audit_api.build_router(repo, access))
-    include_router(vulnerabilities_api.build_router(repo, accounts, jobs, feed_sync or FeedSyncJob(repo, clock, settings), access, clock))
+    include_router(vulnerabilities_api.build_router(repo, accounts, jobs, feed_sync or FeedSyncJob(repo, clock, settings), schedules, access, clock))
     install_mcp(app, auth, settings.public_url)
     # 화면(정적 파일). API 라우트 뒤에 마운트해야 /v1·/healthz 와 선택적 문서 경로가 가려지지 않는다.
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

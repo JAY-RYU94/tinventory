@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.ui.browser import fresh_url, open_route  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import fresh_url, open_route, poll_once  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -35,10 +35,7 @@ def open_enroll(site, make_page):
 
 
 def poll(page) -> None:
-    """등록 확인 주기(5초) 하나를 흘리고 그 답이 화면에 반영될 때까지 기다린다."""
-    with page.expect_response(lambda reply: "/v1/enrollment/hosts" in reply.url):
-        page.clock.run_for(5_000)
-    page.wait_for_timeout(50)
+    poll_once(page, "/v1/enrollment/hosts", 5_000)
 
 
 # --------------------------------------------------------------------------- 방금 등록한 서버

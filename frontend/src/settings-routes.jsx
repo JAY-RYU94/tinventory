@@ -5,7 +5,7 @@ import { loadFeeds } from "./vulnerability-feeds";
 export async function viewSettings() {
   const [policy, ai, initialFeed] = await Promise.all([
     api("/v1/settings/kernel-policy"), isAdmin() ? api("/v1/settings/ai") : null,
-    loadFeeds().then((feeds) => ({ feeds }), (failure) => ({ error: errMsg(failure) })),
+    loadFeeds().then((sync) => ({ sync }), (failure) => ({ error: errMsg(failure) })),
   ]);
   return <Settings rules={policy.rules} ai={ai} initialFeed={initialFeed}
     savePolicy={async (rules) => {

@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AdminNote, FormField, FormMessage } from "./form-controls";
-import { adminOnlyReason, errMsg, isAdminSession } from "./session";
-import { FeedStatus, FeedSyncButton, loadFeeds } from "./vulnerability-feeds";
+import { adminOnlyReason, errMsg } from "./session";
+import { FeedSync } from "./vulnerability-feeds";
 
 const families = { "*": "* 전체(기본)", debian: "Debian / Ubuntu", rhel: "RHEL 계열", windows: "Windows" };
 
@@ -268,28 +268,12 @@ function AiSettings({ config, save, test }) {
 }
 
 function VulnerabilityFeedSettings({ initial }) {
-  const [feeds, setFeeds] = useState(initial.feeds);
-  const [loadError, setLoadError] = useState(initial.error);
-  const [message, setMessage] = useState({});
   const heading = useId();
-  async function refresh() {
-    try {
-      setFeeds(await loadFeeds());
-      setLoadError("");
-    } catch (failure) { setLoadError(errMsg(failure)); }
-  }
   return <div role="region" aria-labelledby={heading}>
     <h2 id={heading}>취약점 피드</h2>
     <div className="panel">
-      <p className="hint">CISA KEV·NVD 취약점 데이터를 가져오고 Linux 배포판과 Windows OS 빌드의 자동 영향 판정을 갱신합니다.</p>
-      <div className="form-actions">
-        <FeedSyncButton refresh={refresh}
-          notify={(text, role) => setMessage(role === "alert" ? { error: text } : { success: text })} />
-        <FormMessage message={message} />
-      </div>
-      {!isAdminSession() && <p className="hint">개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.</p>}
-      {loadError ? <p className="error" role="alert">피드 상태를 불러오지 못했습니다. {loadError}</p>
-        : <FeedStatus feeds={feeds} />}
+      <p className="hint">CISA KEV·NVD·OSV 에서 취약점 자료를 받아 설치된 소프트웨어와 Windows 빌드의 영향을 판정합니다.</p>
+      <FeedSync initial={initial} />
     </div>
   </div>;
 }
