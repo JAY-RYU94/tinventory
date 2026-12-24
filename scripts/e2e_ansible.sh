@@ -1,120 +1,125 @@
 #!/bin/bash
-# Ansible 역할 종단 검증: 서버+PostgreSQL(compose) ← ansible-core 컨테이너가 SSH 로 실제 Linux 컨테이너 2종(ubuntu·rocky)에 에이전트 배포
-#   설치 → 멱등(2회차 changed=0) → --check 무변경 → 해시 불일치 거부 → 토큰 비노출(-vvv) → 제거
-# 사용: scripts/e2e_ansible.sh   (docker 필요. 프로젝트명 swinv-ans 로 격리, 끝나면 모두 정리)
-set -euo pipefail
-cd "$(dirname "$0")/.."
-PY=${PY:-.venv/bin/python}
-P=swinv-ans
-export WITH_WINDOWS=0
-export POSTGRES_PASSWORD=ans-pg-pass SWINV_INGEST_TOKENS=ans-ingest-SECRET SWINV_READ_TOKENS=ans-read SWINV_ADMIN_TOKENS=ans-admin
-export SWINV_PORT=$($PY -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-API=http://127.0.0.1:$SWINV_PORT
-fail=0
-pass() { echo "PASS $*"; }
-bad()  { echo "FAIL $*"; fail=1; }
-get()  { curl -fsS -H "Authorization: Bearer ans-read" "$API$1"; }
-jq_()  { $PY -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
-KEYDIR=$(mktemp -d)
+# Ansible 역할 종단 검증: 서버+PostgreSQL ← ansible 컨테이너가 SSH 로 실제 Linux 컨테이너 2종(systemd 가 도는 ubuntu, rocky)에 배포
+#   문법·린트 → 입력 확인 → --check 무변경 → 설치 → 멱등 → 설정 변경 → 서명된 릴리스 → 변조 거부 → 재등록 → 토큰 비노출 → 제거
+# 사용: scripts/e2e_ansible.sh   (docker 와 인터넷이 필요하다. 끝나면 만든 것을 모두 지운다)
+# shellcheck source=scripts/e2e_lib.sh
+. "$(dirname "$0")/e2e_lib.sh"
 
-cleanup() {
-  docker rm -f swinv-ans-ubuntu swinv-ans-rocky swinv-ans-ctl >/dev/null 2>&1 || true
-  docker compose -p $P down -v --rmi local >/dev/null 2>&1 || true
-  rm -rf "$KEYDIR"
+TARGETS="ubuntu rocky"
+
+play() {   # ansible-playbook 인자…
+  docker exec -w /repo/deploy/ansible -e ANSIBLE_HOST_KEY_CHECKING=False "$RUN-control" ansible-playbook -i /root/inventory.ini site.yml "$@" 2>&1 |
+    tee -a "$TMP/ansible.log"
 }
-trap cleanup EXIT
+deploy() { play -e "swinv_server_url=$URL" -e swinv_ca_file=/root/ca.pem -e @/root/secrets.yml "$@"; }
+changes() { sed -n 's/^\([a-z]*\) .* changed=\([0-9]*\) .*/\1=\2/p' "$OUT" | sort | paste -sd ' ' -; }   # 바로 앞 실행의 서버별 변경 수
+unchanged() { same "$1" "rocky=0 ubuntu=0" "$(changes)"; }
+changed() { if grep -qE '^rocky=[1-9][0-9]* ubuntu=[1-9][0-9]*$' <<<"$(changes)"; then pass "$1"; else bad "$1 ($(changes))"; fi; }
+installed() { on "$1" sha256sum "$AGENT" /etc/swinventory/agent.json /etc/swinventory/token; }
 
-ssh-keygen -q -t ed25519 -N '' -f "$KEYDIR/id" >/dev/null
-$PY scripts/prepare_agents.py >/dev/null 2>&1 || $PY scripts/build_agent.py
-docker compose -p $P up -d --build >/dev/null 2>&1
-for i in $(seq 1 60); do curl -fsS $API/healthz >/dev/null 2>&1 && break; sleep 1; done
-curl -fsS $API/healthz >/dev/null && pass "서버+PostgreSQL 기동" || { bad "서버 기동 실패"; exit 1; }
-NET=${P}_default
+echo "서버 이미지를 만들고 서버를 띄웁니다. 처음에는 몇 분 걸립니다."
+up --build
 
-target() { # name image setup-cmd
-  docker run -d --name "swinv-ans-$1" --hostname "ans-$1" --network $NET "$2" sleep 3600 >/dev/null
-  docker exec "swinv-ans-$1" sh -c "$3" >/dev/null 2>&1
-  docker exec "swinv-ans-$1" sh -c "cat /proc/sys/kernel/random/uuid | tr -d - > /etc/machine-id; useradd -m -s /bin/bash deploy; \
-    echo 'deploy ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/deploy; mkdir -p /home/deploy/.ssh /run/sshd; chmod 700 /home/deploy/.ssh"
-  docker cp "$KEYDIR/id.pub" "swinv-ans-$1:/home/deploy/.ssh/authorized_keys"
-  docker exec "swinv-ans-$1" sh -c "chown -R deploy:deploy /home/deploy/.ssh; chmod 600 /home/deploy/.ssh/authorized_keys; \
-    ssh-keygen -A >/dev/null; /usr/sbin/sshd"
-}
-target ubuntu ubuntu:22.04 'apt-get update -qq && apt-get install -y -qq python3 util-linux passwd iproute2 curl sudo openssh-server'
-target rocky rockylinux:9 'dnf install -y -q python3 shadow-utils util-linux iproute sudo openssh-server'
-
-docker run -d --name swinv-ans-ctl --network $NET -v "$PWD/deploy/ansible:/ans:ro" \
-  -v "$PWD/deploy/agent:/agent:ro" -v "$PWD/deploy/windows:/windows:ro" -v "$KEYDIR/id:/key:ro" python:3.12-slim sleep 3600 >/dev/null
-docker exec swinv-ans-ctl sh -c "apt-get update -qq && apt-get install -y -qq openssh-client openssl >/dev/null && pip install -q ansible-core ansible-lint >/dev/null 2>&1 && cp /key /root/key && chmod 600 /root/key"
-cat > "$KEYDIR/inv.ini" <<INV
+echo "--- 컨트롤 노드와 대상 서버 준비"
+quiet docker build -t "$RUN-control:1" - <<'DOCKERFILE'
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client openssl && pip install ansible-core ansible-lint
+DOCKERFILE
+quiet docker run -d --name "$RUN-control" --network "$NET" -v "$PWD/deploy:/repo/deploy:ro" "$RUN-control:1" sleep infinity
+quiet on control ssh-keygen -q -t ed25519 -N '' -f /root/id
+put control /root/ca.pem <"$TMP/ca.pem"
+put control /root/secrets.yml <<<"swinv_ingest_token: $ENROLL_TOKEN"
+put control /root/inventory.ini <<INVENTORY
 [swinventory_targets]
-swinv-ans-ubuntu
-swinv-ans-rocky
+ubuntu ansible_host=$RUN-ubuntu
+rocky ansible_host=$RUN-rocky
 [swinventory_targets:vars]
 ansible_user=deploy
-ansible_ssh_private_key_file=/root/key
-ansible_ssh_common_args=-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+ansible_ssh_private_key_file=/root/id
 ansible_python_interpreter=/usr/bin/python3
-INV
-docker cp "$KEYDIR/inv.ini" swinv-ans-ctl:/root/inv.ini
-printf 'swinv_ingest_token: ans-ingest-SECRET\n' > "$KEYDIR/secrets.yml"
-docker cp "$KEYDIR/secrets.yml" swinv-ans-ctl:/root/secrets.yml
+INVENTORY
+systemd_host ubuntu "sudo openssh-server"
+host rocky --init rockylinux:9 sleep infinity
+quiet on rocky sh -c 'dnf install -y python3 iproute shadow-utils util-linux sudo openssh-server && ssh-keygen -A && /usr/sbin/sshd'
+for n in $TARGETS; do
+  sudo_account "$n" deploy
+  on control cat /root/id.pub | put "$n" /home/deploy/.ssh/authorized_keys
+  quiet on "$n" chown -R deploy: /home/deploy/.ssh
+  # 대상에서 실행되는 명령의 인자를 계속 적어 둔다(토큰이 프로세스 목록에 보이는지 나중에 본다)
+  docker exec -d "$RUN-$n" sh -c 'while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr "\0" " " >>/root/argv; sleep 0.05; done'
+done
 
-play() { docker exec -w /ans -e ANSIBLE_CONFIG=/ans/ansible.cfg -e ANSIBLE_HOST_KEY_CHECKING=False swinv-ans-ctl \
-  ansible-playbook -i /root/inv.ini site.yml -e swinv_server_url=http://server:8000 -e swinv_allow_insecure_http=true -e @/root/secrets.yml "$@" 2>&1; }
+echo "--- 문법과 입력"
+check "문법 검사를 통과한다" play --syntax-check
+check "ansible-lint 를 통과한다" docker exec -w /repo/deploy/ansible "$RUN-control" ansible-lint --offline -q site.yml roles
+exits 2 "https 가 아닌 서버 주소는 거절한다" deploy -e "swinv_server_url=http://inventory.example.com"
+says "  이유를 알린다" "swinv_server_url 에 https:// 로 시작하는 서버 주소를 지정하세요"
+exits 2 "처음 설치하는 서버에 등록 토큰이 없으면 멈춘다" deploy -e swinv_ingest_token=
+says "  할 일을 알린다" "swinv_ingest_token 에 서버 등록 화면에서 받은 등록 토큰을 지정하세요"
+quiet docker run -d --name "$RUN-empty" --network "$NET" -e SWINV_AGENT_DIR=/nowhere -e SWINV_READ_TOKENS="$READ_TOKEN" "$RUN-server"
+quiet on empty python -c "
+import time, urllib.request
+for _ in range(60):
+    try: urllib.request.urlopen('http://127.0.0.1:8000/healthz'); break
+    except OSError: time.sleep(0.5)
+else: raise SystemExit('서버가 뜨지 않는다')"
+exits 2 "서버에 에이전트 파일이 없으면 멈춘다" deploy -e "swinv_server_url=http://$RUN-empty:8000" -e swinv_allow_insecure_http=true
+says "  할 일을 알린다" "서버에 Linux 에이전트(swinventory-agent.pyz)가 없습니다"
 
-# 0) 문법·린트
-docker exec -w /ans swinv-ans-ctl ansible-playbook -i /root/inv.ini site.yml --syntax-check >/dev/null 2>&1 && pass "ansible-playbook 문법 검사" || bad "문법 검사"
-if docker exec -w /ans swinv-ans-ctl ansible-lint -q site.yml roles >/tmp/swinv-ans-lint.log 2>&1; then pass "ansible-lint(production 프로파일) 통과"; else bad "ansible-lint"; sed 's/^/  /' /tmp/swinv-ans-lint.log | head -40; fi
+echo "--- 설치"
+check "--check 가 끝까지 돈다" deploy --check
+changed "  설치가 필요하다고 알린다"
+for n in $TARGETS; do check "  [$n] 아무것도 바꾸지 않는다" on "$n" sh -c '[ ! -e /usr/local/lib/swinventory ] && [ ! -e /etc/swinventory ]'; done
+check "설치하고 첫 수집까지 확인한다" deploy
+same "서버 2대가 등록된다" "rocky ubuntu" "$(get /v1/hosts | field "' '.join(sorted(h['hostname'] for h in d))")"
+for n in $TARGETS; do
+  check "[$n] 등록 토큰과 임시 폴더를 남기지 않는다" no_enrollment_leftovers "$n"
+done
+check "두 번째 배포가 성공한다" deploy
+unchanged "  아무것도 바꾸지 않는다"
+check "토큰 없이 다시 배포할 수 있다" deploy -e swinv_ingest_token=
+unchanged "  아무것도 바꾸지 않는다"
+check "수집 주기만 바꿔도 적용한다" deploy -e swinv_interval=daily
+changed "  두 서버 모두 바뀐다"
+check "  [ubuntu] 타이머가 바뀐다" on ubuntu grep -x 'OnCalendar=daily' /etc/systemd/system/swinventory.timer
 
-# 1) --check: 아무것도 설치하지 않는다
-play --check >/tmp/swinv-ans-check.log && pass "--check 실행 성공" || { bad "--check 실패"; tail -30 /tmp/swinv-ans-check.log; }
-docker exec swinv-ans-ubuntu test -e /usr/local/lib/swinventory && bad "--check 인데 설치됨" || pass "--check 는 아무것도 설치하지 않음"
-grep -qE 'changed=[1-9]' /tmp/swinv-ans-check.log && pass "--check 는 설치가 필요함을 changed 로 보고" || bad "--check 가 변경 필요를 보고하지 않음"
+echo "--- 서명된 릴리스와 변조"
+api /download/SHA256SUMS -f >"$TMP/SHA256SUMS"
+quiet openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/release.key"
+quiet openssl pkey -in "$TMP/release.key" -pubout -out "$TMP/release.pub"
+quiet openssl dgst -sha256 -sign "$TMP/release.key" -out "$TMP/SHA256SUMS.sig" "$TMP/SHA256SUMS"
+for file in SHA256SUMS SHA256SUMS.sig release.pub; do put control "/root/$file" <"$TMP/$file"; done
+signed=(-e swinv_release_manifest=/root/SHA256SUMS -e swinv_release_signature=/root/SHA256SUMS.sig -e swinv_release_public_key=/root/release.pub)
+check "서명된 목록으로 배포한다" deploy "${signed[@]}"
+put control /root/SHA256SUMS <<<"$(cat "$TMP/SHA256SUMS")"$'\n'"승인하지 않은 줄"
+exits 2 "서명 뒤에 바뀐 목록은 거절한다" deploy "${signed[@]}"
+says "  이유를 알린다" "Verification failure"
+before=$(for n in $TARGETS; do installed "$n"; done)
+exits 2 "에이전트의 해시가 다르면 배포하지 않는다" deploy -e "swinv_agent_sha256_linux=$(printf '%064d' 0)"
+says "  이유를 알린다" "에이전트의 SHA-256 이 다릅니다"
+same "  설치된 에이전트·설정·토큰은 그대로다" "$before" "$(for n in $TARGETS; do installed "$n"; done)"
 
-# 2) 설치
-play >/tmp/swinv-ans-run1.log && pass "1회차 설치 성공" || { bad "1회차 실패"; tail -40 /tmp/swinv-ans-run1.log; }
-[ "$(get /v1/hosts | jq_ "len(d)")" = "2" ] && pass "서버에 호스트 2대 등록(역할이 첫 수집까지 검증)" || bad "호스트 수"
-docker exec swinv-ans-ubuntu sh -c 'ls /etc/swinventory/ /usr/local/lib/swinventory/ >/dev/null && stat -c %a /etc/swinventory/agent.json' | grep -qE '^(640|600)$' && pass "설정 파일 권한" || bad "설정 파일 권한"
-for n in ubuntu rocky; do docker exec swinv-ans-$n sh -c 'ls /tmp | grep -c "^swinv-" || true' | grep -qx 0 && pass "[$n] 임시 디렉터리(토큰 파일) 정리됨" || bad "[$n] 임시 파일 잔존"; done
+echo "--- 재등록"
+token_id=$(admin /v1/tokens | field "next(t['id'] for t in d if t['host_id'] == '$(host_id ubuntu)')")
+quiet admin "/v1/tokens/$token_id" -X DELETE
+exits 6 "[ubuntu] 회수한 토큰으로는 수집하지 못한다" agent ubuntu collect
+check "[ubuntu] swinv_force 로 다시 등록한다" deploy -e swinv_force=true --limit ubuntu -vvv
+check "[ubuntu] 다시 수집한다" agent ubuntu collect --require-delivery
 
-# 3) 멱등
-play >/tmp/swinv-ans-run2.log && grep -E 'changed=0' /tmp/swinv-ans-run2.log | wc -l | tr -d ' ' | grep -qx 2 && pass "2회차는 changed=0 (멱등)" || { bad "멱등성"; tail -20 /tmp/swinv-ans-run2.log; }
-play -e swinv_interval=daily >/tmp/swinv-ans-settings.log && grep -E 'changed=[1-9]' /tmp/swinv-ans-settings.log | wc -l | tr -d ' ' | grep -qx 2 \
-  && pass "바이너리가 같아도 수집 설정 변경을 적용한다" || { bad "수집 설정 갱신"; tail -20 /tmp/swinv-ans-settings.log; }
+echo "--- 토큰 비노출"
+says "-vvv 로그를 남겼다" '"module_args"' "$TMP/ansible.log"
+for n in $TARGETS; do
+  on "$n" cat /root/argv >"$TMP/argv-$n"
+  says "[$n] 설치 명령의 인자를 기록했다" "--token-file" "$TMP/argv-$n"
+done
+not_exposed() { exits 1 "$1 토큰이 Ansible 로그와 대상의 프로세스 인자에 없다" grep -cF "$2" "$TMP/ansible.log" "$TMP"/argv-*; }
+not_exposed 등록 "$ENROLL_TOKEN"
+for n in $TARGETS; do not_exposed "[$n] 수집" "$(on "$n" cat /etc/swinventory/token)"; done
 
-# 별도 신뢰 키가 승인한 목록을 사용하고, 승인되지 않은 목록은 배포 전에 차단한다.
-curl -fsS "$API/download/SHA256SUMS" > "$KEYDIR/SHA256SUMS"
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$KEYDIR/release.key" 2>/dev/null
-openssl pkey -in "$KEYDIR/release.key" -pubout -out "$KEYDIR/release.pub"
-openssl dgst -sha256 -sign "$KEYDIR/release.key" -out "$KEYDIR/SHA256SUMS.sig" "$KEYDIR/SHA256SUMS"
-for f in SHA256SUMS SHA256SUMS.sig release.pub; do docker cp "$KEYDIR/$f" "swinv-ans-ctl:/root/$f"; done
-SIGNED=(-e swinv_release_manifest=/root/SHA256SUMS -e swinv_release_signature=/root/SHA256SUMS.sig -e swinv_release_public_key=/root/release.pub)
-play "${SIGNED[@]}" >/tmp/swinv-ans-signature.log && pass "서명된 릴리스 목록으로 설치와 스크립트 검증" || { bad "릴리스 서명 검증"; tail -30 /tmp/swinv-ans-signature.log; }
-docker exec swinv-ans-ctl sh -c 'printf "unsigned update\n" >> /root/SHA256SUMS'
-if play "${SIGNED[@]}" >/tmp/swinv-ans-signature-bad.log; then bad "변경된 릴리스 목록을 허용했다"
-else grep -q 'Verification failure' /tmp/swinv-ans-signature-bad.log && pass "릴리스 목록 서명 불일치 거부" || bad "릴리스 서명 불일치 확인"; fi
-
-# 4) 토큰 비노출 — 가장 상세한 -vvv 로그에도, 대상의 프로세스 목록 기록에도 없어야 한다
-play -vvv --extra-vars swinv_force=true >/tmp/swinv-ans-vvv.log || true
-grep -q 'ans-ingest-SECRET' /tmp/swinv-ans-vvv.log && bad "-vvv 로그에 토큰이 노출됨" || pass "-vvv 로그에 토큰이 없음"
-grep -q 'ans-ingest-SECRET' /tmp/swinv-ans-run1.log /tmp/swinv-ans-run2.log && bad "일반 로그에 토큰 노출" || pass "일반 로그에 토큰이 없음"
-
-# 5) 변조 방어: 틀린 해시 → 실패하고 기존 설치는 그대로
-OLD=$(docker exec swinv-ans-ubuntu sha256sum /usr/local/lib/swinventory/swinventory-agent.pyz | cut -d' ' -f1)
-if play -e swinv_agent_sha256_linux=0000000000000000000000000000000000000000000000000000000000000000 >/tmp/swinv-ans-badhash.log; then bad "해시가 틀린데 성공"; else
-  grep -q "해시 불일치" /tmp/swinv-ans-badhash.log && pass "해시 불일치 → 배포 실패" || { bad "해시 불일치 메시지"; tail -20 /tmp/swinv-ans-badhash.log; }
-fi
-NOW=$(docker exec swinv-ans-ubuntu sha256sum /usr/local/lib/swinventory/swinventory-agent.pyz | cut -d' ' -f1)
-[ "$OLD" = "$NOW" ] && pass "실패한 배포가 기존 설치를 건드리지 않음" || bad "기존 설치 변경됨"
-
-# 6) 입력 검증
-play -e swinv_server_url=ftp://x >/tmp/swinv-ans-badurl.log && bad "잘못된 URL 허용" || pass "잘못된 swinv_server_url 거부"
-play -e swinv_allow_insecure_http=false >/tmp/swinv-ans-http.log && bad "평문 http 허용" || pass "평문 http 는 명시 허용 없이는 거부"
-
-# 7) 제거
-play -e swinv_state=absent -e swinv_purge=true >/tmp/swinv-ans-rm.log && pass "제거 성공" || { bad "제거 실패"; tail -30 /tmp/swinv-ans-rm.log; }
-for n in ubuntu rocky; do docker exec swinv-ans-$n sh -c 'test ! -e /usr/local/lib/swinventory && test ! -e /etc/swinventory' && pass "[$n] 제거·purge 확인" || bad "[$n] 잔존"; done
-play -e swinv_state=absent >/tmp/swinv-ans-rm2.log && grep -E 'changed=0' /tmp/swinv-ans-rm2.log | wc -l | tr -d ' ' | grep -qx 2 && pass "이미 제거된 서버에 다시 제거 → changed=0" || bad "제거 멱등성"
-
-[ "$fail" = 0 ] && echo "E2E 전체 통과" || { echo "E2E 실패"; exit 1; }
+echo "--- 제거"
+check "서버 주소와 토큰 없이 제거한다" play -e swinv_state=absent
+for n in $TARGETS; do check "  [$n] 프로그램은 지우고 설정은 남긴다" on "$n" sh -c '[ ! -e /usr/local/lib/swinventory ] && [ -s /etc/swinventory/token ]'; done
+check "설정까지 제거한다" play -e swinv_state=absent -e swinv_purge=true
+for n in $TARGETS; do check "  [$n] 설정·상태·계정이 남지 않는다" on "$n" sh -c '[ ! -e /etc/swinventory ] && [ ! -e /var/lib/swinventory ] && ! id swinventory'; done
+check "이미 제거한 서버에 다시 돌린다" play -e swinv_state=absent -e swinv_purge=true
+unchanged "  아무것도 바꾸지 않는다"
