@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.jobs import Job, JobResult, JobRunner
-from swinventory.server.metrics import RequestMetrics
+from swinventory.server.metrics import FleetMetrics, RequestMetrics
 from swinventory.server.observe import Served
 from tests.server.access import bearer
 from tests.server.conftest import T0, dpkg, make_snapshot
@@ -107,6 +108,19 @@ def test_fleet_values_are_those_of_the_overview(client, service, repo, clock):
     assert (seen['swinventory_feed_problem{feed="nvd"}'], seen['swinventory_feed_problem{feed="osv"}']) == (0, 1)
     assert (seen['swinventory_job_problem{job="prune"}'], seen['swinventory_job_failures{job="prune"}']) == (1, 1)
     assert seen['swinventory_job_last_success_timestamp_seconds{job="prune"}'] == (T0 + timedelta(days=10)).timestamp()
+
+
+COUNTS = {"hosts": "host_count", "hosts_stale": "stale_count", "hosts_failing": "error_count", "hosts_reboot_required": "reboot_required_count",
+          "hosts_reboot_unknown": "reboot_unknown_count", "hosts_noncompliant": "noncompliant_count", "hosts_clock_skewed": "clock_skew_count",
+          "hosts_identity_conflict": "identity_conflict_count", "refused_agents": "refused_agent_count"}
+
+
+def test_every_count_goes_out_under_its_own_name(client, clock):
+    overview = client.get("/v1/overview", headers=READ).json()
+    assert set(COUNTS.values()) <= overview.keys()
+    numbered = overview | {key: n for n, key in enumerate(COUNTS.values(), 1)}
+    seen = parsed("\n".join(FleetMetrics(SimpleNamespace(build=lambda: numbered), clock).render()))
+    assert {name: seen[f"swinventory_{name}"] for name in COUNTS} == {name: numbered[key] for name, key in COUNTS.items()}
 
 
 def requests_of(seen: dict[str, float]) -> dict[str, float]:
