@@ -70,17 +70,25 @@ function Invoke-Installer([string[]]$Arguments, [string]$Shell = $WindowsPowerSh
     Invoke-Native $Shell (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Installer) + $Arguments)
 }
 
+# Get-ScheduledTaskInfo 는 Windows Server 2022 까지 실행 시각의 초 자리에 분을 넣어 돌려줘서 쓰지 않는다
+$Scheduler = New-Object -ComObject Schedule.Service
+$Scheduler.Connect()
+function Get-CollectionTask { $Scheduler.GetFolder('\').GetTask($TaskName) }
+
+function Wait-Ready { Wait-Until { (Get-CollectionTask).State -eq 3 } }   # TASK_STATE_READY
+
 # 예약 작업을 한 번 돌리고 그 결과(에이전트의 종료 코드)를 돌려준다. 정기 실행과 겹치면 그 실행의 결과를 본다.
 function Invoke-Collection {
-    Wait-Until { "$((Get-ScheduledTask -TaskName $TaskName).State)" -eq 'Ready' }
-    $previous = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
+    Wait-Ready
+    $previous = (Get-CollectionTask).LastRunTime
     Start-Sleep -Seconds 1   # 실행 시각은 초 단위라, 같은 초에 다시 돌면 새 실행인지 알 수 없다
     Start-ScheduledTask -TaskName $TaskName
-    Wait-Until { (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime -gt $previous -and "$((Get-ScheduledTask -TaskName $TaskName).State)" -eq 'Ready' }
-    (Get-ScheduledTaskInfo -TaskName $TaskName).LastTaskResult
+    Wait-Until { (Get-CollectionTask).LastRunTime -ne $previous }
+    Wait-Ready
+    (Get-CollectionTask).LastTaskResult
 }
 
-function Wait-Until([scriptblock]$Condition, [int]$Seconds = 300) {
+function Wait-Until([scriptblock]$Condition, [int]$Seconds = 120) {
     $limit = (Get-Date).AddSeconds($Seconds)
     while (-not (& $Condition)) {
         if ((Get-Date) -gt $limit) { throw "$Seconds 초를 기다렸지만 조건이 맞지 않았습니다: $Condition" }
@@ -171,9 +179,9 @@ function Get-AgentKey { @(Get-KeyFile | Where-Object { try { Test-Contains $_ $K
 # 답하지 않는 서버에 붙잡힌 수집. 에이전트가 클라이언트 인증서의 키를 만든 뒤에 돌아온다.
 function Start-StuckCollection {
     Edit-Config @{ server_url = $SilentUrl; timeout = 300 }
-    Wait-Until { "$((Get-ScheduledTask -TaskName $TaskName).State)" -eq 'Ready' }
+    Wait-Ready
     Start-ScheduledTask -TaskName $TaskName
-    Wait-Until -Seconds 60 { Get-AgentKey }
+    Wait-Until { Get-AgentKey }
 }
 
 # --- 준비 -----------------------------------------------------------------------
@@ -330,8 +338,9 @@ try {
         Set-Content -LiteralPath (Join-Path $DataDir 'memo.txt') -Value '관리자가 만든 파일'
         $settings, $token = (Get-Settings), [IO.File]::ReadAllText($TokenPath)
         foreach ($shell in $Shells) {
-            $name, $snapshot = (Split-Path -Leaf $shell), (Get-LastSnapshot)
+            $name, $snapshot, $clock = (Split-Path -Leaf $shell), (Get-LastSnapshot), [Diagnostics.Stopwatch]::StartNew()
             Check-Exit "주소·토큰·주기를 다시 주지 않아도 업그레이드한다($name)" (Invoke-Installer $WithAgent $shell) 0
+            Check "직접 시작한 수집의 결과를 본다. 등록 1분 뒤부터 도는 정기 실행을 기다리지 않는다($name)" ($clock.Elapsed.TotalSeconds -lt 60) "$([int]$clock.Elapsed.TotalSeconds)초"
             Check "설정·수집 주기·토큰이 그대로다($name)" ((Get-Settings) -eq $settings -and [IO.File]::ReadAllText($TokenPath) -ceq $token) "이전`n$settings`n이후`n$(Get-Settings)"
             Check "새 스냅샷이 전달된다($name)" ((Get-LastSnapshot) -ne $snapshot)
         }

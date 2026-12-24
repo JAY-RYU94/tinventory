@@ -1,5 +1,5 @@
 # install.ps1 을 Linux 의 pwsh 에서 여러 번 실행하고 결과를 JSON 으로 낸다(tests/test_install_ps1.py 가 컨테이너 안에서 부른다).
-# 스크립트에서 바꾸는 것은 Windows 보안 API 를 쓰는 함수 네 개뿐이고, 예약 작업 cmdlet 은 같은 이름의 함수로 흉내 낸다.
+# 스크립트에서 바꾸는 것은 Windows 보안 API 를 쓰는 함수 네 개뿐이고, 예약 작업 cmdlet 과 작업 스케줄러의 COM 객체는 같은 이름으로 흉내 낸다.
 param([string]$Script, [string]$Steps)
 $ErrorActionPreference = 'Stop'
 
@@ -29,8 +29,16 @@ foreach ($function in $functions | Sort-Object { $_.Extent.StartOffset } -Descen
 
 $global:Calls = [Collections.Generic.List[string]]::new()
 $global:Task = $global:OtherTask = $null
+$global:Now = [datetime]'2026-03-04T05:06:07'   # 작업 스케줄러가 보는 시각. 기다린 만큼만 흐른다
 $global:LastRun = @{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011 }
-function global:Start-Sleep { }
+function global:Start-Sleep { param([double]$Seconds, [double]$Milliseconds) $global:Now = $global:Now.AddSeconds($Seconds).AddMilliseconds($Milliseconds) }
+function global:New-Object { [CmdletBinding()] param([Parameter(Position = 0)][string]$TypeName, [Parameter(Position = 1)]$ArgumentList, [string]$ComObject)
+    if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
+    if ($ComObject -ne 'Schedule.Service') { throw "흉내 내지 않는 COM 객체입니다: $ComObject" }
+    [pscustomobject]@{} | Add-Member -PassThru ScriptMethod Connect { } | Add-Member -PassThru ScriptMethod GetFolder { param($Path) $this } |
+        Add-Member -PassThru ScriptMethod GetTask { param($Name)
+            [pscustomobject]@{ State = @{ Disabled = 1; Ready = 3 }[$global:Task.State]; LastRunTime = $global:LastRun.LastRunTime; LastTaskResult = $global:LastRun.LastTaskResult } }
+}
 # 진짜 ScheduledTasks 모듈처럼 호출한 스크립트의 $ErrorActionPreference 를 보지 못하고, 실패는 계속 진행하는 오류로 알린다.
 # /t/deny-<이름> 이 있으면 그 명령이 실패한다.
 New-Module -Name FakeScheduledTasks {
@@ -43,11 +51,14 @@ New-Module -Name FakeScheduledTasks {
     function Register-ScheduledTask { [CmdletBinding()] param($TaskName, $Action, $Trigger, $Principal, $Settings, $Description, [switch]$Force)
         if (Denied Register) { Write-Error '액세스가 거부되었습니다'; return }
         $global:Calls.Add('register'); $global:Task = [pscustomobject]@{ State = 'Ready'; Execute = $Action.Execute; Argument = $Action.Argument; Triggers = @($Trigger); Principal = $Principal; Limit = $Settings } }
+    # Windows Server 2022 까지의 진짜 명령처럼 실행 시각의 초 자리에 분을 넣는다. COM 이 돌려주는 시각은 초까지 맞다
+    function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskName)
+        $at = $global:LastRun.LastRunTime
+        [pscustomobject]@{ LastRunTime = $at.Date.AddHours($at.Hour).AddMinutes($at.Minute).AddSeconds($at.Minute); LastTaskResult = $global:LastRun.LastTaskResult } }
     # 폴더를 정하지 않으면 다른 폴더에 있는 같은 이름의 작업($global:OtherTask)까지 돌려준다
     function Get-ScheduledTask { [CmdletBinding()] param($TaskName, $TaskPath)
         $found = @($global:Task) + @(if (-not $TaskPath) { $global:OtherTask }) | Where-Object { $_ }
         if ($found) { $found } else { Write-Error '작업이 없습니다' } }
-    function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskName) [pscustomobject]$global:LastRun }
     function Disable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('disable'); $global:Task.State = 'Disabled' }
     function Enable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('enable'); $global:Task.State = 'Ready' }
     function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) if (Denied Stop) { Write-Error '실행 중이 아닙니다'; return }; $global:Calls.Add('stop') }
@@ -58,7 +69,7 @@ New-Module -Name FakeScheduledTasks {
         $global:Calls.Add('start')
         if ($global:Task.State -ne 'Ready') { Write-Error '사용할 수 없는 작업입니다'; return }
         & /bin/sh -c ('"{0}" {1}' -f $global:Task.Execute, $global:Task.Argument) | Out-Null
-        $global:LastRun = @{ LastRunTime = Get-Date; LastTaskResult = $LASTEXITCODE }
+        $global:LastRun = @{ LastRunTime = $global:Now.Date.AddSeconds([Math]::Floor($global:Now.TimeOfDay.TotalSeconds)); LastTaskResult = $LASTEXITCODE }
     }
     Export-ModuleMember -Function *-ScheduledTask*
 } | Import-Module -Global
@@ -76,6 +87,7 @@ function Get-Tree {
 $results = foreach ($step in [IO.File]::ReadAllText($Steps) | ConvertFrom-Json -AsHashtable) {
     if ($step.sh) { /bin/sh -ec $step.sh; if ($LASTEXITCODE) { throw "준비 명령 실패: $($step.sh)" } }
     if ($step.ps) { & ([scriptblock]::Create($step.ps)) }
+    if ($step.run) { Start-ScheduledTask swinventory-agent }
     if ($null -eq $step.args) { continue }
     $global:Calls.Clear()
     [IO.File]::WriteAllText('/t/agent.calls', '')
@@ -85,9 +97,10 @@ $results = foreach ($step in [IO.File]::ReadAllText($Steps) | ConvertFrom-Json -
     $console = [Console]::Error
     [Console]::SetError($stderr)
     $arguments = $step.args
+    $began = $global:Now
     $ErrorActionPreference = 'Continue'   # 새로 연 창의 기본값. 모듈의 함수는 이 값을 본다
     try { $output = & /t/install.ps1 @arguments *>&1 | Out-String } finally { [Console]::SetError($console); $ErrorActionPreference = 'Stop' }
     @{ code = $LASTEXITCODE; out = $output + $stderr; calls = @($global:Calls); task = $global:Task; agent = [IO.File]::ReadAllText('/t/agent.calls'); tree = Get-Tree
-       token_env = $env:SWINV_TOKEN }
+       token_env = $env:SWINV_TOKEN; waited = ($global:Now - $began).TotalSeconds }
 }
 'RESULTS' + (ConvertTo-Json -InputObject @($results) -Depth 8 -Compress)

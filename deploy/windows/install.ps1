@@ -398,26 +398,36 @@ function Register-Collection($Previous) {
         -Description 'swinventory: 설치 소프트웨어·커널·IP·열린 포트 수집' -Force | Out-Null
 }
 
+# 작업 스케줄러가 마지막으로 실행한 것. Get-ScheduledTaskInfo 는 Windows Server 2022 까지 실행 시각의 초 자리에 분을 넣어 돌려줘서
+# 같은 분에 다시 실행한 것을 알아볼 수 없다. COM 이 돌려주는 시각은 초까지 맞다.
+function Get-LastRun {
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $task = $service.GetFolder('\').GetTask($TaskName)
+    [pscustomobject]@{ Time = $task.LastRunTime; Result = $task.LastTaskResult; Active = 2, 4 -contains $task.State }   # 2 대기, 4 실행 중
+}
+
 # 정기 수집과 같은 작업을 지금 한 번 실행해, 저권한 계정으로 서버까지 전달되는지 종료 코드로 확인한다.
 function Confirm-FirstCollection {
     Info '첫 수집을 실행합니다. 끝날 때까지 기다립니다(최대 10분).'
-    $previous = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
+    $previous = (Get-LastRun).Time
+    Start-Sleep -Seconds 1   # 실행 시각은 초 단위라, 같은 초에 다시 돌면 새 실행인지 알 수 없다
     Start-ScheduledTask -TaskName $TaskName
     for ($checks = 300; $checks -gt 0; $checks--) {
         Start-Sleep -Seconds 2
-        $run = Get-ScheduledTaskInfo -TaskName $TaskName
-        if ($run.LastRunTime -gt $previous -and @('Running', 'Queued') -notcontains (Get-ScheduledTask -TaskName $TaskName).State) { break }
+        $run = Get-LastRun
+        if ($run.Time -ne $previous -and -not $run.Active) { break }
     }
     if (-not $checks) { Fail "설치는 끝났지만 첫 수집이 10분 안에 끝나지 않았습니다. 기록을 확인하세요: $LogFile" }
-    if ($run.LastTaskResult -eq 0) { Info "첫 스냅샷을 서버에 전달했습니다. 수집 기록: $LogFile"; return }
+    if ($run.Result -eq 0) { Info "첫 스냅샷을 서버에 전달했습니다. 수집 기록: $LogFile"; return }
 
     Get-Content -LiteralPath $LogFile -Tail 5 -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { [Console]::Error.WriteLine($_) }
-    $message, $code = switch ($run.LastTaskResult) {
+    $message, $code = switch ($run.Result) {
         2 { '수집 계정이 설정을 읽지 못했습니다.', 2 }
         4 { '서버가 스냅샷을 거절했습니다.', 4 }
         5 { '서버에 전달하지 못해 스냅샷을 보관했습니다. 연결되면 다음 수집 때 함께 보냅니다. 서버 주소·방화벽·인증서를 확인하세요.', 3 }
         6 { '서버가 이 서버의 토큰을 거부했습니다. 관리자가 토큰을 회수했으면 새 등록 토큰으로 다시 실행하세요.', 6 }
-        default { "수집이 실패했습니다(예약 작업 결과 $($run.LastTaskResult)).", 1 }
+        default { "수집이 실패했습니다(예약 작업 결과 $($run.Result)).", 1 }
     }
     Fail "설치는 끝났지만 $message 기록: $LogFile" $code
 }

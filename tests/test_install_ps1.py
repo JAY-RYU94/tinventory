@@ -3,6 +3,7 @@
 docker 와 로컬 이미지 swinv-pwsh 가 있을 때만 실행된다(없으면 건너뜀). 만들기: make pwsh-image
 (MCR 의 PowerShell 이미지는 amd64 위주라 Apple Silicon 에서 에뮬레이션으로 세그폴트가 난다 — 네이티브 .NET SDK 위에 PowerShell 도구를 설치한 이미지를 쓴다.)
 내려받기와 해시 확인(-DownloadOnly)은 원본 그대로, 설치·갱신·제거는 Windows 보안 API 를 쓰는 함수 네 개만 바꿔(tests/tools/install_ps1_steps.ps1) 실행한다.
+작업 스케줄러는 흉내 낸 것이다. 실행 시각을 틀리게 돌려주는 Get-ScheduledTaskInfo 의 결함까지 그대로 흉내 낸다.
 실제 ACL·예약 작업·Windows PowerShell 5.1 은 scripts/e2e_windows_install.ps1 이 Windows 에서 확인한다.
 """
 import hashlib
@@ -44,6 +45,7 @@ INSTALL, DATA = "/t/pf/swinventory", "/t/pd/swinventory"
 EXE, CONFIG, TOKEN, SPOOL, LOGS = f"{INSTALL}/swinventory-agent.exe", f"{DATA}/agent.json", f"{DATA}/token", f"{DATA}/spool", f"{DATA}/logs"
 FIRST = {"ServerUrl": URL, "TokenFile": "/t/enroll-token", "ExePath": "/t/v1.exe"}
 UPGRADE = {"ExePath": "/t/v2.exe"}
+PERIODIC = {"run": True}
 
 
 def _have_pwsh_image() -> bool:
@@ -137,7 +139,7 @@ def test_the_script_that_only_runs_on_windows_has_no_syntax_error():
 
 @pytest.fixture
 def installer(tmp_path):
-    """run(단계, …): 문자열은 준비 명령(sh, $global: 로 시작하면 PowerShell), dict 는 install.ps1 의 인자(이름 앞에 $ 를 붙이면 환경변수).
+    """run(단계, …): 문자열은 준비 명령(sh, $global: 로 시작하면 PowerShell), PERIODIC 은 정기 수집, dict 는 install.ps1 의 인자(이름 앞에 $ 를 붙이면 환경변수).
     인자를 준 단계마다 결과를 돌려준다."""
     (tmp_path / "v1.exe").write_text(V1)
     (tmp_path / "v2.exe").write_text(V2)
@@ -145,7 +147,7 @@ def installer(tmp_path):
     def run(*steps, script=SCRIPTS / "install.ps1"):
         plan = [{"sh": "cp /in/*.exe /t; echo enroll-token-0001 > /t/enroll-token"}]
         for step in steps:
-            plan.append({"ps" if step.startswith("$global:") else "sh": step} if isinstance(step, str) else
+            plan.append(step if step is PERIODIC else {"ps" if step.startswith("$global:") else "sh": step} if isinstance(step, str) else
                         {"args": {k: v for k, v in step.items() if k[0] != "$"}, "env": {k[1:]: v for k, v in step.items() if k[0] == "$"}})
         (tmp_path / "steps.json").write_text(json.dumps(plan))
         r = subprocess.run(["docker", "run", "--rm", "--add-host", "host.docker.internal:host-gateway", "--tmpfs", "/t:exec",
@@ -491,6 +493,14 @@ def test_no_task_prepares_files_and_leaves_the_task_as_it_was(installer):
 
 
 # --- 첫 수집 -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("before", [[], [PERIODIC]])
+def test_an_upgrade_recognizes_its_own_collection_right_after_another_run(installer, before):
+    """같은 분에, 또는 정기 수집과 같은 초에 다시 실행해도 새 실행의 결과를 본다. 알아보지 못하면 10분을 기다렸다가 실패한다."""
+    _, upgrade = installer(FIRST, "echo 'exit 5' > /t/collect.sh", *before, UPGRADE)
+    assert upgrade.code == 3, upgrade.out
+    assert upgrade.waited < 60
+
 
 @pytest.mark.parametrize("collected,expected", [(5, 3), (6, 6), (4, 4), (2, 2), (1, 1), (77, 1)])
 def test_a_first_collection_that_did_not_arrive_is_reported_with_the_reason(installer, collected, expected):
