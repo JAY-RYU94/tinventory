@@ -54,7 +54,7 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
 
     @router.get("/ip-ranges")
     def ip_ranges() -> IpRangeSettings:
-        """IPv4 대역과 표시할 지역명, 저장 충돌 확인용 버전."""
+        """IP 대역과 표시할 지역명, 저장 충돌 확인용 버전. 대역이 겹치면 가장 좁은 것을 쓴다."""
         return IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY))
 
     @router.put("/ip-ranges", dependencies=[Depends(access.admin)])
