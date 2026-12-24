@@ -224,7 +224,7 @@ case "$1" in
       ExecMainCode) value=${FAKE_MAIN_CODE:-1} ;;
       ExecMainStatus) value=$(cat "$BOX/$4.status") ;;
       InvocationID) value=0123abcd ;;
-      NextElapseUSecRealtime) value=${FAKE_NEXT-Fri 2026-12-25 02:00:00 UTC} ;;
+      NextElapseUSecRealtime) grep -q "^enable .* $4$" "$BOX/systemctl" && value=${FAKE_NEXT-Fri 2026-12-25 02:00:00 UTC} || value= ;;
     esac
     echo "$3=$value" ;;
 esac''',
@@ -685,11 +685,21 @@ def test_unexpected_failures_do_not_borrow_a_documented_exit_code(box):
     assert r.returncode == 1 and "마치지 못했습니다" in r.stderr and not box.agent.exists()
 
 
+def test_a_failure_after_the_replacement_does_not_claim_that_nothing_changed(box):
+    box.existing()
+    (box.bin / "systemctl").write_text('#!/bin/sh\n[ "$1" != enable ] || { echo "Failed to enable unit: Access denied" >&2; exit 1; }\n')
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 1 and box.agent.read_bytes() == box.new.read_bytes()
+    assert "마치지 못했습니다" in r.stderr and "바꾸지 않았습니다" not in r.stderr, r.stderr
+
+
 def test_an_interrupted_install_removes_its_temporary_copies(box, server):
     marker = box.path / "waiting"
     (box.bin / "runuser").write_text(f'#!/bin/sh\ntouch {marker}\nexec sleep 30\n')
+    inherited = signal.signal(signal.SIGHUP, signal.SIG_DFL)   # nohup 으로 시험을 돌리면 "무시" 가 자식에게 넘어가고, 셸은 그것을 trap 으로 바꾸지 못한다
     process = subprocess.Popen(["/bin/sh", str(box.script), "--pyz", str(box.new), "--server-url", URL, "--token", ENROLL_TOKEN], start_new_session=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={"PATH": f"{box.bin}:{SYSTEM_PATH}", "BOX": str(box.path)})
+    signal.signal(signal.SIGHUP, inherited)
     try:
         while not marker.exists():
             assert process.poll() is None
@@ -816,6 +826,12 @@ def test_install_requires_a_dedicated_service_account(box, user, override, expec
     before = box.tree()
     r = box.install("--user", user, **override)
     assert r.returncode == 2 and expected in r.stderr and box.tree() == before, r.stderr
+
+
+def test_a_new_account_that_comes_with_other_groups_is_not_used(box):
+    r = box.install(FAKE_GROUPS="991 993")               # Debian 13 의 /etc/default/useradd 에 GROUPS=docker 가 있으면 새 계정마다 붙는다
+    assert box.log("accounts") == ["swinventory"]
+    assert r.returncode == 2 and "추가 그룹이 없고" in r.stderr and box.log("agent.log") == [] and not box.agent.exists(), r.stderr
 
 
 def test_uninstall_stops_collection_and_keeps_settings_unless_purged(box):
