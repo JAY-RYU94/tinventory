@@ -12,7 +12,7 @@ import pytest
 
 from swinventory.agent.transport.base import PermanentTransportError, SendOutcome, TransportError
 from swinventory.agent.transport.http import UrllibClient
-from swinventory.agent.transport.server import HttpsTransport
+from swinventory.agent.transport.server import HttpsTransport, ServerApi
 from swinventory.common.models import Snapshot
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl 필요")
@@ -95,7 +95,7 @@ def mtls_server(pki):
 
 
 def transport(url, **tls):
-    return HttpsTransport(url, "secret-token", UrllibClient(**tls), timeout=5)
+    return HttpsTransport(ServerApi(url, "secret-token", UrllibClient(**tls), timeout=5))
 
 
 def test_private_ca_is_trusted_via_ca_file(tls_server, pki):

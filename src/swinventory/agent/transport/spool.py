@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from swinventory.common.models import Snapshot
-from swinventory.agent.transport.base import TransportError
+from swinventory.agent.transport.base import TransportError, to_json
 
 _MAX_BYTES = 128 * 1024 * 1024  # 대기·격리 각각의 저장 데이터 상한
 _REJECTED_RETENTION = timedelta(days=14)
@@ -72,7 +72,7 @@ class SqliteSpool:
         return closing(sqlite3.connect(self._path, timeout=30))
 
     def put(self, snapshot: Snapshot) -> None:
-        payload = json.dumps(snapshot.to_dict(), ensure_ascii=False)
+        payload = to_json(snapshot.to_dict())
         if len(payload.encode("utf-8")) > self._max_bytes:
             raise TransportError("스냅샷이 로컬 스풀 용량 상한을 초과했다")
         with self._connect() as conn, conn:

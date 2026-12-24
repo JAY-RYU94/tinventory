@@ -1,14 +1,14 @@
 from swinventory.agent.transport.base import (
-    BaseTransport, PermanentTransportError, SendOutcome, TransportError,
+    BaseTransport, PermanentTransportError, SendOutcome, TransportError, to_json,
 )
 from swinventory.agent.transport.http import HttpClient, HttpResponse, UrllibClient
 from swinventory.agent.transport.jsonfile import JsonFileTransport
-from swinventory.agent.transport.server import HttpsTransport
+from swinventory.agent.transport.server import HttpsTransport, ServerApi
 from swinventory.agent.transport.spool import SqliteSpool
 from swinventory.agent.transport.spooling import SpoolingTransport
 
 __all__ = [
-    "BaseTransport", "PermanentTransportError", "SendOutcome", "TransportError",
-    "HttpClient", "HttpResponse", "UrllibClient", "HttpsTransport",
+    "BaseTransport", "PermanentTransportError", "SendOutcome", "TransportError", "to_json",
+    "HttpClient", "HttpResponse", "UrllibClient", "HttpsTransport", "ServerApi",
     "JsonFileTransport", "SqliteSpool", "SpoolingTransport",
 ]

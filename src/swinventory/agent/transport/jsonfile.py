@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import uuid
 from pathlib import Path
 
-from swinventory.agent.transport.base import BaseTransport, SendOutcome
+from swinventory.agent.transport.base import BaseTransport, SendOutcome, to_json
 from swinventory.common.models import Snapshot
 
 
@@ -21,6 +20,6 @@ class JsonFileTransport(BaseTransport):
         stamp = re.sub(r"[^0-9A-Za-z]", "", snapshot.collected_at)
         final = self._dir / f"snapshot-{stamp}-{uuid.uuid4().hex[:8]}.json"
         tmp = final.with_suffix(".tmp")
-        tmp.write_text(json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(to_json(snapshot.to_dict(), indent=2), encoding="utf-8")
         os.replace(tmp, final)
         return SendOutcome.SENT

@@ -1,10 +1,12 @@
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
-import pytest
-
+import swinventory
 from swinventory.agent.cli import main
 from swinventory.agent.collectors.debian import DPKG_KERNEL_CMD, DPKG_LIST_CMD
-from swinventory.agent.config import AgentConfig, ConfigError
 from swinventory.agent.runtime.command import CommandResult
 from swinventory.agent.collectors.linux_network import IP_ADDR_CMD
 from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeFileReader, FakeHttpClient
@@ -89,27 +91,47 @@ def test_config_errors_exit_2(tmp_path, capsys):
     assert main(["collect", "--config", cfg], **debian_env()) == 2             # 토큰 없음
 
 
+def test_token_file_with_two_lines_is_reported_without_the_tokens(tmp_path, caplog, capsys):
+    token_file = tmp_path / "token"
+    token_file.write_text("NEW-SECRET\nOLD-SECRET\n")
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file=str(token_file), spool_path=str(tmp_path / "spool.db"))
+    http = FakeHttpClient(200)
+    for command in ("collect", "flush", "run"):
+        assert main([command, "--config", cfg], http=http, **debian_env()) == 2
+    assert http.requests == [] and str(token_file) in caplog.text and "여러 줄" in caplog.text
+    assert "SECRET" not in caplog.text + "".join(capsys.readouterr())
+
+
+def test_a_token_never_reaches_stderr(tmp_path):
+    """어떤 경로로 로그에 들어가든 표준 오류로 나가기 직전에 가린다. 여기서는 보관함을 열지 못한 오류의 경로에 들어 있다."""
+    (tmp_path / "file").touch()
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="secret-token", spool_path=str(tmp_path / "file" / "secret-token" / "spool.db"))
+    done = subprocess.run([sys.executable, "-m", "swinventory.agent.cli", "flush", "--config", cfg], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(Path(swinventory.__file__).parents[1])})
+    assert done.returncode != 0 and f"{tmp_path / 'file'}/***" in done.stderr
+    assert "secret-token" not in done.stdout + done.stderr
+
+
+def test_json_dir_on_the_command_line_wins_over_the_configured_server(tmp_path):
+    """운영 설정을 그대로 두고 결과만 파일로 보려는 사람이 운영 서버로 보내지 않는다. 토큰도 필요 없다."""
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file="/no/such/token", spool_path=str(tmp_path / "spool.db"))
+    http, out = FakeHttpClient(200), tmp_path / "out"
+    assert main(["collect", "--config", cfg, "--json-dir", str(out)], http=http, **debian_env()) == 0
+    assert http.requests == [] and len(list(out.iterdir())) == 1
+    assert main(["collect", "--config", cfg, "--json-dir", str(out), "--server-url", "https://b"], http=http, **debian_env()) == 2
+    assert http.requests == [] and not (tmp_path / "spool.db").exists()
+
+
+def test_print_works_without_a_token(tmp_path, capsys):
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file="/no/such/token")
+    assert main(["print", "--config", cfg], **debian_env()) == 0
+    assert json.loads(capsys.readouterr().out)["host_id"] == "mid-1"
+
+
 def test_unsupported_platform_exits_3():
     env = debian_env()
     env["fs"] = FakeFileReader({"/etc/os-release": "ID=arch\n"})
     assert main(["print"], **env) == 3
-
-
-def test_env_overrides_config(tmp_path):
-    cfg = AgentConfig.load(None, {"SWINV_SERVER_URL": "https://a", "SWINV_TOKEN": "t",
-                                  "SWINV_SPOOL_PATH": "/tmp/x.db"}, {})
-    assert (cfg.server_url, cfg.token, cfg.spool_path) == ("https://a", "t", "/tmp/x.db")
-
-
-def test_allow_insecure_http_flag_for_dev():
-    cfg = AgentConfig.load(None, {}, {"server_url": "http://127.0.0.1:8000", "token": "t",
-                                      "allow_insecure_http": True})
-    cfg.validate()
-
-
-def test_validate_rejects_missing_destination():
-    with pytest.raises(ConfigError):
-        AgentConfig.load(None, {}, {}).validate()
 
 
 def test_run_loop_sleeps_between_iterations(tmp_path):

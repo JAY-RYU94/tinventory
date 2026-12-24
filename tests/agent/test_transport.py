@@ -4,17 +4,18 @@ import socket
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from swinventory.agent.transport.base import PermanentTransportError, SendOutcome, TransportError
+from swinventory.agent.transport.base import (
+    PermanentTransportError, SendOutcome, ServerFaultError, TokenRejectedError, TransportError,
+)
 from swinventory.agent.transport.http import MAX_RESPONSE_BYTES, HttpResponse, UrllibClient
 from swinventory.agent.transport.jsonfile import JsonFileTransport
-from swinventory.agent.transport.server import HttpsTransport
-from swinventory.agent.transport.spool import SqliteSpool
-from swinventory.agent.transport.spooling import SpoolingTransport
-from swinventory.agent.transport.base import BaseTransport
+from swinventory.agent.transport.server import HttpsTransport, ServerApi
 from swinventory.common.models import Snapshot
 from tests.fakes import FakeHttpClient
 
@@ -24,46 +25,102 @@ def snap(n: int) -> Snapshot:
                     agent_version="0.1.0", collected=["os"])
 
 
-# --- HttpsTransport -------------------------------------------------------
+# --- 서버 호출 --------------------------------------------------------------
 
-def test_https_posts_json_with_bearer_token():
-    http = FakeHttpClient(200)
-    t = HttpsTransport("https://inv.example.com:8443/", "secret-token", http, timeout=7)
-    assert t.send(snap(1)) is SendOutcome.SENT
-    (sent,) = http.requests
-    assert (sent.method, sent.url) == ("POST", "https://inv.example.com:8443/v1/ingest")
+NOW = datetime(2026, 12, 24, 9, 0, 0, 123456, tzinfo=timezone.utc)
+
+
+def server(*answers, token="secret-token", clock=lambda: NOW):
+    client = FakeHttpClient(*answers)
+    return ServerApi("https://inv.example.com:8443/", token, client, timeout=7, clock=clock), client
+
+
+def failure(answer, **kw) -> TransportError:
+    with pytest.raises(TransportError) as error:
+        HttpsTransport(server(answer, **kw)[0]).send(snap(1))
+    return error.value
+
+
+def test_snapshot_is_posted_as_json_with_the_bearer_token():
+    api, client = server(200)
+    assert HttpsTransport(api).send(snap(1)) is SendOutcome.SENT
+    (sent,) = client.requests
+    assert (sent.method, sent.url, sent.timeout) == ("POST", "https://inv.example.com:8443/v1/ingest", 7)
     assert sent.headers["Authorization"] == "Bearer secret-token"
     assert sent.headers["Content-Type"] == "application/json"
-    assert sent.json() == snap(1).to_dict() and sent.timeout == 7
+    assert sent.json() == snap(1).to_dict()
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 408, 429, 500, 502, 503])
-def test_retryable_statuses(status):
-    t = HttpsTransport("https://x", "tok", FakeHttpClient(HttpResponse(status, b"nope")))
-    with pytest.raises(TransportError) as ei:
-        t.send(snap(1))
-    assert not isinstance(ei.value, PermanentTransportError)
+def test_every_request_says_when_it_was_sent():
+    """서버는 이 시각으로 시계 오차를 안다. 보관했다가 다시 보낼 때도 수집한 시각이 아니라 보내는 순간이다."""
+    times = iter([NOW, NOW.astimezone(timezone(timedelta(hours=9))) + timedelta(hours=1)])
+    api, client = server(200, clock=lambda: next(times))
+    HttpsTransport(api).send(snap(1))
+    api.call("GET", "/v1/ingest/identity")
+    assert [r.headers["X-Swinventory-Sent-At"] for r in client.requests] == ["2026-12-24T09:00:00.123456+00:00", "2026-12-24T10:00:00.123456+00:00"]
+    assert client.requests[1].body is None and "Content-Type" not in client.requests[1].headers
 
 
-@pytest.mark.parametrize("status", [400, 413, 422])
-def test_permanent_statuses(status):
-    t = HttpsTransport("https://x", "tok", FakeHttpClient(HttpResponse(status, b"bad")))
-    with pytest.raises(PermanentTransportError):
-        t.send(snap(1))
+@pytest.mark.parametrize(("statuses", "kind"), [
+    ((400, 413, 422), PermanentTransportError), ((401, 403), TokenRejectedError), ((500, 502, 503, 504, 599), ServerFaultError),
+    ((301, 308, 404, 405, 408, 409, 429), TransportError),
+])
+def test_failures_are_told_apart(statuses, kind):
+    for status in statuses:
+        error = failure(status)
+        assert type(error) is kind and error.status == status, status
 
 
-def test_network_error_is_retryable_and_never_leaks_token():
-    t = HttpsTransport("https://x", "super-secret", FakeHttpClient(ConnectionRefusedError("refused")))
-    with pytest.raises(TransportError) as ei:
-        t.send(snap(1))
-    assert "super-secret" not in str(ei.value) and not isinstance(ei.value, PermanentTransportError)
+@pytest.mark.parametrize("cause", [
+    ConnectionRefusedError("refused"), TimeoutError("timed out"), http.client.IncompleteRead(b"{", 20), http.client.BadStatusLine("SSH-2.0-OpenSSH"),
+    http.client.RemoteDisconnected("closed"), http.client.LineTooLong("header line"),
+], ids=lambda cause: type(cause).__name__)
+def test_no_usable_answer_is_a_network_failure(cause):
+    error = failure(cause)
+    assert type(error) is TransportError and error.status is None and type(cause).__name__ in str(error)
 
 
-def test_error_message_truncates_body():
-    t = HttpsTransport("https://x", "tok", FakeHttpClient(HttpResponse(500, b"x" * 5000)))
-    with pytest.raises(TransportError) as ei:
-        t.send(snap(1))
-    assert len(str(ei.value)) < 400
+def test_error_message_is_one_short_line():
+    page = b"<html>\r\n<h1>\x1b[31mBad   Gateway</h1>\n" + b"x" * 5000
+    message = str(failure(HttpResponse(502, page)))
+    assert "<html> <h1> [31mBad Gateway</h1> xxx" in message and message.isprintable() and len(message) < 400
+    assert str(failure(HttpResponse(502))).endswith("(HTTP 502)")
+
+
+def test_the_servers_own_explanation_is_shown_as_text():
+    assert "호스트별 수집 토큰이 필요합니다." in str(failure(HttpResponse(403, json.dumps({"detail": "호스트별 수집 토큰이 필요합니다."}).encode())))
+    assert '"loc"' in str(failure(HttpResponse(422, b'{"detail": [{"loc": ["body", "hostname"]}]}')))
+    for odd in (b"[" * 60_000, b'"text"', b'{"detail": null}', b"\xff\xfe", b""):  # 형식이 이상해도 분류는 된다
+        assert type(failure(HttpResponse(500, odd))) is ServerFaultError
+
+
+def test_a_refused_size_names_the_size_and_where_to_look():
+    """413 은 다시 보내도 소용없지만 대개 프록시의 기본 본문 상한(nginx 1MB)이 원인이라 고칠 곳을 알려야 한다."""
+    message = str(failure(HttpResponse(413, b"<html>nginx</html>")))
+    size = len(json.dumps(snap(1).to_dict(), ensure_ascii=False).encode())
+    assert f"{size:,}바이트" in message and "client_max_body_size" in message and "SWINV_MAX_BODY_BYTES" in message and "nginx</html>" in message
+
+
+@pytest.mark.parametrize("echo", [
+    "Authorization: Bearer secret-token\r\nHost: inv", "token=secret-token", "x" * 190 + "secret-token", "x" * 180 + "Bearer secret-token",
+    "authorization: bearer  someone-elses", '{"detail": "Bearer secret-token"}', "secret-token" * 50,
+])
+def test_a_token_sent_back_by_a_proxy_is_not_repeated(echo):
+    """자르기 전에 가린다. 먼저 자르면 토큰의 앞부분이 남는다."""
+    message = str(failure(HttpResponse(502, echo.encode())))
+    assert "secret" not in message and "someone" not in message and "***" in message
+
+
+@pytest.mark.parametrize("cause", [http.client.BadStatusLine("X-Echo: secret-token"), OSError("proxy said Bearer secret-token")])
+def test_a_token_in_an_exception_is_not_repeated(cause):
+    assert "secret" not in str(failure(cause))
+
+
+def test_a_text_that_cannot_be_encoded_does_not_stop_delivery():
+    api, client = server(200)
+    odd = replace(snap(1), hostname="web\ud800")
+    assert HttpsTransport(api).send(odd) is SendOutcome.SENT
+    assert client.requests[0].json()["hostname"] == "web?"
 
 
 # --- UrllibClient(실제 로컬 HTTP 서버) -------------------------------------
@@ -237,118 +294,3 @@ def test_json_file_transport_writes_atomically(tmp_path):
     assert len(files) == 2 and all(f.endswith(".json") for f in files)  # .tmp 잔여물 없음
     first = json.loads((tmp_path / "out" / files[0]).read_text())
     assert Snapshot.from_dict(first) == snap(1)
-
-
-# --- SqliteSpool ----------------------------------------------------------
-
-def test_spool_oldest_first_and_delete(tmp_path):
-    sp = SqliteSpool(tmp_path / "s.db", max_items=10)
-    for n in (3, 1, 2):
-        sp.put(snap(n))
-    assert [i.snapshot.collected_at[-8:-6] for i in sp.oldest(10)] == ["01", "02", "03"]
-    first = sp.oldest(1)[0]
-    sp.delete(first.id)
-    assert sp.count() == 2
-
-
-def test_spool_cap_drops_oldest(tmp_path):
-    sp = SqliteSpool(tmp_path / "s.db", max_items=3)
-    for n in range(1, 6):
-        sp.put(snap(n))
-    assert sp.count() == 3
-    assert [i.snapshot.collected_at for i in sp.oldest(10)][0].endswith("03+00:00")
-
-
-def test_spool_enforces_both_storage_budgets(tmp_path):
-    size = len(json.dumps(snap(1).to_dict(), ensure_ascii=False).encode())
-    sp = SqliteSpool(tmp_path / "s.db", max_items=10, max_bytes=size * 2 + 10)
-    for index in range(1, 5):
-        sp.put(snap(index))
-    assert [item.snapshot for item in sp.oldest()] == [snap(3), snap(4)]
-    for index in range(5, 10):
-        sp.put(snap(index))
-        sp.reject(sp.oldest()[0].id, "422")
-    assert sp.rejected_count() == 2
-
-
-def test_spool_reject_moves_to_dead_letter_and_corrupt_is_skipped(tmp_path):
-    sp = SqliteSpool(tmp_path / "s.db", max_items=10)
-    sp.put(snap(1))
-    sp.put(snap(2))
-    sp.reject(sp.oldest(1)[0].id, "422")
-    assert sp.count() == 1 and sp.rejected_count() == 1
-    import sqlite3
-    with sqlite3.connect(tmp_path / "s.db") as c:
-        c.execute("INSERT INTO spool(collected_at, payload, created_at) VALUES('0','{broken','0')")
-    assert [i.snapshot.collected_at[-8:-6] for i in sp.oldest(10)] == ["02"]  # 깨진 항목은 격리
-    assert sp.rejected_count() == 2
-
-
-def test_spool_file_is_private(tmp_path):
-    SqliteSpool(tmp_path / "d" / "s.db", max_items=3).put(snap(1))
-    assert (tmp_path / "d" / "s.db").stat().st_mode & 0o077 == 0
-
-
-# --- SpoolingTransport ----------------------------------------------------
-
-class ScriptedTransport(BaseTransport):
-    """호출마다 steps 의 다음 결과(None=성공, 예외 인스턴스=실패)를 적용하고 성공한 것만 sent 에 기록."""
-
-    def __init__(self, *steps):
-        self.steps, self.sent, self.calls = list(steps), [], 0
-
-    def send(self, snapshot):
-        self.calls += 1
-        step = self.steps.pop(0) if self.steps else None
-        if step is not None:
-            raise step
-        self.sent.append(snapshot.collected_at[-8:-6])
-        return SendOutcome.SENT
-
-
-def make(tmp_path, *steps, max_items=10):
-    inner = ScriptedTransport(*steps)
-    sp = SqliteSpool(tmp_path / "s.db", max_items=max_items)
-    return SpoolingTransport(inner, sp), inner, sp
-
-
-def test_failure_spools_and_next_send_flushes_oldest_first(tmp_path):
-    t, inner, sp = make(tmp_path, TransportError("down"), TransportError("down"))
-    assert t.send(snap(1)) is SendOutcome.SPOOLED
-    assert t.send(snap(2)) is SendOutcome.SPOOLED
-    assert sp.count() == 2
-    assert t.send(snap(3)) is SendOutcome.SENT
-    assert inner.sent == ["01", "02", "03"] and sp.count() == 0
-
-
-def test_flush_stops_at_first_retryable_failure_and_keeps_order(tmp_path):
-    t, inner, sp = make(tmp_path, TransportError("d"), TransportError("d"), None, TransportError("d"))
-    t.send(snap(1))
-    t.send(snap(2))  # 둘 다 스풀됨
-    # 다음 회차: 01 은 성공, 02 에서 실패 → 03 은 02 뒤에 스풀
-    assert t.send(snap(3)) is SendOutcome.SPOOLED
-    assert inner.sent == ["01"]
-    assert [i.snapshot.collected_at[-8:-6] for i in sp.oldest(10)] == ["02", "03"]
-
-
-def test_permanent_error_during_flush_is_dead_lettered_and_flush_continues(tmp_path):
-    t, inner, sp = make(tmp_path, TransportError("d"), TransportError("d"),
-                        PermanentTransportError("422"))
-    t.send(snap(1))
-    t.send(snap(2))
-    assert t.send(snap(3)) is SendOutcome.SENT
-    assert inner.sent == ["02", "03"] and sp.rejected_count() == 1 and sp.count() == 0
-
-
-def test_permanent_error_on_current_snapshot_is_raised_not_spooled(tmp_path):
-    t, inner, sp = make(tmp_path, PermanentTransportError("422"))
-    with pytest.raises(PermanentTransportError):
-        t.send(snap(1))
-    assert sp.count() == 0
-
-
-def test_explicit_flush_reports_drained(tmp_path):
-    t, inner, sp = make(tmp_path, TransportError("d"), TransportError("still down"))
-    t.send(snap(1))
-    assert t.flush() is False and sp.count() == 1
-    assert t.flush() is True and sp.count() == 0
