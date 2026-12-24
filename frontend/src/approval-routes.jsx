@@ -351,5 +351,5 @@ export function createApprovalRoutes({
       }} />;
   }
 
-  return { openHostRequest, viewBusinessSoftware, viewSoftwareRequests };
+  return { openHostRequest, registerPreapproval, viewBusinessSoftware, viewSoftwareRequests };
 }

@@ -1765,7 +1765,7 @@ export function startApp(workspace) {
   }
 
   const viewSoftware = createSoftwareView({ api, download, errMsg, assetCols, expandedServers, ServerFilter });
-  const { openHostRequest, viewBusinessSoftware, viewSoftwareRequests } = createApprovalRoutes({
+  const { openHostRequest, registerPreapproval, viewBusinessSoftware, viewSoftwareRequests } = createApprovalRoutes({
     api, getIdentity: () => ({ role, authKind, callerUserId }), isAdminSession, canSubmitSoftware,
     fmtTime, timeEl, showDialog, closeDialog, errMsg,
   });
