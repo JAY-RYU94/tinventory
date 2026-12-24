@@ -33,7 +33,7 @@ MAX_KERNELS = 256
 def _exact_host_id(value: str) -> str:
     """host_id 는 권한을 가르는 식별자다. 다듬어서 받으면 다른 호스트의 식별자와 같아질 수 있어 그대로 맞는 것만 받는다."""
     if value != value.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
-        raise ValueError("host_id 에 앞뒤 공백이나 제어문자를 넣을 수 없다")
+        raise ValueError("host_id 의 앞뒤 공백과 제어문자를 지우고 다시 보내세요.")
     return value
 
 
@@ -198,7 +198,10 @@ class Accepted:
 
 
 def _valid_ts(value: str) -> str:
-    normalize_ts(value)
+    try:
+        normalize_ts(value)
+    except ValueError:
+        raise ValueError("ISO-8601 시각으로 보내세요(예: 2026-12-24T09:00:00Z).") from None
     return value
 
 

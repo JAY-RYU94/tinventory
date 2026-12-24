@@ -294,6 +294,15 @@ def test_a_wrong_identity_is_rejected(client, repo, field, value):
 
 # --- 저장할 수 없는 문자 ---
 
+@pytest.mark.parametrize("field, value, fix", [("host_id", " secret-name", "앞뒤 공백"), ("collected_at", "secret-name", "ISO-8601"),
+                                               ("collected_at", "0001-01-01T00:00:00+14:00", "ISO-8601")])
+def test_a_rejected_identity_says_what_to_fix_without_repeating_the_value(client, field, value, fix):
+    """에이전트는 이 문구를 그대로 로그에 남긴다."""
+    response = send(client, {**body_of(), field: value})
+    [error] = response.json()["detail"]
+    assert response.status_code == 422 and error["loc"] == ["body", field] and fix in error["msg"] and value.strip() not in response.text
+
+
 def test_lone_surrogates_are_removed_from_collected_text(client):
     body = body_of(hostname=f"web{LONE_SURROGATE}01", packages=[dpkg(f"ba{LONE_SURROGATE}sh", "1")], errors={"software.rpm": f"bo{LONE_SURROGATE}om"},
                    containers=[ctr(f"we{LONE_SURROGATE}b")], k8s=k8s(version=f"v1{LONE_SURROGATE}"))
@@ -304,6 +313,8 @@ def test_lone_surrogates_are_removed_from_collected_text(client):
 
 
 @pytest.mark.parametrize("method, path, body", [
+    ("POST", "/v1/auth/login", {"username": LONE_SURROGATE, "password": "x"}), ("POST", "/v1/auth/login", {"username": "x", "password": LONE_SURROGATE}),
+    ("POST", "/v1/users", {"username": LONE_SURROGATE, "password": "correct horse battery", "role": "read"}),
     ("PUT", "/v1/hosts/h1/tags", {"team": LONE_SURROGATE}), ("PUT", "/v1/hosts/h1/tags", {LONE_SURROGATE: "x"}), ("PUT", "/v1/hosts/h1/tags", {LONE_SURROGATE: 5}),
     ("POST", "/v1/assets", {"asset_no": "A-1", "kind": LONE_SURROGATE}),
     ("PUT", "/v1/network/ip-ranges", {"ranges": [{"cidr": LONE_SURROGATE, "name": "x"}]}),
