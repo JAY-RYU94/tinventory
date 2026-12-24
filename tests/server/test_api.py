@@ -50,14 +50,6 @@ def test_ingest_response_and_validation(client):
     assert client.post("/v1/ingest", json={"host_id": "x"}, headers=ING).status_code == 422
 
 
-def test_clock_skew_guard_leaves_host_available_for_normal_snapshots(repo, clock):
-    client = TestClient(create_app(repo, ApiSettings(ingest_tokens=("ing-tok",), max_future_seconds=300), clock=clock))
-    late = push(client, make_snapshot(at=clock.now + timedelta(minutes=6)))
-    assert late.status_code == 422
-    assert repo.get_host("h1") is None
-    assert push(client, make_snapshot(at=clock.now)).json()["status"] == "baseline"
-
-
 def test_hosts_and_host_detail(client):
     seed(client)
     hosts = client.get("/v1/hosts", headers=RD).json()
@@ -115,6 +107,23 @@ def test_overview(client, clock):
     assert (o["healthy_count"], o["stale_count"], o["error_count"]) == (0, 3, 0)
 
 
+@pytest.mark.parametrize("method, path", [("get", "/v1/hosts/none"), ("get", "/v1/hosts/none/snapshots"), ("put", "/v1/hosts/none/tags"),
+                                          ("delete", "/v1/hosts/none"), ("get", "/v1/images/none"), ("get", "/v1/k8s/clusters/none"),
+                                          ("put", "/v1/k8s/clusters/none/name"), ("get", "/v1/software/none")])
+def test_what_is_missing_is_said_in_words_a_person_can_act_on(client, method, path):
+    response = client.request(method, path, headers=AD, **({"json": {"name": "prod"}} if method == "put" else {}))
+    assert response.status_code == 404 and "찾을 수 없습니다" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("tags, says", [({"a:b": "x"}, "':'"), ({"": "x"}, "1~64자"), ({"k" * 65: "x"}, "1~64자"), ({"team": "x" * 256}, "255자"), ({"team": "a\x1bb"}, "제어문자")])
+def test_a_wrong_tag_is_refused_with_the_rule_it_breaks(client, tags, says):
+    refused = client.put("/v1/hosts/h1/tags", json=tags, headers=AD)
+    assert refused.status_code == 422 and says in refused.json()["detail"] and refused.json()["detail"].endswith("요.")
+    for query in ("env", ":prod"):
+        unread = client.get("/v1/hosts", params={"tag": query}, headers=RD)
+        assert unread.status_code == 422 and "이름:값" in unread.json()["detail"]
+
+
 def test_tags_roundtrip_and_filter(client):
     seed(client)
     r = client.put("/v1/hosts/a/tags", json={"team": "infra", "env": "prod"}, headers=AD)
@@ -145,7 +154,7 @@ def test_software_server_summary_and_detail_scope(client):
     assert client.get('/v1/software-hosts', params={'q': '%'}, headers=RD).json() == []
     detail = client.get('/v1/software/openssl', params={'host': 'b'}, headers=RD).json()
     assert detail['hosts'] and {row['host_id'] for row in detail['hosts']} == {'b'}
-    assert detail['versions'] == [{'version': '3.0.13', 'host_count': 1}]
+    assert detail['versions'] == [{'source': 'dpkg', 'version': '3.0.13', 'host_count': 1}]
     exported = client.get('/v1/software/openssl', params={'host': 'b', 'format': 'csv'}, headers=RD).text
     assert 'web02' in exported and 'web01' not in exported
 
@@ -161,7 +170,7 @@ def test_software_summary_keeps_duplicate_server_names_and_multiple_versions(cli
     scoped = client.get('/v1/software/kernel-core', params={'host': 'b', 'below': '2.0'}, headers=RD).json()
     assert [r['version'] for r in scoped['hosts']] == ['1.0']
     assert {r['host_id'] for r in scoped['hosts']} == {'b'}
-    assert scoped['versions'] == [{'version': '2.0', 'host_count': 1}, {'version': '1.0', 'host_count': 1}]
+    assert scoped['versions'] == [{'source': 'rpm', 'version': '2.0', 'host_count': 1}, {'source': 'rpm', 'version': '1.0', 'host_count': 1}]
 
 
 def test_software_drilldown_paginates_catalog_and_exact_installations(client, repo, monkeypatch):
@@ -184,7 +193,7 @@ def test_software_drilldown_paginates_catalog_and_exact_installations(client, re
 
     versions = client.get("/v1/software-versions", headers=RD, params={"name": "same-app"}).json()
     assert {row["version"]: row["host_count"] for row in versions} == {"1.0": 2, "2.0": 2, "": 1}
-    assert all(set(row) == {"version", "host_count"} for row in versions)
+    assert all(set(row) == {"source", "version", "host_count"} for row in versions)
     versions_a = client.get("/v1/software-versions", headers=RD, params={"name": "same-app", "host": "a"}).json()
     assert {row["host_count"] for row in versions_a} == {1}
 

@@ -43,6 +43,15 @@ def change_password(client, headers: dict[str, str], current: str, new: str) -> 
     return bearer(response.json()["access_token"])
 
 
+def listed_tokens(client, *, admin: str = STATIC["admin"], **where) -> list[dict]:
+    """토큰 목록 가운데 where 에 맞는 것(목록 API 의 조건이거나 열의 값)."""
+    response = client.get("/v1/tokens", headers=bearer(admin), params={"page_size": 200})
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert page["total"] == len(page["items"]), "한 쪽에 다 들어오지 않았다"
+    return [row for row in page["items"] if all(row[column] == value for column, value in where.items())]
+
+
 class Phone:
     """인증 앱. 서버 구현을 빌리지 않고 따로 계산해, 다른 앱과도 같은 코드가 나오는지 함께 확인한다."""
 

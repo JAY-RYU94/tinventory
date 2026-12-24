@@ -106,9 +106,9 @@ def test_admin_personal_submission_uses_own_identity_on_any_host(client):
     preapproved = client.post("/v1/software-preapprovals", headers=admin, json=body["items"][0])
     assert preapproved.status_code == 201
     assert client.post(endpoint, headers=admin, json=body).status_code == 409
-    legacy = {**body["items"][1], "host_ids": ["host-b"], "purpose": body["purpose"]}
-    result = client.post("/v1/software-requests", headers=admin, json=legacy)
-    assert result.status_code == 201 and result.json()["requester_id"] == admin_user["id"]
+    single = {**body["items"][1], "host_ids": ["host-b"], "purpose": body["purpose"]}
+    result = client.post("/v1/software-requests", headers=admin, json=single)
+    assert result.status_code == 201 and result.json()["requests"][0]["requester_id"] == admin_user["id"]
 
 
 def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(client):
@@ -269,12 +269,12 @@ def test_admin_tokens_submit_and_manage_their_own_requests(client, configured_to
         "user_id": actor_id, "all_hosts": True, "host_ids": [],
     }
 
-    old_form = client.post("/v1/software-requests", headers=headers, json={
+    single = client.post("/v1/software-requests", headers=headers, json={
         "source": "dpkg", "name": "CorpWrite", "arch": "amd64", "version": "9.0",
-        "purpose": "기존 양식에서 신청합니다.", "host_ids": ["host-a"],
+        "purpose": "외부 도구에서 신청합니다.", "host_ids": ["host-a"],
     })
-    assert old_form.status_code == 201, old_form.text
-    assert old_form.json()["history"][0]["actor_id"] == actor_id
+    assert single.status_code == 201, single.text
+    assert single.json()["requests"][0]["history"][0]["actor_id"] == actor_id
 
     endpoint = "/v1/software-request-batches"
     grouped = client.post(endpoint, headers=headers, json=_batch_body("host-b"))
@@ -284,7 +284,7 @@ def test_admin_tokens_submit_and_manage_their_own_requests(client, configured_to
     separate = client.post(endpoint, headers=headers, json={**_batch_body(), "mode": "individual"})
     assert separate.status_code == 201, separate.text
     assert len(separate.json()["batches"]) == 2
-    assert client.get(endpoint, headers=headers, params={"mine": True}).json()["total"] == 3
+    assert client.get(endpoint, headers=headers, params={"mine": True}).json()["total"] == 4
 
     item = grouped.json()["items"][0]
     withdrawn = client.post(f"{endpoint}/{grouped.json()['id']}/actions", headers=headers, json={
@@ -478,7 +478,7 @@ def test_removed_license_columns_migrate_idempotently_without_losing_requests(cl
         columns = {column["name"] for column in inspect(repo._engine).get_columns(table_name)}
         assert "license_evidence" not in columns
         assert {"id", "purpose"} <= columns
-    preserved = repeated.get_software_request_batch(batch["id"], "2026-11-24T00:00:00Z")
+    preserved = repeated.get_software_request_batch(batch["id"])
     assert preserved is not None and preserved["purpose"] == batch["purpose"]
     assert preserved["items"][0]["id"] == item_id and preserved["items"][0]["purpose"] == batch["purpose"]
 

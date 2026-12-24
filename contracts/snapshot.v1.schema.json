@@ -1,46 +1,54 @@
 {
   "$defs": {
     "ContainerIn": {
+      "description": "컨테이너 하나. 라벨처럼 모르는 필드는 무시한다(비밀이 들어 있을 수 있다).",
       "properties": {
         "container_id": {
           "maxLength": 64,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Container Id",
           "type": "string"
         },
         "created_at": {
           "default": "",
           "maxLength": 32,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Created At",
           "type": "string"
         },
         "image": {
           "maxLength": 512,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Image",
           "type": "string"
         },
         "image_digest": {
           "default": "",
           "maxLength": 80,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Image Digest",
           "type": "string"
         },
         "image_id": {
           "default": "",
           "maxLength": 80,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Image Id",
           "type": "string"
         },
         "name": {
           "maxLength": 255,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Name",
           "type": "string"
         },
         "namespace": {
           "default": "",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Namespace",
           "type": "string"
         },
@@ -48,19 +56,26 @@
           "default": "",
           "description": "쿠버네티스 파드(노드의 CRI 라벨에서)",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Pod",
           "type": "string"
         },
         "runtime": {
           "default": "",
           "maxLength": 32,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Runtime",
           "type": "string"
         },
         "state": {
           "default": "unknown",
-          "description": "running | exited | created | paused | unknown",
-          "maxLength": 16,
+          "enum": [
+            "running",
+            "exited",
+            "created",
+            "paused",
+            "unknown"
+          ],
           "title": "State",
           "type": "string"
         }
@@ -78,25 +93,32 @@
         "domain": {
           "default": "",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Domain",
           "type": "string"
         },
         "fqdn": {
           "default": "",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Fqdn",
           "type": "string"
         },
         "kind": {
           "default": "unknown",
-          "description": "physical | virtual | container | unknown",
-          "maxLength": 16,
+          "enum": [
+            "physical",
+            "virtual",
+            "container",
+            "unknown"
+          ],
           "title": "Kind",
           "type": "string"
         },
         "model": {
           "default": "",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Model",
           "type": "string"
         },
@@ -104,12 +126,14 @@
           "default": "",
           "description": "root 가 아니면 읽지 못해 비어 있을 수 있다",
           "maxLength": 128,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Serial",
           "type": "string"
         },
         "vendor": {
           "default": "",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Vendor",
           "type": "string"
         },
@@ -117,6 +141,7 @@
           "default": "",
           "description": "하이퍼바이저·컨테이너 이름(vmware, kvm, hyperv, docker …)",
           "maxLength": 64,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Virt",
           "type": "string"
         }
@@ -127,10 +152,11 @@
     "InterfaceIn": {
       "properties": {
         "addresses": {
+          "description": "CIDR. 상한은 모든 인터페이스를 합한 수다",
           "items": {
             "type": "string"
           },
-          "maxItems": 256,
+          "maxItems": 10000,
           "title": "Addresses",
           "type": "array"
         },
@@ -143,12 +169,17 @@
         "name": {
           "maxLength": 64,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Name",
           "type": "string"
         },
         "state": {
           "default": "unknown",
-          "maxLength": 16,
+          "enum": [
+            "up",
+            "down",
+            "unknown"
+          ],
           "title": "State",
           "type": "string"
         }
@@ -163,8 +194,9 @@
       "properties": {
         "api_server": {
           "default": "",
-          "description": "표시용. 자격증명이 섞인 주소는 버린다",
+          "description": "표시용. http(s)://호스트[:포트][/경로] 가 아니면 비운다",
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Api Server",
           "type": "string"
         },
@@ -178,12 +210,14 @@
         "runtime": {
           "default": "",
           "maxLength": 32,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Runtime",
           "type": "string"
         },
         "version": {
           "default": "",
           "maxLength": 64,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Version",
           "type": "string"
         }
@@ -217,13 +251,13 @@
         "running": {
           "maxLength": 128,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Running",
           "type": "string"
         }
       },
       "required": [
-        "running",
-        "installed"
+        "running"
       ],
       "title": "KernelIn",
       "type": "object"
@@ -231,25 +265,28 @@
     "OsIn": {
       "properties": {
         "family": {
+          "default": "",
           "maxLength": 32,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Family",
           "type": "string"
         },
         "name": {
           "maxLength": 255,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Name",
           "type": "string"
         },
         "version": {
+          "default": "",
           "maxLength": 64,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Version",
           "type": "string"
         }
       },
       "required": [
-        "family",
-        "name",
-        "version"
+        "name"
       ],
       "title": "OsIn",
       "type": "object"
@@ -259,48 +296,64 @@
         "arch": {
           "default": "",
           "maxLength": 32,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Arch",
           "type": "string"
         },
         "dependency_scope": {
           "default": "",
-          "maxLength": 24,
+          "enum": [
+            "",
+            "runtime",
+            "development",
+            "unknown"
+          ],
           "title": "Dependency Scope",
           "type": "string"
         },
         "name": {
           "maxLength": 512,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Name",
           "type": "string"
         },
         "package_type": {
           "default": "",
-          "maxLength": 24,
+          "enum": [
+            "",
+            "os",
+            "library",
+            "application"
+          ],
           "title": "Package Type",
           "type": "string"
         },
         "source": {
           "maxLength": 64,
           "minLength": 1,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Source",
           "type": "string"
         },
         "source_name": {
           "default": "",
           "maxLength": 512,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Source Name",
           "type": "string"
         },
         "source_version": {
           "default": "",
           "maxLength": 256,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Source Version",
           "type": "string"
         },
         "version": {
           "default": "",
           "maxLength": 256,
+          "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Version",
           "type": "string"
         }
@@ -326,7 +379,10 @@
           "type": "integer"
         },
         "proto": {
-          "maxLength": 8,
+          "enum": [
+            "tcp",
+            "udp"
+          ],
           "title": "Proto",
           "type": "string"
         }
@@ -340,9 +396,10 @@
       "type": "object"
     }
   },
-  "description": "미지의 필드는 무시한다 — 새 에이전트가 먼저 배포돼도 서버가 깨지지 않게.",
+  "description": "host_id·hostname·collected_at 이 틀리면 거절한다. 나머지는 규칙에 맞지 않는 항목만 버리거나 줄이고 받는다. 모르는 필드는 무시한다.",
   "properties": {
     "agent_version": {
+      "default": "",
       "maxLength": 32,
       "title": "Agent Version",
       "type": "string"
@@ -350,8 +407,10 @@
     "collected": {
       "description": "성공한 수집기 이름",
       "items": {
+        "maxLength": 64,
         "type": "string"
       },
+      "maxItems": 64,
       "title": "Collected",
       "type": "array"
     },
@@ -372,16 +431,20 @@
     "disabled": {
       "description": "꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 비운다",
       "items": {
+        "maxLength": 64,
         "type": "string"
       },
+      "maxItems": 64,
       "title": "Disabled",
       "type": "array"
     },
     "errors": {
       "additionalProperties": {
+        "maxLength": 500,
         "type": "string"
       },
       "description": "실패한 수집기 이름 → 사유",
+      "maxProperties": 64,
       "title": "Errors",
       "type": "object"
     },
@@ -395,7 +458,8 @@
         }
       ],
       "default": null,
-      "description": "장비 정보(VM/물리·제조사·시리얼·FQDN). 수집기 hardware"
+      "description": "장비 정보(VM/물리·제조사·시리얼·FQDN). 수집기 hardware",
+      "title": "Hardware"
     },
     "host_id": {
       "maxLength": 128,
@@ -406,6 +470,7 @@
     "hostname": {
       "maxLength": 255,
       "minLength": 1,
+      "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
       "title": "Hostname",
       "type": "string"
     },
@@ -414,7 +479,7 @@
       "items": {
         "$ref": "#/$defs/InterfaceIn"
       },
-      "maxItems": 256,
+      "maxItems": 2048,
       "title": "Interfaces",
       "type": "array"
     },
@@ -428,7 +493,8 @@
         }
       ],
       "default": null,
-      "description": "이 호스트가 쿠버네티스 노드일 때의 식별 정보"
+      "description": "이 호스트가 쿠버네티스 노드일 때의 식별 정보",
+      "title": "K8S"
     },
     "kernel": {
       "anyOf": [
@@ -439,7 +505,8 @@
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "title": "Kernel"
     },
     "os": {
       "anyOf": [
@@ -450,7 +517,8 @@
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "title": "Os"
     },
     "packages": {
       "items": {
@@ -471,9 +539,11 @@
     },
     "warnings": {
       "additionalProperties": {
+        "maxLength": 500,
         "type": "string"
       },
       "description": "성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집)",
+      "maxProperties": 64,
       "title": "Warnings",
       "type": "object"
     }
@@ -481,8 +551,7 @@
   "required": [
     "host_id",
     "hostname",
-    "collected_at",
-    "agent_version"
+    "collected_at"
   ],
   "title": "IngestSnapshot",
   "type": "object"

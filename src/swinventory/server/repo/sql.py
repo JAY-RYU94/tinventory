@@ -15,6 +15,7 @@ from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.repo.migrations import MIGRATIONS, SchemaManager
 from swinventory.server.repo.sql_accounts import SqlAccountMethods
 from swinventory.server.repo.sql_approval import SqlApprovalMethods
+from swinventory.server.repo.sql_approval_status import SqlApprovalStatusMethods
 from swinventory.server.repo.sql_assets import SqlAssetMethods
 from swinventory.server.repo.sql_audit import SqlAuditMethods
 from swinventory.server.repo.sql_hosts import SqlHostMethods
@@ -31,7 +32,8 @@ DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
 
 
 class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods, SqlAssetMethods, SqlVulnerabilityMethods,
-                             SqlAccountMethods, SqlApprovalMethods, SqlSoftwareMethods, SqlAuditMethods, SqlJobMethods, InventoryRepository):
+                             SqlAccountMethods, SqlApprovalMethods, SqlApprovalStatusMethods, SqlSoftwareMethods, SqlAuditMethods, SqlJobMethods,
+                             InventoryRepository):
     def __init__(self, engine: Engine):
         super().__init__(engine)
         SchemaManager(engine, S.metadata, MIGRATIONS).upgrade()

@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Sequence
 
 
 class AuditRepository(ABC):
     @abstractmethod
-    def add_audit(self, values: dict[str, Any]) -> None: ...
+    def add_audit(self, entries: Sequence[dict[str, Any]]) -> None: ...
 
     @abstractmethod
     def list_audit(self, *, actor: str | None = None, action: str | None = None, target_type: str | None = None,

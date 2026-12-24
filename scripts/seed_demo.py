@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """데모/화면 검증용 가상 인벤토리를 DB 에 적재한다(에이전트 없이 서버 적재 경로를 그대로 탄다).
 
-    python3 scripts/seed_demo.py --db sqlite:///demo.db
-    SWINV_DB_URL=sqlite:///demo.db SWINV_READ_TOKENS=r uvicorn swinventory.server.main:create_app_from_env --factory
+    python3 scripts/seed_demo.py --db sqlite:///demo.db     # DB 만 만든다. 화면까지 띄우려면 make demo
 
 호스트 28대(장비 정보·자산 대장·쿠버네티스 노드 2개 클러스터·도커 서버 포함): 커널 분포, 재부팅 필요, 수집 오류, 수집 끊김, IP·MAC·열린 포트(IP 충돌·노출 포트 포함), 두 회차의 변경 이력, 태그, 그리고
 화면이 에이전트 입력을 안전하게 그리는지 보기 위한 XSS 호스트명 1대를 만든다.
@@ -23,6 +22,7 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
 
+APPROVAL_ACCOUNTS = {"demo-request": "신청자", "demo-policy": "관리자"}
 DEB_PKGS = ["bash", "openssl", "libssl3", "curl", "nginx", "python3", "git", "vim", "sudo", "openssh-server",
             "systemd", "libc6", "zlib1g", "tar", "gzip", "rsyslog", "cron", "postgresql-client-14"]
 RPM_PKGS = ["bash", "openssl", "openssl-libs", "curl", "nginx", "python3", "git", "vim-minimal", "sudo",
@@ -83,7 +83,7 @@ CLUSTER_A, CLUSTER_B = "a1" * 32, "b2" * 32
 def containers_for(idx: int, round_no: int, xss: bool):
     """idx%4==0 → 운영 클러스터(A) 노드, idx%4==1 → 개발 클러스터(B) 노드, idx%6==2 → 일반 도커 서버. 2회차에는 일부 이미지 태그가 바뀐다."""
     def rec(runtime, name, image, state="running", pod="", namespace=""):
-        cid = f"{idx:02x}{abs(hash((name, pod))) % 10**10:010x}"[:12]
+        cid = f"{idx:02x}{abs(hash((name, pod, image))) % 10**10:010x}"[:12]    # 이미지를 바꾸면 컨테이너를 새로 만든다
         return ContainerRecord(runtime, cid, name, image, "sha256:" + "ab" * 32, "", state, "2026-11-05T09:00:00+00:00", pod, namespace)
     if idx % 4 in (0, 1):
         cluster = CLUSTER_A if idx % 4 == 0 else CLUSTER_B
@@ -261,7 +261,7 @@ def main() -> None:
     parser.add_argument("--db", default="sqlite:///demo.db")
     parser.add_argument("--approval-demo", action="store_true", help="호스트별 승인 시나리오와 개인 계정 추가")
     args = parser.parse_args()
-    passwords = {name: secrets.token_urlsafe(18) for name in ("demo-request", "demo-policy")} if args.approval_demo else None
+    passwords = {name: secrets.token_urlsafe(18) for name in APPROVAL_ACCOUNTS} if args.approval_demo else None
     try:
         count = seed(args.db, datetime.now(timezone.utc), approval_passwords=passwords)
     except ValueError as error:

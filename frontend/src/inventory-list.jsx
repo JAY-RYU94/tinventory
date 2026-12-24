@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Icon } from "./workspace";
+import { inventorySort } from "./screen-state";
 import { GridFrame, GridSearch, SortableGrid } from "./ui-table";
+import { Icon } from "./workspace";
 
 export function InventoryList({
   icon, title, leading, sectionTitle, initialQuery, initialRows, searchLabel, placeholder, columns, emptyMessage,
-  loadRows, applySearch, applyFilters, filters, download, actions, before, after, renderContext, sortMemory,
+  loadRows, applySearch, applyFilters, filters, download, actions, before, after, renderContext,
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [result, setResult] = useState({ rows: initialRows, error: "" });
@@ -13,12 +14,16 @@ export function InventoryList({
   const lastQuery = useRef(initialQuery.trim());
   const [exporting, setExporting] = useState(false);
 
+  // 친 글자는 곧바로 주소에 남기고, 서버에는 입력이 멎은 뒤에 묻는다. 그 사이 화면을 옮겨도 검색어를 잃지 않는다.
+  function search(value) {
+    setQuery(value);
+    applySearch(value.trim());
+  }
   useEffect(() => {
     const term = query.trim();
-    if (term === lastQuery.current) { applySearch(term); return; }
+    if (term === lastQuery.current) return;
     let ignore = false;
     const timer = setTimeout(() => {
-      applySearch(term);
       loadRows(term).then((rows) => {
         if (ignore) return;
         lastQuery.current = term;
@@ -29,7 +34,7 @@ export function InventoryList({
       });
     }, 250);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [applySearch, loadRows, query]);
+  }, [loadRows, query]);
 
   const controls = useMemo(() => filters((patch) => applyFilters(patch, queryRef.current)), [applyFilters, filters]);
   const context = useMemo(() => renderContext?.(query), [renderContext, query]);
@@ -43,7 +48,7 @@ export function InventoryList({
   const frame = { icon, title: sectionTitle || <>{title} <span className="list-count">({rows.length})</span></>,
     as: sectionTitle ? "h2" : "h1", count: sectionTitle ? rows.length : null,
     actions: <><button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>{actions}</> };
-  const toolbar = <><GridSearch label={searchLabel} placeholder={placeholder} value={query} onChange={setQuery} />
+  const toolbar = <><GridSearch label={searchLabel} placeholder={placeholder} value={query} onChange={search} />
     {controls}</>;
   return <div className="list-workspace">
     {before}
@@ -53,7 +58,7 @@ export function InventoryList({
     {result.error ? <GridFrame {...frame} toolbar={toolbar}>
       <div className="error" role="alert">불러오지 못했습니다: {result.error}</div>
     </GridFrame> : <SortableGrid frame={frame} toolbar={toolbar} columns={columns} rows={rows}
-      pageKey={lastQuery.current} sortMemory={sortMemory} emptyMessage={emptyMessage} />}
+      pageKey={lastQuery.current} sortMemory={inventorySort} emptyMessage={emptyMessage} />}
     {context?.notice}
     {after}
   </div>;

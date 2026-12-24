@@ -1,8 +1,9 @@
 import { useId, useState } from "react";
 import { useFeedback } from "./form-controls";
+import { errMsg } from "./session";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
-export function PersonalAccount({ account, changePassword, errorMessage }) {
+export function PersonalAccount({ account, changePassword }) {
   const id = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -19,7 +20,7 @@ export function PersonalAccount({ account, changePassword, errorMessage }) {
       form.reset();
     } catch (failure) {
       form.elements.current.value = "";
-      setError(errorMessage(failure));
+      setError(errMsg(failure));
     } finally {
       setBusy(false);
     }
@@ -45,7 +46,7 @@ export function PersonalAccount({ account, changePassword, errorMessage }) {
 }
 
 export function AccountGrid({ frame, initialRows, initialQuery, initialStatus = "", search, statusOptions, loadRows,
-  columns, matches, emptyMessage, sync, after }) {
+  columns, matches, emptyMessage, sync }) {
   const [rows, setRows] = useState(initialRows);
   const [query, setQuery] = useState(initialQuery);
   const [status, setStatus] = useState(initialStatus);
@@ -64,6 +65,6 @@ export function AccountGrid({ frame, initialRows, initialQuery, initialStatus = 
         {statusOptions && <GridSelect label="상태" ariaLabel="토큰 상태" value={status} options={statusOptions}
           onChange={(next) => update(query, next)} />}
       </>} />
-    {feedback}{after}
+    {feedback}
   </div>;
 }

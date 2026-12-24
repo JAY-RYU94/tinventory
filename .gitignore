@@ -12,3 +12,5 @@ windows-agent/**/bin/
 windows-agent/**/obj/
 
 frontend/node_modules/
+.coverage*
+coverage.json

@@ -35,16 +35,28 @@ def ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"   # PowerShell 작은따옴표 문자열: ' 는 '' 로
 
 
+# 설치 스크립트를 내려받아 해시가 맞을 때만 root 로 실행하고 그 종료 코드로 끝난다. curl 이나 sha256sum 이 없는 서버도 있어 에이전트에 필요한 python3 만 쓴다.
+# 한 줄이고 ASCII 뿐인 것은 터미널의 문자 인코딩이 달라도 붙여 넣은 그대로 실행되게 하려는 것이다.
+_LINUX_BOOTSTRAP = "; ".join((
+    "import hashlib, os, ssl, subprocess, sys, tempfile, urllib.request",
+    "url, sha256, *args = sys.argv[1:]",
+    'sys.excepthook = lambda kind, error, trace: print("ERROR:", url, error, file=sys.stderr)',
+    'ca = args[args.index("--ca-file") + 1] if "--ca-file" in args else None',
+    "ca and open(ca).close()",
+    "script = urllib.request.urlopen(url, context=ssl.create_default_context(cafile=ca), timeout=60).read()",
+    'hashlib.sha256(script).hexdigest() == sha256 or sys.exit("ERROR: " + url + " does not match the SHA-256 in this command. Nothing was run. Generate a new command.")',
+    "file = tempfile.NamedTemporaryFile()",
+    "file.write(script)",
+    "file.flush()",
+    'sys.exit(subprocess.call(["sudo"] * (os.getuid() != 0) + ["sh", file.name] + args))',
+))
+
+
 def linux_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
-    q = shlex.quote
-    curl_ca = f"--cacert {q('/path/to/ca.pem')} " if ca else ""
-    flags = f"--token-file /path/to/ingest-token --server-url {q(base_url)} --agent-url {q(info['url'])} --sha256 {info['sha256']}"
-    flags += f" --ca-file {q('/path/to/ca.pem')}" if ca else ""
-    flags += " --allow-insecure-http" if insecure else ""
-    protocols = "=http,https" if insecure else "=https"
-    return (f'''(f=$(mktemp) && trap 'rm -f "$f"' EXIT && '''
-            f'curl -fsSL --proto {protocols} --proto-redir {protocols} {curl_ca}{q(info["installer_url"])} -o "$f" && '
-            f'''printf '%s  %s\\n' {info['installer_sha256']} "$f" | sha256sum -c - && sudo sh "$f" {flags} )''')
+    args = ["--token-file", "/path/to/ingest-token", "--server-url", base_url, "--agent-url", info["url"], "--sha256", info["sha256"]]
+    args += ["--ca-file", "/path/to/ca.pem"] if ca else []
+    args += ["--allow-insecure-http"] if insecure else []
+    return shlex.join(["python3", "-I", "-c", _LINUX_BOOTSTRAP, info["installer_url"], info["installer_sha256"], *args])
 
 
 def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
@@ -53,11 +65,13 @@ def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
     args += f" -CaFile {ps_quote(r'C:\path\to\ca.pem')}" if ca else ""
     args += " -AllowInsecureHttp" if insecure else ""
     return ("& { $ErrorActionPreference = 'Stop'; "
+            # Windows Server 2016 까지는 기본값에 TLS 1.2 가 없다. 0 은 운영체제 설정을 따른다는 뜻이라 그대로 둔다
+            "$p = [Net.ServicePointManager]::SecurityProtocol; if ([int]$p) { [Net.ServicePointManager]::SecurityProtocol = $p -bor [Net.SecurityProtocolType]::Tls12 }; "
             "$f = Join-Path $env:TEMP ('swinv-' + [Guid]::NewGuid().ToString('N') + '.ps1'); try { "
             f"Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 {ps_quote(info['installer_url'])} -OutFile $f; "
             f"if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '{info['installer_sha256']}') "
             "{ throw '설치 스크립트 SHA-256 불일치' }; "
-            f"powershell -NoProfile -ExecutionPolicy Bypass -File $f {args}"
+            fr'& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $f {args}'
             " } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }")
 
 

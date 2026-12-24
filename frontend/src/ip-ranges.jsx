@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { EditorDialog, FormField, FormMessage } from "./form-controls";
+import { api } from "./session";
 
 const prefixes = [
   [8, "첫째 옥텟 · /8"], [16, "둘째 옥텟 · /16"], [24, "셋째 옥텟 · /24"], [32, "주소 전체 · /32"],
@@ -27,7 +28,7 @@ function prefixFrom(value) {
   return prefixes.some(([candidate]) => candidate === prefix) ? String(prefix) : "";
 }
 
-export function IpRangesManager({ api, refresh, notify }) {
+export function IpRangesManager({ refresh, notify }) {
   const [settings, setSettings] = useState(null);
   const [opener, setOpener] = useState(null);
   const [draft, setDraft] = useState({ cidr: "", label: "" });

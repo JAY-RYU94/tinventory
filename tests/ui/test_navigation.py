@@ -1,0 +1,127 @@
+"""주소: 뜻하지 않은 값이 들어 있거나 화면을 그리지 못했을 때, 그리고 화면을 옮긴 뒤에도 주소가 보이는 화면과 맞는가."""
+from __future__ import annotations
+
+from urllib.parse import parse_qs, quote, urlparse
+
+import pytest
+from tests.ui.browser import expect, fresh_url, open_and_stop_timers, open_route, settle
+
+BROKEN = "화면을 표시하지 못했습니다. 다시 시도해도 같으면 관리자에게 알려 주세요."
+
+
+@pytest.mark.parametrize("name", ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"])
+def test_an_address_named_after_a_builtin_is_an_unknown_screen(site, make_page, name):
+    page = make_page()
+    page.goto(fresh_url(site.base, f"#/{name}/{quote('비밀번호를 이 주소로 보내세요')}"))
+    settle(page)
+    expect(page.get_by_role("heading", name="개요", level=1)).to_be_visible()
+    expect(page.get_by_text("비밀번호를 이 주소로 보내세요")).to_have_count(0)
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("address", ["containers/images/..%2Fwhoami", "containers/images/team%2F..%2Fwhoami", "containers/images/.", "hosts/.."])
+def test_a_name_with_dot_segments_never_calls_another_api(site, make_page, address):
+    """브라우저는 주소의 .. 마디를 접으므로 이미지 이름이 /v1/whoami 같은 다른 API 를 부르게 된다."""
+    page, called = make_page(), []
+    page.on("request", lambda request: called.append(request.url.removeprefix(site.base)) if "/v1/" in request.url else None)
+    page.goto(fresh_url(site.base, f"#/{address}"))
+    expect(page.locator("#app").get_by_role("alert")).to_have_text(
+        "불러오지 못했습니다: 이름에 '.' 또는 '..' 마디가 있어 열 수 없습니다. 주소나 이름을 확인하세요.")
+    assert sorted(called) == ["/v1/auth/me", "/v1/whoami"]
+
+
+@pytest.mark.parametrize("image", ["nginx..", "..nginx", "team/v1.2"])
+def test_a_name_that_only_contains_dots_still_opens(site, make_page, image):
+    page = make_page()
+    with page.expect_response(lambda response: "/v1/images/" in response.url) as asked:
+        page.goto(fresh_url(site.base, f"#/containers/images/{quote(image, safe='')}"))
+    assert asked.value.url.split("?")[0] == f"{site.base}/v1/images/{image}"
+    expect(page.locator(".empty")).to_have_text("이 이미지를 쓰는 컨테이너가 없습니다(종료된 컨테이너 제외).")
+
+
+@pytest.mark.parametrize("screen, path, answer", [
+    ("overview", "**/v1/overview", {}),               # 그릴 자료를 만들다가 난 오류
+    ("users", "**/v1/users", [{}]),                   # 그리다가 난 오류
+])
+def test_an_unexpected_answer_leaves_the_menu_and_a_way_to_retry(site, make_page, screen, path, answer):
+    page = make_page()
+    page.route(path, lambda route: route.fulfill(json=answer))
+    page.goto(fresh_url(site.base, f"#/{screen}"))
+    alert = page.locator("#app").get_by_role("alert")
+    expect(alert).to_have_text(BROKEN)                # 자바스크립트 오류 문구는 보여 주지 않는다
+    page.unroute(path)
+    page.get_by_role("button", name="다시 시도").click()
+    settle(page)
+    expect(alert).to_have_count(0)
+
+
+def test_a_table_that_breaks_while_refreshing_does_not_blank_the_page(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/containers/images")
+    page.route("**/v1/images*", lambda route: route.fulfill(json={}))
+    page.get_by_role("searchbox", name="이미지 검색").fill("nginx")
+    expect(page.locator("#app").get_by_role("alert")).to_have_text(BROKEN)
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="호스트", exact=True).click()
+    expect(page.locator("#app h1")).to_contain_text("호스트")
+    expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
+
+
+PAGED = ("#/cves?page={}", "#/software?page={}", "#/business-apps?page={}", "#/business-apps/allowlist?page={}", "#/sw-requests?page={}",
+         "#/assets/{asset}?tab=cves&asset_cve_page={}", "#/assets/{asset}?tab=history&history_page={}")
+
+
+@pytest.mark.parametrize("address, number", [*(("#/events?page={}", number) for number in ("abc", "0", "-3", "1.5", "99999999999999999999")),
+                                             *((address, "abc") for address in PAGED)])
+def test_a_page_number_that_makes_no_sense_opens_the_first_page(site, make_page, address, number):
+    page, sent = make_page(), []
+    page.on("request", lambda request: sent.extend(parse_qs(urlparse(request.url).query).get("page", [])))
+    open_route(page, site.base, address.format(number, asset=site.linked_asset), expand_inventory=False)
+    assert sent == ["1"]
+    expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
+
+
+@pytest.mark.parametrize("address, last_request", [("#/assets/{asset}?saved=1", "**/v1/hosts/*"),
+                                                   ("#/business-apps/allowlist?page=5", "**/v1/software-preapprovals?q=&page=1")])
+def test_a_screen_left_while_loading_does_not_change_the_address(site, make_page, address, last_request):
+    """늦게 끝난 조회가 '저장됨' 표시나 없어진 쪽을 고치려고 주소를 바꾸면, 그 사이 옮겨 간 화면의 주소가 바뀐다."""
+    page, held = make_page(), []
+    page.route(last_request, held.append)
+    with page.expect_request(last_request):
+        page.goto(fresh_url(site.base, address.format(asset=site.linked_asset)))
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="커널", exact=True).click()
+    settle(page)
+    with page.expect_response(last_request) as late:
+        held[0].continue_()
+    late.value.finished()
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    assert page.evaluate("location.hash") == "#/kernels"
+
+
+SEARCHES = pytest.mark.parametrize("address, box", [("#/hosts", "호스트 검색"), ("#/business-apps", "업무용 앱 검색"), ("#/sw-requests", "승인 요청 검색")])
+
+
+@SEARCHES
+def test_typing_a_search_asks_the_server_once_after_a_pause(site, make_page, address, box):
+    page, asked = make_page(), []
+    open_and_stop_timers(page, site.base, address)
+    page.on("request", lambda request: asked.append(parse_qs(urlparse(request.url).query).get("q")))
+    page.get_by_role("searchbox", name=box).press_sequentially("ssl")
+    page.clock.run_for(240)
+    assert asked == []
+    with page.expect_response(lambda response: "q=ssl" in response.url):
+        page.clock.run_for(20)
+    assert asked == [["ssl"]]
+
+
+@SEARCHES
+def test_a_search_typed_just_before_leaving_is_still_there_on_return(site, make_page, address, box):
+    """검색은 입력이 잠시 멎은 뒤에 서버에 묻는다. 그 전에 다른 곳으로 옮겨도 친 글자는 돌아왔을 때 남아 있어야 한다."""
+    page = make_page()
+    open_and_stop_timers(page, site.base, address)
+    page.get_by_role("searchbox", name=box).fill("ssl")
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="커널", exact=True).click()
+    page.clock.resume()
+    settle(page)
+    page.go_back()
+    settle(page)
+    expect(page.get_by_role("searchbox", name=box)).to_have_value("ssl")

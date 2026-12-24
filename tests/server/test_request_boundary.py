@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 from starlette.responses import Response
 
-from swinventory.agent.transport.http import UrllibPoster
+from swinventory.agent.transport.http import UrllibClient
 from swinventory.server import app as server_app
 from swinventory.server import middleware
 from swinventory.server.accounts.limits import MAX_PER_ADDRESS
@@ -257,7 +257,7 @@ def test_slow_body_times_out_where_no_token_is_needed(make_app, monkeypatch, met
 def test_agent_reads_the_refusal_even_if_it_was_still_sending(app, token, status):
     """바로 끊으면 에이전트는 응답 대신 연결 오류를 보고, 거절된 스냅샷을 네트워크 장애로 알아 계속 다시 보낸다."""
     with live_server(app) as port:
-        reply = UrllibPoster().post(f"http://127.0.0.1:{port}/v1/ingest", b"x" * 16 * MIB, bearer(token), 20)
+        reply = UrllibClient().request("POST", f"http://127.0.0.1:{port}/v1/ingest", bearer(token), b"x" * 16 * MIB, 20)
         assert reply.status == status
 
 

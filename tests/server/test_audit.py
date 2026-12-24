@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from swinventory.server.ai.llm import LlmClient, LlmResult
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.audit import AuditRepository
-from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, session
+from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, listed_tokens, session
 from tests.server.conftest import ctr, dpkg, k8s, make_snapshot
 
 AT = "2026-11-05T00:00:00.000000Z"
@@ -29,7 +29,7 @@ EXEMPT = {
     ("POST", "/v1/auth/mfa/setup"): "켜기 전에는 로그인에 영향이 없다. 켠 사실은 user.mfa_enable 로 남는다",
     ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",
     ("POST", "/v1/reports"): "LLM 호출이 필요해 아래에서 따로 확인한다",
-    ("POST", "/v1/vulnerabilities/sync"): "외부 통신이 필요해 아래에서 따로 확인한다",
+    ("POST", "/v1/vulnerabilities/sync"): "백그라운드 작업을 시작한다. test_feed_sync.py 에서 확인한다",
 }
 
 
@@ -67,7 +67,9 @@ def world(client, repo, service):
         "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
     assert single.status_code == 201, single.text
     report = repo.add_report(AT, "m", "본문", {}, None, None)
-    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report}
+    match = client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "corp-app", "arch": "amd64",
+        "status": "needs_review", "evidence": "공지를 확인하는 중"}).json()
+    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json()["requests"][0], "report": report, "match": match}
 
 
 def _scenarios(w) -> dict[tuple[str, str], Call]:
@@ -85,9 +87,10 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("PATCH", "/v1/users/{user_id}"): Call(f"/v1/users/{ids['viewer']}", {"role": "admin", "password": "replaced-long-password"}, "user.update", ids["viewer"]),
         ("POST", "/v1/tokens"): Call("/v1/tokens", {"name": "agent", "role": "ingest", "host_id": "h1"}, "token.create"),
         ("DELETE", "/v1/tokens/{token_id}"): Call(f"/v1/tokens/{w['token']['id']}", None, "token.revoke", w["token"]["id"]),
+        ("POST", "/v1/tokens/revoke"): Call("/v1/tokens/revoke", {"ids": [w["token"]["id"]]}, "token.revoke", w["token"]["id"]),
         ("PUT", "/v1/hosts/{host_id}/tags"): Call("/v1/hosts/h1/tags", {"team": "ops"}, "host.tags", "h1"),
         ("DELETE", "/v1/hosts/{host_id}"): Call("/v1/hosts/h2", None, "host.delete", "h2"),
-        ("PUT", "/v1/settings/kernel-policy"): Call("/v1/settings/kernel-policy", {"rules": [{"os_family": "debian", "min_kernel": "5.15"}]}, "settings.kernel_policy", "kernel_policy"),
+        ("PUT", "/v1/settings/kernel-policy"): Call("/v1/settings/kernel-policy", {"rules": [{"os": "debian", "min_kernel": "5.15"}]}, "settings.kernel_policy", "kernel_policy"),
         ("PUT", "/v1/settings/ai"): Call("/v1/settings/ai", AI_SETTINGS, "settings.ai", "ai"),
         ("PUT", "/v1/network/ip-ranges"): Call("/v1/network/ip-ranges", {"rules": [{"cidr": "10.0.0.0/8", "label": "본사"}], "expected_revision": 0}, "settings.ip_ranges", "ip_ranges"),
         ("PUT", "/v1/k8s/clusters/{cluster_id}/name"): Call(f"/v1/k8s/clusters/{'a' * 64}/name", {"name": "운영"}, "cluster.rename", "a" * 64),
@@ -108,6 +111,8 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("POST", "/v1/software-request-batches/{batch_id}/actions"): Call("", None, "request.withdraw"),
         ("PUT", "/v1/vulnerabilities/matches"): Call("/v1/vulnerabilities/matches", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "bash", "arch": "amd64", "status": "needs_review",
             "evidence": "공지를 확인하는 중", "conditions": "", "affected_versions": [], "expected_revision": None}, "vulnerability.match", "CVE-2026-0001 dpkg/bash/amd64"),
+        ("POST", "/v1/vulnerabilities/matches/revert"): Call("/v1/vulnerabilities/matches/revert", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "corp-app", "arch": "amd64",
+            "expected_revision": w["match"]["revision"]}, "vulnerability.match.revert", "CVE-2026-0001 dpkg/corp-app/amd64"),
     }
 
 
@@ -148,7 +153,7 @@ def test_every_changing_route_is_covered_by_a_scenario_or_an_exemption(app, worl
 
 
 @pytest.mark.parametrize("route", sorted(set(_scenarios({"people": {n: {"id": n} for n in ("admin-a", "admin-b", "asker", "viewer")}, "token": {"id": "t"},
-    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1}))), ids=lambda r: f"{r[0]} {r[1]}")
+    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1, "match": {"revision": "r"}}))), ids=lambda r: f"{r[0]} {r[1]}")
 def test_change_records_who_what_and_where(client, repo, clock, world, route):
     call = _prepared(client, repo, clock, world, route, _scenarios(world)[route])
     before = _entries(client)["total"]
@@ -186,7 +191,7 @@ def test_password_reset_and_new_secrets_are_recorded_as_facts_only(client, world
 def test_saving_without_a_change_is_not_a_change(client, world):
     client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"})
     before = _entries(client)["total"]
-    client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"})
+    assert client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"}).status_code == 200
     assert _entries(client)["total"] == before
 
 
@@ -201,12 +206,7 @@ def test_import_records_every_changed_asset(client, world):
     assert updated["detail"] == {"before": {"note": ""}, "after": {"note": "옮김"}}
 
 
-def test_generated_report_and_feed_sync_name_the_person(app, client, world, monkeypatch):
-    from swinventory.server import vulnerabilities as V
-
-    monkeypatch.setattr(V.VulnerabilityFeedService, "sync", lambda self: {"feeds": []})
-    assert client.post("/v1/vulnerabilities/sync", headers=world["admin"]).status_code == 200
-    assert (_entries(client)["items"][0]["action"], _entries(client)["items"][0]["actor_name"]) == ("vulnerability.sync", "admin-a")
+def test_generated_report_names_the_person(client, world):
     client.put("/v1/settings/ai", headers=world["admin"], json=AI_SETTINGS)
     created = client.post("/v1/reports", headers=world["admin"])
     assert created.status_code == 200, created.text
@@ -244,7 +244,7 @@ def test_change_is_rolled_back_when_the_record_cannot_be_written(app, client, re
     assert "new-user" not in client.get("/v1/users", headers=world["admin"]).text
     assert client.get("/v1/settings/kernel-policy", headers=world["admin"]).json()["rules"] == []
     assert client.get(f"/v1/assets/{world['spare']['id']}", headers=world["admin"]).status_code == 200
-    assert "agent" not in [t["name"] for t in client.get("/v1/tokens", headers=world["admin"]).json()]
+    assert "agent" not in [t["name"] for t in listed_tokens(client)]
 
 
 def test_static_and_api_tokens_are_named(client, world):
@@ -279,13 +279,13 @@ def test_records_survive_the_deletion_of_their_target(client, world):
 
 
 def test_long_values_are_cut_and_control_characters_removed(repo, clock):
-    from swinventory.server.audit import Actor, AuditTrail
+    from swinventory.server.audit import Actor, AuditedChange, AuditTrail
 
     trail = AuditTrail(repo, clock)
-    trail.write(Actor("session", "u", "a" * 300, "b" * 90), "x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\nb"})
+    trail.write(Actor("session", "u", "a" * 300, "b" * 90), AuditedChange("x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\x1b\nb"}))
     total, (entry,) = repo.list_audit()
     assert total == 1 and len(entry["target_id"]) == 512 and len(entry["address"]) == 64
-    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "ab"
+    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "a\nb"
 
 
 def test_repository_offers_no_way_to_change_or_delete_records():
