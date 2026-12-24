@@ -103,7 +103,8 @@ def listing(repo, clock, install):
     install("h1", "Debian:12", _npm("a", "1"), _npm("d", "1"), _npm("e", "1"))
     install("h2", "Debian:12", _npm("a", "1"))
     install("h3", "Debian:12", PackageRecord("pypi", "b", "1"))
-    repo.replace_cisa_kev([kev_row("CVE-2024-1000", "2026-10-01"), kev_row("CVE-2024-2000", "2026-11-01")], "1", clock().isoformat())
+    repo.replace_cisa_kev([kev_row("CVE-2024-1000", "2026-10-01"), {**kev_row("CVE-2024-2000", "2026-11-01"), "vendor": "Fortinet", "product": "FortiOS"}],
+                          "1", clock().isoformat())
     repo.upsert_nvd_vulnerabilities([{**_nvd(cve_id, score), "modified_at": modified} for cve_id, score, modified in (
         ("CVE-2024-999", "5.0", "2026-01-03T00:00:00.000000Z"), ("CVE-2024-1000", "10.0", "2026-01-01T00:00:00.000000Z"),
         ("CVE-2024-2000", "9.8", "2026-01-02T00:00:00.000000Z"), ("CVE-2023-5000", None, None))], clock().isoformat())
@@ -144,7 +145,7 @@ def test_an_unknown_choice_is_refused(listing, params):
 
 @pytest.mark.parametrize("q, found", [
     ("cve-2024-1000", {"CVE-2024-1000"}), ("mal-", {"MAL-2024-7"}), ("projection TEST", {"CVE-2024-999", "CVE-2024-1000", "CVE-2024-2000", "CVE-2023-5000"}),
-    ("mal-2024-7 요약", {"MAL-2024-7"}), ("100%", set()), ("_", set()),
+    ("mal-2024-7 요약", {"MAL-2024-7"}), ("fortinet", {"CVE-2024-2000"}), ("fortios", {"CVE-2024-2000"}), ("100%", set()), ("_", set()),
 ])
 def test_the_search_looks_at_numbers_descriptions_and_products(listing, q, found):
     rows = listing.get("/v1/vulnerabilities", headers=RD, params={"impact": "all", "q": q}).json()["items"]
