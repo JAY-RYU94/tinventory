@@ -187,7 +187,8 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
 
     @router.get("/tokens", dependencies=admin)
     def tokens():
-        return [{**row, "status": accounts.tokens.status_of(row), "notice": _REQUESTER_TOKEN if row["role"] == "request" else None}
+        return [{**{k: v for k, v in row.items() if k != "key_id"}, "status": accounts.tokens.status_of(row),
+                 "previous_key": accounts.tokens.needs_previous_key(row), "notice": _REQUESTER_TOKEN if row["role"] == "request" else None}
                 for row in accounts.repo.list_tokens()]
 
     @router.post("/tokens", status_code=201)

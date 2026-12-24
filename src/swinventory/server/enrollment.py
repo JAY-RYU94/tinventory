@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from swinventory.server.accounts import Accounts
+from swinventory.server.accounts.tokens import TokenStatus
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Collector
 
@@ -51,11 +52,14 @@ class HostEnrollment:
         return issued["access_token"]
 
     def _release(self, host_id: str, record: Recorder) -> None:
-        """발급했지만 한 번도 쓰지 않은 토큰은 응답을 받지 못한 설치의 흔적이므로 회수하고 다시 내준다."""
-        current = [token for token in self._repo.host_tokens(host_id) if self._usable(token)]
-        if any(not token["enrolled"] or token["last_used_at"] is not None for token in current):
+        """새 토큰을 내주기 전에 이 호스트의 이전 토큰을 회수한다. 한 번이라도 쓴 토큰이 살아 있으면 내주지 않는다.
+
+        쓰지 않은 토큰은 응답을 받지 못한 설치의 흔적이다. 키가 바뀌어 무효가 된 토큰도 회수해 두어야 키를 되돌릴 때 살아나지 않는다."""
+        status = self._accounts.tokens.status_of
+        alive = [token for token in self._repo.host_tokens(host_id) if status(token) in (TokenStatus.VALID, TokenStatus.KEY_CHANGED)]
+        if any(self._usable(token) and (not token["enrolled"] or token["last_used_at"] is not None) for token in alive):
             raise AlreadyEnrolled
-        for token in current:
+        for token in alive:
             self._repo.revoke_token(token["id"])
             record("token.revoke", "token", token["id"], before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
 

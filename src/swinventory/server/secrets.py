@@ -31,6 +31,18 @@ def key_file(env: Mapping[str, str]) -> Path:
     return Path(env.get("SWINV_SECRET_FILE") or Path.home() / ".swinventory" / "secret.key")
 
 
+def unlisted_key_file(env: Mapping[str, str]) -> Path | None:
+    """SWINV_SECRET_KEY 를 쓰는데 다른 키가 든 키 파일이 남아 있고, 그 키를 이전 키로 적지 않았으면 그 파일."""
+    if not env.get("SWINV_SECRET_KEY"):
+        return None
+    path = key_file(env)
+    try:
+        in_file = path.read_text("ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return None if in_file in (env["SWINV_SECRET_KEY"], *listed(env.get("SWINV_SECRET_KEY_PREVIOUS"))) else path
+
+
 class SecretBox:
     def __init__(self, key: bytes | str, previous: Iterable[bytes | str] = ()):
         """새 값은 언제나 key 로 암호화하고, previous 는 이미 저장된 값을 읽을 때만 쓴다."""

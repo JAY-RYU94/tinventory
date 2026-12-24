@@ -15,13 +15,12 @@ from typing import Any, Generic, Iterable, Mapping, Sequence, TypeVar
 
 from fastapi import HTTPException
 
-from swinventory.server.accounts import MFA_REQUIRED_FOR, check_password, username_key
+from swinventory.server.accounts import MFA_REQUIRED_FOR, MIN_SIGNING_KEY_BYTES, check_password, username_key
 from swinventory.server.auth import ApiSettings
-from swinventory.server.secrets import SecretBox, SecretError
+from swinventory.server.secrets import SecretBox, SecretError, listed
 
 T = TypeVar("T")
 MIN_TOKEN_LENGTH = 16
-MIN_SIGNING_KEY_BYTES = 32
 
 
 class ConfigError(ValueError):
@@ -109,7 +108,7 @@ class Listed(Setting[tuple[str, ...]]):
         super().__init__(name, ())
 
     def parse(self, raw: str) -> tuple[str, ...]:
-        return tuple(self.item(part.strip()) for part in raw.split(",") if part.strip())
+        return tuple(map(self.item, listed(raw)))
 
     @abstractmethod
     def item(self, value: str) -> str: ...

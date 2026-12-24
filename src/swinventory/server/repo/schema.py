@@ -266,7 +266,8 @@ access_tokens = Table("access_tokens", metadata,
     Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
     Column("revoked", Boolean, nullable=False),
     Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
-    Column("last_used_at", _TS))
+    Column("last_used_at", _TS),
+    Column("key_id", String(16)))  # 서명한 키(accounts.keys). NULL = 기록하기 전에 발급하고 그 뒤로 쓰지 않은 토큰
 Index("ix_access_tokens_host", access_tokens.c.host_id)
 # 비밀번호 확인에 실패한 횟수. key 는 세는 단위(주소, 사용자와 주소 …)의 해시, subject 는 사용자 ID 의 해시(사용자와 무관하면 빈 값)다.
 login_attempts = Table("login_attempts", metadata,

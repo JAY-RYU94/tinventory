@@ -43,8 +43,8 @@ class AccountRepository(AccountLookup, ABC):
         """이 호스트에 고정된 수집 토큰(만료·회수된 것 포함)."""
 
     @abstractmethod
-    def touch_token(self, token_id: str, at: str) -> None:
-        """마지막 사용 시각을 남긴다."""
+    def touch_token(self, token_id: str, at: str, key_id: str) -> None:
+        """마지막 사용 시각과 서명한 키를 남긴다."""
 
     @abstractmethod
     def revoke_token(self, token_id: str) -> dict[str, Any] | None:

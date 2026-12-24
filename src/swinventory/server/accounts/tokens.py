@@ -11,6 +11,7 @@ from typing import Any, Callable
 import jwt
 
 from swinventory.server.accounts.base import AccountPart
+from swinventory.server.accounts.keys import SigningKeys
 from swinventory.server.accounts.origins import Origin
 from swinventory.server.repo.base import InventoryRepository, RepositoryError
 from swinventory.server.timeutil import normalize_ts
@@ -29,6 +30,7 @@ class TokenStatus(StrEnum):
     REVOKED = "회수됨"
     EXPIRED = "만료"
     DETACHED = "계정 변경으로 무효"
+    KEY_CHANGED = "키 변경으로 무효"
 
 
 def roles_of(principal: dict[str, Any]) -> set[str]:
@@ -51,9 +53,9 @@ def was_issued(token: str) -> bool:
 
 
 class TokenRegistry(AccountPart):
-    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], signing_key: Callable[[], bytes]):
+    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], keys: SigningKeys):
         super().__init__(repo, clock)
-        self._signing_key = signing_key
+        self.keys = keys
 
     def issue(self, user: dict[str, Any] | None, role: str, kind: str, name: str, hours: int | None, host_id: str | None = None,
               *, enrolled: bool = False, address: str = "", last_used_at: str | None = None) -> dict[str, Any]:
@@ -65,11 +67,12 @@ class TokenRegistry(AccountPart):
                       iat=now, nbf=now, scope=role, kind=kind, nonce=secrets.token_urlsafe(24))
         if expires_at is not None:
             claims["exp"] = expires_at
-        token = jwt.encode(claims, self._signing_key(), algorithm="HS256")
+        key_id = self.keys.current_id
+        token = jwt.encode(claims, self.keys.accepted[key_id], algorithm="HS256")
         self.repo.add_token(dict(id=tid, token_hash=_digest(token), user_id=user["id"] if user else None,
             generation=user["generation"] if user else 0, name=name, role=role, kind=kind,
             created_at=self.at(), expires_at=expires_at, revoked=False, host_id=host_id, enrolled=enrolled,
-            address=address, last_used_at=last_used_at))
+            address=address, last_used_at=last_used_at, key_id=key_id))
         return dict(id=tid, access_token=token, token_type="bearer", expires_in=None if hours is None else hours * 3600,
                     expires_at=expires_at, role=role)
 
@@ -89,8 +92,7 @@ class TokenRegistry(AccountPart):
         if len(token) > 8192 or token.count(".") != 2:
             return None
         try:
-            claims = jwt.decode(token, self._signing_key(), algorithms=["HS256"], issuer=ISSUER, audience=AUDIENCE,
-                options={"require": ["iat", "nbf", "sub", "jti", "iss", "aud"], "verify_exp": False, "verify_iat": False, "verify_nbf": False})
+            key_id, claims = self._verified(token)
             now = self.now()
             if any(type(claims[k]) is not int for k in ("iat", "nbf")) or claims["nbf"] > now or claims["iat"] > now:
                 return None
@@ -99,9 +101,19 @@ class TokenRegistry(AccountPart):
                 return None
             if (claims.get("scope"), claims.get("kind"), claims["sub"]) != (row["role"], row["kind"], row["user_id"] or "service"):
                 return None
-            return row
+            return {**row, "key_id": key_id}
         except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
             return None
+
+    def _verified(self, token: str) -> tuple[str, dict[str, Any]]:
+        """서명한 키의 key_id 와 토큰의 내용. 시각은 부르는 쪽이 주입된 시계로 확인한다."""
+        for key_id, key in self.keys.accepted.items():
+            try:
+                return key_id, jwt.decode(token, key, algorithms=["HS256"], issuer=ISSUER, audience=AUDIENCE,
+                    options={"require": ["iat", "nbf", "sub", "jti", "iss", "aud"], "verify_exp": False, "verify_iat": False, "verify_nbf": False})
+            except jwt.InvalidSignatureError:
+                continue
+        raise jwt.InvalidSignatureError
 
     def in_force(self, token: dict[str, Any]) -> bool:
         return self.status_of(token) is TokenStatus.VALID
@@ -119,17 +131,23 @@ class TokenRegistry(AccountPart):
         if token["user_id"] and (not token["user_active"] or token["generation"] != token["user_generation"]
                                  or token["role"] not in ROLES_WITHIN[token["user_role"]]):
             return TokenStatus.DETACHED
+        if token["key_id"] is not None and token["key_id"] not in self.keys.accepted:
+            return TokenStatus.KEY_CHANGED
         return TokenStatus.VALID
 
+    def needs_previous_key(self, token: dict[str, Any]) -> bool:
+        """이전 키를 설정에서 지우면 무효가 되는 토큰인가. 어느 키로 서명했는지 모르면 그렇다고 본다."""
+        return len(self.keys.accepted) > 1 and token["key_id"] != self.keys.current_id and self.in_force(token)
+
     def note_use(self, principal: dict[str, Any]) -> None:
-        """토큰의 마지막 사용 시각. 요청마다 쓰지는 않는다.
+        """토큰의 마지막 사용 시각과 서명한 키. 요청마다 쓰지는 않는다.
 
         API 토큰의 첫 사용은 등록을 다시 받아도 되는지 정하는 근거이므로 기록하지 못하면 요청을 실패시킨다. 그 밖의 기록은 참고용이다."""
         now, last, kind = self.clock(), principal["last_used_at"], principal["kind"]
         if last is None and kind == "api":
-            self.repo.touch_token(principal["id"], normalize_ts(now))
+            self.repo.touch_token(principal["id"], normalize_ts(now), principal["key_id"])
         elif last is None or last <= normalize_ts(now - USE_RECORD_INTERVAL[kind]):
             try:
-                self.repo.touch_token(principal["id"], normalize_ts(now))
+                self.repo.touch_token(principal["id"], normalize_ts(now), principal["key_id"])
             except RepositoryError as exc:
                 log.warning("토큰 사용 시각을 남기지 못했다: %s", exc)

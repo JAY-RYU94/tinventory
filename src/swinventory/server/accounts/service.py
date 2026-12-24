@@ -12,6 +12,7 @@ from typing import Any, Callable, Iterator, Mapping
 from fastapi import HTTPException
 
 from swinventory.server.accounts.base import username_key
+from swinventory.server.accounts.keys import SigningKeys
 from swinventory.server.accounts.own import OwnAccount
 from swinventory.server.accounts.passwords import check_new_password, password_hash
 from swinventory.server.accounts.tokens import ROLES_WITHIN, roles_of
@@ -35,12 +36,7 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
 class Accounts(OwnAccount):
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], box: Callable[[], SecretBox], env: Mapping[str, str],
                  require_mfa: str):
-        super().__init__(repo, clock, box, self.signing_key, require_mfa)
-        self.box = box
-        key = env.get("SWINV_JWT_SECRET", "")
-        if key and len(key.encode()) < 32:
-            raise ValueError("SWINV_JWT_SECRET 는 32바이트 이상이어야 합니다.")
-        self._key = key.encode() if key else None
+        super().__init__(repo, clock, box, SigningKeys(env, box), require_mfa)
         self.legacy_roles: Callable[[str], set[str]] = lambda _: set()
         username, password = env.get("SWINV_ADMIN_USERNAME"), env.get("SWINV_ADMIN_PASSWORD")
         if bool(username) != bool(password):
@@ -53,9 +49,6 @@ class Accounts(OwnAccount):
             with repo.auth_lock():
                 if not repo.list_users():
                     repo.create_user(first)
-
-    def signing_key(self) -> bytes:
-        return self._key if self._key is not None else self.box().derive_key(b"swinventory.jwt.hs256.v1")
 
     # --- 권한 ---
 

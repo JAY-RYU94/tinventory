@@ -5,15 +5,22 @@
 """
 from __future__ import annotations
 
+import logging
 import os
+from datetime import datetime, timezone
 from typing import Mapping
 
 from fastapi import FastAPI
 
 from swinventory.server.accounts import FirstAdminError
+from swinventory.server.accounts.keys import SigningKeys
+from swinventory.server.accounts.tokens import TokenRegistry, TokenStatus
 from swinventory.server.app import create_app
 from swinventory.server.config import ServerConfig
 from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.secrets import SecretBox, SecretError, unlisted_key_file
+
+log = logging.getLogger("swinventory.server")
 
 
 def repo_from_env(env: Mapping[str, str] = os.environ, *, statement_timeout_ms: int | None = None) -> SqlInventoryRepository:
@@ -29,6 +36,26 @@ def create_app_from_env(env: Mapping[str, str] = os.environ) -> FastAPI:
             or any(u["active"] and u["role"] == "admin" for u in repo.list_users())):
         raise SystemExit("토큰 또는 관리자 계정이 필요합니다(SWINV_*_TOKENS 또는 SWINV_ADMIN_USERNAME/PASSWORD). 인증 없이 기동하지 않는다.")
     try:
-        return create_app(repo, config.api_settings(), env=env, api_docs_enabled=config.api_docs_enabled)
-    except FirstAdminError as exc:
+        app = create_app(repo, config.api_settings(), env=env, api_docs_enabled=config.api_docs_enabled)
+        _check_keys(env, repo)
+    except (FirstAdminError, SecretError) as exc:
         raise SystemExit(str(exc)) from None
+    return app
+
+
+def _check_keys(env: Mapping[str, str], repo: SqlInventoryRepository) -> None:
+    """키가 없거나 바뀐 것은 첫 로그인 때가 아니라 기동할 때 알린다. 쓸 수 없는 키면 SecretError."""
+    if path := unlisted_key_file(env):
+        lost = "저장된 AI 키와 다중 인증을 읽을 수 없습니다" if env.get("SWINV_JWT_SECRET") else \
+            "이미 나간 로그인과 토큰이 모두 무효가 되고, 저장된 AI 키와 다중 인증을 읽을 수 없습니다"
+        log.warning("키 파일 %s 에 SWINV_SECRET_KEY 와 다른 키가 있습니다. 그 파일의 키를 써 왔다면 %s. 파일의 내용을 SWINV_SECRET_KEY_PREVIOUS 에 적고 "
+                    "다시 시작한 뒤 rotate-secrets 명령을 실행하세요. 더 쓰지 않는 파일이면 지우세요.", path, lost)
+    tokens = repo.list_tokens()
+    if not tokens and not repo.list_users():
+        return  # 발급한 것이 없으면 키를 아직 만들지 않는다
+    keys = SigningKeys(env, lambda: SecretBox.from_env(env))
+    log.info("토큰 서명 키 %s, 함께 받는 이전 키 %d개. 서버를 여러 대 띄우면 이 값이 모두 같아야 합니다.", keys.current_id, len(keys.accepted) - 1)
+    registry = TokenRegistry(repo, lambda: datetime.now(timezone.utc), keys)
+    if dead := sum(registry.status_of(token) is TokenStatus.KEY_CHANGED for token in tokens):
+        log.warning("키가 바뀌어 무효가 된 토큰이 %d개 있습니다. 이전 키를 SWINV_SECRET_KEY_PREVIOUS 나 SWINV_JWT_SECRET_PREVIOUS 에 적고 다시 시작하면 "
+                    "그대로 쓸 수 있습니다. 일부러 버린 키라면 그 토큰을 쓰던 서버를 다시 등록하세요.", dead)

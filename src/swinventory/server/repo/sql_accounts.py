@@ -83,9 +83,9 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         with self._conn() as c:
             return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.host_id == host_id)).mappings()]
 
-    def touch_token(self, token_id: str, at: str) -> None:
+    def touch_token(self, token_id: str, at: str, key_id: str) -> None:
         with self._conn(write=True) as c:
-            c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at))
+            c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at, key_id=key_id))
 
     def revoke_token(self, token_id: str) -> dict[str, Any] | None:
         token = S.access_tokens.c.id == token_id
