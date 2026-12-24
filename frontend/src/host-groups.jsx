@@ -26,7 +26,7 @@ export function hostOptions(hosts, selected) {
   return options;
 }
 
-export function HostGroups({ entries, label, previewTitle, renderGroup, showOwners = false }) {
+export function HostGroups({ entries, label, previewTitle, renderGroup, showOwners = false, emptyMessage = "조건에 맞는 서버 데이터가 없습니다." }) {
   const duplicates = new Map();
   for (const { host } of entries) duplicates.set(host.hostname, (duplicates.get(host.hostname) || 0) + 1);
   const preview = previewTitle != null;
@@ -40,7 +40,7 @@ export function HostGroups({ entries, label, previewTitle, renderGroup, showOwne
     {entries.map((entry) => <HostGroup key={entry.host.host_id} entry={entry}
       duplicate={duplicates.get(entry.host.hostname) > 1} preview={preview} label={label}
       renderGroup={renderGroup} showOwners={showOwners} />)}
-    {!entries.length && <div className="empty">조건에 맞는 서버 데이터가 없습니다.</div>}
+    {!entries.length && <div className="empty">{emptyMessage}</div>}
   </div>;
 }
 

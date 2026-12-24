@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { SubmitAccessNote } from "./approval-actions";
 import { batchSecuritySummary, batchStatusSummary } from "./approval-detail";
 import { IMPACT_STATUS, labelOptions, REQUEST_STATUS } from "./labels";
+import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg } from "./session";
-import { compactKstTime } from "./time";
+import { deadlineEl } from "./time";
 import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortableGrid, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
 
@@ -100,7 +101,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
     { title: "보안 영향", cls: "batch-queue-security", render: (row) => <span className="batch-impact">{batchSecuritySummary(row)}</span> },
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
-    { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => compactKstTime(row.due_at) },
+    { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
     { title: "요청 번호", cls: "batch-queue-number", serverSort: "batch_no", render: (row) => batchLink(row, row.batch_no) },
   ];
   const [localIndex, localDirection] = localSort.split(":");
@@ -140,12 +141,6 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         data-scope={scope} aria-current={scope === filters.scope ? "page" : undefined}
         href={hashOf(base, { ...query, scope, status: "", page: "" })}>{scopeLabels[scope]}</a>)}
     </nav>
-    <div className="batch-host-filter">
-      {filters.host && <span className="table-filter-context" title={`host_id: ${filters.host}`}>
-        호스트 범위: {label}{assetNo ? ` · 자산 ${assetNo}` : ""}{" "}
-        <button type="button" className="link" aria-label="호스트 범위 해제" onClick={() => apply({ host: "", q: search })}>해제</button>
-      </span>}
-    </div>
     <GridFrame title="요청 목록" icon="sw-requests" actions={actions} toolbar={<>
         <SortSelect columns={columns} value={sortedValue} onChange={changeSort} label="표 정렬 기준" />
         <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
@@ -159,6 +154,8 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
           clearTimeout(searchTimer.current);
           searchTimer.current = setTimeout(() => apply({ q: value }), 250);
         }} />
+        {filters.host && <FilterChip text={`호스트: ${label}${assetNo ? ` · 자산 ${assetNo}` : ""}`} label="호스트"
+          onRemove={() => { apply({ host: "", q: search }); searchRef.current.focus(); }} />}
         <span className="table-toolbar-result" role="status" aria-live="polite">
           {result.loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${result.total}건`}
         </span>

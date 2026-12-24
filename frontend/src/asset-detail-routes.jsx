@@ -8,7 +8,7 @@ import {
 } from "./labels";
 import { enc, hashOf, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { api, errMsg, isAdmin } from "./session";
-import { compactKstTime, timeEl } from "./time";
+import { timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 
@@ -75,7 +75,7 @@ export async function viewAssetDetail(id, q) {
       <span><b>OS</b>{osName}</span>
       <span><b>담당자</b>정 {assetOwnerValue(asset.primary_owner) || "미지정"} · 부 {assetOwnerValue(asset.secondary_owner) || "미지정"}</span>
       <span><b>연결</b>{assetStatusLabel(detail.status)}</span>
-      <span><b>마지막 수집</b>{hostDetail ? compactKstTime(hostDetail.host.last_seen) : <span className="muted">미수집</span>}</span>
+      <span><b>마지막 수집</b>{hostDetail ? timeEl(hostDetail.host.last_seen) : <span className="muted">미수집</span>}</span>
     </div>
     <nav className="view-tabs" aria-label="자산 상세 보기">
       {tabs.map(([key, label]) => <a href={hashOf(base, tabParams(key, state))} key={key} className={tab === key ? "active" : undefined}

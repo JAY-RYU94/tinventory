@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { assetCols, hostColumn, link } from "./cells";
+import { assetCols, hostColumn, imageLink, link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { AdminNote } from "./form-controls";
 import { badge, containerStateBadge, containerStateLabel } from "./labels";
@@ -8,12 +8,13 @@ import { enc, hashOf, replaceQuery, setQuery, withFormat } from "./navigation";
 import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 
-// 이미지 태그는 현재 클러스터 범위를 유지하며 컨테이너 목록을 연다.
 const imageRef = (repo, tag) => (!tag ? repo : tag.startsWith("sha256:") ? `${repo}@${tag}` : `${repo}:${tag}`);
 const containerListHash = (params) => hashOf("#/containers/list", params);
-const tagBadges = (repo, tags, cluster) => tags.map((tag) => <a className="badge neutral" key={tag.tag}
+// 이미지 화면의 범위(클러스터, 종료된 컨테이너 포함)를 그대로 지키며 컨테이너 목록을 연다. 목록은 active 가 없으면 종료된 것까지 보여 준다.
+const imageContainers = (image, { cluster, all }) => containerListHash({ image, cluster, active: all ? "" : "1" });
+const tagBadges = (repo, tags, scope) => tags.map((tag) => <a className="badge neutral" key={tag.tag}
   title={`호스트 ${tag.host_count}대 · 컨테이너 ${tag.container_count}개 — 이 이미지를 쓰는 컨테이너 보기`}
-  href={containerListHash({ image: imageRef(repo, tag.tag), cluster: cluster || "", active: "1" })}>{tag.tag || "(태그 없음)"} ×{tag.host_count}</a>);
+  href={imageContainers(imageRef(repo, tag.tag), scope)}>{tag.tag || "(태그 없음)"} ×{tag.host_count}</a>);
 const clusterLabel = (id) => (id === "unknown" ? "미확인" : String(id).slice(0, 8));
 const containerTabs = (active) => <ViewTabs label="컨테이너 보기" active={active} links={[
   ["clusters", "클러스터", "#/containers"], ["images", "이미지", "#/containers/images"],
@@ -109,17 +110,17 @@ async function clusterDetail(id) {
       actions: <a className="button-link" href={target()}>컨테이너 {d.containers.length}개 보기 →</a> }} />
     <SortableGrid columns={namespaceColumns} rows={d.namespaces} frame={{ title: "네임스페이스", icon: "containers" }}
       emptyMessage="실행 중인 파드가 없습니다." />
-    <SortableGrid columns={imageColumns(id)} rows={d.images} frame={{ title: "이미지", icon: "containers" }}
+    <SortableGrid columns={imageColumns({ cluster: id })} rows={d.images} frame={{ title: "이미지", icon: "containers" }}
       emptyMessage="이미지가 없습니다." />
   </div>;
 }
 
-// cluster 를 주면 이미지 링크·태그 배지가 그 클러스터 범위로 이어진다.
-function imageColumns(cluster) {
+// 이미지 링크와 태그 배지는 지금 목록의 범위(cluster, all)로 이어진다.
+function imageColumns(scope) {
   return [
-    { title: "이미지", mono: true, sort: (i) => i.repo, render: (i) => link(i.repo, hashOf(`#/containers/images/${enc(i.repo)}`, { cluster: cluster || "" })) },
+    { title: "이미지", mono: true, sort: (i) => i.repo, render: (i) => imageLink(i.repo, i.repo, scope) },
     { title: "호스트", desc: true, sort: (i) => i.host_count, render: (i) => i.host_count }, { title: "컨테이너", desc: true, sort: (i) => i.container_count, render: (i) => i.container_count },
-    { title: "태그(호스트 수)", sort: (i) => i.tag_count, render: (i) => <>{tagBadges(i.repo, i.tags, cluster)}{i.tag_count > 1 && badge("버전 혼재", "warn")}</> },
+    { title: "태그(호스트 수)", sort: (i) => i.tag_count, render: (i) => <>{tagBadges(i.repo, i.tags, scope)}{i.tag_count > 1 && badge("버전 혼재", "warn")}</> },
   ];
 }
 
@@ -133,7 +134,7 @@ async function imagesView(q) {
   };
   return <CollectionGrid title="컨테이너·쿠버네티스" tabs={containerTabs("images")}
     frame={{ title: "이미지", icon: "containers" }} initial={initial} initialResult={await load(initial)}
-    load={load} columns={imageColumns()} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
+    load={load} columns={imageColumns({ all: initial.all })} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     search={{ label: "이미지 검색", placeholder: "이미지 검색 (예: nginx)" }}
     filters={(criteria, go) => <GridToggle label="종료된 컨테이너 포함" checked={!!criteria.all}
       onChange={(all) => go({ all: all ? "1" : "" })} />}
@@ -142,35 +143,35 @@ async function imagesView(q) {
 }
 
 async function imageDetail(repo, q) {
-  const cluster = q.get("cluster") || "";
-  const path = `/v1/images/${repo.split("/").map(enc).join("/")}`;
   const base = `#/containers/images/${enc(repo)}`;
-  const scope = cluster && <FilterChip text={`클러스터: ${clusterLabel(cluster)}`} label="클러스터 범위" onRemove={() => setQuery(base, {})} />;
-  const back = <a className="back-link" href="#/containers/images">← 이미지</a>;
+  const scope = { cluster: q.get("cluster") || "", all: q.get("all") || "" };
+  const { cluster, all } = scope;
+  const params = new URLSearchParams({ active: all ? "false" : "true", ...(cluster && { cluster }) });
   let detail;
-  try { detail = await api(cluster ? `${path}?cluster=${enc(cluster)}` : path); }
+  try { detail = await api(`/v1/images/${repo.split("/").map(enc).join("/")}?${params}`); }
   catch (err) {
-    if (err.status !== 404 || !cluster) throw err;
-    return <div data-title={repo}>{back}<h1 className="mono">{repo}</h1>
-      <div className="toolbar">{scope}</div>
-      <div className="empty">이 클러스터에는 이 이미지를 쓰는 컨테이너가 없습니다. 범위를 해제하면 전체를 볼 수 있습니다.</div>
-    </div>;
+    if (err.status !== 404) throw err;
+    detail = { repo, tags: [], containers: [] }; // 이 범위에는 없지만 범위를 넓히면 있을 수 있다
   }
-  const href = containerListHash({ image: detail.repo, cluster, active: "1" });
-  return <CollectionGrid before={back} title={detail.repo} titleClass="mono" documentTitle={detail.repo}
-    frame={{ title: "이 이미지를 쓰는 컨테이너", icon: "containers", actions: <a className="button-link" href={href}>목록에서 검색·CSV 내보내기 →</a> }}
-    initial={{}} initialResult={{ rows: detail.containers }} columns={containerColumns()}
-    groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
-    summary={<>{scope && <div className="toolbar">{scope}</div>}<h2>태그 분포</h2>
-      <TagDistribution tags={detail.tags}
-        open={(tag) => { location.hash = containerListHash({ image: imageRef(detail.repo, tag), cluster, active: "1" }); }} />
-    </>} />;
+  return <CollectionGrid before={<a className="back-link" href={hashOf("#/containers/images", { all })}>← 이미지</a>}
+    title={detail.repo} titleClass="mono" documentTitle={detail.repo}
+    frame={{ title: "이 이미지를 쓰는 컨테이너", icon: "containers", actions: detail.containers.length > 0 &&
+      <a className="button-link" href={imageContainers(detail.repo, scope)}>목록에서 검색·CSV 내보내기 →</a> }}
+    initial={scope} initialResult={{ rows: detail.containers }} columns={containerColumns()}
+    groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }} navigate={(criteria) => setQuery(base, criteria)}
+    filters={(criteria, go) => <>
+      <GridToggle label="종료된 컨테이너 포함" checked={!!all} onChange={(checked) => go({ all: checked ? "1" : "" })} />
+      {cluster && <FilterChip text={`클러스터: ${clusterLabel(cluster)}`} label="클러스터" onRemove={() => go({ cluster: "" })} />}
+    </>}
+    emptyMessage={`${cluster ? "이 클러스터에는 " : ""}이 이미지를 쓰는 컨테이너가 없습니다${all ? "" : "(종료된 컨테이너 제외)"}.${
+      cluster ? " 클러스터 범위를 해제하면 전체를 볼 수 있습니다." : ""}`}
+    summary={detail.tags.length > 0 && <><h2>태그 분포</h2><TagDistribution tags={detail.tags}
+      open={(tag) => { location.hash = imageContainers(imageRef(detail.repo, tag), scope); }} /></>} />;
 }
 
 function TagDistribution({ tags, open }) {
   const max = Math.max(1, ...tags.map((tag) => tag.host_count));
   return <div className="panel">
-    {!tags.length && <div className="empty">데이터가 없습니다.</div>}
     <div className="bars">{tags.map(({ tag, host_count: count }) => {
       const label = tag || "(태그 없음)";
       return <button className="bar" key={label} type="button" title={`${label} · ${count}호스트`} onClick={() => open(tag)}>

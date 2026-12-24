@@ -1,4 +1,4 @@
-// 시각: 목록은 'YYYY-MM-DD HH:mm' 로 줄이고 전체 시각은 툴팁(title)에 둔다.
+// 시각은 모든 화면이 브라우저의 시간대로 'YYYY-MM-DD HH:mm' 을 보여 준다. 초와 시간대는 툴팁(title)에 둔다.
 const pad2 = (n) => String(n).padStart(2, "0");
 export function fmtTime(iso) {
   if (!iso) return "-";
@@ -8,7 +8,7 @@ export function fmtTime(iso) {
 }
 export function fmtFull(iso) {
   const d = new Date(iso);
-  return isNaN(d) ? String(iso) : d.toLocaleString("ko-KR", { hour12: false });
+  return isNaN(d) ? String(iso) : d.toLocaleString("ko-KR", { hour12: false, timeZoneName: "short" });
 }
 // 서버에 보내는 UTC 시각(초 단위, …Z). 시각으로 읽을 수 없으면 빈 문자열이다.
 export function utcTime(value) {
@@ -22,6 +22,7 @@ export function localMidnightUtc(ymd) {
   return utcTime(midnight) || midnight;
 }
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
+export const deadlineEl = (iso) => iso ? timeEl(iso) : <span className="muted">미지정</span>;
 export const stamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
 export function ago(iso) {
   const d = new Date(iso);
@@ -33,14 +34,3 @@ export function ago(iso) {
   return `${Math.round(s / 86400)}일 전`;
 }
 export const agoEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{ago(iso)}</time> : "-";
-export const compactKstTime = (iso) => {
-  if (!iso) return <span className="muted">미지정</span>;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return <time dateTime={iso} title={String(iso)}>{String(iso)}</time>;
-  const parts = new Map(new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(date).map((part) => [part.type, part.value]));
-  const full = `${parts.get("year")}-${parts.get("month")}-${parts.get("day")} ${parts.get("hour")}:${parts.get("minute")} KST`;
-  return <time dateTime={iso} title={full}>{parts.get("month")}-{parts.get("day")} {parts.get("hour")}:{parts.get("minute")}</time>;
-};
