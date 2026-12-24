@@ -108,6 +108,12 @@ SPILLED_CELLS_JS = """() => {
 }"""
 
 
+def log_in(page, username: str, password: str) -> None:
+    page.get_by_label("ID", exact=True).fill(username)
+    page.get_by_label("비밀번호", exact=True).fill(password)
+    page.get_by_role("button", name="로그인", exact=True).click()
+
+
 def spilled_cells(page) -> list[list]:
     """글자가 옆 칸과 겹치거나 날짜 중간에서 줄이 바뀐 표 칸: [글자, 칸의 너비, 넘친 폭]"""
     return page.evaluate(SPILLED_CELLS_JS)

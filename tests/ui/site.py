@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_A = "a1" * 32
 BIG_HOST = "b" * 32
 RD, ADM, ING = "rd", "adm", "ing"
+PASSWORD = "correct horse battery staple"
 
 
 @contextmanager
@@ -55,7 +56,7 @@ def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None)
 
 def sign_in(base: str, username: str, role: str) -> str:
     """개인 계정을 만들어 로그인한 토큰. 승인·판정처럼 누가 했는지 남기는 일은 공용 토큰으로 할 수 없다."""
-    account = {"username": username, "password": "correct horse battery staple"}
+    account = {"username": username, "password": PASSWORD}
     call(base, "/v1/users", method="POST", body={**account, "role": role})
     return call(base, "/v1/auth/login", method="POST", body=account)["access_token"]
 

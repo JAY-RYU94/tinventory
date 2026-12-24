@@ -29,10 +29,12 @@ export const { api, download } = createApiClient({ getToken: () => session.token
 
 // 지금 토큰의 역할과 로그인 종류를 읽는다. 쓸 수 없는 토큰이면 로그인 화면으로 보내고 false 를 돌려준다.
 export async function loadIdentity() {
+  const { token } = session;
   try {
-    session.role = (await api("/v1/whoami")).role;
-    const me = await api("/v1/auth/me");
-    session.authKind = me.kind; session.userId = me.user_id;
+    const [{ role }, me] = await Promise.all([api("/v1/whoami"), api("/v1/auth/me")]);
+    if (session.token !== token) return false; // 기다리는 동안 로그아웃했거나 다른 계정으로 로그인했다
+    // 한꺼번에 넣는다. 역할만 먼저 넣으면 그 사이에 옮긴 화면이 개인 로그인인 줄 모른다.
+    Object.assign(session, { role, authKind: me.kind, userId: me.user_id });
   } catch (err) {
     if (err.status === 401) return false; // api 가 이미 세션을 끝냈다
     if (err.status === 403) { endSession("이 토큰으로는 조회할 수 없습니다(수집 전용)."); return false; }
