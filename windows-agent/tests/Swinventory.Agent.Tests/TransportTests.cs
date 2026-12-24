@@ -139,7 +139,11 @@ public class FileSpoolTests : IDisposable
     {
         var sp = new FileSpool(Dir, 10);
         sp.Put(Fx.Snap(1)); sp.Put(Fx.Snap(2));
-        foreach (var item in sp.Pending()) sp.Reject(item, "서버 응답 422");
+        foreach (var item in sp.Pending())
+        {
+            File.SetLastWriteTimeUtc(item.Path, DateTime.UtcNow.AddDays(-20));       // 기한은 보관한 때가 아니라 격리한 때부터 센다
+            sp.Reject(item, "서버 응답 422");
+        }
         var files = Directory.GetFiles(Path.Combine(Dir, "rejected"), "*.json");
         Assert.All(files, f => Assert.Equal("서버 응답 422", File.ReadAllText(f + ".reason.txt")));
         File.SetLastWriteTimeUtc(files[0], DateTime.UtcNow.AddDays(-15));
@@ -201,6 +205,52 @@ public class FileSpoolTests : IDisposable
     }
 
     [Fact]
+    public async Task A_stored_snapshot_appears_only_once_it_is_complete()
+    {
+        var snapshot = Fx.Snap(1);
+        snapshot.Hostname = new string('x', 8_000_000);
+        var storing = Task.Run(() => new FileSpool(Dir, 3).Put(snapshot));
+        var seen = Array.Empty<string>();
+        while (seen.Length == 0 && !storing.IsFaulted) seen = Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*.json") : seen;
+        Assert.InRange(new FileInfo(seen[0]).Length, 8_000_000, long.MaxValue);
+        await storing;
+    }
+
+    [Fact]
+    public async Task Two_runs_can_use_the_same_spool()
+    {
+        // 예약 작업이 보관하는 동안 사람이 부른 flush 가 보내고 지운다
+        var (stored, stop) = (0, false);
+        var sending = Task.Run(() =>
+        {
+            var other = new FileSpool(Dir, 1000);
+            while (!Volatile.Read(ref stop)) foreach (var item in other.Pending()) other.Delete(item);
+        });
+        var spool = new FileSpool(Dir, 1000);
+        try { for (; stored < 1500; stored++) spool.Put(Fx.Snap(stored % 60)); }
+        finally { Volatile.Write(ref stop, true); }
+        await sending;
+        Assert.Equal(1500, stored);
+    }
+
+    [Fact]
+    public void An_old_item_that_cannot_be_deleted_does_not_block_the_rest()
+    {
+        var rejected = Path.Combine(Dir, "rejected");
+        foreach (var name in new[] { "a.json", "b.json" })
+        {
+            Directory.CreateDirectory(rejected);
+            File.WriteAllText(Path.Combine(rejected, name), "{}");
+            File.SetLastWriteTimeUtc(Path.Combine(rejected, name), DateTime.UtcNow.AddDays(-15));
+        }
+        Directory.CreateDirectory(Path.Combine(rejected, "a.json.reason.txt"));      // 파일로는 지울 수 없다(시험을 root 로 돌리면 권한으로는 막을 수 없다)
+        var spool = new FileSpool(Dir, 10);
+        spool.Put(Fx.Snap(1));
+        Assert.Equal(new[] { "01" }, Seconds(spool));
+        Assert.False(File.Exists(Path.Combine(rejected, "b.json")));
+    }
+
+    [Fact]
     public void A_place_that_cannot_hold_the_spool_is_a_spool_error()
     {
         File.WriteAllText(Dir, "");                                  // 파일이 있는 자리에는 폴더를 만들 수 없다
@@ -212,7 +262,7 @@ public class SpoolingTransportTests : IDisposable
 {
     private readonly string _dir = Fx.TempDir();
     private readonly StringWriter _log = new();
-    private DateTimeOffset _now = Fx.Now;
+    private TimeSpan _uptime = TimeSpan.FromDays(3);
     public void Dispose() => Fx.Remove(_dir);
 
     private sealed class Server(Func<Snapshot, Exception?> answer) : ITransport
@@ -236,8 +286,10 @@ public class SpoolingTransportTests : IDisposable
     {
         var inner = new Server(answer);
         var spool = new FileSpool(dir ?? Path.Combine(_dir, "s"), 50);
-        return (new SpoolingTransport(inner, spool, new AgentLog(() => _now, new ConsoleSink(_log)), () => _now), inner, spool);
+        return (new SpoolingTransport(inner, spool, Log(), () => _uptime), inner, spool);
     }
+
+    private AgentLog Log() => new(() => Fx.Now, new ConsoleSink(_log));
 
     private (SpoolingTransport T, Server Inner, FileSpool Spool) Script(params Exception?[] steps)
     {
@@ -417,7 +469,7 @@ public class SpoolingTransportTests : IDisposable
     [Fact]
     public void A_slow_backlog_leaves_time_to_store_the_current_snapshot()
     {
-        var (t, inner, sp) = Make(s => { _now += TimeSpan.FromSeconds(50); return null; });
+        var (t, inner, sp) = Make(s => { _uptime += TimeSpan.FromSeconds(50); return null; });
         for (var n = 1; n <= 8; n++) sp.Put(Fx.Snap(n));
         Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(9)));
         Assert.Equal(new[] { "01", "02", "03" }, inner.Sent);         // 두 에이전트 모두 2분까지 다시 보낸다
@@ -432,7 +484,7 @@ public class SpoolingTransportTests : IDisposable
         var (t, inner, sp) = Make(s => Second(s) == "01" ? Down() : null);
         t.Send(Fx.Snap(1));
         var tooSmall = new FileSpool(Path.Combine(_dir, "s"), 50, maxBytes: 10);
-        var limited = new SpoolingTransport(inner, tooSmall, new AgentLog(() => _now, new ConsoleSink(_log)), () => _now);
+        var limited = new SpoolingTransport(inner, tooSmall, Log());
         Assert.Equal(SendOutcome.Sent, limited.Send(Fx.Snap(2)));
         Assert.Equal(new[] { "02" }, inner.Sent);
         Assert.Equal(new[] { "01" }, Waiting(sp));
@@ -440,16 +492,56 @@ public class SpoolingTransportTests : IDisposable
     }
 
     [Fact]
-    public void A_spool_that_cannot_be_opened_does_not_hold_back_the_current_snapshot()
+    public void A_spool_that_breaks_while_resending_does_not_hold_back_the_current_snapshot()
     {
-        var (t, inner, _) = Make(_ => null);
-        var expired = Path.Combine(_dir, "s", "rejected", "old.json");
-        Directory.CreateDirectory(expired + ".reason.txt");          // 지울 때가 됐지만 지워지지 않는다(시험을 root 로 돌리면 권한으로는 막을 수 없다)
-        File.WriteAllText(expired, "{}");
-        File.SetLastWriteTimeUtc(expired, DateTime.UtcNow.AddDays(-15));
-        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(1)));
-        Assert.Equal(new[] { "01" }, inner.Sent);
+        var (t, inner, sp) = Make(s => Second(s) == "01" ? new PermanentTransportException("422") : null);
+        sp.Put(Fx.Snap(1));
+        File.WriteAllText(Path.Combine(_dir, "s", "rejected"), "");  // 격리할 폴더를 만들 수 없다
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(2)));
+        Assert.Equal(new[] { "02" }, inner.Sent);
         Assert.Contains("현재 스냅샷은 바로 보냅니다", _log.ToString());
+    }
+
+    [Fact]
+    public void A_rejected_token_and_a_snapshot_that_cannot_be_stored_are_both_reported()
+    {
+        var full = new FileSpool(Path.Combine(_dir, "s"), 50, maxBytes: 10);
+        var t = new SpoolingTransport(new Server(_ => new TokenRejectedException("HTTP 401", 401)), full, Log());
+        Assert.Throws<TokenRejectedException>(() => t.Send(Fx.Snap(1)));
+        Assert.Contains("ERROR 스냅샷이 스풀 용량 상한을 넘었습니다", _log.ToString());
+    }
+
+    [Fact]
+    public void A_delivered_snapshot_stays_delivered_when_the_suspects_cannot_be_quarantined()
+    {
+        var (t, _, sp) = Make(s => Second(s) == "01" ? Error500() : null);
+        sp.Put(Fx.Snap(1), failures: 2);
+        File.WriteAllText(Path.Combine(_dir, "s", "rejected"), "");
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(2)));
+        Assert.Contains("ERROR 스풀을 쓰지 못했습니다", _log.ToString());
+        Assert.Equal(new[] { "01" }, Waiting(sp));
+    }
+
+    [Fact]
+    public void Snapshots_lost_to_the_limit_are_reported()
+    {
+        var t = new SpoolingTransport(new Server(_ => Down()), new FileSpool(Path.Combine(_dir, "s"), 1), Log());
+        t.Send(Fx.Snap(1));
+        Assert.DoesNotContain("지웠습니다", _log.ToString());
+        t.Send(Fx.Snap(2));
+        Assert.Contains("가장 오래된 스냅샷 1건을 지웠습니다", _log.ToString());
+    }
+
+    [Fact]
+    public void What_another_run_sent_in_the_meantime_is_skipped_without_an_error()
+    {
+        FileSpool? other = null;
+        var (t, inner, sp) = Make(s => { if (Second(s) == "01") other!.Delete(other.Pending()[1]); return null; });
+        other = sp;
+        for (var n = 1; n <= 3; n++) sp.Put(Fx.Snap(n));
+        t.Flush();
+        Assert.Equal(new[] { "01", "03" }, inner.Sent);
+        Assert.DoesNotContain("ERROR", _log.ToString());
     }
 
     [Fact]

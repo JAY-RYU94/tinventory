@@ -14,6 +14,7 @@ internal sealed class TestPki : IDisposable
     public string CaPem => Path.Combine(Dir, "ca.pem");
     public string ClientPem => Path.Combine(Dir, "client.pem");
     public string ClientKey => Path.Combine(Dir, "client.key");
+    public string IntermediatePem => _intermediate!.ExportCertificatePem();
     public X509Certificate2 Server { get; }
     private readonly X509Certificate2 _ca;
     private readonly X509Certificate2? _intermediate;
@@ -65,7 +66,7 @@ internal sealed class TestPki : IDisposable
         return key is RSA r ? issued.CopyWithPrivateKey(r) : issued.CopyWithPrivateKey((ECDsa)key);
     }
 
-    public HttpsServer Serve(bool requireClientCert) => new(Server, _ca, _intermediate, requireClientCert);
+    public HttpsServer Serve(bool requireClientCert, bool sendIntermediate = true) => new(Server, _ca, sendIntermediate ? _intermediate : null, requireClientCert);
 
     public void Dispose()
     {

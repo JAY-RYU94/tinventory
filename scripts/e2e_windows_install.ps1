@@ -18,6 +18,7 @@ param([string]$Python = 'python', [string]$ExePath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$PSDefaultParameterValues = @{ '*-ScheduledTask*:TaskPath' = '\' }
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { Write-Verbose "콘솔이 없습니다: $_" }
 
 $Root = Split-Path $PSScriptRoot
@@ -98,7 +99,7 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds = 120) {
 # 시험용 일반 사용자로 cmd 명령을 실행한 종료 코드. 실행하지 못했으면 -1 이다.
 function Invoke-AsUser([string]$Command) {
     try {
-        (Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c $Command" -Credential $Credential `
+        (Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c $Command < NUL" -Credential $Credential `
             -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -Wait -PassThru).ExitCode
     }
     catch { Write-Host "  | 일반 사용자로 실행하지 못했습니다: $_"; -1 }
@@ -220,7 +221,9 @@ $HttpUrl, $TlsUrl, $MtlsUrl, $SilentUrl, $ClosedUrl = "http://127.0.0.1:$($ports
 Copy-Item -LiteralPath $ExePath -Destination (Join-Path $Agents 'swinventory-agent-win-x64.exe')
 Copy-Item -LiteralPath $Installer -Destination (Join-Path $Agents 'install.ps1')
 
+$Shells = @($WindowsPowerShell) + @(Get-Command pwsh.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
 $ToHttp = '-ServerUrl', $HttpUrl, '-AllowInsecureHttp'
+$ToMtls = '-ServerUrl', $MtlsUrl, '-CaFile', "$Certs\ca.pem", '-ClientCert', "$Certs\client.pem", '-ClientKey', "$Certs\client.key"
 $WithAgent = '-ExePath', $ExePath
 $WithToken = '-TokenFile', $EnrollFile
 $Server = $Credential = $null
@@ -244,11 +247,38 @@ try {
         Check '거부한 폴더를 그대로 둔다' ((Get-Access $DataDir).Owner -eq $TestUserSid -and -not (Get-ChildItem -LiteralPath $DataDir -Force)) "소유자 $((Get-Access $DataDir).Owner)"
         Remove-Item -LiteralPath $DataDir -Recurse -Force
 
+        Set-Content -LiteralPath (Join-Path $Elsewhere 'new-token') -Value 'keep'
         [void](New-Item -ItemType Junction -Path $DataDir -Target $Elsewhere)
         Check-Exit '관리자가 만든 것이라도 다른 곳을 가리키는 정션이면 설치를 거부한다' (Invoke-Installer ($ToHttp + $WithAgent + $WithToken)) 1
-        Check '정션이 가리키는 폴더에 아무것도 쓰지 않는다' (-not (Get-ChildItem -LiteralPath $Elsewhere -Force))
+        Check-Exit '정션이면 제거도 거부한다' (Invoke-Installer @('-Uninstall', '-Purge')) 1
+        Check '정션이 가리키는 폴더에 쓰지도 지우지도 않는다' ((@(Get-ChildItem -LiteralPath $Elsewhere -Force | ForEach-Object { $_.Name }) -join ', ') -eq 'new-token')
         [IO.Directory]::Delete($DataDir)
+
+        [void](New-Item -ItemType Directory -Path $DataDir)
+        Set-Content -LiteralPath (Join-Path $DataDir 'other') -Value 'keep'
+        [void](New-Item -ItemType HardLink -Path (Join-Path $DataDir 'new-token') -Value (Join-Path $DataDir 'other'))
+        foreach ($shell in $Shells) { Check-Exit "다른 파일의 하드 링크가 들어 있으면 설치를 거부한다($(Split-Path -Leaf $shell))" (Invoke-Installer ($ToHttp + $WithAgent + $WithToken) $shell) 1 }
+        Check '링크된 파일의 내용을 바꾸지 않는다' ([IO.File]::ReadAllText((Join-Path $DataDir 'other')).Trim() -eq 'keep')
+        Remove-Item -LiteralPath $DataDir -Recurse -Force
         Check '거부한 설치는 실행 파일도 예약 작업도 남기지 않는다' (-not (Test-Installed) -and -not (Test-Path -LiteralPath $InstallDir))
+    }
+
+    Scenario '다른 사용자가 먼저 만든 예약 작업' {
+        foreach ($name in $TaskName, "\$TestUser\$TaskName") {
+            $code = Invoke-AsUser "schtasks.exe /Create /TN $name /TR cmd.exe /SC MINUTE /MO 600 /F"
+            Write-Host $(if ($code) { "SKIP 일반 사용자가 작업을 만들 수 없는 컴퓨터라 볼 것이 없다($name, schtasks 종료 코드 $code)" } else { "PASS 전제: 일반 사용자가 같은 이름의 작업을 만들 수 있다($name)" })
+        }
+        [void](Invoke-AsUser "mkdir `"$DataDir`"")
+        $refused = Invoke-Installer ($ToHttp + $WithAgent + $WithToken)
+        $hint = [regex]::Match($refused.Text, 'icacls "[^"]+" /setowner \S+ /T /L').Value
+        if ($hint) { Invoke-Expression "$hint | Out-Null" }
+        Check-Exit '거부할 때 안내한 명령으로 폴더의 소유자를 바꾸면 설치한다' (Invoke-Installer ($ToHttp + $WithAgent + $WithToken)) 0
+        $task = Get-ScheduledTask -TaskName $TaskName
+        Check '다른 사용자가 만든 작업의 주기를 이어받지 않는다' ($task.Triggers[0].Repetition.Interval -eq 'PT1H') $task.Triggers[0].Repetition.Interval
+        $disable, $delete = $(foreach ($change in "/Change /TN $TaskName /DISABLE", "/Delete /TN $TaskName /F") { Invoke-AsUser "schtasks.exe $change" })
+        Check '작업을 먼저 만든 사용자도 수집을 끄거나 지우지 못한다' ($disable -ne 0 -and $delete -ne 0 -and "$((Get-ScheduledTask -TaskName $TaskName).State)" -ne 'Disabled') "끄기 $disable, 지우기 $delete"
+        Check-Exit '모두 제거한다' (Invoke-Installer @('-Uninstall', '-Purge')) 0
+        Revoke-HostToken
     }
 
     Scenario '등록하지 못한 첫 설치' {
@@ -307,7 +337,7 @@ try {
         Edit-Config @{ project_scan_roots = @("$env:SystemRoot\System32\drivers\etc"); timeout = 45; spool_max_items = 7 }
         Set-Content -LiteralPath (Join-Path $DataDir 'memo.txt') -Value '관리자가 만든 파일'
         $settings, $token = (Get-Settings), [IO.File]::ReadAllText($TokenPath)
-        foreach ($shell in @($WindowsPowerShell) + @(Get-Command pwsh.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })) {
+        foreach ($shell in $Shells) {
             $name, $snapshot, $clock = (Split-Path -Leaf $shell), (Get-LastSnapshot), [Diagnostics.Stopwatch]::StartNew()
             Check-Exit "주소·토큰·주기를 다시 주지 않아도 업그레이드한다($name)" (Invoke-Installer $WithAgent $shell) 0
             Check "직접 시작한 수집의 결과를 본다. 등록 1분 뒤부터 도는 정기 실행을 기다리지 않는다($name)" ($clock.Elapsed.TotalSeconds -lt 60) "$([int]$clock.Elapsed.TotalSeconds)초"
@@ -323,8 +353,7 @@ try {
         try { Check-Exit '전제: 이 서버는 클라이언트 인증서가 없으면 받지 않는다' (Invoke-Native $Exe @('doctor', '--config', $ConfigPath, '--server-url', $MtlsUrl)) 1 }
         finally { Remove-Item Env:SWINV_CA_FILE }
         $known = Get-KeyFile
-        Check-Exit '사설 CA 와 클라이언트 인증서로 https 서버에 옮겨 간다' `
-            (Invoke-Installer ($WithAgent + @('-ServerUrl', $MtlsUrl, '-CaFile', "$Certs\ca.pem", '-ClientCert', "$Certs\client.pem", '-ClientKey', "$Certs\client.key"))) 0
+        Check-Exit '사설 CA 와 클라이언트 인증서로 https 서버에 옮겨 간다' (Invoke-Installer ($WithAgent + $ToMtls)) 0
         $results = 1..3 | ForEach-Object { Invoke-Collection }
         Check 'mTLS 로 거듭 수집해도 전달한다' (-not ($results | Where-Object { $_ })) "결과 $($results -join ', ')`n$(Get-LogTail)"
         $added = @(Get-KeyFile | Where-Object { $known -notcontains $_ })
@@ -357,6 +386,8 @@ try {
         Check-Exit '제거한다' (Invoke-Installer @('-Uninstall')) 0
         Check '실행 파일과 예약 작업은 지우고 설정·토큰은 남긴다' (-not (Test-Installed) -and (Test-Path -LiteralPath $ConfigPath) -and (Test-Path -LiteralPath $TokenPath))
         Check-Exit '남은 설정과 토큰으로 다시 설치한다' (Invoke-Installer $WithAgent) 0
+        Remove-Item -LiteralPath $ConfigPath
+        Check-Exit '설정을 지우고 설치 명령을 다시 실행해도 저장된 토큰을 이어 쓴다' (Invoke-Installer ($WithAgent + $WithToken + $ToMtls)) 0
         Start-StuckCollection
         Check-Exit '수집이 도는 중에도 모두 제거한다' (Invoke-Installer @('-Uninstall', '-Purge')) 0
         Check '폴더·예약 작업·개인키 사본이 남지 않는다' (-not ((Test-Installed) -or (Test-Path -LiteralPath $InstallDir) -or (Test-Path -LiteralPath $DataDir) -or (Get-AgentKey))) ((Get-AgentKey) -join "`n")
@@ -389,7 +420,10 @@ finally {
     if ((Test-Installed) -or (Test-Path -LiteralPath $DataDir)) { [void](Invoke-Installer @('-Uninstall', '-Purge')) }
     Stop-Server
     $Silent.Stop()
-    if ($Credential) { [void](Invoke-Native 'net.exe' @('user', $TestUser, '/delete')) }
+    if ($Credential) {
+        [void](Invoke-Native 'schtasks.exe' @('/Delete', '/TN', "\$TestUser\$TaskName", '/F'))
+        [void](Invoke-Native 'net.exe' @('user', $TestUser, '/delete'))
+    }
     if ($Failures -and (Test-Path -LiteralPath "$Work\server.log")) { Write-Host '== 서버 기록(마지막 20줄)'; Get-Content -LiteralPath "$Work\server.log" -Tail 20 | Write-Host }
     Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 }
