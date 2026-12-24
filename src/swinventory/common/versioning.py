@@ -6,20 +6,25 @@ from functools import lru_cache
 from typing import Iterable, NamedTuple
 
 _TOKEN = re.compile(r"\d+|[A-Za-z]+")
+_EPOCH = re.compile(r"\d+:")
 # 커널 이름에 붙는 배포판과 아키텍처. 커널의 종류나 번호가 아니다.
 _KERNEL_BUILD = re.compile(r"\b(?:(?:el|fc|amzn|deb)\d+(?:_\d+)?|bpo|x86_64|amd64|i[3-6]86|aarch64|arm64|armmp|ppc64le|powerpc64le|s390x|riscv64)")
 
 
 def version_key(version: str) -> tuple[tuple[int, int, str], ...]:
-    """숫자 토큰은 정수로, 문자 토큰은 소문자로 비교한다. 같은 위치에서는 숫자가 문자보다 새 버전."""
+    """정렬 키. dpkg·rpm 의 epoch(1:3.2.2 의 1)이 맨 앞이고 없으면 0 이다. 숫자 토큰은 정수로, 문자 토큰은 소문자로 비교하며
+    같은 위치에서는 숫자가 문자보다 새 버전이다."""
     return tuple(
         (1, int(tok), "") if tok.isdigit() else (0, 0, tok.lower())
-        for tok in _TOKEN.findall(version)
+        for tok in _TOKEN.findall(version if _EPOCH.match(version) else f"0:{version}")
     )
 
 
 def compare_versions(a: str, b: str) -> int:
+    """한쪽에만 epoch 이 있으면 빼고 비교한다. 사람은 1:3.2.2 를 3.2.2 라고 적는다."""
     ka, kb = version_key(a), version_key(b)
+    if bool(_EPOCH.match(a)) != bool(_EPOCH.match(b)):
+        ka, kb = ka[1:], kb[1:]
     return (ka > kb) - (ka < kb)
 
 

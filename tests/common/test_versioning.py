@@ -1,6 +1,6 @@
 import pytest
 
-from swinventory.common.versioning import compare_versions, latest_kernel, latest_version, parse_kernel
+from swinventory.common.versioning import compare_versions, latest_kernel, latest_version, parse_kernel, version_key
 
 
 def test_numeric_tokens_compare_as_numbers_not_strings():
@@ -22,6 +22,23 @@ def test_longer_version_with_same_prefix_is_newer():
 
 def test_windows_build_numbers():
     assert compare_versions("10.0.22631.3085", "10.0.22631.3155") == -1
+
+
+@pytest.mark.parametrize("a, b, expected", [
+    ("1:3.2.2-6.el9", "3.2.2", 1),
+    ("32:9.16.23-18.el9", "9.18", -1),
+    ("9.18", "32:9.16.23-18.el9", 1),
+    ("1:3.2.2", "3.2.2", 0),
+    ("1:3.0.7", "2:1.1.1", -1),
+    ("1:3.0.7-27.el9", "1:3.2.2", -1),
+    ("0:9.0", "1:1.0", -1),
+])
+def test_epoch_counts_only_when_both_versions_have_one(a, b, expected):
+    assert compare_versions(a, b) == expected
+
+
+def test_versions_sort_by_epoch_first_and_a_missing_epoch_is_zero():
+    assert sorted(["1:3.2.2", "2:1.0", "9.0", "0:9.1", "1:3.10"], key=version_key) == ["9.0", "0:9.1", "1:3.2.2", "1:3.10", "2:1.0"]
 
 
 def test_latest_version():

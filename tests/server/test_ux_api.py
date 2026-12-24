@@ -217,6 +217,16 @@ def test_software_below_filters_each_version_row_of_a_host_with_several_versions
     assert pairs(get(client, "/v1/software/kernel-core", below="5.14-500")) == {("r1", "5.14-362"), ("r1", "5.14-427"), ("r2", "5.14-427")}
 
 
+def test_software_below_reads_a_version_with_or_without_the_epoch(client):
+    """RHEL 의 openssl·bind, Debian 의 openssh 처럼 앞에 1: 이나 32: 가 붙는 패키지. 사람은 보통 뒤의 버전만 적는다."""
+    for host_id, openssl, bind in (("old", "1:3.0.7-27.el9", "32:9.16.23-18.el9"), ("new", "1:3.2.2-6.el9", "32:9.18.29-1.el9")):
+        push(client, make_snapshot(host_id=host_id, hostname=host_id, sources=("rpm",), packages=[rpm("openssl", openssl), rpm("bind", bind)]))
+    found = lambda name, below: {host_id for host_id, _ in pairs(get(client, f"/v1/software/{name}", below=below))}  # noqa: E731
+    assert found("openssl", "3.2.2") == found("openssl", "1:3.2.2") == found("bind", "9.18") == found("bind", "32:9.18") == {"old"}
+    assert found("bind", "9.16") == found("openssl", "0:9.9") == set() and found("bind", "33:1.0") == {"old", "new"}
+    assert [row["host_id"] for row in csv_rows(client, "/v1/software/bind", below="9.18")] == ["old"]
+
+
 def test_software_csv_applies_the_same_filters(seeded):
     r = seeded.get("/v1/software/openssl", params={"format": "csv", "below": "3.0.13"}, headers=RD)
     assert r.status_code == 200 and r.content.decode("utf-8-sig").splitlines()[0] == (
