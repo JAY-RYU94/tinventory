@@ -110,8 +110,8 @@ class LoginLimits(AccountPart):
     def delay(self, username: str) -> float:
         """이 ID 의 비밀번호를 보기 전에 기다릴 시간. 모든 주소의 실패를 합해 늘린다."""
         counter = self._everywhere(username)
-        count = self._count_of(counter)
-        return 0.0 if count < counter.limit else min(MAX_DELAY_SECONDS, 2.0 ** (count - counter.limit))
+        over = self._count_of(counter) - counter.limit
+        return 0 if over < 0 else min(MAX_DELAY_SECONDS, 2 ** over)  # 실수 2.0 의 거듭제곱은 1,024번부터 넘친다
 
     def failed(self, username: str, address: str) -> None:
         self._count(self._by_address(address), self._here(username, address), self._everywhere(username))

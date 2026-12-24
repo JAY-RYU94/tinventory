@@ -7,10 +7,12 @@ from contextlib import contextmanager
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from swinventory.server.accounts import passwords
 from swinventory.server.api import accounts as accounts_api
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.repo import schema as S
 from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
 from tests.server.kdf import slow_kdf
 from tests.server.live import live_server
@@ -71,6 +73,16 @@ def test_attack_from_many_addresses_only_slows_the_account_down(app, pauses):
         fail(at(app, f"203.0.113.{n}"), 1)
     assert pauses == [1, 2, 4, 8, 8, 8, 8], "다섯 번까지는 기다리지 않고, 그 뒤로 늘어나되 끝이 있다"
     assert login(at(app, OFFICE)).status_code == 200
+
+
+def test_the_owner_gets_in_no_matter_how_often_others_fail(app, repo, pauses):
+    """IPv6 회선 하나로도 주소를 바꿔 가며 한 ID 로 천 번 넘게 틀릴 수 있다."""
+    for n in range(6):
+        fail(at(app, f"203.0.113.{n}"), 1)
+    with repo._conn(write=True) as c:  # 주소마다 센 것은 모두 1이고 ID 전체만 6이다
+        c.execute(update(S.login_attempts).where(S.login_attempts.c.count == 6).values(count=5_000))
+    pauses.clear()
+    assert login(at(app, OFFICE)).status_code == 200 and pauses == [8]
 
 
 def test_account_failures_are_forgotten_after_the_window(app, clock, pauses):
