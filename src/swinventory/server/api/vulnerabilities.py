@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
+from swinventory.server.api.params import DbInt
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
@@ -33,7 +34,7 @@ class ProductMatch(Input):
     evidence: str = Field(min_length=8, max_length=2000)
     conditions: str = Field(default="", max_length=1000)
     affected_versions: list[str] = Field(default_factory=list, max_length=100)
-    expected_revision: int | None = Field(default=None, ge=1)
+    expected_revision: DbInt | None = None
 
     @field_validator("source", "name", "arch", "evidence", "conditions")
     @classmethod
@@ -87,7 +88,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
                         product_name: str | None = Query(None, min_length=1, max_length=512),
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
-                        page: int = Query(1, ge=1),
+                        page: DbInt = 1,
                         page_size: int = Query(50, ge=1, le=200), scope: HostScope = Depends(access.host_scope)):
         """요청자는 지정된 호스트 하나를 host 로 골라야 한다(전체 집계에는 다른 호스트의 수가 섞인다)."""
         if scope.host_ids is not None and (host is None or not scope.allows(host)):

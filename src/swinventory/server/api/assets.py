@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from swinventory.common.hardware import clean_text
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import strip_controls
-from swinventory.server.api.params import FORMAT
+from swinventory.server.api.params import FORMAT, DbInt
 from swinventory.server.assetview import canonical_ip
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
@@ -32,12 +32,12 @@ class AssetIn(BaseModel):
     hostname: str = Field(default="", max_length=255)
     domain: str = Field(default="", max_length=255)
     ip: str = Field(default="", max_length=45, description="관리 IP(대장 값). 수집된 IP 와 다르면 불일치로 표시")
-    parent_asset_id: int | None = Field(default=None, description="VM 이 올라간 물리 장비의 자산 id")
+    parent_asset_id: DbInt | None = Field(default=None, description="VM 이 올라간 물리 장비의 자산 id")
     host_id: str | None = Field(default=None, max_length=128, description="수집 호스트와 자동 연결이 안 될 때 관리자가 지정하는 명시 연결")
     note: str = Field(default="", max_length=500)
     primary_owner: str = Field(default="", max_length=128, description="정 담당자(계정 연결 없이 입력)")
     secondary_owner: str = Field(default="", max_length=128, description="부 담당자(계정 연결 없이 입력)")
-    expected_revision: int | None = Field(default=None, ge=1)
+    expected_revision: DbInt | None = None
 
     @field_validator("asset_no", "serial", "hostname", "domain", "ip", "host_id", "note", "primary_owner", "secondary_owner", mode="before")
     @classmethod
@@ -287,7 +287,7 @@ def build_router(repo: InventoryRepository, service: AssetService, access: Acces
                 "updated": sum(row["action"] == "updated" for row in imported), "rows": imported}
 
     @router.get("/{asset_id}", dependencies=read)
-    def detail(asset_id: int) -> dict:
+    def detail(asset_id: DbInt) -> dict:
         row = row_of(asset_id)
         if row is None:
             raise HTTPException(404, "asset not found")
@@ -308,7 +308,7 @@ def build_router(repo: InventoryRepository, service: AssetService, access: Acces
         return saved or {}
 
     @router.put("/{asset_id}", dependencies=admin)
-    def update(asset_id: int, body: AssetIn, record: Recorder = Depends(access.audited)) -> dict:
+    def update(asset_id: DbInt, body: AssetIn, record: Recorder = Depends(access.audited)) -> dict:
         current = repo.get_asset(asset_id)
         if current is None:
             raise HTTPException(404, "asset not found")
@@ -328,7 +328,7 @@ def build_router(repo: InventoryRepository, service: AssetService, access: Acces
         return saved or {}
 
     @router.delete("/{asset_id}", dependencies=admin)
-    def delete(asset_id: int, record: Recorder = Depends(access.audited)) -> dict:
+    def delete(asset_id: DbInt, record: Recorder = Depends(access.audited)) -> dict:
         children = [a["asset_no"] for a in repo.list_assets() if a["parent_asset_id"] == asset_id]
         if children:
             raise HTTPException(409, f"이 장비 위에 VM 이 있어 삭제할 수 없다: {', '.join(children[:10])}")

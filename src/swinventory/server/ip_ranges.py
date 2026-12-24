@@ -16,7 +16,7 @@ class IpRangeRuleIn(BaseModel):
 
 
 class IpRangeUpdate(BaseModel):
-    expected_revision: int = Field(ge=0)
+    expected_revision: int = Field(ge=0, le=2**31 - 1)
     rules: list[IpRangeRuleIn] = Field(max_length=100)
 
 
