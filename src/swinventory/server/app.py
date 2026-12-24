@@ -49,7 +49,7 @@ from swinventory.server.middleware import (
 from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
-from swinventory.server.secrets import SecretBox
+from swinventory.server.secrets import SecretBox, SecretError
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
 
@@ -125,6 +125,12 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         log.warning("%s %s: %s", request.method, request.url.path, exc, exc_info=exc)
         return JSONResponse(status_code=503, headers={"Retry-After": "30"},
                             content={"detail": "DB 가 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."})
+
+    @app.exception_handler(SecretError)
+    async def secret_error(request, exc):
+        """비밀을 저장하는 라우트(다중 인증, AI 키)가 암호화 키를 쓰지 못했다. 고치는 방법은 서버 로그에 적는다."""
+        log.error("%s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(status_code=503, content={"detail": "서버가 암호화 키를 쓸 수 없어 요청을 처리하지 못했습니다. 서버 관리자에게 로그를 확인해 달라고 요청하세요."})
 
     app.add_exception_handler(CodedError, coded_error_handler)
     # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 응답으로 바꾼다. 그 바깥에서 던지면 모두 500 이 된다.
