@@ -1,11 +1,11 @@
-"""승인 화면: 섞인 상태의 요약, 기한의 연도와 시간대, 호스트 범위."""
+"""승인 화면: 섞인 상태의 요약, 기한의 연도와 시간대, 목록의 범위와 쪽."""
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
 
 import pytest
-from tests.ui.browser import expect, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import expect, hash_query, open_and_stop_timers, open_route, settle, spilled_cells
 from tests.ui.site import BIG_HOST, call, sign_in
 
 DUE = "2031-12-31T22:30:00+00:00"        # 서울은 새해 첫날 07:30, 뉴욕은 섣달그믐 17:30
@@ -134,3 +134,25 @@ def test_the_host_scope_of_the_queue_is_a_filter_like_any_other(site, make_page,
     expect(chip).to_have_count(0)
     assert "host" not in hash_query(page) and hash_query(page)["security_impact"] == ["not_assessed"]
     expect(page.get_by_role("searchbox", name="승인 요청 검색")).to_be_focused()          # 누른 단추가 사라져도 초점은 도구줄에 남는다
+
+
+def test_switching_the_scope_right_after_typing_keeps_the_search(site, make_page, batches):
+    page = make_page(batches.reviewer)
+    open_and_stop_timers(page, site.base, "#/sw-requests")
+    search = page.get_by_role("searchbox", name="승인 요청 검색")
+    search.fill("없는 이름")
+    page.get_by_role("navigation", name="승인 요청 범위").get_by_role("link", name="전체", exact=True).click()
+    page.clock.resume()
+    settle(page)
+    expect(search).to_have_value("없는 이름")
+    expect(page.locator(".empty")).to_have_text("승인 요청이 없습니다.")
+
+
+def test_a_page_emptied_by_processing_does_not_read_as_no_requests(site, make_page, batches):
+    """2쪽의 마지막 요청을 처리하고 돌아오면 2쪽은 비어 있지만 처리할 요청은 남아 있다."""
+    batch = batches.submit(1)
+    page = make_page(batches.reviewer)
+    open_route(page, site.base, "#/sw-requests?page=2")
+    expect(page.locator(".empty")).to_have_text("이 페이지에는 표시할 항목이 없습니다. 이전 페이지로 이동하세요.")
+    page.get_by_role("button", name="이전", exact=True).click()
+    expect(queue_row(page, batch)).to_be_visible()

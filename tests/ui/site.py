@@ -90,7 +90,7 @@ SCREENS = (
     "#/business-apps", "#/business-apps/allowlist", "#/sw-requests", "#/cves", "#/events", "#/reports", "#/reports/facts", "#/enroll",
     "#/settings", "#/accounts", "#/users", "#/tokens",
 )
-ASSET_TABS = ("overview", "software", "vulnerabilities", "network", "history")
+ASSET_TABS = ("overview", "software", "cves", "network", "history")
 
 
 @dataclass

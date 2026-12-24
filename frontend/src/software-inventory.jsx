@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { hostLink, ownerLines } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { ServerFilter } from "./list-controls";
+import { pageNumber } from "./navigation";
 import { api, errMsg } from "./session";
 import { expandCell, GridSearch, SortableGrid } from "./ui-table";
 
@@ -26,9 +27,7 @@ function pageParams(criteria, keys) {
 
 export function catalogCriteria(query) {
   const sort = query.get("sort") || "";
-  const page = Number(query.get("page") || 1);
-  return { q: query.get("q") || "", host: query.get("host") || "",
-    page: Number.isInteger(page) && page >= 1 && page <= 2147483647 ? page : 1,
+  return { q: query.get("q") || "", host: query.get("host") || "", page: pageNumber(query),
     sort: /^[0-2]:(1|-1)$/.test(sort) ? sort : "" };
 }
 
