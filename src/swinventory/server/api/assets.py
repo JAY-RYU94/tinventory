@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, Iterator, Literal
+from typing import Any, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
-from swinventory.server.api.csvutil import csv_response
+from swinventory.server.api.csvutil import csv_response, unguarded
 from swinventory.server.api.params import FORMAT
+from swinventory.server.assetcsv import EXPORT_COLUMNS, Mode, export_row
 from swinventory.server.assetledger import AssetConflict, AssetIn, AssetNotFound, InvalidAsset, LedgerError
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
-from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.services.assets import AssetLedgerService
 
 _HTTP_STATUS = {InvalidAsset: 422, AssetConflict: 409, AssetNotFound: 404}
@@ -24,27 +24,18 @@ class AssetUpdateIn(AssetIn):
 
 
 class AssetCsvImportIn(BaseModel):
-    mode: Literal["upsert", "update", "insert"] = "upsert"
-    rows: list[dict[str, Any]] = Field(min_length=1, max_length=5000)
+    mode: Mode = "upsert"
+    rows: list[dict[str, str | int]] = Field(min_length=1, max_length=5000, description="CSV 한 행의 열 이름과 글자. _line 은 오류 문구에 쓸 행 번호")
 
 
 _STATUS = Query(None, pattern="^(linked|uncollected|unregistered|registered|mismatch)$",
                 description="linked=연결됨, uncollected=대장에만 있음(미수집), unregistered=수집됐지만 대장에 없음, "
                             "registered=대장에 등록된 자산(연결·미수집 포함), mismatch=대장과 수집값이 어긋난 행(flags 가 있는 모든 상태)")
 _KIND = Query(None, pattern="^(physical|virtual|container|unknown)$")
-_CSV_COLUMNS = ["asset_no", "kind", "status", "hostname", "domain", "ip", "serial", "virt", "parent_asset_no", "host_id",
-                "match_by", "flags", "note", "primary_owner", "secondary_owner"]
-
-
-def _flat(row: dict[str, Any]) -> dict[str, Any]:
-    a = row["asset"] or {}
-    return {**row, "asset_no": a.get("asset_no"), "note": a.get("note", ""),
-            "primary_owner": a.get("primary_owner", ""), "secondary_owner": a.get("secondary_owner", ""),
-            "flags": ";".join(row["flags"])}
 
 
 def _status_matches(row: dict[str, Any], status: str | None) -> bool:
-    """mismatch 는 연결 상태가 아니라 flags(kind·serial·ip 불일치)가 하나라도 있는지로 판정한다."""
+    """mismatch 는 연결 상태가 아니라 대장과 수집값이 다르다는 표시(flags)가 하나라도 있는지로 판정한다."""
     if status is None:
         return True
     if status == "registered":
@@ -67,7 +58,7 @@ def _ledger_errors() -> Iterator[None]:
         raise HTTPException(_HTTP_STATUS[type(exc)], str(exc)) from None
 
 
-def build_router(repo: InventoryRepository, service: AssetService, ledger: AssetLedgerService, access: Access) -> APIRouter:
+def build_router(service: AssetService, ledger: AssetLedgerService, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1/assets")
     read, admin = [Depends(access.read)], [Depends(access.admin)]
 
@@ -75,11 +66,12 @@ def build_router(repo: InventoryRepository, service: AssetService, ledger: Asset
     def list_(kind: str | None = _KIND, status: str | None = _STATUS, q: str | None = Query(None, max_length=200),
               fmt: str = FORMAT) -> Response | list[dict]:
         needle = (q or "").strip().lower()
-        rows = [r for r in service.book().rows()
+        book = service.book()
+        rows = [r for r in book.rows()
                 if (kind is None or r["kind"] == kind) and _status_matches(r, status) and (not needle or _matches(r, needle))]
         rows.sort(key=lambda r: (r["status"] == "unregistered", (r["asset"] or {}).get("asset_no", "").casefold(), r["hostname"].casefold()))
         if fmt == "csv":
-            return csv_response([_flat(r) for r in rows], _CSV_COLUMNS, "assets.csv")
+            return csv_response([export_row(r, book.collected(r["host_id"]) if r["host_id"] else {}) for r in rows], EXPORT_COLUMNS, "assets.csv")
         return rows
 
     @router.get("/summary", dependencies=read)
@@ -88,94 +80,10 @@ def build_router(repo: InventoryRepository, service: AssetService, ledger: Asset
 
     @router.post("/import", dependencies=admin)
     def import_csv(body: AssetCsvImportIn, record: Recorder = Depends(access.audited)) -> dict[str, Any]:
-        assets_by_no = {asset["asset_no"].casefold(): asset for asset in repo.list_assets()}
-        normalized_rows: list[dict[str, Any]] = []
-        seen: dict[str, int] = {}
-        for index, raw in enumerate(body.rows):
-            line = raw.get("_line", index + 2)
-            try:
-                line = int(line)
-            except (TypeError, ValueError):
-                line = index + 2
-            row: dict[str, str] = {}
-            for key, value in raw.items():
-                if key == "_line":
-                    continue
-                if not isinstance(value, str):
-                    raise HTTPException(422, f"CSV {line}행: {key} 값은 문자열이어야 한다")
-                row[str(key).strip().casefold()] = value.strip()
-            asset_no = row.get("asset_no", "")
-            if not asset_no:
-                raise HTTPException(422, f"CSV {line}행: 자산번호가 비어 있다")
-            key = asset_no.casefold()
-            if key in seen:
-                raise HTTPException(422, f"CSV {seen[key]}행과 {line}행의 자산번호가 중복된다: {asset_no}")
-            seen[key] = line
-            existing = assets_by_no.get(key)
-            if body.mode == "insert" and existing is not None:
-                raise HTTPException(409, f"CSV {line}행: 자산번호 {asset_no!r} 가 이미 있어 추가할 수 없다")
-            if body.mode == "update" and existing is None:
-                raise HTTPException(404, f"CSV {line}행: 수정할 자산번호 {asset_no!r} 를 찾지 못했다")
-            normalized_rows.append({"line": line, "row": row})
-
-        def priority(item: dict[str, Any]) -> int:
-            row = item["row"]
-            existing = assets_by_no.get(row["asset_no"].casefold())
-            kind = row.get("kind", existing["kind"] if existing else "")
-            return 0 if kind == "physical" else 1 if kind == "virtual" else 2
-
-        normalized_rows.sort(key=lambda item: (priority(item), item["line"]))
-        imported: list[dict[str, Any]] = []
-        try:
-            with repo.transaction():
-                for item in normalized_rows:
-                    line, row = item["line"], item["row"]
-                    asset_no = row["asset_no"]
-                    existing = assets_by_no.get(asset_no.casefold())
-                    if body.mode == "insert" and existing is not None:
-                        raise HTTPException(409, f"CSV {line}행: 자산번호 {asset_no!r} 가 이미 있어 추가할 수 없다")
-                    if body.mode == "update" and existing is None:
-                        raise HTTPException(404, f"CSV {line}행: 수정할 자산번호 {asset_no!r} 를 찾지 못했다")
-
-                    values: dict[str, Any] = {}
-                    for field, default in (("asset_no", ""), ("kind", ""), ("serial", ""), ("hostname", ""),
-                                           ("domain", ""), ("ip", ""), ("host_id", None), ("note", ""),
-                                           ("primary_owner", ""), ("secondary_owner", "")):
-                        if field in row:
-                            values[field] = row[field]
-                        elif existing is not None:
-                            values[field] = existing.get(field, default)
-                        else:
-                            values[field] = default
-
-                    if "parent_asset_no" in row:
-                        parent_no = row["parent_asset_no"].strip()
-                        if parent_no:
-                            parent = assets_by_no.get(parent_no.casefold())
-                            if parent is None:
-                                raise HTTPException(422, f"CSV {line}행: 상위 자산번호 {parent_no!r} 를 찾지 못했다")
-                            values["parent_asset_id"] = parent["id"]
-                        else:
-                            values["parent_asset_id"] = None
-                    else:
-                        values["parent_asset_id"] = existing.get("parent_asset_id") if existing else None
-                    try:
-                        asset = AssetIn.model_validate(values)
-                        saved = ledger.update(existing["id"], asset, None, record) if existing else ledger.create(asset, record)
-                    except ValidationError as exc:
-                        messages = "; ".join(error["msg"] for error in exc.errors())
-                        raise HTTPException(422, f"CSV {line}행 ({asset_no}): {messages}") from None
-                    except LedgerError as exc:
-                        raise HTTPException(_HTTP_STATUS[type(exc)], f"CSV {line}행 ({asset_no}): {exc}") from None
-                    assets_by_no[saved["asset_no"].casefold()] = saved
-                    imported.append({"line": line, "asset_no": asset_no, "action": "updated" if existing else "inserted"})
-        except HTTPException:
-            raise
-
-        imported.sort(key=lambda row: row["line"])
-        return {"mode": body.mode, "total": len(imported),
-                "inserted": sum(row["action"] == "inserted" for row in imported),
-                "updated": sum(row["action"] == "updated" for row in imported), "rows": imported}
+        """내보낸 CSV 의 행을 받는다. 대장 열과 revision 만 읽고, 내보낸 값과 다른 칸만 저장한다. 한 행이라도 문제가 있으면 전부 취소한다."""
+        rows = [{column: unguarded(cell) if isinstance(cell, str) else cell for column, cell in row.items()} for row in body.rows]
+        with _ledger_errors():
+            return ledger.import_rows(rows, body.mode, record)
 
     @router.get("/{asset_id}", dependencies=read)
     def detail(asset_id: int) -> dict:

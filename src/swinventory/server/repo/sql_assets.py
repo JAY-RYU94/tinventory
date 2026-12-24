@@ -1,9 +1,9 @@
 """자산 대장 SQL."""
 from __future__ import annotations
 
-from typing import Any, Collection
+from typing import Any, Collection, Sequence
 
-from sqlalchemy import and_, delete, insert, select, update
+from sqlalchemy import bindparam, delete, insert, select, update
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.assets import AssetRepository, StaleAssetError
@@ -31,32 +31,41 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
         return {k: v for k, v in row.items() if k != "asset_no_key"} if row else None
 
     def create_asset(self, values: dict[str, Any], at: str) -> int:
-        with self.transaction(), self._conn(write=True) as c:
-            res = c.execute(insert(S.assets).values(**self._asset_values(values), created_at=at, updated_at=at))
-            return int(res.inserted_primary_key[0])
+        return self.create_assets([values], at)[0]
 
-    def update_asset(self, asset_id: int, values: dict[str, Any], at: str, expected_revision: int | None = None) -> bool:
+    def create_assets(self, rows: Sequence[dict[str, Any]], at: str) -> list[int]:
+        if not rows:
+            return []
+        values = [{**self._asset_values(row), "created_at": at, "updated_at": at} for row in rows]
+        with self.transaction(), self._conn(write=True) as c:    # 돌아오는 순서는 정해져 있지 않으므로 유일한 자산번호로 맞춘다
+            ids = {r.asset_no_key: r.id for r in c.execute(insert(S.assets).returning(S.assets.c.asset_no_key, S.assets.c.id), values)}
+        return [ids[row["asset_no_key"]] for row in values]
+
+    def update_assets(self, changes: Sequence[tuple[int, int, dict[str, Any]]], at: str) -> None:
+        if not changes:
+            return
+        t = S.assets
         with self.transaction(), self._conn(write=True) as c:
-            where = S.assets.c.id == asset_id
-            update_values = {**self._asset_values(values), "updated_at": at}
-            if expected_revision is not None:
-                where = and_(where, S.assets.c.revision == expected_revision)
-                update_values["revision"] = expected_revision + 1
-            else:  # 구형 클라이언트와의 호환 쓰기도 revision 을 증가시켜 열린 폼을 무효화한다.
-                update_values["revision"] = S.assets.c.revision + 1
-            res = c.execute(update(S.assets).where(where).values(**update_values))
-            if res.rowcount == 0 and expected_revision is not None:
-                if c.execute(select(S.assets.c.id).where(S.assets.c.id == asset_id)).first():
-                    raise StaleAssetError("다른 요청이 먼저 바꾼 자산입니다")
-            return res.rowcount > 0
+            done = c.execute(
+                update(t).where(t.c.id == bindparam("asset_id"), t.c.revision == bindparam("expected"))
+                .values(revision=t.c.revision + 1, updated_at=at, **{key: bindparam(key) for key in (*self._ASSET_FIELDS, "asset_no_key")}),
+                [{**self._asset_values(values), "asset_id": asset_id, "expected": revision} for asset_id, revision, values in changes])
+            if done.rowcount != len(changes):
+                raise StaleAssetError("다른 요청이 먼저 바꾼 자산입니다")
 
     def delete_asset(self, asset_id: int) -> bool:
         with self.transaction(), self._conn(write=True) as c:
             return c.execute(delete(S.assets).where(S.assets.c.id == asset_id)).rowcount > 0
 
-    def existing_hosts(self, host_ids: Collection[str]) -> set[str]:
+    def release_hosts(self, asset_ids: Sequence[int]) -> None:
+        if not asset_ids:
+            return
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(update(S.assets).where(S.assets.c.id.in_(asset_ids)).values(host_id=None))
+
+    def host_ids(self) -> set[str]:
         with self._conn() as c:
-            return set(c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id.in_(sorted(host_ids)))).scalars())
+            return set(c.execute(select(S.hosts.c.host_id)).scalars())
 
     def deleted_hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
         gone = S.deleted_hosts

@@ -220,6 +220,13 @@ class AssetBook:
             return None
         return {"host_id": host_id, "hostname": self._deleted_hostnames.get(host_id, "")}
 
+    def collected(self, host_id: str) -> dict[str, Any]:
+        """대장 값이 섞이지 않은 수집값."""
+        host = self._hosts[host_id]
+        hw = host.hw
+        return {"host_id": host_id, "hostname": host.hostname, "kind": self._detected_kind(host_id), "virt": hw.virt if hw else "",
+                "domain": hw.domain if hw else "", "serial": hw.serial if hw else "", "ips": sorted(host.ips)}
+
     def linked_assets(self) -> Iterable[tuple[str, dict[str, Any]]]:
         for host_id, asset_id in self._of_host.items():
             yield host_id, self._asset_by_id[asset_id]

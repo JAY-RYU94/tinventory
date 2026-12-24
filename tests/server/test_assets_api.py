@@ -215,7 +215,7 @@ def test_existing_asset_table_gets_revision_without_losing_rows(tmp_path):
     assert row["primary_owner"] == row["secondary_owner"] == ""
     values = {k: row[k] for k in ("asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_id", "host_id", "note")}
     values.update(primary_owner="레거시 후속 담당", secondary_owner="레거시 백업")
-    assert repo.update_asset(1, values, "2026-11-05T01:00:00.000000Z")
+    repo.update_assets([(1, 1, values)], "2026-11-05T01:00:00.000000Z")
     # 같은 DB를 두 번째로 열어도 migration 은 반복 안전하고 값은 보존된다.
     repo = SqlInventoryRepository(engine)
     migrated = repo.get_asset(1)
@@ -265,7 +265,7 @@ def test_postgresql_existing_assets_get_owner_columns_repeatably_without_losing_
             "asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_id", "host_id", "note",
         )}
         values.update(primary_owner="PG 정 담당", secondary_owner="PG 부 담당")
-        assert repo.update_asset(1, values, "2026-11-05T01:00:00.000000Z")
+        repo.update_assets([(1, 1, values)], "2026-11-05T01:00:00.000000Z")
 
         repo = SqlInventoryRepository(isolated_engine)
         migrated = repo.get_asset(1)
@@ -457,7 +457,7 @@ def test_csv_export_and_formula_injection_guard(client):
     r = client.get("/v1/assets", params={"format": "csv"}, headers=RD)
     assert r.status_code == 200 and "text/csv" in r.headers["content-type"]
     text = r.content.decode("utf-8-sig")
-    assert text.splitlines()[0].startswith("asset_no,kind,status")
+    assert text.splitlines()[0].startswith("asset_no,kind,serial,hostname")
     assert "'=cmd" in text and "'+evil" in text                         # 수식으로 해석되지 않게 접두 처리
     assert "'=SUM" in text
     assert "esx01" in text and "web01" in text

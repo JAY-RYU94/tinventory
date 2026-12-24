@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from typing import Any, Hashable, Iterable, Literal, Mapping
+from typing import Any, Collection, Hashable, Iterable, Literal, Mapping
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from pydantic_core import PydanticCustomError
@@ -30,8 +30,8 @@ class AssetConflict(LedgerError):
 
 
 class AssetNotFound(LedgerError):
-    def __init__(self) -> None:
-        super().__init__("자산을 찾을 수 없습니다. 이미 삭제됐을 수 있으니 목록을 새로 불러와 주세요.")
+    def __init__(self, message: str = "자산을 찾을 수 없습니다. 이미 삭제됐을 수 있으니 목록을 새로 불러와 주세요."):
+        super().__init__(message)
 
 
 _LINE_END = re.compile(r"\r\n?|\n")
@@ -98,11 +98,13 @@ FIELDS = tuple(AssetIn.model_fields)
 class Ledger:
     """대장 전체와 색인. 바꿀 내용을 put 으로 모두 반영한 뒤 바뀐 자산마다 check 로 최종 상태를 검사한다."""
 
-    def __init__(self, assets: Iterable[Mapping[str, Any]]):
+    def __init__(self, assets: Iterable[Mapping[str, Any]], host_ids: Collection[str]):
         self._assets: dict[int, Mapping[str, Any]] = {}
         self._holders: dict[tuple[str, Hashable], set[int]] = defaultdict(set)   # (열, 값) → 그 값을 가진 자산
         for asset in assets:
             self.put(asset["id"], asset)
+        self._stored_links = {asset_id: asset["host_id"] for asset_id, asset in self._assets.items()}
+        self._host_ids = host_ids
 
     @staticmethod
     def _keys(asset: Mapping[str, Any]) -> list[tuple[str, Hashable]]:
@@ -111,6 +113,9 @@ class Ledger:
 
     def get(self, asset_id: int) -> Mapping[str, Any] | None:
         return self._assets.get(asset_id)
+
+    def find(self, asset_no: str) -> int | None:
+        return next(iter(self._holders.get(("asset_no", asset_no.casefold()), ())), None)
 
     def put(self, asset_id: int, values: Mapping[str, Any]) -> None:
         for key in self._keys(self._assets[asset_id]) if asset_id in self._assets else ():
@@ -131,10 +136,19 @@ class Ledger:
         if taken := self._other_holder(asset_id, "asset_no", asset["asset_no"].casefold()):
             raise AssetConflict(f"이미 있는 자산번호입니다: {taken}. 다른 번호를 입력하거나 기존 자산을 수정해 주세요.")
         self._check_parent(asset_id, asset["parent_asset_id"])
-        if asset["host_id"] is not None and (holder := self._other_holder(asset_id, "host_id", asset["host_id"])):
-            raise AssetConflict(f"이 호스트는 이미 자산 {holder} 에 연결돼 있습니다. 그 자산의 연결을 먼저 풀어 주세요.")
+        self._check_link(asset_id, asset["host_id"])
         if asset["kind"] != "physical" and (vms := self.vms_on(asset_id)):
             raise AssetConflict(f"이 장비 위에 등록된 VM 이 있어 가상으로 바꿀 수 없습니다: {listed(vms)}. VM 의 상위 자산을 먼저 바꿔 주세요.")
+
+    def _check_link(self, asset_id: int, host_id: str | None) -> None:
+        # 지정해 둔 호스트가 지워졌어도 다른 값은 고칠 수 있어야 하므로 새로 지정할 때만 있는지 본다
+        if host_id is None or host_id == self._stored_links.get(asset_id):
+            return
+        if host_id not in self._host_ids:
+            raise InvalidAsset("연결할 수집 호스트를 찾을 수 없습니다. 삭제됐거나 아직 수집되지 않은 호스트입니다. "
+                               "다른 호스트를 고르거나 자동 연결로 바꿔 주세요.")
+        if holder := self._other_holder(asset_id, "host_id", host_id):
+            raise AssetConflict(f"이 호스트는 이미 자산 {holder} 에 연결돼 있습니다. 그 자산의 연결을 먼저 풀어 주세요.")
 
     def _check_parent(self, asset_id: int, parent_id: int | None) -> None:
         if parent_id is None:

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.timeutil import normalize_ts
@@ -26,6 +26,16 @@ class Actor:
 
 
 SYSTEM = Actor("system", None, "서버 명령")
+
+
+class AuditedChange(NamedTuple):
+    """before·after 가 모두 있으면 달라진 항목만 남긴다. 달라진 것이 없으면 기록하지 않는다."""
+
+    action: str
+    target_type: str
+    target_id: object
+    before: Mapping[str, Any] | None = None
+    after: Mapping[str, Any] | None = None
 
 
 def _bounded(value: Any) -> Any:
@@ -48,20 +58,23 @@ class AuditTrail:
         self._repo = repo
         self._clock = clock
 
-    def write(self, actor: Actor, action: str, target_type: str, target_id: object,
-              before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> None:
-        """before·after 가 모두 있으면 달라진 항목만 남긴다. 달라진 것이 없으면 기록하지 않는다."""
+    def write(self, actor: Actor, *changes: AuditedChange) -> None:
+        if entries := [entry for change in changes if (entry := self._entry(actor, change))]:
+            self._repo.add_audit(entries)
+
+    def _entry(self, actor: Actor, change: AuditedChange) -> dict[str, Any] | None:
+        before, after = change.before, change.after
         if before is not None and after is not None:
             changed = {k for k in {*before, *after} if before.get(k) != after.get(k)}
             if not changed:
-                return
+                return None
             before = {k: v for k, v in before.items() if k in changed}
             after = {k: v for k, v in after.items() if k in changed}
         detail = {name: _bounded(values) for name, values in (("before", before), ("after", after)) if values is not None}
-        self._repo.add_audit({
+        return {
             "occurred_at": normalize_ts(self._clock()), "actor_kind": actor.kind, "actor_id": actor.id,
-            "actor_name": actor.name[:200], "address": actor.address[:64], "action": action, "target_type": target_type,
-            "target_id": str(target_id)[:512], "detail": json.dumps(detail, ensure_ascii=False, sort_keys=True, default=str)})
+            "actor_name": actor.name[:200], "address": actor.address[:64], "action": change.action, "target_type": change.target_type,
+            "target_id": str(change.target_id)[:512], "detail": json.dumps(detail, ensure_ascii=False, sort_keys=True, default=str)}
 
 
 @dataclass(frozen=True)
@@ -73,4 +86,8 @@ class Recorder:
 
     def __call__(self, action: str, target_type: str, target_id: object, *,
                  before: Mapping[str, Any] | None = None, after: Mapping[str, Any] | None = None) -> None:
-        self.trail.write(self.actor, action, target_type, target_id, before, after)
+        self.trail.write(self.actor, AuditedChange(action, target_type, target_id, before, after))
+
+    def many(self, changes: Iterable[AuditedChange]) -> None:
+        """여러 대상을 함께 바꿨을 때. 한 번에 저장해 트랜잭션을 짧게 유지한다."""
+        self.trail.write(self.actor, *changes)

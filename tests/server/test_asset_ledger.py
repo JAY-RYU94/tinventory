@@ -165,7 +165,11 @@ def test_changes_that_collide_while_saving_are_refused(client, meanwhile):
     meanwhile(lambda: add(client, asset_no="V-1", kind="virtual", parent_asset_id=rack["id"]))
     refused = client.delete(f"/v1/assets/{rack['id']}", headers=ADMIN)
     assert refused.status_code == 409 and refused.json()["detail"].endswith("요.")
-    meanwhile(lambda: client.delete("/v1/assets/2", headers=ADMIN))
-    assert client.delete("/v1/assets/2", headers=ADMIN).status_code == 404
+    first, vm = (client.get("/v1/assets", headers=READ, params={"q": no}).json()[0]["asset"]["id"] for no in ("A-1", "V-1"))
+    meanwhile(lambda: client.delete(f"/v1/assets/{first}", headers=ADMIN))
+    assert client.delete(f"/v1/assets/{first}", headers=ADMIN).status_code == 404
+    meanwhile(lambda: client.delete(f"/v1/assets/{vm}", headers=ADMIN))
+    gone = client.put(f"/v1/assets/{vm}", headers=ADMIN, json={"asset_no": "V-1", "kind": "virtual"})
+    assert gone.status_code == 409 and gone.json()["detail"].endswith("요.")
     entries = client.get("/v1/audit", headers=ADMIN).json()["items"]
-    assert [e["action"] for e in entries] == ["asset.delete", "asset.create", "asset.create", "asset.create"], "거절된 변경은 기록에도 없다"
+    assert [e["action"] for e in entries] == ["asset.delete"] * 2 + ["asset.create"] * 3, "거절된 변경은 기록에도 없다"
