@@ -364,6 +364,14 @@ def test_unsupported_distributions_are_not_asked(repo, osv, install, sync):
     assert (result.state, result.records, osv.bodies) == ("ok", 0, [])
 
 
+def test_an_unknown_version_is_not_asked(repo, osv, install, sync):
+    osv.put("GHSA-1", ("npm", "lodash", "4.17.20"), aliases=["CVE-2026-0001"])
+    osv.put("DSA-1", ("Debian:12", "openssl", "3.0.11-1"), upstream=["CVE-2026-0002"])
+    install("h1", "Debian:12", npm("lodash", ""), deb("openssl", ""))
+    result = sync()
+    assert (result.state, result.records, osv.bodies) == ("ok", 0, [])
+
+
 def test_versions_follow_what_is_installed_now(repo, osv, install, sync):
     install("h1", "Debian:12", npm("left-pad", "1.0.0"))
     install("h2", "Debian:12", npm("left-pad", "1.0.1"), npm("gone", "1.0.0"))

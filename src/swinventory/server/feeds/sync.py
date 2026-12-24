@@ -41,7 +41,7 @@ class FeedSyncJob(Job):
                 report(0, 0)
                 result = feed.sync(report)
                 row.update(state=result.state, records=result.records, error=result.error)
-                log.info("%s: %s, %s건", feed.title, result.state, result.records)
+                log.info("%s: %s", feed.title, result.state)
         return _summary(rows)
 
     def _feeds(self, web: JsonFetcher) -> list[BaseFeed]:

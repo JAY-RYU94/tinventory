@@ -48,7 +48,7 @@ def plan(rows: Iterable[Mapping[str, Any]], ubuntu_sources: Mapping[tuple[str, s
     questions: Plan = defaultdict(set)
     for row in rows:
         asked, found = questions[row["source"], row["name"], row["arch"], row["version"]], ecosystem(row)
-        if found is None:
+        if found is None or not row["version"]:  # 버전 없이 물으면 OSV 는 그 패키지의 공지를 모두 돌려준다
             asked.add(None)
         elif row["source"] in _LIBRARY_ECOSYSTEMS:
             asked.add((found, row["name"], row["version"]))

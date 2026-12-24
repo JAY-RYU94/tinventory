@@ -160,8 +160,10 @@ class FakeOsv:
         return {"results": [self._result(query) for query in payload["queries"]]}
 
     def _result(self, query: dict[str, Any]) -> dict[str, Any]:
-        package = query["package"]
-        listed = [i for i in self.affected.get((package["ecosystem"], package["name"], query["version"]), []) if "withdrawn" not in self.advisories[i]]
+        asked = (query["package"]["ecosystem"], query["package"]["name"], query["version"])
+        # 버전을 비워 물으면 그 패키지의 공지를 모두 돌려준다.
+        found = self.affected.get(asked, []) if asked[2] else [i for key, ids in self.affected.items() if key[:2] == asked[:2] for i in ids]
+        listed = [i for i in found if "withdrawn" not in self.advisories[i]]
         start = int(query.get("page_token", "0"))
         page, following = listed[start:start + self.page_size], start + self.page_size
         found = {"vulns": [{"id": i, "modified": self.advisories[i]["modified"]} for i in page]} if page else {}
