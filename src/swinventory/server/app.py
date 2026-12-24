@@ -19,7 +19,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.routing import BaseRoute, Route
 from starlette.types import Scope
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from swinventory.server.agents import AgentCatalog
 from swinventory.server.ai.config import AiConfigStore
@@ -50,13 +49,15 @@ from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.enrollment import HostEnrollment
 from swinventory.server.errors import CodedError, coded_error_handler
 from swinventory.server.jobs import JobRunner
+from swinventory.server.logs import AccessLog
 from swinventory.server.mcp import install_mcp
 from swinventory.server.metrics import FleetMetrics, RequestMetrics
 from swinventory.server.observe import ObserverMiddleware, RequestObserver
 from swinventory.server.openapi import configure_openapi
 from swinventory.server.opsview import FeedSection, JobSection, RefusedSection, TokenSection
 from swinventory.server.middleware import (
-    BodyGateMiddleware, LingeringCloseMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware, body_rules,
+    BodyGateMiddleware, LingeringCloseMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware, TrustedProxyMiddleware,
+    UnexpectedErrorMiddleware, body_rules,
 )
 from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
@@ -141,7 +142,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     accounts.legacy_roles = auth.static_roles_of
     refused = RefusedReports(clock, timedelta(hours=settings.stale_after_hours))
     requests = RequestMetrics()
-    app = InventoryApp([requests, refused], title="swinventory", version="0.1.0",
+    app = InventoryApp([AccessLog(), requests, refused], title="swinventory", version="0.1.0",
         description="서버·소프트웨어·네트워크·컨테이너 인벤토리 API. "
         "로그인은 /v1/auth/login, 인증은 Authorize에 Bearer 토큰을 입력하세요. "
         "MCP 조회 연동 주소는 /mcp 입니다.",
@@ -179,7 +180,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes))
     app.add_middleware(RejectNulMiddleware)
     app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, CodedError: coded_error_handler, RepositoryError: repository_error})
-    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxies))
+    app.add_middleware(TrustedProxyMiddleware, trusted_hosts=list(settings.trusted_proxies))
+    app.add_middleware(UnexpectedErrorMiddleware)
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict:

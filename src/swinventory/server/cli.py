@@ -8,12 +8,12 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import sys
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 
+from swinventory.server import logs
 from swinventory.server.commands import COMMANDS, CommandContext, CommandError
 from swinventory.server.commands.base import USAGE
 from swinventory.server.config import ConfigError
@@ -42,7 +42,7 @@ def main(
     run: Callable[..., None] = _uvicorn_run, env: Mapping[str, str] | None = None,
 ) -> int:
     args = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    logs.configure(getattr(args, "log_level", "info"))
     context = CommandContext(env=os.environ if env is None else env, now=now, run_server=run, repo=repo)
     try:
         return args.handler.run(args, context)
