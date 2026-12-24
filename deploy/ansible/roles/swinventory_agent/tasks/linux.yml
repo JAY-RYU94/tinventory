@@ -15,16 +15,18 @@
 - name: 에이전트 sha256 확정
   ansible.builtin.set_fact:
     swinventory_agent_sha256_linux: >-
-      {{ (swinventory_release_sums.content | b64decode | regex_findall('(?m)^([0-9a-f]{64})  swinventory-agent[.]pyz$') | first | default(''))
-         if swinv_release_manifest
-         else swinv_agent_sha256_linux | lower if swinv_agent_sha256_linux | length > 0
-         else (swinventory_agent_sums.content | regex_search('([0-9a-f]{64})  swinventory-agent\.pyz', '\1') | first | default('')) }}
+      {{ swinv_agent_sha256_linux | lower if swinv_agent_sha256_linux and not swinv_release_manifest
+         else swinventory_agent_known_sums | regex_findall('(?m)^([0-9a-f]{64})  swinventory-agent[.]pyz$') | first | default('') }}
+  vars:
+    swinventory_agent_known_sums: "{{ swinventory_release_sums.content | b64decode if swinv_release_manifest else swinventory_agent_sums.content }}"
   when: swinv_state == 'present'
 
 - name: SHA256 형식 확인
   ansible.builtin.assert:
     that: swinventory_agent_sha256_linux is match('^[0-9a-f]{64}$')
-    fail_msg: 서버에서 에이전트 sha256 을 얻지 못했다(서버에 Linux 에이전트가 없거나 swinv_agent_sha256_linux 형식 오류).
+    fail_msg: >-
+      서버에 Linux 에이전트(swinventory-agent.pyz)가 없습니다. 서버의 SWINV_AGENT_DIR 폴더에 넣은 뒤 다시 실행하세요.
+      swinv_agent_sha256_linux 나 swinv_release_manifest 를 지정했으면 그 값도 확인하세요.
     quiet: true
   when: swinv_state == 'present'
 
@@ -34,15 +36,22 @@
     checksum_algorithm: sha256
   register: swinventory_agent_installed
 
+- name: 처음 설치하는 서버의 등록 토큰 확인
+  ansible.builtin.assert:
+    that: swinventory_agent_installed.stat.exists or swinv_ingest_token | length > 0
+    fail_msg: 이 서버에는 아직 에이전트가 없습니다. swinv_ingest_token 에 서버 등록 화면에서 받은 등록 토큰을 지정하세요.
+    quiet: true
+  when: swinv_state == 'present'
+
+# 등록 토큰은 지문에 넣지 않는다. 대상에는 교환한 토큰만 있으므로, 여러 서버가 함께 쓰는 등록 토큰을 바꿨다고 모두 다시 설치할 이유가 없다
 - name: 원하는 수집 설정의 지문 계산
   ansible.builtin.set_fact:
     swinventory_linux_config_fingerprint: >-
-      {{ [swinv_server_url, swinv_ingest_token, swinv_linux_user, swinv_interval, swinv_allow_insecure_http,
+      {{ [swinv_server_url, swinv_linux_user, swinv_interval, swinv_allow_insecure_http | bool,
           (lookup('ansible.builtin.file', swinv_ca_file, rstrip=false) | hash('sha256')) if swinv_ca_file else '',
           lookup('ansible.builtin.file', role_path ~ '/../../../agent/install.sh', rstrip=false) | hash('sha256')]
          | to_json | hash('sha256') }}
   when: swinv_state == 'present'
-  no_log: true
 
 - name: 적용한 수집 설정의 지문 확인
   ansible.builtin.stat:
@@ -80,12 +89,13 @@
         dest: "{{ swinventory_agent_tmp.path }}/install.sh"
         mode: "0700"
 
-    - name: 수집 토큰을 임시 파일(0600)로 전달(명령 인자·로그에 남기지 않음)
+    - name: 등록 토큰을 임시 파일(0600)로 전달(명령 인자·로그에 남기지 않음)
       ansible.builtin.copy:
         content: "{{ swinv_ingest_token }}"
         dest: "{{ swinventory_agent_tmp.path }}/token"
         mode: "0600"
       no_log: true
+      when: swinv_ingest_token | length > 0
 
     - name: 사설 CA 복사
       ansible.builtin.copy:
@@ -94,30 +104,27 @@
         mode: "0644"
       when: swinv_ca_file | length > 0
 
-    - name: 에이전트 설치(서버에서 내려받아 sha256 확인 → 비특권 계정으로 첫 수집 검증)
+    - name: 에이전트 설치(내려받아 sha256 확인 → 토큰 교환 → 비특권 계정으로 첫 수집 확인)
       ansible.builtin.command:
         argv: >-
           {{ ['sh', swinventory_agent_tmp.path ~ '/install.sh',
-              '--token-file', swinventory_agent_tmp.path ~ '/token',
               '--server-url', swinv_server_url,
               '--agent-url', swinv_server_url ~ '/download/swinventory-agent.pyz',
               '--sha256', swinventory_agent_sha256_linux,
               '--user', swinv_linux_user,
               '--interval', swinv_interval]
+             + (['--token-file', swinventory_agent_tmp.path ~ '/token'] if swinv_ingest_token | length > 0 else [])
              + (['--ca-file', swinventory_agent_tmp.path ~ '/ca.pem'] if swinv_ca_file | length > 0 else [])
              + (['--allow-insecure-http'] if swinv_allow_insecure_http | bool else []) }}
-      register: swinventory_agent_install
       changed_when: true
-      failed_when: swinventory_agent_install.rc != 0
 
-    - name: 검증된 수집 설정 지문 저장
+    - name: 적용한 수집 설정의 지문 저장
       ansible.builtin.copy:
         dest: /etc/swinventory/ansible-fingerprint
         content: "{{ swinventory_linux_config_fingerprint }}"
         owner: root
         group: root
         mode: "0600"
-      no_log: true
 
   always:
     - name: 임시 파일(토큰 포함) 삭제
@@ -157,8 +164,7 @@
     - name: 에이전트 제거
       ansible.builtin.command:
         argv: >-
-          {{ ['sh', swinventory_agent_tmp_rm.path ~ '/install.sh', '--uninstall', '--user', swinv_linux_user]
-             + (['--purge'] if swinv_purge | bool else []) }}
+          {{ ['sh', swinventory_agent_tmp_rm.path ~ '/install.sh', '--uninstall'] + (['--purge'] if swinv_purge | bool else []) }}
       changed_when: true
   always:
     - name: 임시 파일 삭제

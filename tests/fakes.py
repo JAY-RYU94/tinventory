@@ -1,13 +1,19 @@
-"""테스트 대역(Fake). 외부 접근 추상화(명령·파일·레지스트리)의 인메모리 구현."""
+"""테스트 대역(Fake). 외부 접근 추상화(명령·파일·레지스트리·HTTP·스풀)의 인메모리 구현."""
 from __future__ import annotations
 
+import itertools
+import json
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from swinventory.agent.runtime.command import CommandResult, CommandRunner
 from swinventory.agent.runtime.directory import DirectoryEntry, DirectoryScanner, FileTooLargeError
 from swinventory.agent.runtime.fs import FileReader
 from swinventory.agent.runtime.registry import RegistryReader
+from swinventory.agent.transport.http import HttpClient, HttpResponse
+from swinventory.agent.transport.spool import Spool, SpoolError, SpoolItem
+from swinventory.common.models import Snapshot
 
 
 class FakeCommandRunner(CommandRunner):
@@ -108,6 +114,78 @@ class FakeRegistry(RegistryReader):
 
     def key_exists(self, hive: str, path: str, view: int = 64) -> bool:
         return _norm(hive, path, view) in self._keys
+
+
+@dataclass(frozen=True)
+class SentRequest:
+    method: str
+    url: str
+    headers: Mapping[str, str]
+    body: bytes | None
+    timeout: float
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
+class FakeHttpClient(HttpClient):
+    """준비한 답을 차례로 준다. 상태 코드만 적어도 되고, 예외는 던지며, 마지막 답은 되풀이한다."""
+
+    def __init__(self, *answers: int | HttpResponse | Exception):
+        self.answers = list(answers)
+        self.requests: list[SentRequest] = []
+
+    def request(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None,
+                timeout: float = 30.0) -> HttpResponse:
+        self.requests.append(SentRequest(method, url, headers, body, timeout))
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return HttpResponse(answer, b"{}") if isinstance(answer, int) else answer
+
+
+class FakeSpool(Spool):
+    """메모리 스풀. broken 에 적은 메서드는 SpoolError 를 낸다."""
+
+    def __init__(self, *snapshots: Snapshot, broken: Iterable[str] = ()):
+        self.items: list[SpoolItem] = []
+        self.rejected: list[tuple[int, str]] = []
+        self._ids = itertools.count(1)
+        for snapshot in snapshots:
+            self.put(snapshot)
+        for name in broken:
+            setattr(self, name, self._fail)
+
+    def _fail(self, *_: Any, **__: Any) -> Any:
+        raise SpoolError("스풀 고장")
+
+    def put(self, snapshot: Snapshot, server_errors: int = 0) -> None:
+        self.items.append(SpoolItem(next(self._ids), snapshot, server_errors))
+        self.items.sort(key=lambda item: (item.snapshot.collected_at, item.id))
+
+    def oldest(self, after: SpoolItem | None = None) -> SpoolItem | None:
+        start = 0 if after is None else self._index(after) + 1
+        return self.items[start] if start < len(self.items) else None
+
+    def record_server_error(self, item: SpoolItem) -> None:
+        index = self._index(item)
+        self.items[index] = replace(self.items[index], server_errors=self.items[index].server_errors + 1)
+
+    def delete(self, item: SpoolItem) -> None:
+        del self.items[self._index(item)]
+
+    def reject(self, item: SpoolItem, reason: str) -> None:
+        self.delete(item)
+        self.rejected.append((item.id, reason))
+
+    def count(self) -> int:
+        return len(self.items)
+
+    def rejected_count(self) -> int:
+        return len(self.rejected)
+
+    def _index(self, item: SpoolItem) -> int:
+        return next(n for n, kept in enumerate(self.items) if kept.id == item.id)
 
 
 # --- 네트워크 수집용 공통 fixture (에이전트 CLI·프로필 테스트가 공유) -------------------
