@@ -1,13 +1,14 @@
 """운영 안전장치: 헬스체크·본문 상한·CSV·태그 필터·호스트 삭제·보존 정리·동시성 충돌."""
 import csv
 import io
+import re
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.app import WEB_DIR, ApiSettings, create_app
 from swinventory.server.repo.base import ConflictError
 from swinventory.server.timeutil import normalize_ts
 from tests.server.conftest import T0, dpkg, make_snapshot
@@ -265,6 +266,14 @@ def test_ui_is_served_without_auth_and_api_still_wins(client):
     assert client.get("/v1/hosts").status_code == 401             # 데이터 API 는 여전히 인증 필요
 
 
+def test_screen_files_carry_no_version_kept_by_hand():
+    """새 파일을 쓰게 하는 것은 no-cache 다. 손으로 올리는 ?v= 는 잊기 쉽고, 잊으면 브라우저가 옛 화면을 계속 실행했다."""
+    addresses = {str(file.relative_to(WEB_DIR)): re.findall(r"""(?:href|src)="([^"]*)"|url\(["']?([^"')]*)""", file.read_text(encoding="utf-8"))
+                 for file in [*WEB_DIR.glob("*.html"), *WEB_DIR.glob("*.css")]}
+    assert addresses["index.html"] and addresses["style.css"]
+    assert [(file, found) for file, pairs in addresses.items() for pair in pairs for found in pair if "?" in found] == []
+
+
 def test_security_headers(client):
     r = client.get("/")
     csp = r.headers["content-security-policy"]
@@ -276,8 +285,6 @@ def test_security_headers(client):
 
 def test_ui_source_never_uses_innerhtml(client):
     """신뢰할 수 없는 호스트·패키지 텍스트는 어느 화면 모듈에서도 HTML sink 로 렌더링하지 않는다."""
-    import re
-
     html = client.get("/").text
     scripts = re.findall(r"<script\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html, flags=re.I)
     assert scripts
