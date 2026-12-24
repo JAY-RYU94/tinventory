@@ -69,7 +69,7 @@ same "실제 파드의 컨테이너를 이미지·파드 이름과 함께 수집
 same "클러스터 1개·노드 1개·파드 2개 이상으로 센다" "(1, 1, True)" "$(get /v1/k8s/clusters | field "(len(d), d[0]['node_count'], d[0]['pod_count'] >= 2)")"
 
 echo "--- 권한 분리"
-check "에이전트 계정은 containerd 를 직접 쓰거나 헬퍼 결과를 바꿀 수 없다" on node runuser -u swinventory -- sh -c '! crictl ps && ! touch /var/lib/swinventory-helper/forged'
+check "에이전트 계정은 containerd 를 직접 쓰거나 헬퍼 결과를 바꿀 수 없다" on node runuser -u swinventory -- sh -c 'cd /var/lib/swinventory-helper && ! touch forged && ! crictl ps'
 exits 1 "헬퍼 결과에 kubeconfig 의 키와 토큰이 없다" on node grep -rE 'PRIVATE KEY|client-key-data|token:' /var/lib/swinventory-helper
 
 echo "--- 실제 변경과 이벤트"
@@ -78,3 +78,5 @@ within 120 on node sh -c 'crictl ps -o json 2>/dev/null | grep -q "\"swinv-probe
 check "다시 수집한다" collect node
 same "새 이미지를 쓰는 파드가 이벤트로 남는다" "['1.36.1']" \
   "$(get '/v1/events?type=container_image_added' | field "[e['new_value'] for e in d if e['subject_key'].endswith('mirrored-library-busybox')]")"
+
+completed=1

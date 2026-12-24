@@ -144,7 +144,7 @@ for n in $HOSTS; do
   same "[$n] 헬퍼 결과는 root 만 쓰고 에이전트는 읽기만 한다" "2750 root:swinventory 640 root:swinventory 755 root:root" \
     "$(on "$n" stat -c '%a %U:%G' /var/lib/swinventory-helper /var/lib/swinventory-helper/docker_ps.jsonl /usr/local/lib/swinventory/containers-helper.sh | paste -sd ' ' -)"
   check "[$n] 에이전트 계정은 헬퍼 결과를 쓰거나 도커 소켓을 열 수 없다" on "$n" runuser -u swinventory -- \
-    sh -c '! touch /var/lib/swinventory-helper/forged && ! docker ps'
+    sh -c 'cd /var/lib/swinventory-helper && ! touch forged && ! docker ps'
 done
 for n in debian rocky; do   # 컨테이너에는 읽을 수 있는 시리얼이 없어, 설치할 때 준 파일로 저장·보고 경로를 본다
   same "[$n] 설치 때 저장한 시리얼을 비특권 에이전트가 보고한다" "E2E-SN-$n 640 root:swinventory" \
@@ -232,3 +232,5 @@ check "  프로그램은 지우고 설정은 남긴다" on debian sh -c '[ ! -e 
 check "[ubuntu] 설정까지 제거한다" on ubuntu sh /root/install.sh --uninstall --purge
 check "  유닛·설정·계정이 남지 않는다" on ubuntu sh -c \
   '! systemctl list-unit-files "swinventory*" | grep swinventory && [ ! -e /etc/swinventory ] && [ ! -e /var/lib/swinventory ] && [ ! -e /var/lib/swinventory-helper ] && ! id swinventory'
+
+completed=1

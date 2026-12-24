@@ -3,7 +3,7 @@
 #
 # 설치 명령은 HTTPS 주소만 받으므로 운영과 같게 둔다: 사설 CA → nginx(deploy/nginx 의 예시 설정) → 서버 → PostgreSQL.
 # 이름이 실행마다 달라 다른 프로젝트와 섞이지 않는다. 끝나면 이 실행이 만든 컨테이너·네트워크·볼륨·이미지·임시 파일을 지운다.
-# 실패한 검사가 하나라도 있거나 도중에 멈추면 종료 코드는 1 이다.
+# 실패한 검사가 하나라도 있으면 종료 코드는 1 이고, 도중에 멈추거나 신호로 끊겨도 0 으로 끝나지 않는다.
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -15,6 +15,7 @@ AGENT=/usr/local/lib/swinventory/swinventory-agent.pyz
 TMP=$(mktemp -d)
 OUT=$TMP/out                        # 마지막 검사가 실행한 명령의 출력
 PORT=0 passed=0 failed=0
+completed=0                         # 스크립트의 마지막 줄이 1 로 바꾼다. 신호로 끊기면 마지막 명령의 종료 코드로는 알 수 없다
 exec 3>&1 4>&2                      # 검사 도중에 끊겨도 마지막 안내는 화면에 보이게 한다
 ENROLL_TOKEN=$(openssl rand -hex 16)
 READ_TOKEN=$(openssl rand -hex 16)
@@ -147,12 +148,12 @@ no_enrollment_leftovers() {   # 이름   등록 토큰도 설치에 쓴 임시 �
 
 # --- 끝내기 ---
 finish() {
-  local code=$? name
+  local name
   exec >&3 2>&4
   trap - EXIT ERR
   set +e
-  [ "$code" -eq 0 ] || echo "중단: 검사를 끝까지 하지 못했습니다."
-  if [ "$code" -ne 0 ] || [ "$failed" -gt 0 ]; then
+  [ "$completed" -eq 1 ] || echo "중단: 검사를 끝까지 하지 못했습니다."
+  if [ "$completed" -eq 0 ] || [ "$failed" -gt 0 ]; then
     echo "--- 서버 로그 끝부분"
     compose logs --no-color --tail 40 server proxy
   fi
@@ -162,7 +163,7 @@ finish() {
   rm -rf "$TMP"
   echo
   echo "통과 $passed · 실패 $failed"
-  [ "$code" -eq 0 ] && [ "$failed" -eq 0 ] || exit 1
+  [ "$completed" -eq 1 ] && [ "$failed" -eq 0 ] || exit 1
 }
 trap finish EXIT
 trap '[ "$BASH_SUBSHELL" -gt 0 ] || echo "중단한 곳: ${BASH_SOURCE[0]##*/} $LINENO행" >&2' ERR

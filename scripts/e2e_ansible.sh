@@ -123,3 +123,5 @@ check "설정까지 제거한다" play -e swinv_state=absent -e swinv_purge=true
 for n in $TARGETS; do check "  [$n] 설정·상태·계정이 남지 않는다" on "$n" sh -c '[ ! -e /etc/swinventory ] && [ ! -e /var/lib/swinventory ] && ! id swinventory'; done
 check "이미 제거한 서버에 다시 돌린다" play -e swinv_state=absent -e swinv_purge=true
 unchanged "  아무것도 바꾸지 않는다"
+
+completed=1
