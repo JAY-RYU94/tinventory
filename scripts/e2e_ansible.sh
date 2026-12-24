@@ -112,6 +112,9 @@ not_exposed 등록 "$ENROLL_TOKEN"
 for n in $TARGETS; do not_exposed "[$n] 수집" "$(on "$n" cat /etc/swinventory/token)"; done
 
 echo "--- 제거"
+check "제거할 때도 --check 로 미리 본다" play -e swinv_state=absent --check
+changed "  제거가 필요하다고 알린다"
+for n in $TARGETS; do check "  [$n] 아무것도 지우지 않는다" on "$n" test -s "$AGENT"; done
 check "서버 주소와 토큰 없이 제거한다" play -e swinv_state=absent
 for n in $TARGETS; do check "  [$n] 프로그램은 지우고 설정은 남긴다" on "$n" sh -c '[ ! -e /usr/local/lib/swinventory ] && [ -s /etc/swinventory/token ]'; done
 check "설정까지 제거한다" play -e swinv_state=absent -e swinv_purge=true
