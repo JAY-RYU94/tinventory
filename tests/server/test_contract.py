@@ -6,6 +6,9 @@ contracts/snapshot.v1.schema.json 은 서버 수신 모델에서 생성한다. �
 import json
 from pathlib import Path
 
+import pytest
+
+from swinventory.common.models import Snapshot
 from swinventory.server.contract import render_schema
 
 SCHEMA = Path(__file__).resolve().parents[2] / "contracts" / "snapshot.v1.schema.json"
@@ -13,6 +16,14 @@ SCHEMA = Path(__file__).resolve().parents[2] / "contracts" / "snapshot.v1.schema
 
 def test_checked_in_schema_matches_server_model():
     assert SCHEMA.read_text(encoding="utf-8") == render_schema()
+
+
+@pytest.mark.parametrize("name", ["snapshot.debian.json", "snapshot.debian.containers.json"])
+def test_golden_snapshots_are_what_the_current_agent_writes(name):
+    """필드를 더하면 예시에도 더한다. 옛 에이전트의 모양은 *-legacy 만 보여 준다."""
+    golden = json.loads((SCHEMA.parent / "golden" / name).read_text(encoding="utf-8"))
+    not_on_windows = {"containers": [], "k8s": None}
+    assert Snapshot.from_dict(golden).to_dict() == not_on_windows | golden
 
 
 def test_golden_snapshot_is_accepted_by_server_model():

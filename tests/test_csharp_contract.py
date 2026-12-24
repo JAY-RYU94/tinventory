@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 
+import jsonschema
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,9 +13,10 @@ from swinventory.server.api.models import IngestSnapshot
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 
-ART = Path(__file__).resolve().parents[1] / "windows-agent" / "artifacts"
-V1, V2 = ART / "snapshot.windows.json", ART / "snapshot.windows.v2.json"
-pytestmark = pytest.mark.skipif(not (V1.exists() and V2.exists()), reason="windows-agent/build.sh contract 로 생성")
+ROOT = Path(__file__).resolve().parents[1]
+ART = ROOT / "windows-agent" / "artifacts"
+V1, V2, RESTRICTED = (ART / f"snapshot.windows{kind}.json" for kind in ("", ".v2", ".restricted"))
+pytestmark = pytest.mark.skipif(not all(path.exists() for path in (V1, V2, RESTRICTED)), reason="windows-agent/build.sh contract 로 생성")
 
 ING, RD = {"Authorization": "Bearer ing"}, {"Authorization": "Bearer rd"}
 HOST = "11111111-2222-3333-4444-555555555555"
@@ -28,6 +30,12 @@ def client():
 
 def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("path", [V1, V2, RESTRICTED], ids=lambda path: path.stem)
+def test_csharp_snapshot_fits_the_published_contract(path):
+    """서버는 틀린 항목만 버리고 받는다. 어긋난 값은 계약 문서와 직접 견줘야 드러난다."""
+    jsonschema.validate(load(path), load(ROOT / "contracts" / "snapshot.v1.schema.json"))
 
 
 def test_csharp_snapshot_validates_against_the_server_model_without_dropping_anything():
