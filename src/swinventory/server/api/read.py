@@ -78,7 +78,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         out = [h for h in out if (status is None or h["status"] == status) and (not needle or _host_matches(h, needle))]
         if fmt == "csv":
             return csv_response([{**h, "ips": ";".join(h["ips"])} for h in out], _HOST_CSV, "hosts.csv")   # CSV 에서만 ips 를 ';' 로 잇는다
-        return out
+        return JSONResponse(out)
 
     @router.get("/hosts/{host_id}")
     def host(host_id: str, scope: HostScope = Depends(access.host_scope)) -> dict:
@@ -164,7 +164,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         if fmt == "csv":
             return csv_response(rows, ["host_id", "hostname", "os_family", "running", "kernel_rule", "min_kernel", "compliant",
                                        "latest_installed", "reboot_required", "asset_no", "kind", "domain", "tags"], "kernels-hosts.csv")
-        return rows
+        return JSONResponse(rows)
 
     @router.get("/events", response_model=None)
     def events(host: str | None = None, type: str | None = None,

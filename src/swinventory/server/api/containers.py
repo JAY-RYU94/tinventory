@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from swinventory.common.hardware import clean_text
@@ -66,7 +67,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "cluster_id", "runtime", "namespace", "pod", "name",
                                        "image", "image_digest", "state", "created_at"], "containers.csv")
-        return rows
+        return JSONResponse(rows)
 
     @router.get("/images", dependencies=read)
     def images(active: bool = _ACTIVE, q: str = Query("", max_length=200, description="저장소 이름 부분 일치(대소문자 무시)")) -> list[dict]:

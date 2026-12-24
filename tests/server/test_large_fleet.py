@@ -3,6 +3,7 @@ import re
 import sqlite3
 
 import pytest
+from fastapi import routing
 from fastapi.testclient import TestClient
 from sqlalchemy import literal, select
 
@@ -48,6 +49,24 @@ def test_every_list_works_for_a_large_fleet(client, everything):
     for headers in (bearer(STATIC["read"]), everything):
         assert len(client.get("/v1/hosts", headers=headers).json()) == FLEET
         assert [e["host_id"] for e in client.get("/v1/events", headers=headers).json()] == ["h1"]
+
+
+def test_a_long_list_does_not_stop_other_requests(client, monkeypatch):
+    """라우트가 목록을 그대로 돌려주면 FastAPI 가 이벤트 루프에서 값마다 훑는다. 서버 7만 대의 목록이면 그 몇 초 동안 다른 요청이 모두 멈춘다."""
+    walked, encoder = [], routing.jsonable_encoder
+    monkeypatch.setattr(routing, "jsonable_encoder", lambda content, **options: walked.append(content) or encoder(content, **options))
+    sizes = {path: len(client.get(path, headers=bearer(STATIC["read"])).content) for path in (
+        "/v1/hosts", "/v1/kernels/hosts", "/v1/network/ips", "/v1/network/listening", "/v1/containers", "/v1/software/bash", "/v1/events", "/v1/assets")}
+    assert walked == [] and sizes["/v1/hosts"] > 100_000
+
+
+def test_one_page_does_not_read_everything_about_every_host(client, repo, monkeypatch):
+    """어느 자산의 서버인지 알려면 모든 서버를 봐야 하지만 이름과 IP 면 된다."""
+    policy = client.put("/v1/settings/kernel-policy", headers=bearer(STATIC["admin"]), json={"rules": [{"os": "*", "min_kernel": "5.15"}]})
+    assert policy.status_code == 200, policy.text
+    monkeypatch.setattr(repo, "list_hosts", lambda *args: pytest.fail("모든 서버의 모든 값을 읽는다"))
+    for path in ("/v1/hosts/h1", "/v1/events", "/v1/overview"):
+        assert client.get(path, headers=bearer(STATIC["read"])).status_code == 200, path
 
 
 @pytest.mark.parametrize("values", [[], ["b"], ["한글", "it's", 'quo"te', "back\\slash"], [str(n) for n in range(70_000)]])

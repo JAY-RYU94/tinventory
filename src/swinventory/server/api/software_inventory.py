@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from swinventory.common.versioning import compare_versions
@@ -136,6 +137,6 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
             return csv_response(detail["hosts"], ["host_id", "hostname", "version", "arch", "source", "asset_no", "kind", "domain",
                                                   "primary_owner", "secondary_owner"],
                                 "software-hosts.csv")
-        return detail
+        return JSONResponse(detail)
 
     return router

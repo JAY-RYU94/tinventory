@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from swinventory.server.api.csvutil import csv_response, unguarded
@@ -64,7 +65,7 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
 
     @router.get("", dependencies=read, response_model=None)
     def list_(kind: str | None = _KIND, status: str | None = _STATUS, q: str | None = Query(None, max_length=200),
-              fmt: str = FORMAT) -> Response | list[dict]:
+              fmt: str = FORMAT) -> Response:
         needle = (q or "").strip().lower()
         book = service.book()
         rows = [r for r in book.rows()
@@ -72,7 +73,7 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
         rows.sort(key=lambda r: (r["status"] == "unregistered", (r["asset"] or {}).get("asset_no", "").casefold(), r["hostname"].casefold()))
         if fmt == "csv":
             return csv_response([export_row(r, book.collected(r["host_id"]) if r["host_id"] else {}) for r in rows], EXPORT_COLUMNS, "assets.csv")
-        return rows
+        return JSONResponse(rows)
 
     @router.get("/summary", dependencies=read)
     def summary() -> dict:

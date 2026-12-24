@@ -44,6 +44,10 @@ class HostRepository(ABC):
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def host_addresses(self) -> list[dict[str, Any]]:
+        """모든 호스트의 host_id, hostname, ips. 자산과 잇는 근거라 서버 안에서만 쓰는 장치의 주소는 뺀다."""
+
+    @abstractmethod
     def host_detail(self, host_id: str) -> dict[str, Any] | None: ...
 
     @abstractmethod
