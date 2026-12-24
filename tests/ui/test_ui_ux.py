@@ -435,8 +435,8 @@ def test_every_403_is_the_same_single_message(site, make_page):
 
 
 def test_source_has_the_admin_message_exactly_once_and_no_old_variants():
-    js = (REPO_ROOT / "frontend" / "src" / "app.jsx").read_text(encoding="utf-8")
-    assert js.count(f'"{ADMIN_ONLY}"') == 1, "관리자 안내 문구는 상수 하나로만 정의한다"
+    js = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / "frontend" / "src").iterdir())
+    assert js.count(ADMIN_ONLY) == 1, "관리자 안내 문구는 상수 하나로만 정의한다"
     for old in ("관리자(admin) 토큰", "토큰이 필요합니다"):
         assert old not in js, old
 

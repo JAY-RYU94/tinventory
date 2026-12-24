@@ -231,13 +231,17 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
   </>;
 }
 
+let root;
+let state = { signedIn: false, route: "overview", role: "", authKind: "", view: {} };
+
+export function updateWorkspace(patch) {
+  state = { ...state, ...(patch.view ? { dialog: null } : {}), ...patch };
+  flushSync(() => root.render(<Workspace {...state} />));
+}
+export const showDialog = (dialog) => updateWorkspace({ dialog });
+export const closeDialog = () => showDialog(null);
+
 export function mountWorkspace(container) {
-  const root = createRoot(container);
-  let state = { signedIn: false, route: "overview", role: "", authKind: "", view: {} };
-  function update(patch) {
-    state = { ...state, ...(patch.view ? { dialog: null } : {}), ...patch };
-    flushSync(() => root.render(<Workspace {...state} />));
-  }
-  update({});
-  return { update, main: container.querySelector("#app") };
+  root = createRoot(container);
+  updateWorkspace({});
 }

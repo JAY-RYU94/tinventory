@@ -3,8 +3,8 @@ import reactHooks from "eslint-plugin-react-hooks";
 const readonly = (names) => Object.fromEntries(names.map((name) => [name, "readonly"]));
 // 브라우저 전역을 통째로 허용하면 status·name·event 같은 흔한 이름은 정의하지 않고 써도 통과한다. 실제로 쓰는 것만 적는다.
 const browser = readonly([
-  "alert", "Blob", "clearInterval", "clearTimeout", "confirm", "document", "fetch", "FormData", "history", "location",
-  "navigator", "sessionStorage", "setInterval", "setTimeout", "URL", "URLSearchParams", "window",
+  "alert", "Blob", "clearInterval", "clearTimeout", "confirm", "document", "fetch", "FormData", "HashChangeEvent", "history",
+  "location", "navigator", "sessionStorage", "setInterval", "setTimeout", "URL", "URLSearchParams", "window",
 ]);
 
 export default [

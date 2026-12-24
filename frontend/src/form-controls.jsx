@@ -1,4 +1,5 @@
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ADMIN_ONLY, isAdmin } from "./session";
 
 export function FormField({ label, hint, error, children }) {
   const id = useId();
@@ -14,6 +15,9 @@ export function FormField({ label, hint, error, children }) {
     </div>
   </>;
 }
+
+// 조회 전용이면 관리자 전용 컨트롤을 끄고 이유를 먼저 알린다 — 폼을 채우고 눌러 본 뒤에야 403 을 만나지 않게.
+export const AdminNote = () => isAdmin() ? null : <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {ADMIN_ONLY}.</p>;
 
 export function FormMessage({ message = {} }) {
   return <span className="msg">

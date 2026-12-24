@@ -1,0 +1,49 @@
+export const EVENT_LABELS = {
+  package_installed: ["설치", "ok"], package_removed: ["삭제", "err"],
+  package_version_changed: ["버전 변경", "warn"], kernel_changed: ["커널 변경", "warn"],
+  os_changed: ["OS 변경", "warn"], ip_added: ["IP 추가", "ok"], ip_removed: ["IP 제거", "err"],
+  mac_changed: ["MAC 변경", "warn"], port_opened: ["포트 열림", "warn"], port_closed: ["포트 닫힘", ""],
+  container_image_added: ["이미지 추가", "ok"], container_image_removed: ["이미지 제거", ""], container_image_changed: ["이미지 변경", "warn"],
+};
+const EXPOSURE = { any: ["모든 인터페이스", "warn"], specific: ["특정 주소", "neutral"], loopback: ["로컬 전용", "ok"] };
+export const STATUS = { ok: ["정상", "ok"], error: ["수집 오류", "warn"], stale: ["수집 끊김", "err"] };
+export const STATUS_ORDER = { stale: 0, error: 1, ok: 2 }; // 정렬할 때 문제 있는 쪽이 먼저 오게
+export const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
+const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
+export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
+const FLAG_LABELS = { kind_mismatch: "구분 불일치", serial_mismatch: "시리얼 불일치", ip_mismatch: "IP 불일치" };
+export const MATCH_LABELS = { explicit: "수동 지정", serial: "시리얼", hostname: "호스트명", ip: "IP" };
+export const PRODUCT_CATEGORIES = {
+  business_app: "업무용 앱", os_package: "OS 패키지",
+  development_dependency: "개발 라이브러리·의존성", needs_review: "분류 확인 필요",
+};
+export const REQUEST_STATUS = {
+  submitted: ["접수", "neutral"], reviewing: ["검토 중", "warn"],
+  needs_changes: ["보완 요청", "warn"], approved: ["승인", "ok"],
+  rejected: ["반려", "err"], withdrawn: ["철회", ""],
+};
+export const IMPACT_STATUS = {
+  confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"],
+  no_observed_match: ["확정 일치 없음", "neutral"], not_assessed: ["미평가", ""],
+  not_affected: ["영향 없음 판정", "ok"],
+};
+
+export const badge = (text, kind) => <span className={`badge ${kind || ""}`}>{text}</span>;
+export const kindLabel = (kind) => (KIND[kind] || [kind])[0];
+export const kindBadge = (r) => {
+  const [t, k] = KIND[r.kind] || [r.kind, ""];
+  const source = r.kind_source === "asset" ? "자산 대장 값" : "에이전트 감지 값";
+  return <span className={`badge ${k}`} title={`${r.virt ? r.virt + " · " : ""}${source}`}>{t}</span>;
+};
+export const flagBadges = (flags) => (flags || []).map((flag) => <span key={flag} className="badge warn"
+  title="자산 대장 값과 수집된 값이 다릅니다">{FLAG_LABELS[flag] || flag}</span>);
+export const statusBadge = (host) => { const [t, k] = STATUS[host.status] || [host.status, ""]; return badge(t, k); };
+export const eventBadge = (type) => { const [t, k] = EVENT_LABELS[type] || [type, ""]; return badge(t, k); };
+export const exposureBadge = (e) => { const [t, k] = EXPOSURE[e] || [e, ""]; return badge(t, k); };
+export const exposureCell = (port) => <>{exposureBadge(port.exposure)}{port.notable && <span className="badge err" title={port.notable_reason}>주의</span>}</>;
+export const stateBadge = (state) => badge(...(CONTAINER_STATE[state] || [state, ""]));
+export const roleLabel = (r) => ({ read: "조회", request: "요청자", admin: "관리자", ingest: "수집 전용" })[r] || r;
+export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
+export const workflowRequestLabel = (value) => REQUEST_STATUS[value]?.[0] || (value ? String(value) : "요청 없음");
+export const workflowImpactLabel = (value) => value === "affected" ? "영향 확인·확인 필요"
+  : IMPACT_STATUS[value]?.[0] || (value ? String(value) : "판정 정보 없음");

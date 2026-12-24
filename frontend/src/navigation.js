@@ -1,3 +1,4 @@
+export const enc = encodeURIComponent;
 export function currentReturn() {
   const raw = location.hash || "#/overview";
   const i = raw.indexOf("?");
@@ -37,3 +38,7 @@ export const setQuery = (base, params) => { location.hash = hashOf(base, params)
 // 입력 중 주소만 갱신(hashchange 를 일으키지 않으므로 화면을 다시 그리지 않고 포커스·커서가 유지된다)
 export const replaceQuery = (base, params) => history.replaceState(null, "", hashOf(base, params));
 export const withFormat = (params) => new URLSearchParams([...params, ["format", "csv"]]);
+// 자산 화면으로 가는 링크는 '지금 보던 화면'을 return 으로 싣는다 — 저장·삭제 뒤 같은 자리로 돌아오기 위해서다.
+export const withReturn = (path) => `${path}${path.includes("?") ? "&" : "?"}return=${enc(currentReturn())}`;
+// 주소를 바꾸지 않고 지금 화면을 처음부터 다시 읽는다. app 이 주소 변경 이벤트에서 화면을 그린다.
+export const reloadScreen = () => window.dispatchEvent(new HashChangeEvent("hashchange"));

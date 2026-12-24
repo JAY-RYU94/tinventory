@@ -63,7 +63,7 @@ export function DataTable({ columns, rows, options, sortIndex, direction, toggle
   </table>;
 }
 
-const collator = new Intl.Collator("ko", { numeric: true, sensitivity: "base" });
+export const collator = new Intl.Collator("ko", { numeric: true, sensitivity: "base" });
 const blank = (value) => value === null || value === undefined || value === "" || (typeof value === "number" && Number.isNaN(value));
 const compare = (left, right) => (typeof left === "number" && typeof right === "number"
   ? left - right
