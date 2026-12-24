@@ -22,6 +22,8 @@ export function localMidnightUtc(ymd) {
   return utcTime(midnight) || midnight;
 }
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
+// 서버가 유닉스 초로 주는 시각
+export const epochEl = (seconds) => timeEl(new Date(seconds * 1000).toISOString());
 export const deadlineEl = (iso) => iso ? timeEl(iso) : <span className="muted">미지정</span>;
 export const stamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
 export function ago(iso) {

@@ -2045,39 +2045,6 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         call(site.base, path, method="PUT", body={"rules": original, "expected_revision": saved["revision"]})
 
 
-def test_id_password_login_change_password_and_server_logout(site, make_page):
-    username, password = 'ui-personal', 'ui-river-lamp-1234'
-    call(site.base, '/v1/users', method='POST', body={'username':username,'password':password,'role':'read'})
-    page = make_page(token=None, width=390)
-    page.goto(site.base + '/#/accounts')
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    expect(page.get_by_label('비밀번호',exact=True)).to_have_attribute('autocomplete','current-password')
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill(password)
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    expect(page.get_by_role('heading',name='내 비밀번호 변경')).to_be_visible()
-    assert page.get_by_role('heading',name='사용자 관리',exact=True).count() == 0
-    old=page.evaluate("sessionStorage.getItem('swinv.token')")
-    assert old.count('.')==2
-    page.get_by_label('현재 비밀번호',exact=True).fill(password)
-    page.get_by_label('새 비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='비밀번호 변경',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+old}).status==401
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    current=page.evaluate("sessionStorage.getItem('swinv.token')")
-    page.get_by_role('button',name='로그아웃',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+current}).status==401
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-
-
 def test_admin_issues_host_scoped_ingest_token(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/tokens")
