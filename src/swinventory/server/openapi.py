@@ -9,7 +9,8 @@ def configure_openapi(app) -> None:
               'settings':'설정', 'audit':'감사 기록', 'ingest':'수집', 'enrollment':'에이전트 등록', 'enroll':'에이전트 등록',
               'software-products':'업무용 소프트웨어', 'software-request-scopes':'SW 승인 권한 범위',
               'software-requests':'SW 사용 승인 요청', 'software-request-batches':'SW 사용 승인 요청',
-              'software-preapprovals':'SW 사용 승인 요청', 'software-approvals':'SW 사용 승인 현황', 'vulnerabilities':'취약점·KEV'}
+              'software-preapprovals':'SW 사용 승인 요청', 'software-approvals':'SW 사용 승인 현황', 'vulnerabilities':'취약점·KEV',
+              'vulnerability-feeds':'취약점·KEV', 'vulnerability-products':'취약점·KEV'}
     for route in app.routes:
         if not isinstance(route, APIRoute):
             continue

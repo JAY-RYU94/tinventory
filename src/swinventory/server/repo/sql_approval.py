@@ -6,8 +6,9 @@ import re
 from collections import defaultdict
 from typing import Any, Mapping, Sequence
 
-from sqlalchemy import Connection, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, update
+from sqlalchemy import Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, update
 
+from swinventory.server.impact import IMPACTS
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import OPEN_STATUSES, ApprovalTarget, SoftwareApprovalRepository
 from swinventory.server.repo.errors import ConflictError
@@ -15,7 +16,8 @@ from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KE
                                                          effective_category, matches, reported_category, request_no, shown_requests,
                                                          unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like
+from swinventory.server.repo.sql_impact import Impacts, batch_impact
+from swinventory.server.repo.sql_query import escape_like, table_of
 
 HOST_DELETED = "대상 서버가 삭제되었습니다."
 SERVER_ACTOR = "서버"  # 사람이 아니라 서버가 바꾼 이력의 행위자 이름
@@ -96,41 +98,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
                               include_request_state: bool = False) -> list[dict[str, Any]]:
         """호스트의 현재 설치를 정확한 제품·버전 단위 승인/영향 상태로 투영한다."""
-        p, m, v = S.installed_packages, S.vulnerability_product_matches, S.vulnerability_match_versions
+        p = S.installed_packages
         category = effective_category(p)
-        confirmed_join = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-                                        v.c.name == m.c.name, v.c.arch == m.c.arch))
-        confirmed = exists(select(v.c.cve_id).select_from(confirmed_join).where(and_(
-            m.c.source == p.c.source, m.c.name == p.c.name, m.c.arch == p.c.arch,
-            v.c.version == p.c.version, m.c.status == "affected_confirmed", v.c.status == "affected_confirmed")))
-        review_product = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
-            m.c.arch == p.c.arch, m.c.status == "needs_review")))
-        review_match_table, review_version_table, review_package_table = (
-            m.alias("review_match"), v.alias("review_version"), p.alias("review_package"))
-        review_version_from = review_match_table.join(review_version_table, and_(
-            review_version_table.c.cve_id == review_match_table.c.cve_id,
-            review_version_table.c.source == review_match_table.c.source,
-            review_version_table.c.name == review_match_table.c.name,
-            review_version_table.c.arch == review_match_table.c.arch)).join(review_package_table, and_(
-                review_package_table.c.source == review_version_table.c.source,
-                review_package_table.c.name == review_version_table.c.name,
-                review_package_table.c.arch == review_version_table.c.arch,
-                review_package_table.c.version == review_version_table.c.version))
-        review_version = exists(select(review_version_table.c.cve_id).select_from(review_version_from).where(and_(
-            review_match_table.c.source == p.c.source, review_match_table.c.name == p.c.name,
-            review_match_table.c.arch == p.c.arch, review_package_table.c.host_id == p.c.host_id,
-            review_package_table.c.version == p.c.version, review_version_table.c.status == "needs_review")))
-        review = or_(review_product, review_version)
-        mapped = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
-            m.c.arch == p.c.arch)))
-        non_negative = exists(select(m.c.cve_id).where(and_(m.c.source == p.c.source, m.c.name == p.c.name,
-            m.c.arch == p.c.arch, m.c.status != "not_affected")))
-        impact = case((confirmed, "confirmed"), (review, "needs_review"),
-                      (and_(mapped, ~non_negative), "not_affected"),
-                      (mapped, "no_observed_match"), else_="not_assessed").label("impact_status")
-        impact_count = (select(func.count(distinct(m.c.cve_id))).where(and_(
-            m.c.source == p.c.source, m.c.name == p.c.name, m.c.arch == p.c.arch))
-            .correlate(p).scalar_subquery().label("impact_cve_count"))
         values = [p.c.source, p.c.name, p.c.arch, p.c.version, p.c.package_type.label("package_type"),
                   p.c.dependency_scope.label("dependency_scope"), category.label("category"),
                   func.coalesce(S.software_classifications.c.product_name, "").label("product_name"),
@@ -139,16 +108,18 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                   case((approved(p.c, at), "active"), (category == "business_app", "not_active"),
                        (category.in_(("os_package", "development_dependency")), "not_required"),
                        else_="classification_required").label("approval_status"),
-                  approved_until(p.c, at).label("approval_until"), impact, impact_count]
+                  approved_until(p.c, at).label("approval_until")]
         from_clause = with_classification(p)
         if include_request_state:
             request = shown_requests([host_id], requester_id)
             from_clause = from_clause.outerjoin(request, matches(request, p.c))
             values.extend([request.c.request_status, request.c.request_id, request.c.batch_id])
         stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id)
-        with self._conn() as conn:
+        with self._snapshot() as conn:
             rows = [dict(row) for row in conn.execute(stmt).mappings()]
-        for row in rows:
+            impacts = Impacts(conn).installed_on(host_id, rows)
+        for row, impact in zip(rows, impacts):
+            row.update(impact_status=impact.status, impact_cve_count=impact.cve_count)
             if row["centrally_allowed"]:
                 row["approval_status"] = "active"
             if "request_id" in row:
@@ -227,30 +198,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             return [{**dict(row), "old_host_ids": json.loads(row["old_host_ids"]),
                      "new_host_ids": json.loads(row["new_host_ids"])} for row in rows]
 
-    @staticmethod
-    def _request_impact_expr(request):
-        """요청의 정확한 제품·버전 키에 대한 CVE 영향 판정 SQL 식."""
-        m, v = S.vulnerability_product_matches, S.vulnerability_match_versions
-        mapped = select(m.c.cve_id).where(and_(m.c.source == request.c.source,
-            m.c.name == request.c.name, m.c.arch == request.c.arch)).correlate(request)
-        confirmed_from = m.join(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch))
-        confirmed = exists(select(m.c.cve_id).select_from(confirmed_from).where(and_(
-            m.c.source == request.c.source, m.c.name == request.c.name, m.c.arch == request.c.arch,
-            m.c.status == "affected_confirmed", v.c.status == "affected_confirmed",
-            v.c.version == request.c.version)).correlate(request))
-        review_product = exists(select(m.c.cve_id).where(and_(m.c.source == request.c.source,
-            m.c.name == request.c.name, m.c.arch == request.c.arch, m.c.status == "needs_review")).correlate(request))
-        review_version = exists(select(v.c.cve_id).select_from(confirmed_from).where(and_(
-            m.c.source == request.c.source, m.c.name == request.c.name, m.c.arch == request.c.arch,
-            v.c.version == request.c.version, v.c.status == "needs_review")).correlate(request))
-        review = or_(review_product, review_version)
-        all_not_affected = exists(select(m.c.cve_id).where(and_(m.c.source == request.c.source,
-            m.c.name == request.c.name, m.c.arch == request.c.arch, m.c.status != "not_affected")).correlate(request))
-        return case((confirmed, "confirmed"), (review, "needs_review"),
-                    (~exists(mapped), "not_assessed"), (~all_not_affected, "not_affected"),
-                    else_="no_observed_match")
-
     def lock_host(self, host_id: str) -> None:
         with self._conn(write=True) as c:
             self._lock_hosts(c, [host_id])
@@ -280,9 +227,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                     detail=json.dumps({"host_ids": [host_id], "batch_id": batch_id}, sort_keys=True), revision=1, occurred_at=at))
             return batch_id
 
-    def _batch_impact_columns(self, request):
-        return self._request_impact_expr(request).label("security_impact")
-
     def list_software_request_batches(self, *, requester_id: str | None, scope: str,
                                       status: str | None, host_id: str | None,
                                       security_impact: str | None, q: str,
@@ -292,7 +236,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         b, bi, r = S.software_request_batches, S.software_request_batch_items, S.software_requests.alias("batch_request")
         requester, host, gone = S.users.alias("batch_requester"), S.hosts.alias("batch_host"), S.deleted_hosts
         hostname = _hostname(host)
-        impact = self._batch_impact_columns(r)
         child = bi.join(r, r.c.id == bi.c.request_id)
         child_for_batch = lambda cond: exists(select(bi.c.request_id).select_from(child).where(
             and_(bi.c.batch_id == b.c.id, cond)).correlate(b))
@@ -311,7 +254,9 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if status:
             child_filters.append(r.c.status == status)
         if security_impact:
-            child_filters.append(impact == security_impact)
+            with self._snapshot() as c:
+                judged = [(request_id,) for request_id, impact in Impacts(c).requests().items() if impact.status == security_impact]
+                child_filters.append(r.c.id.in_(select(table_of(c, "judged", {"request_id": Integer}, judged))))
         if scope == "pending":
             child_filters.append(r.c.status.in_(("submitted", "reviewing")))
         elif scope == "assigned":
@@ -335,20 +280,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                            *[func.count().filter(r.c.status == state).label(state) for state in status_values])
                     .select_from(child).group_by(bi.c.batch_id).subquery())
         status_counts = {state: func.coalesce(progress.c[state], 0) for state in status_values}
-        impact_states = ("confirmed", "needs_review", "not_affected", "no_observed_match", "not_assessed")
-        impact_counts = {state: (select(func.count()).select_from(child).where(and_(
-            bi.c.batch_id == b.c.id, impact == state)).correlate(b).scalar_subquery()) for state in impact_states}
         item_count = func.coalesce(progress.c.item_count, 0)
         pending_count = status_counts["submitted"] + status_counts["reviewing"]
         open_count = pending_count + status_counts["needs_changes"]
         terminal_count = status_counts["approved"] + status_counts["rejected"] + status_counts["withdrawn"]
         batch_status = case(*( (status_counts[state] == item_count, state) for state in status_values), else_="mixed")
-        impact_status_expr = case(*( (impact_counts[state] == item_count, state) for state in impact_states), else_="mixed")
         stmt = stmt.outerjoin(progress, progress.c.batch_id == b.c.id).add_columns(item_count.label("item_count"), pending_count.label("pending_count"),
             open_count.label("open_count"), terminal_count.label("terminal_count"), progress.c.due_at,
-            batch_status.label("status"), impact_status_expr.label("security_impact"),
-            *[status_counts[state].label(f"status_{state}") for state in status_values],
-            *[impact_counts[state].label(f"impact_{state}") for state in impact_states])
+            batch_status.label("status"), *[status_counts[state].label(f"status_{state}") for state in status_values])
         count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
         pending_order = case((pending_count > 0, 0), else_=1)
         if sort is None:
@@ -359,10 +298,11 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             key = keys[sort]
             ordered = key.asc() if direction == "asc" else key.desc()
             ordering = [pending_order.asc(), ordered.nulls_last(), b.c.created_at.desc(), b.c.id.desc()]
-        with self._conn() as c:
+        with self._snapshot() as c:
             total = int(c.execute(count_stmt).scalar_one())
             rows = c.execute(stmt.order_by(*ordering).offset(offset).limit(limit)).mappings().all()
             ids = [row["id"] for row in rows]
+            impacts = Impacts(c).batches(ids)
             child_assignees: dict[int, set[str]] = defaultdict(set)
             if ids:
                 assignee = S.users.alias("batch_assignee")
@@ -380,7 +320,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             data["host"] = {"host_id": batch_host_id, "hostname": data.pop("hostname"),
                             "last_seen": data.pop("last_seen"), "deleted": bool(data.pop("deleted"))}
             data["status_counts"] = {state: data.pop(f"status_{state}") for state in status_values}
-            data["security_impact_counts"] = {state: data.pop(f"impact_{state}") for state in impact_states}
+            data.update(impacts[data["id"]])
             data["assignees"] = sorted(child_assignees.get(data["id"], ()))
             result.append(data)
         return total, result
@@ -388,7 +328,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def get_software_request_batch(self, batch_id: int) -> dict[str, Any] | None:
         b, host, gone = S.software_request_batches, S.hosts, S.deleted_hosts
         requester = S.users.alias("batch_requester")
-        with self._conn() as c:
+        with self._snapshot() as c:
             row = c.execute(select(b, requester.c.username.label("requester_name"),
                 _hostname(host).label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"))
                 .select_from(b.join(requester, requester.c.id == b.c.requester_id).outerjoin(host, host.c.host_id == b.c.host_id)
@@ -399,6 +339,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             children = c.execute(select(S.software_request_batch_items.c.request_id).where(
                 S.software_request_batch_items.c.batch_id == batch_id)
                 .order_by(S.software_request_batch_items.c.item_order)).all()
+            impacts = Impacts(c).request_details([request_id for (request_id,) in children])
         items = []
         for (request_id,) in children:
             item = self.get_software_request(int(request_id))
@@ -406,18 +347,12 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 continue
             item["batch_id"] = batch_id
             item["host_ids"] = [batch["host_id"]]
-            item["impact_cves"] = self._software_request_cves(item)
-            item["security_impact"] = {"status": self._software_request_impact(item),
-                                         "cve_count": len(item["impact_cves"])}
+            item.update(impacts[request_id])
             items.append(item)
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
-        impact_states = ("confirmed", "needs_review", "not_affected", "no_observed_match", "not_assessed")
         status_counts = {state: sum(i["status"] == state for i in items) for state in status_values}
-        impact_counts = {state: sum(i["security_impact"]["status"] == state for i in items)
-                         for state in impact_states}
         item_count = len(items)
         status = next((state for state in status_values if status_counts[state] == item_count), "mixed")
-        security = next((state for state in impact_states if impact_counts[state] == item_count), "mixed")
         pending = status_counts["submitted"] + status_counts["reviewing"]
         opened = pending + status_counts["needs_changes"]
         terminal = status_counts["approved"] + status_counts["rejected"] + status_counts["withdrawn"]
@@ -427,42 +362,9 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             host={"host_id": batch["host_id"], "hostname": batch.pop("hostname"), "last_seen": batch.pop("last_seen"),
                   "deleted": bool(batch.pop("deleted"))}, items=items, item_count=item_count,
             status=status, status_counts=status_counts, pending_count=pending, open_count=opened,
-            terminal_count=terminal, security_impact=security, security_impact_counts=impact_counts,
+            terminal_count=terminal, **batch_impact(i["security_impact"]["status"] for i in items),
             assignees=sorted({i["assignee_name"] for i in items if i["assignee_name"]}), due_at=due)
         return batch
-
-    def _software_request_cves(self, item: dict[str, Any]) -> list[dict[str, Any]]:
-        m, v, kev = S.vulnerability_product_matches, S.vulnerability_match_versions, S.kev_entries
-        version_status = (select(v.c.status).where(and_(v.c.cve_id == m.c.cve_id,
-            v.c.source == m.c.source, v.c.name == m.c.name, v.c.arch == m.c.arch,
-            v.c.version == item["version"])).limit(1).scalar_subquery())
-        stmt = select(m.c.cve_id, m.c.status, version_status.label("version_status"),
-            kev.c.cve_id.is_not(None).label("is_kev")).select_from(m.outerjoin(kev, kev.c.cve_id == m.c.cve_id)).where(and_(
-                m.c.source == item["source"], m.c.name == item["name"], m.c.arch == item["arch"]))
-        with self._conn() as c:
-            rows = c.execute(stmt.order_by(m.c.cve_id)).mappings().all()
-        result = []
-        for row in rows:
-            status = row["status"]
-            if status == "affected_confirmed":
-                impact = ("confirmed" if row["version_status"] == "affected_confirmed" else
-                          "needs_review" if row["version_status"] == "needs_review" else "no_observed_match")
-            else:
-                impact = status
-            result.append({"cve_id": row["cve_id"], "is_kev": bool(row["is_kev"]), "impact_status": impact})
-        return result
-
-    def _software_request_impact(self, item: dict[str, Any]) -> str:
-        states = {row["impact_status"] for row in self._software_request_cves(item)}
-        if "confirmed" in states:
-            return "confirmed"
-        if "needs_review" in states:
-            return "needs_review"
-        if not states:
-            return "not_assessed"
-        if states == {"not_affected"}:
-            return "not_affected"
-        return "no_observed_match"
 
     def update_software_request_batch(self, batch_id: int, actions: list[dict[str, Any]],
                                       actor_id: str, at: str) -> None:
@@ -516,34 +418,17 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                                direction: str = "asc",
                                security_impact: str | None = None) -> tuple[int, list[dict[str, Any]]]:
         t, u, assignee = S.software_requests, S.users.alias("requester"), S.users.alias("assignee")
-        targets, p = S.software_request_hosts, S.installed_packages
-        m, v = S.vulnerability_product_matches, S.vulnerability_match_versions
-        target_packages = targets.join(p, and_(p.c.host_id == targets.c.host_id,
-            p.c.source == t.c.source, p.c.name == t.c.name, p.c.arch == t.c.arch, p.c.version == t.c.version))
-        mapped_from = target_packages.join(m, and_(m.c.source == t.c.source, m.c.name == t.c.name,
-            m.c.arch == t.c.arch)).outerjoin(v, and_(v.c.cve_id == m.c.cve_id, v.c.source == m.c.source,
-            v.c.name == m.c.name, v.c.arch == m.c.arch, v.c.version == p.c.version))
-        confirmed_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(and_(
-            targets.c.request_id == t.c.id, m.c.status == "affected_confirmed",
-            v.c.status == "affected_confirmed"))
-            .correlate(t).scalar_subquery())
-        review_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(and_(
-            targets.c.request_id == t.c.id,
-            or_(m.c.status == "needs_review", v.c.status == "needs_review")))
-            .correlate(t).scalar_subquery())
-        mapped_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(
-            targets.c.request_id == t.c.id).correlate(t).scalar_subquery())
-        non_negative_count = (select(func.count(distinct(m.c.cve_id))).select_from(mapped_from).where(and_(
-            targets.c.request_id == t.c.id, m.c.status != "not_affected"))
-            .correlate(t).scalar_subquery())
-        security = case((confirmed_count > 0, "confirmed"), (review_count > 0, "needs_review"),
-                        (mapped_count == 0, "not_assessed"), (non_negative_count == 0, "not_affected"),
-                        else_="no_observed_match").label("security_impact")
+        targets = S.software_request_hosts
         host_count = (select(func.count()).select_from(targets).where(targets.c.request_id == t.c.id)
                       .correlate(t).scalar_subquery().label("host_count"))
         stmt = (select(t, u.c.username.label("requester_name"), assignee.c.username.label("assignee_name"),
-                       host_count, security, mapped_count.label("security_cve_count"))
+                       host_count)
                 .select_from(t.join(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id)))
+        if security_impact or sort == "security":
+            with self._snapshot() as c:
+                judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
+                                  ((request_id, impact.rank) for request_id, impact in Impacts(c).requests().items()))
+            stmt = stmt.join(judged, judged.c.request_id == t.c.id)
         if requester_id:
             stmt = stmt.where(t.c.requester_id == requester_id)
         if assignee_id:
@@ -553,7 +438,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if pending:
             stmt = stmt.where(t.c.status.in_(("submitted", "reviewing")))
         if security_impact:
-            stmt = stmt.where(security == security_impact)
+            stmt = stmt.where(judged.c.rank == IMPACTS.index(security_impact))
         if unassigned:
             stmt = stmt.where(t.c.assignee_id.is_(None))
         if overdue_before:
@@ -574,21 +459,20 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 raise ValueError("unsupported software request sort")
             if direction not in {"asc", "desc"}:
                 raise ValueError("unsupported software request sort direction")
-            security_rank = case((security == "confirmed", 0), (security == "needs_review", 1),
-                (security == "not_assessed", 2), (security == "no_observed_match", 3),
-                (security == "not_affected", 4), else_=5)
-            key = {"product": func.lower(t.c.product_name + " " + t.c.name), "status": t.c.status,
-                   "security": security_rank, "targets": host_count, "requester": func.lower(u.c.username),
-                   "assignee": func.lower(assignee.c.username), "due": t.c.due_at,
-                   "request_no": t.c.id}[sort]
+            key = judged.c.rank if sort == "security" else {
+                "product": func.lower(t.c.product_name + " " + t.c.name), "status": t.c.status,
+                "targets": host_count, "requester": func.lower(u.c.username),
+                "assignee": func.lower(assignee.c.username), "due": t.c.due_at,
+                "request_no": t.c.id}[sort]
             ordered_key = key.asc() if direction == "asc" else key.desc()
             ordering = [pending_order.asc(), ordered_key.nulls_last(), t.c.updated_at.desc(), t.c.id.desc()]
-        with self._conn() as c:
+        with self._snapshot() as c:
             total = int(c.execute(select(func.count()).select_from(subquery)).scalar_one())
             rows = c.execute(stmt.order_by(*ordering).offset(offset).limit(limit)).mappings().all()
-            result = []
+            impacts, result = Impacts(c).requests([row["id"] for row in rows]), []
             for row in rows:
-                data = dict(row)
+                data, impact = dict(row), impacts[row["id"]]
+                data.update(security_impact=impact.status, security_cve_count=impact.cve_count)
                 data["request_no"] = request_no(data["id"])
                 result.append(data)
             return total, result

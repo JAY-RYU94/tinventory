@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hmac
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Iterable
 
 from fastapi import Depends, HTTPException, Request, status
@@ -44,6 +44,7 @@ class ApiSettings:
     ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 공식 OpenAI API 외의 AI 대상은 허용하지 않는다
     require_scoped_ingest: bool = False
     trusted_proxies: tuple[str, ...] = ()  # 이 주소에서 온 요청만 X-Forwarded-* 를 믿는다
+    nvd_api_key: str | None = field(default=None, repr=False)  # 없으면 NVD 를 천천히 받는다
     osv_enabled: bool = True               # 끄면 설치된 패키지 이름·버전을 외부(api.osv.dev)로 보내지 않는다
     osv_exclude: tuple[str, ...] = ()      # 외부 조회에서 뺄 패키지 이름 패턴(fnmatch)
     allow_self_approval: bool = True       # 끄면 자기 신청을 스스로 승인할 수 없다

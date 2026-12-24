@@ -50,6 +50,7 @@ ADMIN = {
     ("POST", "/v1/software-preapprovals"), ("DELETE", "/v1/software-preapprovals/{rule_id}"), ("PUT", "/v1/software-products/classification"),
     ("GET", "/v1/software-request-scopes/{user_id}"), ("PUT", "/v1/software-request-scopes/{user_id}"),
     ("GET", "/v1/software-request-scopes/{user_id}/history"), ("POST", "/v1/vulnerabilities/sync"), ("PUT", "/v1/vulnerabilities/matches"),
+    ("POST", "/v1/vulnerabilities/matches/revert"),
 }
 _SAMPLE = {"host_id": "h1", "user_id": "u", "token_id": "t", "session_id": "s", "cluster_id": "a" * 64, "asset_id": "1", "report_id": "1", "rule_id": "1",
            "batch_id": "1", "request_id": "1", "cve_id": "CVE-2026-0001", "name": "bash", "name:path": "bash", "repo_name:path": "nginx"}

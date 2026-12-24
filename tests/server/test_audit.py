@@ -29,7 +29,7 @@ EXEMPT = {
     ("POST", "/v1/auth/mfa/setup"): "켜기 전에는 로그인에 영향이 없다. 켠 사실은 user.mfa_enable 로 남는다",
     ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",
     ("POST", "/v1/reports"): "LLM 호출이 필요해 아래에서 따로 확인한다",
-    ("POST", "/v1/vulnerabilities/sync"): "외부 통신이 필요해 아래에서 따로 확인한다",
+    ("POST", "/v1/vulnerabilities/sync"): "백그라운드 작업을 시작한다. test_feed_sync.py 에서 확인한다",
 }
 
 
@@ -67,7 +67,9 @@ def world(client, repo, service):
         "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
     assert single.status_code == 201, single.text
     report = repo.add_report(AT, "m", "본문", {}, None, None)
-    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json()["requests"][0], "report": report}
+    match = client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "corp-app", "arch": "amd64",
+        "status": "needs_review", "evidence": "공지를 확인하는 중"}).json()
+    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json()["requests"][0], "report": report, "match": match}
 
 
 def _scenarios(w) -> dict[tuple[str, str], Call]:
@@ -108,6 +110,8 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("POST", "/v1/software-request-batches/{batch_id}/actions"): Call("", None, "request.withdraw"),
         ("PUT", "/v1/vulnerabilities/matches"): Call("/v1/vulnerabilities/matches", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "bash", "arch": "amd64", "status": "needs_review",
             "evidence": "공지를 확인하는 중", "conditions": "", "affected_versions": [], "expected_revision": None}, "vulnerability.match", "CVE-2026-0001 dpkg/bash/amd64"),
+        ("POST", "/v1/vulnerabilities/matches/revert"): Call("/v1/vulnerabilities/matches/revert", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "corp-app", "arch": "amd64",
+            "expected_revision": w["match"]["revision"]}, "vulnerability.match.revert", "CVE-2026-0001 dpkg/corp-app/amd64"),
     }
 
 
@@ -148,7 +152,7 @@ def test_every_changing_route_is_covered_by_a_scenario_or_an_exemption(app, worl
 
 
 @pytest.mark.parametrize("route", sorted(set(_scenarios({"people": {n: {"id": n} for n in ("admin-a", "admin-b", "asker", "viewer")}, "token": {"id": "t"},
-    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1}))), ids=lambda r: f"{r[0]} {r[1]}")
+    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1, "match": {"revision": "r"}}))), ids=lambda r: f"{r[0]} {r[1]}")
 def test_change_records_who_what_and_where(client, repo, clock, world, route):
     call = _prepared(client, repo, clock, world, route, _scenarios(world)[route])
     before = _entries(client)["total"]
@@ -201,12 +205,7 @@ def test_import_records_every_changed_asset(client, world):
     assert updated["detail"] == {"before": {"note": ""}, "after": {"note": "옮김"}}
 
 
-def test_generated_report_and_feed_sync_name_the_person(app, client, world, monkeypatch):
-    from swinventory.server import vulnerabilities as V
-
-    monkeypatch.setattr(V.VulnerabilityFeedService, "sync", lambda self: {"feeds": []})
-    assert client.post("/v1/vulnerabilities/sync", headers=world["admin"]).status_code == 200
-    assert (_entries(client)["items"][0]["action"], _entries(client)["items"][0]["actor_name"]) == ("vulnerability.sync", "admin-a")
+def test_generated_report_names_the_person(client, world):
     client.put("/v1/settings/ai", headers=world["admin"], json=AI_SETTINGS)
     created = client.post("/v1/reports", headers=world["admin"])
     assert created.status_code == 200, created.text

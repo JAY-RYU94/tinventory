@@ -69,8 +69,8 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     assert exact_unmatched.json()["total"] == 1
     row = exact_unmatched.json()["items"][0]
     assert row["cve_id"] == "CVE-2026-7001"
-    assert row["impact_status"] == "no_observed_match"
-    assert row["confirmed_host_count"] == 0 and row["no_observed_match_host_count"] == 1
+    assert row["impact_status"] == "pending", "판정한 1.2.3 이 아닌 버전은 아직 아무도 확인하지 않았다"
+    assert row["confirmed_host_count"] == 0 and row["pending_host_count"] == 1
 
     exact_confirmed = client.get("/v1/vulnerabilities", headers=RD, params={"host": "host-a",
         "product_source": "dpkg", "product_name": "CorpDesk", "product_arch": "amd64",
@@ -81,7 +81,7 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     whole_inventory = client.get("/v1/vulnerabilities", headers=RD).json()
     cve_row = next(row for row in whole_inventory["items"] if row["cve_id"] == "CVE-2026-7001")
     assert cve_row["host_count"] == cve_row["confirmed_host_count"] == 2
-    assert cve_row["no_observed_match_host_count"] == 1
+    assert cve_row["pending_host_count"] == 0, "두 버전이 함께 있는 서버는 앞선 판정으로 한 번만 센다"
 
     exact_rpm = client.get("/v1/vulnerabilities", headers=RD, params={"host": "host-a",
         "product_source": "rpm", "product_name": "CorpDesk", "product_arch": "x86_64",
@@ -97,7 +97,7 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     dpkg_match = next(row for row in detail["matches"] if row["source"] == "dpkg")
     assert [row["version"] for row in dpkg_match["installations"]] == ["1.2.3", "1.2.3"]
     observed = next(row for row in dpkg_match["observed_installations"] if row["version"] == "1.2.4")
-    assert observed["impact_status"] == "no_observed_match"
+    assert observed["impact_status"] == "pending"
     assert observed["asset_no"] == "ASSET-A"
     assert (observed["primary_owner"], observed["secondary_owner"]) == ("Mina", "Jin")
     assert observed["last_seen"] is not None
@@ -261,7 +261,7 @@ def test_vulnerability_scores_sort_numerically_and_bad_legacy_score_is_null_last
         _nvd("CVE-2026-7100", "9.8"), _nvd("CVE-2026-7101", "10.0"),
         _nvd("CVE-2026-7102", "legacy-invalid"),
     ], normalize_ts(clock()))
-    response = client.get("/v1/vulnerabilities", headers=RD)
+    response = client.get("/v1/vulnerabilities", headers=RD, params={"impact": "all"})
     assert response.status_code == 200, response.text
     assert [(row["cve_id"], row["cvss_score"]) for row in response.json()["items"]] == [
         ("CVE-2026-7101", "10.0"), ("CVE-2026-7100", "9.8"), ("CVE-2026-7102", "legacy-invalid")]

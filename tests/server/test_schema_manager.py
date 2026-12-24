@@ -210,21 +210,60 @@ def _structure(engine) -> dict:
     return out
 
 
+def _first_deployed(engine) -> None:
+    """첫 배포 때의 테이블을 만든다."""
+    baseline = (BASELINE / f"baseline.{engine.dialect.name}.sql").read_text(encoding="utf-8")
+    with engine.begin() as c:
+        for statement in "\n".join(line for line in baseline.splitlines() if not line.startswith("--")).split(";"):
+            if statement.strip():
+                c.exec_driver_sql(statement)
+
+
 def test_first_deployed_schema_upgrades_to_exactly_the_current_schema(empty_engines):
     """첫 배포 구조의 DB 를 올린 결과가 새로 만든 DB 와 같아야 한다. 이관을 빠뜨린 변경은 여기서 드러난다."""
     from swinventory.server.repo.sql import SqlInventoryRepository
 
     old, new = empty_engines
-    baseline = (BASELINE / f"baseline.{old.dialect.name}.sql").read_text(encoding="utf-8")
-    with old.begin() as c:
-        for statement in "\n".join(line for line in baseline.splitlines() if not line.startswith("--")).split(";"):
-            if statement.strip():
-                c.exec_driver_sql(statement)
+    _first_deployed(old)
     SqlInventoryRepository(old)
     SqlInventoryRepository(new)
     upgraded, created = _structure(old), _structure(new)
     assert set(upgraded) == set(created)
     assert {t: upgraded[t] for t in created if upgraded[t] != created[t]} == {t: created[t] for t in created if upgraded[t] != created[t]}
+
+
+def test_judgements_made_by_people_survive_the_upgrade(empty_engines):
+    """옛 자동 판정에는 배포판이 없어 옮길 수 없다. 다음 동기화가 다시 만든다. 사람의 판정은 버전까지 그대로 남는다."""
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    product = "'dpkg', 'openssl', 'amd64'"
+    with engine.begin() as c:
+        c.exec_driver_sql(f"""INSERT INTO users (id, username, password_hash, role, active, generation, failed_logins, locked_until, created_at)
+            VALUES ('u1', 'alice', '-', 'admin', {'true' if engine.dialect.name == 'postgresql' else 1}, 1, 0, 0, '{NOW}')""")
+        for cve_id, score in (("CVE-1", "'9.8'"), ("CVE-2", "NULL"), ("CVE-3", "'5.0'")):
+            c.exec_driver_sql(f"""INSERT INTO vulnerability_cves (cve_id, description, cvss_score, cvss_metrics, nvd_status, "references", configurations)
+                VALUES ('{cve_id}', '', {score}, '{{}}', '', '[]', '[]')""")
+        for cve_id, source, status, versions in (("CVE-1", "manual", "affected_confirmed", ["1", "2"]), ("CVE-2", "manual", "not_affected", []), ("CVE-3", "osv", "affected_confirmed", ["3"])):
+            c.exec_driver_sql(f"""INSERT INTO vulnerability_product_matches (cve_id, source, name, arch, status, evidence, conditions, affected_versions, match_source, updated_by, updated_at, revision)
+                VALUES ('{cve_id}', {product}, '{status}', '근거', '조건', '[]', '{source}', 'u1', '{NOW}', 3)""")
+            for version in versions:
+                c.exec_driver_sql(f"INSERT INTO vulnerability_match_versions (cve_id, source, name, arch, version, status) VALUES ('{cve_id}', {product}, '{version}', 'affected_confirmed')")
+        c.exec_driver_sql(f"""INSERT INTO vulnerability_match_events (cve_id, source, name, arch, new_status, evidence, changed_by, changed_at)
+            VALUES ('CVE-1', {product}, 'affected_confirmed', '근거', 'u1', '{NOW}')""")
+
+    for _ in range(2):  # 다시 기동해도 그대로다
+        repo = SqlInventoryRepository(engine)
+        confirmed, safe, automatic = (repo.get_vulnerability_match(cve_id, "dpkg", "openssl", "amd64") for cve_id in ("CVE-1", "CVE-2", "CVE-3"))
+        assert (confirmed["status"], confirmed["affected_versions"], confirmed["evidence"], confirmed["conditions"], confirmed["updated_by"]) == (
+            "affected_confirmed", ["1", "2"], "근거", "조건", "u1")
+        assert (safe["status"], safe["match_source"]) == ("not_affected", "manual")
+        assert (automatic["status"], automatic["edited"]) == (None, False)
+        with engine.connect() as c:
+            assert c.execute(text("SELECT cve_id, version FROM vulnerability_match_versions ORDER BY version")).all() == [("CVE-1", "1"), ("CVE-1", "2")]
+            assert c.execute(text("SELECT cve_id, cvss_source FROM vulnerability_cves ORDER BY cve_id")).all() == [("CVE-1", "nvd"), ("CVE-2", ""), ("CVE-3", "nvd")]
+            assert c.execute(text("SELECT changed_by FROM vulnerability_match_events")).all() == [("u1",)]
 
 
 def test_starting_twice_on_the_test_database_changes_nothing(repo):

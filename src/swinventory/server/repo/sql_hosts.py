@@ -200,7 +200,6 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "reboot_required_count": reboot, "reboot_unknown_count": undecided,
             "clock_skew_count": skewed, "identity_conflict_count": conflicted,
             "kernel_distribution": self.kernel_distribution(),
-            "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),
         }
 

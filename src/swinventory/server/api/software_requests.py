@@ -13,6 +13,7 @@ from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
+from swinventory.server.impact import IMPACTS
 from swinventory.server.repo.approval import SoftwareApprovalRepository
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, DeadlockError, retry_once_on
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, ApprovalError, DecisionConflict,
@@ -23,7 +24,6 @@ _CATEGORIES = {"business_app", "os_package", "development_dependency", "needs_re
 _STATUSES = {"submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn"}
 _REQUEST_SORTS = {"product", "status", "security", "targets", "requester", "assignee", "due", "request_no"}
 _BATCH_SORTS = {"host", "requester", "status", "due", "batch_no"}
-_IMPACT_STATES = {"confirmed", "needs_review", "not_affected", "no_observed_match", "not_assessed"}
 _REFUSAL_STATUS = {RequestNotFound: 404, OutOfScope: 403, DecisionConflict: 409, InvalidRequest: 422}
 
 
@@ -465,7 +465,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             raise HTTPException(403, "관리자 담당자 범위는 관리자만 조회할 수 있습니다.")
         if status is not None and status not in _STATUSES:
             raise HTTPException(422, "요청 상태를 확인하세요.")
-        if security_impact is not None and security_impact not in _IMPACT_STATES:
+        if security_impact is not None and security_impact not in IMPACTS:
             raise HTTPException(422, "보안 영향 상태를 확인하세요.")
         if sort is not None and sort not in _BATCH_SORTS:
             raise HTTPException(422, "정렬 기준을 확인하세요.")
@@ -530,8 +530,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             raise HTTPException(422, "요청 상태를 확인하세요.")
         if sort is not None and sort not in _REQUEST_SORTS:
             raise HTTPException(422, "정렬 기준을 확인하세요.")
-        if security_impact is not None and security_impact not in {"confirmed", "needs_review", "not_affected",
-                                                                    "no_observed_match", "not_assessed"}:
+        if security_impact is not None and security_impact not in IMPACTS:
             raise HTTPException(422, "보안 영향 상태를 확인하세요.")
         if assigned_to_me and role != "admin":
             raise HTTPException(403, "관리자 담당자 필터는 관리자만 사용할 수 있습니다.")
