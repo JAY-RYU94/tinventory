@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncContextManager, AsyncIterator, Callable, Mapping, Sequence
 
+import asyncio
 import logging
 import os
 import threading
@@ -195,10 +196,10 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     app.add_middleware(UnexpectedErrorMiddleware)
 
     @app.get("/healthz", tags=["ops"])
-    def healthz() -> dict:
+    async def healthz() -> dict:
         """로드밸런서/컨테이너 헬스체크(무인증). 내부 오류 내용은 응답에 싣지 않는다."""
         try:
-            repo.ping()
+            await asyncio.to_thread(repo.ping)  # 라우트가 쓰는 작업 스레드는 요청이 몰리면 모두 찬다
         except Exception:  # noqa: BLE001
             log.exception("healthz: DB 연결 실패")
             raise HTTPException(503, "unhealthy") from None
