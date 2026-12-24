@@ -126,6 +126,14 @@ def test_a_cell_written_differently_but_meaning_the_same_is_not_an_edit(client, 
     assert first == second, "새로 추가할 때도 같은 표기로 저장한다"
 
 
+def test_a_byte_order_mark_does_not_make_another_asset(client, repo):
+    """보이지 않는 글자다. 화면은 자산번호 앞뒤의 것을 떼고 보내므로, 저장해 두면 내보낸 파일을 다시 올렸을 때 같은 자산을 찾지 못한다."""
+    saved = add(client, "\ufeffP-1", serial="SN\ufeff-1 \ufeff", note="\ufeff\n메모")
+    assert (saved["asset_no"], saved["serial"], saved["note"]) == ("P-1", "SN-1", "메모")
+    [row] = export(client)
+    assert counts(upload(client, [{**row, "asset_no": "\ufeffP-1\ufeff", "note": "\ufeff메모"}])) == {"inserted": 0, "updated": 0, "unchanged": 1, "skipped": 0}
+
+
 @pytest.mark.parametrize("stored, resaved", [
     ("0012345", "12345"), ("201903210012345", "2.01903E+14"), ("120000000000", "1.2E+11"), ("100000000000", "1E+11"), ("1E5", "1.00E+05"), ("12e3", "12000"),
     ("3.10", "3.1"), ("12345678901234567890", "1.23456789012346E+019"), ("123456500000", "1.23457E+11"),
@@ -247,6 +255,7 @@ def test_two_assets_can_swap_their_linked_hosts(client, service, repo):
     ([{"asset_no": "P-1", "kind": ""}], "upsert", 422, ["구분"]),
     ([{"asset_no": "P-1", "ip": "10.0.0.999"}], "upsert", 422, ["관리 IP", "10.0.0.5"]),
     ([{"asset_no": "P-1", "hostname": "h" * 256}], "upsert", 422, ["호스트명", "255자"]),
+    ([{"asset_no": "ß" * 33, "kind": "physical"}], "upsert", 422, ["2행", "자산번호", "64자"]),
     ([{"asset_no": "P-1", "parent_asset_no": "P-2"}], "upsert", 422, ["상위 자산", "물리"]),
     ([{"asset_no": "V-1", "parent_asset_no": "없음"}], "upsert", 422, ["상위 자산", "없음"]),
     ([{"asset_no": "V-1", "parent_asset_no": "V-1"}], "upsert", 422, ["자기 자신"]),
@@ -268,6 +277,21 @@ def test_a_file_with_a_problem_changes_nothing_and_says_what_to_fix(client, repo
     assert [word for word in words if word not in message] == [], message
     assert message.endswith("요.") and "Value error" not in message and "String should" not in message
     assert repo.list_assets() == before and repo.list_audit()[0] == recorded
+
+
+@pytest.mark.parametrize("count, words", [(0, "가져올 행이 없습니다"), (5000, "자산번호가 같습니다"), (5001, "5,000행까지")])
+def test_a_file_with_no_rows_or_too_many_is_refused_with_advice(client, repo, count, words):
+    message = upload(client, [{"asset_no": "N-1", "kind": "physical"}] * count, status=422)
+    assert words in message and message.endswith("요.")
+    assert repo.list_assets() == []
+
+
+def test_a_file_whose_header_is_not_ours_is_refused(client, repo, ledger):
+    """열 이름을 바꾸거나 지운 파일을 '등록하지 않은 서버만 있는 파일'로 보면, 아무것도 저장하지 않고 성공했다고 답한다."""
+    before, rows = repo.list_assets(), export(client)
+    korean, nameless = [{"자산번호": row["asset_no"], "비고": "고침"} for row in rows], [{"asset": row.pop("asset_no"), **row, "note": "고침"} for row in rows]
+    assert "asset_no" in upload(client, korean, status=422) and "asset_no" in upload(client, nameless, status=422)
+    assert repo.list_assets() == before
 
 
 def test_long_messages_are_cut(client):

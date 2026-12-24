@@ -9,7 +9,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Iterable, Iterator, Literal, Mapping
+from typing import Any, Iterator, Literal, Mapping, Sequence
 
 from pydantic import ValidationError
 
@@ -24,6 +24,7 @@ _LABELS = {"asset_no": "자산번호", "kind": "구분", "serial": "시리얼", 
 LEDGER_COLUMNS = tuple(_LABELS)
 _COLLECTED = ("host_id", "hostname", "kind", "virt", "domain", "serial", "ips")
 EXPORT_COLUMNS = (*LEDGER_COLUMNS, "revision", "status", "match_by", "flags", *(f"collected_{name}" for name in _COLLECTED))
+MAX_ROWS = 5000
 _SHOWN_PROBLEMS, _SHOWN_LENGTH = 10, 64
 
 # 엑셀은 숫자로 보이는 칸을 숫자로 바꿔 저장한다. 앞 0 과 소수점 아래 끝의 0 이 없어지고 12자리부터는 지수로 줄어든다(201903210012 → 2.01903E+11)
@@ -94,7 +95,7 @@ class _Problems:
             raise type(self._found[0])("\n".join([*map(str, self._found[:_SHOWN_PROBLEMS]), *more]))
 
 
-def plan_import(raw_rows: Iterable[Mapping[str, str | int]], mode: Mode, ledger: Ledger) -> ImportPlan:
+def plan_import(raw_rows: Sequence[Mapping[str, str | int]], mode: Mode, ledger: Ledger) -> ImportPlan:
     """파일을 대장과 비교해 바꿀 것을 정하고 최종 상태가 규칙에 맞는지 확인한다. ledger 는 바꾼 뒤의 상태가 된다."""
     rows, skipped = _read(raw_rows, ledger)
     ids = {row.asset_no.casefold(): ledger.find(row.asset_no) or -number for number, row in enumerate(rows, 1)}
@@ -113,7 +114,13 @@ def plan_import(raw_rows: Iterable[Mapping[str, str | int]], mode: Mode, ledger:
     return ImportPlan(changes, unchanged=len(rows) - len(changes), skipped=skipped)
 
 
-def _read(raw_rows: Iterable[Mapping[str, str | int]], ledger: Ledger) -> tuple[list[CsvRow], int]:
+def _read(raw_rows: Sequence[Mapping[str, str | int]], ledger: Ledger) -> tuple[list[CsvRow], int]:
+    if not raw_rows:
+        raise InvalidAsset("가져올 행이 없습니다. 열 이름 아래에 자산을 한 행 이상 적어 주세요.")
+    if len(raw_rows) > MAX_ROWS:
+        raise InvalidAsset(f"한 번에 {MAX_ROWS:,}행까지 가져올 수 있습니다. 파일을 나눠 올려 주세요.")
+    if not any("asset_no" in raw for raw in raw_rows):
+        raise InvalidAsset("자산번호(asset_no) 열이 없습니다. 내보낸 파일의 열 이름을 바꾸지 말고 올려 주세요.")
     rows: dict[str, CsvRow] = {}    # 대소문자를 가리지 않는 자산번호 → 행
     skipped, problems = 0, _Problems()
     for position, raw in enumerate(raw_rows, 2):    # 1행은 머리글이다

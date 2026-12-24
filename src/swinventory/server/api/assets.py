@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from swinventory.server.api.csvutil import csv_response, unguarded
 from swinventory.server.api.params import FORMAT
-from swinventory.server.assetcsv import EXPORT_COLUMNS, Mode, export_row
+from swinventory.server.assetcsv import EXPORT_COLUMNS, MAX_ROWS, Mode, export_row
 from swinventory.server.assetledger import AssetConflict, AssetIn, AssetNotFound, InvalidAsset, LedgerError
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
@@ -25,7 +25,7 @@ class AssetUpdateIn(AssetIn):
 
 class AssetCsvImportIn(BaseModel):
     mode: Mode = "upsert"
-    rows: list[dict[str, str | int]] = Field(min_length=1, max_length=5000, description="CSV 한 행의 열 이름과 글자. _line 은 오류 문구에 쓸 행 번호")
+    rows: list[dict[str, str | int]] = Field(description=f"CSV 한 행의 열 이름과 글자. 한 번에 {MAX_ROWS:,}행까지. _line 은 오류 문구에 쓸 행 번호")
 
 
 _STATUS = Query(None, pattern="^(linked|uncollected|unregistered|registered|mismatch)$",

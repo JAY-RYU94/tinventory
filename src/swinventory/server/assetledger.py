@@ -15,6 +15,7 @@ from pydantic_core import PydanticCustomError
 from swinventory.server.assetview import canonical_ip
 
 _SHOWN_ASSETS = 10    # 문구 하나에 늘어놓는 자산번호
+_ASSET_NO_LENGTH = 64
 
 
 class LedgerError(Exception):
@@ -36,12 +37,12 @@ class AssetNotFound(LedgerError):
 
 _LINE_END = re.compile(r"\r\n?|\n")
 _GAP = re.compile(r"[\t\x0b\x0c]+")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_UNSEEN = re.compile(r"[\x00-\x1f\x7f\ufeff]")    # 제어문자와 BOM
 
 
 def clean_value(field: str, text: str) -> str:
-    """저장할 글자로 다듬는다. 제어문자는 DB 가 거절하므로 지우되, 탭과 줄바꿈은 앞뒤 말이 붙지 않게 공백으로 바꾼다. 비고의 줄은 그대로 둔다."""
-    lines = [_CONTROL.sub("", _GAP.sub(" ", line)) for line in _LINE_END.split(text)]
+    """저장할 글자로 다듬는다. 보이지 않는 글자는 지우되, 탭과 줄바꿈은 앞뒤 말이 붙지 않게 공백으로 바꾼다. 비고의 줄은 그대로 둔다."""
+    lines = [_UNSEEN.sub("", _GAP.sub(" ", line)) for line in _LINE_END.split(text)]
     if field == "note":
         return "\n".join(lines).strip()
     one_line = " ".join(filter(None, map(str.strip, lines)))
@@ -51,7 +52,7 @@ def clean_value(field: str, text: str) -> str:
 class AssetIn(BaseModel):
     """자산 한 건의 값. 저장은 전체 교체라서 빠진 선택 필드는 비워진다."""
 
-    asset_no: str = Field(min_length=1, max_length=64, description="자산번호(대소문자 무시 유일)")
+    asset_no: str = Field(min_length=1, max_length=_ASSET_NO_LENGTH, description="자산번호(대소문자 무시 유일)")
     kind: Literal["physical", "virtual"]
     serial: str = Field(default="", max_length=128)
     hostname: str = Field(default="", max_length=255)
@@ -67,6 +68,14 @@ class AssetIn(BaseModel):
     @classmethod
     def _clean(cls, value: Any, info: ValidationInfo) -> Any:
         return clean_value(info.field_name or "", value) if isinstance(value, str) else value
+
+    @field_validator("asset_no")
+    @classmethod
+    def _asset_no_key_fits(cls, value: str) -> str:
+        if len(value.casefold()) > _ASSET_NO_LENGTH:
+            raise PydanticCustomError("asset_no_key", "자산번호가 너무 깁니다. 대소문자를 가리지 않으려고 ß 같은 글자는 두 글자(ss)로 셉니다. "
+                                                      f"{_ASSET_NO_LENGTH}자 안으로 줄여 주세요.")
+        return value
 
     @field_validator("ip")
     @classmethod

@@ -83,9 +83,10 @@ def test_collected_names_can_be_registered_as_they_are(client, service, hostname
     assert (linked["asset"]["hostname"], linked["host_id"], linked["flags"]) == (hostname, "h1", [])
 
 
-def test_domain_length_is_checked_as_it_will_be_stored(client):
+def test_lengths_are_checked_as_they_will_be_stored(client):
     assert len(("İ" * 200).lower()) > 255
     assert add(client, domain="İ" * 200).status_code == 422
+    assert [add(client, asset_no=no).status_code for no in ("n" * 64, "ß" * 32, "ß" * 33)] == [201, 201, 422], "ß 는 비교할 때 ss 가 된다"
 
 
 # --- 줄바꿈 ---
@@ -105,6 +106,7 @@ def test_note_length_counts_what_will_be_stored(client):
 # --- 오류 문구 ---
 @pytest.mark.parametrize("values, field, words", [
     ({"ip": "10.0.0.999"}, "ip", "IP 주소"), ({"parent_asset_id": 1}, "parent_asset_id", "상위 자산"),
+    ({"asset_no": "Straße" + "ß" * 30}, "asset_no", "64자"),      # 36자지만 대소문자를 가리지 않는 열쇠는 67자다
 ])
 def test_validation_errors_are_plain_korean(client, values, field, words):
     error = add(client, **values).json()["detail"][0]
