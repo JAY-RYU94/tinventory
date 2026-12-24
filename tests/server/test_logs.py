@@ -122,6 +122,14 @@ def test_path_cannot_pretend_to_be_other_fields(client, caplog, sent, shown):
     assert [without_time(line) for line in lines_of(caplog)] == [f"GET {shown} 404 testclient -"]
 
 
+def test_health_checks_are_shown_only_when_they_fail(client, caplog, repo, monkeypatch):
+    client.get("/healthz")
+    assert lines_of(caplog) == []
+    monkeypatch.setattr(repo, "ping", lambda: 1 / 0)
+    client.get("/healthz")
+    assert [without_time(line) for line in lines_of(caplog)] == ["GET /healthz 503 testclient -"]
+
+
 def test_slow_answer_shows_how_long_it_took(client, caplog):
     @client.app.get("/v1/slow", include_in_schema=False)
     def slow():

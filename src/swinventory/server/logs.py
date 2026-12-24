@@ -61,6 +61,8 @@ class AccessLog(RequestObserver):
     """요청마다 한 줄. 쿼리에는 검색어나 잘못 붙인 토큰이 있을 수 있어 적지 않는다."""
 
     def served(self, request: Served) -> None:
+        # 컨테이너와 로드밸런서가 몇 초마다 부르는 상태 점검은 실패했을 때만 보인다
+        level = logging.DEBUG if request.path == "/healthz" and request.status == 200 else logging.INFO
         who = json.dumps(request.sender.name, ensure_ascii=False) if request.sender else "-"
-        _requests.info("%s %s %d %dms %s %s", request.method, quote(request.path, safe="/:@!$&'()*+,;=~"), request.status,
-                       request.seconds * 1000, request.address or "-", who)
+        _requests.log(level, "%s %s %d %dms %s %s", request.method, quote(request.path, safe="/:@!$&'()*+,;=~"), request.status,
+                      request.seconds * 1000, request.address or "-", who)
