@@ -31,11 +31,14 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/dev.txt
       - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: python -m ruff check src scripts
+      - run: shellcheck -x -S warning scripts/*.sh deploy/agent/*.sh windows-agent/*.sh
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run check
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends nginx-light
       - run: python -m playwright install --with-deps chromium
-      - run: python -m pytest -q -n auto
+      - run: python -m pytest -q -n auto --cov --cov-report=json
+      - run: python scripts/check_coverage.py coverage.json
+        if: ${{ !cancelled() }}
 
   postgres:
     name: PostgreSQL 서버 회귀
@@ -65,7 +68,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements/*.txt
       - run: python -m pip install --require-hashes -r requirements/dev.txt
-      - run: python -m pytest -q tests/server
+      - run: python -m pytest -q -n auto tests/server
 
   lowest:
     name: 선언한 최소 버전
@@ -93,6 +96,18 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements/agent.txt
       - run: python -m pytest -q tests/agent tests/common
       - run: python scripts/build_agent.py && python dist/swinventory-agent.pyz print > /dev/null
+
+  e2e:
+    name: 종단 검증 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [docker, ansible, k8s]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: PY=python3 scripts/e2e_${{ matrix.target }}.sh
 
   windows-agent:
     name: Windows 에이전트 (빌드 · 계약 · 설치 스크립트)
