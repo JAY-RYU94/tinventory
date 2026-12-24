@@ -615,11 +615,19 @@ def test_plain_http_is_allowed_only_for_the_address_it_was_asked_for(box):
     assert box.config()["server_url"] == URL and "allow_insecure_http" not in box.config()
 
 
-def test_the_agent_next_to_the_script_is_used_by_default(box):
+def test_only_the_agent_next_to_the_script_is_used_by_default(box):
+    """설치 스크립트는 에이전트의 코드를 root 로 읽는다. /tmp 처럼 누구나 쓰는 폴더에서 실행해도 남이 둔 파일을 쓰지 않는다."""
     box.existing()
-    (box.path / "release").mkdir()
-    box.script = Path(shutil.copy(box.script, box.path / "release"))
-    shutil.copy(box.new, box.path / "release" / "swinventory-agent.pyz")
+    before = box.tree()
+    release = box.path / "opt/swinventory/release"
+    release.mkdir(parents=True)
+    box.script = Path(shutil.copy(box.script, release))
+    for folder in (box.path, box.path / "opt/dist"):      # 실행한 폴더와 스크립트의 두 단계 위
+        folder.mkdir(exist_ok=True)
+        shutil.copy(box.new, folder / "swinventory-agent.pyz")
+    r = box.run()
+    assert r.returncode == 2 and f"{release}/swinventory-agent.pyz" in r.stderr and "--pyz" in r.stderr and box.tree() == before
+    shutil.copy(box.new, release / "swinventory-agent.pyz")
     assert box.run().returncode == 0 and box.agent.read_bytes() == box.new.read_bytes()
 
 
