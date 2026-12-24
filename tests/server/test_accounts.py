@@ -1,4 +1,5 @@
 """ID/PW·JWT·관리자 인가 계약. 세션 회수·권한 하향은 다음 요청부터 적용한다."""
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from swinventory.server.app import create_app, ApiSettings
@@ -34,13 +35,23 @@ def test_scoped_ingest_credentials_cannot_write_a_different_host(client, repo):
     assert client.get('/v1/tokens', headers=AD).json()[0]['host_id'] == 'node-1'
 
 
+def test_a_token_cannot_be_rebuilt_from_the_database_and_the_signing_key(client, repo):
+    """백업이 서명 키까지 통째로 새어도, 에이전트에 나간 만료 없는 토큰의 원문은 만들 수 없어야 한다."""
+    issued = client.post('/v1/tokens', headers=AD, json=dict(name='agent', role='ingest', host_id='node-1')).json()['access_token']
+    claims = jwt.decode(issued, KEY, algorithms=['HS256'], audience='swinventory-api')
+    assert len(claims['nonce']) >= 32 and claims['nonce'] not in str(repo.get_token(claims['jti']))
+    rebuilt = jwt.encode({**claims, 'nonce': 'x' * 32}, KEY, algorithm='HS256')
+    send = lambda token: client.post('/v1/ingest', headers=bearer(token), json=make_snapshot(host_id='node-1').to_dict()).status_code
+    assert (send(rebuilt), send(issued)) == (401, 200)
+
+
 def test_strict_ingest_requires_host_scoped_credential(repo, clock):
     client = TestClient(create_app(repo, ApiSettings(ingest_tokens=('ing-tok',), admin_tokens=('adm-tok',),
         require_scoped_ingest=True), clock=clock, env={'SWINV_JWT_SECRET': KEY}))
     assert client.post('/v1/ingest', headers=ING, json=make_snapshot().to_dict()).status_code == 403
 
 def test_password_login_roles_logout_and_existing_agent(client, repo):
-    u = account(client)
+    account(client)
     r = login(client); assert r.status_code == 200, r.text
     d = r.json(); assert d['token_type'] == 'bearer' and d['access_token'].count('.') == 2
     h = bearer(d['access_token'])
@@ -146,7 +157,7 @@ def test_secrets_are_hashed_and_validation_errors_do_not_reflect_passwords(clien
 
 @pytest.mark.parametrize('variant',['valid','signature','none','issuer','audience','expiry','future','missing-exp'])
 def test_jwt_verification_even_when_token_registry_contains_the_token(client,repo,clock,variant):
-    import hashlib,secrets,jwt
+    import hashlib,secrets
     u=account(client)
     tid=secrets.token_hex(16); now=int(clock().timestamp())
     claims=dict(iss='swinventory',aud='swinventory-api',sub=u['id'],jti=tid,iat=now,nbf=now,exp=now+3600,scope='read',kind='api')
