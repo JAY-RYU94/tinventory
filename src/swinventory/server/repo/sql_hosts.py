@@ -11,7 +11,11 @@ from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.hosts import HostRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key
+from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, upsert
+
+# 호스트에 딸린 표. 외래 키에서 뽑으므로 표를 더해도 삭제에서 빠지지 않는다. 참조하는 쪽이 앞에 온다.
+_OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables) for column in table.columns
+                  if any(key.column is S.hosts.c.host_id for key in column.foreign_keys)]
 
 
 class SqlHostMethods(SqlMethods, HostRepository):
@@ -26,31 +30,30 @@ class SqlHostMethods(SqlMethods, HostRepository):
                                                 for k, v in tags.items()])
         return previous
 
-    def delete_host(self, host_id: str) -> bool:
+    def delete_host(self, host_id: str, at: str) -> bool:
         with self.transaction(), self._conn(write=True) as c:
-            if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id)).first() is None:
-                return False
-            self._delete_host_rows(c, host_id)
+            return self._remove_host(c, host_id, at)
+
+    def _remove_host(self, c: Connection, host_id: str, at: str) -> bool:
+        hostname = c.execute(select(S.hosts.c.hostname).where(S.hosts.c.host_id == host_id)).scalar_one_or_none()
+        if hostname is None:
+            return False
+        self.close_host_requests(host_id, at)
+        for table, column in _OWNED_BY_HOST:
+            c.execute(delete(table).where(column == host_id))
+        c.execute(delete(S.hosts).where(S.hosts.c.host_id == host_id))
+        name = {"hostname": hostname, "deleted_at": at}
+        c.execute(upsert(c, S.deleted_hosts).values(host_id=host_id, **name).on_conflict_do_update(index_elements=["host_id"], set_=name))
         return True
 
-    @staticmethod
-    def _delete_host_rows(c: Connection, host_id: str) -> None:
-        # FK 순서: events(→snapshots) → 나머지 자식 → snapshots → hosts
-        for t in (S.change_events, S.host_tags, S.host_sources, S.host_source_freshness, S.installed_packages, S.host_addresses,
-                  S.host_interfaces, S.host_ports, S.host_kernels, S.host_kernel_state, S.host_hardware, S.host_containers, S.host_k8s, S.snapshots):
-            c.execute(delete(t).where(t.c.host_id == host_id))
-        c.execute(delete(S.hosts).where(S.hosts.c.host_id == host_id))
-
-    def prune(self, *, snapshots_before: str | None = None, events_before: str | None = None,
+    def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
         out = {"snapshots": 0, "events": 0, "hosts": 0}
         e, s = S.change_events, S.snapshots
         with self.transaction(), self._conn(write=True) as c:
             if hosts_before:
                 ids = [r[0] for r in c.execute(select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before))]
-                for host_id in ids:
-                    self._delete_host_rows(c, host_id)
-                out["hosts"] = len(ids)
+                out["hosts"] = sum(self._remove_host(c, host_id, at) for host_id in ids)
             if events_before:
                 out["events"] = c.execute(delete(e).where(e.c.occurred_at < events_before)).rowcount
             if snapshots_before:

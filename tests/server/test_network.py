@@ -115,9 +115,9 @@ def test_interfaces_and_ports_baseline_independently(service, repo):
 def test_delete_host_and_prune_remove_network_rows(service, repo):
     service.ingest(make_snapshot(host_id="a", interfaces=[iface()], ports=[port("tcp", 22)]))
     service.ingest(make_snapshot(host_id="b", interfaces=[iface(addresses=("10.0.0.6/24",))], ports=[port("tcp", 22)]))
-    assert repo.delete_host("a") is True and repo.list_ips() != [] and {r["host_id"] for r in repo.list_ips()} == {"b"}
+    assert repo.delete_host("a", "2026-11-06T00:00:00.000000Z") is True and repo.list_ips() != [] and {r["host_id"] for r in repo.list_ips()} == {"b"}
     assert {r["host_id"] for r in repo.list_ports()} == {"b"}
-    assert repo.prune(hosts_before="9999-12-31T00:00:00.000000Z")["hosts"] == 1
+    assert repo.prune("2026-11-06T00:00:00.000000Z", hosts_before="9999-12-31T00:00:00.000000Z")["hosts"] == 1
     assert repo.list_ips() == [] and repo.list_ports() == []
 
 

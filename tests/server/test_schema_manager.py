@@ -109,6 +109,36 @@ def test_required_column_becomes_optional_without_losing_rows_indexes_or_referen
         c.execute(text("INSERT INTO item_links (item_id) VALUES (99)"))  # 준비가 끝난 연결은 다시 참조를 검사한다
 
 
+def test_reference_removed_from_the_model_is_dropped_without_losing_rows(empty_engines):
+    """모델에서 외래 키를 없애면(이력을 남기려고 참조를 끊는 경우) 기존 DB 도 풀린다. 다른 참조는 그대로다."""
+    engine, _ = empty_engines
+    if engine.dialect.name == "sqlite":
+        event.listen(engine, "connect", lambda dbapi, _: dbapi.execute("PRAGMA foreign_keys=ON"))
+
+    def model(linked: bool) -> MetaData:
+        metadata = _metadata(extra=True)
+        history = Table("item_history", metadata, Column("id", Integer, primary_key=True),
+                        Column("item_id", Integer, *([ForeignKey("items.id")] if linked else []), nullable=False),
+                        Column("kept_id", Integer, ForeignKey("items.id"), nullable=False))
+        Index("ix_item_history_item", history.c.item_id)
+        return metadata
+
+    SchemaManager(engine, model(True), []).upgrade()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO items (id, name, note, level) VALUES (1, 'web', '', 1), (2, 'db', '', 1)"))
+        c.execute(text("INSERT INTO item_history (id, item_id, kept_id) VALUES (10, 1, 2)"))
+    for _ in range(2):
+        SchemaManager(engine, model(False), []).upgrade()
+        found = inspect(engine)
+        assert [f["constrained_columns"] for f in found.get_foreign_keys("item_history")] == [["kept_id"]]
+        assert {i["name"] for i in found.get_indexes("item_history")} == {"ix_item_history_item"}
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM items WHERE id = 1"))
+        assert c.execute(text("SELECT id, item_id, kept_id FROM item_history")).all() == [(10, 1, 2)]
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        c.execute(text("DELETE FROM items WHERE id = 2"))
+
+
 def test_failed_migration_leaves_no_record_and_no_partial_change(tmp_path):
     engine = _engine(tmp_path)
     _metadata(extra=False).tables["items"].create(engine)

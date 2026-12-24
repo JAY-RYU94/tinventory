@@ -26,5 +26,5 @@ class PruneCommand(BaseCommand):
             raise CommandError("일수는 0 이상이어야 한다")
         repo, current = context.open_repo(), context.now()
         cutoffs = {k: (normalize_ts(current - timedelta(days=v)) if v is not None else None) for k, v in days.items()}
-        print(json.dumps(repo.prune(**cutoffs)))
+        print(json.dumps(repo.prune(normalize_ts(current), **cutoffs)))
         return OK

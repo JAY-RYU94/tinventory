@@ -2,7 +2,7 @@
 
 새 DB 는 metadata 로 최신 구조를 바로 만든다. 기존 DB 는 두 단계로 맞춘다.
 
-1. 값을 잃지 않는 변경(빠진 테이블·열·색인, 필수를 풀어 비울 수 있게 된 열)은 metadata 와 비교해 자동으로 맞춘다.
+1. 값을 잃지 않는 변경(빠진 테이블·열·색인, 비울 수 있게 된 열, 모델에서 없앤 외래 키)은 metadata 와 비교해 자동으로 맞춘다.
    영역마다 ALTER 문을 쓰지 않는다.
 2. 값 이관·형식 변경·열 제거처럼 비교만으로 알 수 없는 변경은 Migration 하나로 적는다. 적용한 번호를
    schema_migrations 에 남겨 한 번만 실행한다.
@@ -98,18 +98,24 @@ class SchemaManager:
         names = sorted(existing & set(self._metadata.tables))
         columns = {key[1]: {c["name"]: c["nullable"] for c in found} for key, found in inspector.get_multi_columns(filter_names=names).items()}
         indexes = {key[1]: {i["name"] for i in found} for key, found in inspector.get_multi_indexes(filter_names=names).items()}
+        references = {key[1]: {(tuple(f["constrained_columns"]), f["referred_table"]): f["name"] for f in found}
+                      for key, found in inspector.get_multi_foreign_keys(filter_names=names).items()}
         for name in names:
             table = self._metadata.tables[name]
             for column in table.columns:
                 if column.name not in columns[name]:
                     conn.execute(text(self._add_column_sql(conn, table, column)))
             required = [column.name for column in table.columns if column.nullable and columns[name].get(column.name) is False]
-            if required and conn.dialect.name == "sqlite":
+            wanted = {(tuple(c.name for c in key.columns), key.referred_table.name) for key in table.foreign_key_constraints}
+            unlinked = [constraint for key, constraint in references.get(name, {}).items() if key not in wanted]
+            if (required or unlinked) and conn.dialect.name == "sqlite":
                 self._rebuild(conn, table)
                 indexes[name] = set()  # 옛 테이블과 함께 지워졌다
             else:
                 for column in required:
                     conn.execute(text(f"ALTER TABLE {name} ALTER COLUMN {column} DROP NOT NULL"))
+                for constraint in unlinked:
+                    conn.execute(text(f"ALTER TABLE {name} DROP CONSTRAINT {conn.dialect.identifier_preparer.quote(constraint)}"))
             for index in table.indexes:
                 if index.name not in indexes.get(name, set()):
                     index.create(conn)

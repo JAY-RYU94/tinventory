@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator
 
-from sqlalchemy import Connection, Engine, select
+from sqlalchemy import Connection, Engine, select, text
 
 from swinventory.server.repo.db_errors import translated
 
@@ -19,6 +19,7 @@ class SqlMethods(ABC):
         self._engine = engine
         self._auth_thread_lock = threading.RLock()
         self._tx: ContextVar[Connection | None] = ContextVar(f"inventory_tx_{id(self)}", default=None)
+        self._unlimited: ContextVar[bool] = ContextVar(f"inventory_unlimited_{id(self)}", default=False)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -26,6 +27,7 @@ class SqlMethods(ABC):
             yield
             return
         with translated(), self._engine.begin() as conn:  # 롤백된 뒤에 도메인 예외로 바꿔 호출자가 재시도를 판단하게 한다
+            self._lift_time_limit(conn)
             token = self._tx.set(conn)
             try:
                 yield
@@ -39,7 +41,20 @@ class SqlMethods(ABC):
             yield active
             return
         with translated(), (self._engine.begin() if write else self._engine.connect()) as conn:
+            self._lift_time_limit(conn)
             yield conn
+
+    @contextmanager
+    def without_time_limit(self) -> Iterator[None]:
+        token = self._unlimited.set(True)
+        try:
+            yield
+        finally:
+            self._unlimited.reset(token)
+
+    def _lift_time_limit(self, conn: Connection) -> None:
+        if self._unlimited.get() and conn.dialect.name == "postgresql":
+            conn.execute(text("SET LOCAL statement_timeout = 0"))  # 이 트랜잭션에만 적용된다
 
     def ping(self) -> None:
         with self._conn() as c:

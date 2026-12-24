@@ -40,6 +40,7 @@ from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.mcp import install_mcp
 from swinventory.server.openapi import configure_openapi
 from swinventory.server.middleware import BodySizeLimitMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware
+from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
 from swinventory.server.secrets import SecretBox
@@ -137,7 +138,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access, settings.require_scoped_ingest))
     asset_service = AssetService(repo)
-    include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service))
+    overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours)], clock)
+    include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_inventory_api.build_router(repo, access, asset_service))
     include_router(containers_api.build_router(repo, asset_service, access, clock))
     include_router(assets_api.build_router(repo, asset_service, access, clock))

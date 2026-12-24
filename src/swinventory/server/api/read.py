@@ -8,13 +8,13 @@ from fastapi.responses import JSONResponse
 
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import has_control
-from swinventory.server.netview import annotate_port, ip_conflicts
-from swinventory.server import containerview
+from swinventory.server.netview import annotate_port
 from swinventory.server.assets import AssetService
 from swinventory.server.api.params import FORMAT as _FORMAT
 from swinventory.server.api.params import parse_tags as _parse_tags
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
+from swinventory.server.overview import Overview
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
@@ -35,7 +35,7 @@ def _host_matches(host: dict[str, Any], needle: str) -> bool:
 
 
 def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], datetime],
-                 stale_after_hours: float, load_policy: Callable[[], KernelPolicy], assets: AssetService) -> APIRouter:
+                 stale_after_hours: float, load_policy: Callable[[], KernelPolicy], assets: AssetService, overview: Overview) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read, admin = [Depends(access.read)], [Depends(access.admin)]
 
@@ -54,21 +54,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return row
 
     @router.get("/overview", dependencies=read)
-    def overview() -> dict:
-        data = repo.overview(stale_before())
-        data["stale_after_hours"] = stale_after_hours
-        book = assets.book()
-        assets.annotate(data["recent_events"], book)
-        data["containers"] = containerview.summary(repo.list_k8s_nodes(), repo.list_containers())
-        data["assets"] = book.summary()                                                    # 자산 미등록·미수집 카드용
-        policy = load_policy()
-        data["policy_active"] = policy.active
-        ips, ports = repo.list_ips(), [annotate_port(r) for r in repo.list_ports()]
-        data["ip_conflict_count"] = len(ip_conflicts(ips))                               # 같은 IP 를 둘 이상의 호스트가 쓰는 IP 수
-        data["notable_exposed_host_count"] = len({r["host_id"] for r in ports if r["notable"]})   # 주의 포트를 비루프백 주소로 연 호스트 수
-        data["noncompliant_count"] = sum(
-            1 for h in repo.list_hosts() if policy.evaluate(h["os_family"], h["running"])[1] is False) if policy.active else 0
-        return data
+    def overview_page() -> dict:
+        return overview.build()
 
     @router.get("/hosts", response_model=None)
     def hosts(tag: list[str] = Query(default=[]), ip: str | None = Query(None, max_length=64, description="이 IP 를 가진 호스트(정확히 일치)"),
@@ -118,10 +105,10 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
 
     @router.delete("/hosts/{host_id}", dependencies=admin)
     def delete_host(host_id: str, record: Recorder = Depends(access.audited)) -> dict:
-        """폐기된 서버 정리. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""
+        """폐기된 서버 정리. 신청·승인 이력은 남는다. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""
         with repo.transaction():
             host = repo.get_host(host_id)
-            if host is None or not repo.delete_host(host_id):
+            if host is None or not repo.delete_host(host_id, normalize_ts(clock())):
                 raise HTTPException(404, "host not found")
             record("host.delete", "host", host_id, before={"hostname": host.hostname, "os_name": host.os_name, "first_seen": host.first_seen,
                                                            "last_seen": host.last_seen})

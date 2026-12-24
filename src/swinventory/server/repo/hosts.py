@@ -11,13 +11,15 @@ class HostRepository(ABC):
         """태그를 전부 바꾸고 이전 태그를 돌려준다. 호스트가 없으면 None."""
 
     @abstractmethod
-    def delete_host(self, host_id: str) -> bool:
-        """폐기된 호스트와 그 이력을 모두 지운다. 없으면 False."""
+    def delete_host(self, host_id: str, at: str) -> bool:
+        """폐기된 호스트와 딸린 행을 모두 지운다. 없으면 False.
+
+        신청·승인 이력은 남긴다. 유효한 승인은 끝내고, 그 호스트만 대상인 진행 중 신청은 닫는다."""
 
     @abstractmethod
-    def prune(self, *, snapshots_before: str | None = None, events_before: str | None = None,
+    def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
-        """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다."""
+        """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다. at 은 지금 시각이다."""
 
     @abstractmethod
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...

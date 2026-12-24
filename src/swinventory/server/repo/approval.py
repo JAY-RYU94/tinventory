@@ -97,3 +97,7 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
                                 actor_id: str, action: str, reason: str, detail: dict[str, Any],
                                 at: str, approvals: list[dict[str, Any]] | None = None,
                                 revoke_approvals: bool = False) -> None: ...
+
+    @abstractmethod
+    def close_host_requests(self, host_id: str, at: str) -> None:
+        """삭제하는 호스트의 유효한 승인을 끝내고 진행 중 신청을 닫는다. 다른 호스트도 대상인 신청은 이 호스트만 뺀다."""

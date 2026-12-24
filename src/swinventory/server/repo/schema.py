@@ -293,6 +293,12 @@ software_classification_events = Table("software_classification_events", metadat
 Index("ix_software_class_events", software_classification_events.c.source,
       software_classification_events.c.name, software_classification_events.c.arch, software_classification_events.c.id)
 
+# 지운 호스트의 이름. 신청·승인 이력은 호스트보다 오래 남으므로 이력 화면이 이 이름을 보여 준다.
+deleted_hosts = Table("deleted_hosts", metadata,
+    Column("host_id", String(128), primary_key=True), Column("hostname", String(255), nullable=False),
+    Column("deleted_at", _TS, nullable=False),
+)
+
 # 요청 역할은 관리자가 직접 사용자에게 부여한다. 각 사용자의 요청 가능 호스트도 별도로 지정한다.
 software_request_host_scopes = Table("software_request_host_scopes", metadata,
     Column("user_id", String(32), ForeignKey("users.id"), nullable=False),
@@ -327,8 +333,6 @@ Index("ix_software_requests_owner", software_requests.c.requester_id, software_r
 software_request_batches = Table("software_request_batches", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("requester_id", String(32), ForeignKey("users.id"), nullable=False),
-    # No host FK: host identity is also recorded on each child request and this must not add
-    # another host-deletion dependency to the existing request/approval history.
     Column("host_id", String(128), nullable=False),
     Column("purpose", String(2000), nullable=False),
     Column("created_at", _TS, nullable=False),
@@ -337,13 +341,13 @@ Index("ix_software_request_batches_owner", software_request_batches.c.requester_
       software_request_batches.c.created_at)
 software_request_hosts = Table("software_request_hosts", metadata,
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),
-    Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
+    Column("host_id", String(128), nullable=False),  # 호스트를 지워도 이력은 남는다(hosts 를 참조하지 않는다)
     PrimaryKeyConstraint("request_id", "host_id"),
 )
 software_request_events = Table("software_request_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),
-    Column("actor_id", String(32), ForeignKey("users.id"), nullable=False),
+    Column("actor_id", String(32), ForeignKey("users.id"), nullable=True),  # NULL = 서버가 스스로 바꿈(호스트 삭제 등)
     Column("action", String(32), nullable=False), Column("from_status", String(32), nullable=True),
     Column("to_status", String(32), nullable=False), Column("reason", String(2000), nullable=False, default=""),
     Column("detail", Text, nullable=False, default="{}"), Column("revision", Integer, nullable=False),
@@ -364,7 +368,7 @@ software_approvals = Table("software_approvals", metadata,
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("version", String(256), nullable=False),
-    Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
+    Column("host_id", String(128), nullable=False),
     Column("state", String(16), nullable=False), Column("valid_from", _TS, nullable=False),
     Column("valid_until", _TS, nullable=False), Column("decided_by", String(32), ForeignKey("users.id"), nullable=False),
     Column("reason", String(2000), nullable=False), Column("ended_at", _TS, nullable=True),
@@ -419,6 +423,15 @@ vulnerability_match_versions = Table("vulnerability_match_versions", metadata,
     Column("name", String(512), nullable=False), Column("arch", String(32), nullable=False),
     Column("version", String(256), nullable=False), Column("status", String(24), nullable=False, default="affected_confirmed"),
     PrimaryKeyConstraint("cve_id", "source", "name", "arch", "version"),
+)
+
+# 서버 작업(피드 동기화·정리)의 마지막 실행. 행 하나가 실행 권리를 겸한다: state=running 이고 신호가 살아 있으면 다른 실행을 막는다.
+job_runs = Table("job_runs", metadata,
+    Column("name", String(64), primary_key=True), Column("state", String(16), nullable=False),
+    Column("owner", String(32), nullable=False), Column("actor_name", String(200), nullable=False),
+    Column("started_at", _TS, nullable=False), Column("heartbeat_at", _TS, nullable=False),
+    Column("finished_at", _TS, nullable=True), Column("last_success_at", _TS, nullable=True),
+    Column("detail", Text, nullable=False, default="{}"), Column("error", String(500), nullable=False, default=""),
 )
 
 # 관리 변경의 감사 기록. 다른 테이블을 참조하지 않는다(사용자·호스트를 지워도 남아야 한다).

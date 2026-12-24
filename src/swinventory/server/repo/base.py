@@ -11,6 +11,7 @@ from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID, ConflictError, InvalidDataError, RepositoryBusyError, RepositoryError
 from swinventory.server.repo.hosts import HostRepository
 from swinventory.server.repo.ingest import IngestRepository
+from swinventory.server.repo.jobs import JobRepository
 from swinventory.server.repo.settings import SettingRepository
 from swinventory.server.repo.software import SoftwareInventoryRepository
 from swinventory.server.repo.vulnerability import VulnerabilityRepository
@@ -19,7 +20,7 @@ __all__ = ["ADMIN_TOKEN_ACTOR_ID", "ConflictError", "InvalidDataError", "Invento
 
 
 class InventoryRepository(IngestRepository, HostRepository, SettingRepository, AssetRepository, VulnerabilityRepository,
-                          AccountRepository, SoftwareApprovalRepository, SoftwareInventoryRepository, AuditRepository, ABC):
+                          AccountRepository, SoftwareApprovalRepository, SoftwareInventoryRepository, AuditRepository, JobRepository, ABC):
     """저장소 추상화. 쓰기 메서드는 transaction() 안에서 호출한다(Unit of Work)."""
 
     @abstractmethod

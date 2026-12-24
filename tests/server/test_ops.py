@@ -141,7 +141,7 @@ def test_prune_old_snapshots_and_events_keeps_current_state(repo, service, clock
         clock.advance(days=1)
         service.ingest(make_snapshot(at=T0 + timedelta(days=day), packages=[dpkg("bash", f"5.{day + 1}")]))
     assert len(repo.list_events(limit=100)) == 3
-    counts = repo.prune(snapshots_before=normalize_ts(T0 + timedelta(days=2)),
+    counts = repo.prune("2026-11-06T00:00:00.000000Z", snapshots_before=normalize_ts(T0 + timedelta(days=2)),
                         events_before=normalize_ts(T0 + timedelta(days=1, hours=12)))
     assert counts == {"snapshots": 2, "events": 1, "hosts": 0}
     assert len(repo.list_events(limit=100)) == 2
@@ -157,7 +157,7 @@ def test_prune_snapshots_only_keeps_events_that_pointed_at_them(repo, service, c
     service.ingest(make_snapshot(packages=[dpkg("bash", "5.1")]))
     service.ingest(make_snapshot(at=T0 + timedelta(days=1), packages=[dpkg("bash", "5.2")]))
     assert len(repo.list_events(limit=10)) == 1
-    counts = repo.prune(snapshots_before=normalize_ts(T0 + timedelta(days=5)))
+    counts = repo.prune("2026-11-06T00:00:00.000000Z", snapshots_before=normalize_ts(T0 + timedelta(days=5)))
     assert counts["snapshots"] == 2 and counts["events"] == 0
     assert len(repo.list_events(limit=10)) == 1  # 이벤트는 보존
     assert repo.host_detail("h1")["packages"][0]["version"] == "5.2"
@@ -176,7 +176,7 @@ def test_prune_hosts_not_seen_since(repo, service, clock):
     service.ingest(make_snapshot(host_id="old", packages=[dpkg("bash", "1")]))
     clock.advance(days=200)
     service.ingest(make_snapshot(host_id="new", at=T0 + timedelta(days=200)))
-    counts = repo.prune(hosts_before=normalize_ts(T0 + timedelta(days=100)))
+    counts = repo.prune("2026-11-06T00:00:00.000000Z", hosts_before=normalize_ts(T0 + timedelta(days=100)))
     assert counts["hosts"] == 1
     assert [h["host_id"] for h in repo.list_hosts()] == ["new"]
     assert repo.host_detail("old") is None
@@ -184,7 +184,7 @@ def test_prune_hosts_not_seen_since(repo, service, clock):
 
 def test_prune_without_arguments_deletes_nothing(repo, service):
     service.ingest(make_snapshot(packages=[dpkg("bash", "1")]))
-    assert repo.prune() == {"snapshots": 0, "events": 0, "hosts": 0}
+    assert repo.prune("2026-11-06T00:00:00.000000Z") == {"snapshots": 0, "events": 0, "hosts": 0}
 
 
 # --- 동시성 충돌 ----------------------------------------------------------

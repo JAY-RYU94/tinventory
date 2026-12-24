@@ -14,6 +14,15 @@ from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import escape_like
 
+OPEN_STATUSES = ("submitted", "reviewing", "needs_changes")
+HOST_DELETED = "대상 서버가 삭제되었습니다."
+SERVER_ACTOR = "서버"  # 사람이 아니라 서버가 바꾼 이력의 행위자 이름
+
+
+def _hostname(host: Any) -> Any:
+    """현재 이름, 지운 호스트면 지울 때의 이름. 쿼리에 S.deleted_hosts 를 외부 조인해 둔다."""
+    return func.coalesce(host.c.hostname, S.deleted_hosts.c.hostname, "")
+
 
 class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     """인벤토리 저장소의 기존 트랜잭션 안에서 조회하고 쓴다."""
@@ -416,16 +425,17 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                                       sort: str | None, direction: str,
                                       offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         b, bi, r = S.software_request_batches, S.software_request_batch_items, S.software_requests.alias("batch_request")
-        requester, host = S.users.alias("batch_requester"), S.hosts.alias("batch_host")
+        requester, host, gone = S.users.alias("batch_requester"), S.hosts.alias("batch_host"), S.deleted_hosts
+        hostname = _hostname(host)
         impact = self._batch_impact_columns(r)
         child = bi.join(r, r.c.id == bi.c.request_id)
         child_for_batch = lambda cond: exists(select(bi.c.request_id).select_from(child).where(
             and_(bi.c.batch_id == b.c.id, cond)).correlate(b))
-        stmt = (select(b.c.id, b.c.host_id, host.c.hostname, host.c.last_seen,
+        stmt = (select(b.c.id, b.c.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
                        b.c.requester_id, requester.c.username.label("requester_name"),
                        b.c.created_at, b.c.purpose)
                 .select_from(b.join(requester, requester.c.id == b.c.requester_id)
-                    .outerjoin(host, host.c.host_id == b.c.host_id)))
+                    .outerjoin(host, host.c.host_id == b.c.host_id).outerjoin(gone, gone.c.host_id == b.c.host_id)))
         if requester_id:
             stmt = stmt.where(b.c.requester_id == requester_id)
         if host_id:
@@ -452,7 +462,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 stmt = stmt.where(b.c.id == number if number <= 2_147_483_647 else b.c.id == -1)
             else:
                 pattern = f"%{escape_like(needle)}%"
-                stmt = stmt.where(or_(func.lower(host.c.hostname).like(pattern, escape="\\"),
+                stmt = stmt.where(or_(func.lower(hostname).like(pattern, escape="\\"),
                     func.lower(requester.c.username).like(pattern, escape="\\"),
                     child_for_batch(and_(*(child_filters + [or_(func.lower(r.c.name).like(pattern, escape="\\"),
                         func.lower(r.c.product_name).like(pattern, escape="\\"))])))))
@@ -484,7 +494,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if sort is None:
             ordering = [pending_order.asc(), due_at.asc().nulls_last(), b.c.created_at.desc(), b.c.id.desc()]
         else:
-            keys = {"host": func.lower(host.c.hostname), "requester": func.lower(requester.c.username),
+            keys = {"host": func.lower(hostname), "requester": func.lower(requester.c.username),
                     "status": batch_status, "due": due_at, "batch_no": b.c.id}
             key = keys[sort]
             ordered = key.asc() if direction == "asc" else key.desc()
@@ -507,8 +517,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             data = dict(row)
             data["batch_no"] = f"SWB-{data['id']:06d}"
             batch_host_id = data["host_id"]
-            data["host"] = {"host_id": batch_host_id, "hostname": data.pop("hostname") or "",
-                            "last_seen": data.pop("last_seen")}
+            data["host"] = {"host_id": batch_host_id, "hostname": data.pop("hostname"),
+                            "last_seen": data.pop("last_seen"), "deleted": bool(data.pop("deleted"))}
             data["status_counts"] = {state: data.pop(f"status_{state}") for state in status_values}
             data["security_impact_counts"] = {state: data.pop(f"impact_{state}") for state in impact_states}
             data["assignees"] = sorted(child_assignees.get(data["id"], ()))
@@ -516,12 +526,13 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         return total, result
 
     def get_software_request_batch(self, batch_id: int, at: str) -> dict[str, Any] | None:
-        b, host = S.software_request_batches, S.hosts
+        b, host, gone = S.software_request_batches, S.hosts, S.deleted_hosts
         requester = S.users.alias("batch_requester")
         with self._conn() as c:
             row = c.execute(select(b, requester.c.username.label("requester_name"),
-                host.c.hostname, host.c.last_seen).select_from(b.join(requester, requester.c.id == b.c.requester_id)
-                    .outerjoin(host, host.c.host_id == b.c.host_id)).where(b.c.id == batch_id)).mappings().first()
+                _hostname(host).label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"))
+                .select_from(b.join(requester, requester.c.id == b.c.requester_id).outerjoin(host, host.c.host_id == b.c.host_id)
+                    .outerjoin(gone, gone.c.host_id == b.c.host_id)).where(b.c.id == batch_id)).mappings().first()
             if row is None:
                 return None
             batch = dict(row)
@@ -567,8 +578,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         due = min((i["due_at"] for i in items if i["due_at"] and i["status"] in
                    {"submitted", "reviewing", "needs_changes"}), default=None)
         batch.update(id=batch_id, batch_no=f"SWB-{batch_id:06d}", host_id=batch["host_id"],
-            host={"host_id": batch["host_id"], "hostname": batch.pop("hostname") or "",
-                  "last_seen": batch.pop("last_seen")}, items=items, item_count=item_count,
+            host={"host_id": batch["host_id"], "hostname": batch.pop("hostname"), "last_seen": batch.pop("last_seen"),
+                  "deleted": bool(batch.pop("deleted"))}, items=items, item_count=item_count,
             status=status, status_counts=status_counts, pending_count=pending, open_count=opened,
             terminal_count=terminal, security_impact=security, security_impact_counts=impact_counts,
             assignees=sorted({i["assignee_name"] for i in items if i["assignee_name"]}), due_at=due)
@@ -766,12 +777,13 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             batch_id = c.execute(select(S.software_request_batch_items.c.batch_id).where(
                 S.software_request_batch_items.c.request_id == request_id)).scalar_one_or_none()
             data["batch_id"] = batch_id
-            targets = c.execute(select(S.software_request_hosts.c.host_id, S.hosts.c.hostname)
-                .select_from(S.software_request_hosts.join(S.hosts, S.hosts.c.host_id == S.software_request_hosts.c.host_id))
-                .where(S.software_request_hosts.c.request_id == request_id).order_by(S.hosts.c.hostname)).mappings().all()
-            data["hosts"] = [dict(h) for h in targets]
-            events = c.execute(select(S.software_request_events, S.users.c.username.label("actor_name"))
-                .select_from(S.software_request_events.join(S.users, S.users.c.id == S.software_request_events.c.actor_id))
+            target, gone, hostname = S.software_request_hosts, S.deleted_hosts, _hostname(S.hosts)
+            targets = c.execute(select(target.c.host_id, hostname.label("hostname"), S.hosts.c.host_id.is_(None).label("deleted"))
+                .select_from(target.outerjoin(S.hosts, S.hosts.c.host_id == target.c.host_id).outerjoin(gone, gone.c.host_id == target.c.host_id))
+                .where(target.c.request_id == request_id).order_by(hostname)).mappings().all()
+            data["hosts"] = [{**h, "deleted": bool(h["deleted"])} for h in targets]
+            events = c.execute(select(S.software_request_events, func.coalesce(S.users.c.username, SERVER_ACTOR).label("actor_name"))
+                .select_from(S.software_request_events.outerjoin(S.users, S.users.c.id == S.software_request_events.c.actor_id))
                 .where(S.software_request_events.c.request_id == request_id).order_by(S.software_request_events.c.id)).mappings().all()
             data["history"] = [{**dict(e), "detail": json.loads(e["detail"])} for e in events]
             approvals = c.execute(select(S.software_approvals, S.users.c.username.label("decided_by_name"))
@@ -814,6 +826,24 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             if revoke_approvals:
                 c.execute(update(a).where(and_(a.c.request_id == request_id, a.c.state == "active")).values(
                     state="revoked", ended_at=at, end_reason=reason))
+
+    def close_host_requests(self, host_id: str, at: str) -> None:
+        t, targets, events, approvals = S.software_requests, S.software_request_hosts, S.software_request_events, S.software_approvals
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(update(approvals).where(approvals.c.host_id == host_id, approvals.c.state == "active", approvals.c.valid_until >= at)
+                      .values(state="revoked", ended_at=at, end_reason=HOST_DELETED))
+            others = targets.alias("other_targets")
+            shared = exists(select(others.c.host_id).where(others.c.request_id == t.c.id, others.c.host_id != host_id))
+            opened = c.execute(select(t.c.id, t.c.status, t.c.revision, shared.label("shared")).select_from(t.join(targets, targets.c.request_id == t.c.id))
+                               .where(targets.c.host_id == host_id, t.c.status.in_(OPEN_STATUSES)).order_by(t.c.id)).mappings().all()
+            for row in opened:
+                closing = {} if row["shared"] else {"status": "withdrawn", "decision_reason": HOST_DELETED}
+                if row["shared"]:  # 남은 호스트의 신청은 계속 처리할 수 있어야 한다
+                    c.execute(delete(targets).where(targets.c.request_id == row["id"], targets.c.host_id == host_id))
+                c.execute(update(t).where(t.c.id == row["id"]).values(**closing, updated_at=at, revision=row["revision"] + 1))
+                c.execute(insert(events).values(request_id=row["id"], actor_id=None, action="host_deleted", from_status=row["status"],
+                    to_status=closing.get("status", row["status"]), reason=HOST_DELETED, detail=json.dumps({"host_ids": [host_id]}),
+                    revision=row["revision"] + 1, occurred_at=at))
 
     def approval_target(self, item: Mapping[str, Any], host_ids: set[str], at: str) -> ApprovalTarget:
         with self._conn() as connection:

@@ -8,7 +8,6 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from swinventory.server.ai.llm import LlmClient, LlmResult
 from swinventory.server.app import ApiSettings, create_app
@@ -268,8 +267,5 @@ def test_repository_offers_no_way_to_change_or_delete_records():
 def test_pruning_and_deleting_everything_keeps_the_history(client, repo, world):
     before = _entries(client)["total"]
     late = "2099-01-01T00:00:00.000000Z"
-    with repo._engine.begin() as c:
-        for table in ("software_request_host_scopes", "software_approvals", "software_request_hosts"):
-            c.execute(text(f"DELETE FROM {table}"))
-    repo.prune(snapshots_before=late, events_before=late, hosts_before=late)
+    repo.prune(late, snapshots_before=late, events_before=late, hosts_before=late)
     assert repo.list_hosts() == [] and _entries(client)["total"] == before
