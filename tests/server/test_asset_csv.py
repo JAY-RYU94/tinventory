@@ -3,17 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
-import time
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event
 
 from swinventory.common.models import HardwareInfo
 from swinventory.server.api.csvutil import csv_response, unguarded
 from swinventory.server.app import ApiSettings, create_app
-from swinventory.server.repo import schema as S
 from tests.server.access import STATIC, bearer
 from tests.server.conftest import hw, iface, make_snapshot
 
@@ -194,51 +191,6 @@ def test_revision_can_be_left_out_but_not_made_up(client, repo):
     renumbered = upload(client, [{"asset_no": "P-100", "kind": "physical", "revision": "1"}], status=409)
     assert "P-100" in renumbered and "revision" in renumbered, "파일에서 자산번호를 바꾼 행이 새 자산으로 늘어나지 않는다"
     assert [asset["asset_no"] for asset in repo.list_assets()] == ["P-1"]
-
-
-def test_change_made_while_importing_cancels_everything(client, repo, monkeypatch):
-    for no in ("P-1", "P-2"):
-        add(client, no)
-    read = repo.list_assets
-
-    def someone_saves_after_the_ledger_was_read(change):
-        def patched():
-            found = read()
-            monkeypatch.setattr(repo, "list_assets", read)
-            assert change().status_code < 300
-            return found
-        monkeypatch.setattr(repo, "list_assets", patched)
-
-    someone_saves_after_the_ledger_was_read(lambda: client.put("/v1/assets/2", headers=ADMIN, json={"asset_no": "P-2", "kind": "physical", "note": "동료"}))
-    rows = [{"asset_no": "P-1", "note": "내 메모"}, {"asset_no": "P-2", "note": "내 메모", "revision": "1"}, {"asset_no": "P-9", "kind": "physical"}]
-    edited = upload(client, rows, status=409)
-    assert "3행 P-2" in upload(client, rows, status=409), "다시 올리면 그 사이 바뀐 행을 알려 준다"
-    someone_saves_after_the_ledger_was_read(lambda: client.post("/v1/assets", headers=ADMIN, json={"asset_no": "p-3", "kind": "physical"}))
-    taken = upload(client, [{"asset_no": "P-1", "note": "내 메모"}, {"asset_no": "P-3", "kind": "physical"}], status=409)
-    assert edited == taken and "다른 사용자" in taken and "다시 올려" in taken
-    assert [(a["asset_no"], a["note"]) for a in repo.list_assets()] == [("P-1", ""), ("P-2", "동료"), ("p-3", "")]
-    assert repo.list_audit()[0] == 4, "취소한 가져오기는 기록에도 없다"
-
-
-def test_files_in_different_orders_are_saved_in_the_same_order(client, repo):
-    """두 사람이 같은 자산을 서로 다른 순서로 올렸을 때 상대가 잡은 행을 서로 기다리면 한쪽은 이유를 모르는 오류(503)를 받는다."""
-    upload(client, [{"asset_no": no, "kind": "physical"} for no in ("P-3", "p-2", "P-1")])
-    assert [(a["id"], a["asset_no"]) for a in repo.list_assets()] == [(1, "P-1"), (2, "p-2"), (3, "P-3")]
-    if repo._engine.dialect.name != "postgresql":
-        pytest.skip("SQLite 는 쓰기를 하나씩 처리해 행을 따로 잠그지 않는다")
-    lock = lambda asset_id: select(S.assets.c.id).where(S.assets.c.id == asset_id).with_for_update(skip_locked=True)  # noqa: E731
-    with ThreadPoolExecutor(1) as pool, repo._engine.connect() as holder, repo._engine.connect() as other:
-        holder.execute(lock(1))
-        holding = {"pid": holder.execute(select(func.pg_backend_pid())).scalar_one()}
-        importing = pool.submit(upload, client, [{"asset_no": no, "note": "고침"} for no in ("P-3", "P-2", "P-1")])
-        deadline = time.monotonic() + 20
-        while not other.execute(text("SELECT 1 FROM pg_locks WHERE NOT granted AND :pid = ANY(pg_blocking_pids(pid))"), holding).first():
-            assert time.monotonic() < deadline, importing
-            time.sleep(0.01)
-        assert [other.execute(lock(asset_id)).scalar() for asset_id in (2, 3)] == [2, 3], "앞 자산을 기다리는 동안 뒤 자산을 잡고 있지 않는다"
-        other.rollback()
-        holder.rollback()
-        assert counts(importing.result(20))["updated"] == 3
 
 
 # --- 사라진 호스트, 등록하지 않은 서버 ---

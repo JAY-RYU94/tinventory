@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Collection, Sequence
-
-from swinventory.server.repo.errors import ConflictError
-
-
-class StaleAssetError(ConflictError):
-    """기대한 revision 의 자산이 아니다. 읽은 뒤에 다른 요청이 먼저 바꿨다."""
+from typing import Any, Collection, ContextManager, Sequence
 
 
 class AssetRepository(ABC):
+    @abstractmethod
+    def asset_transaction(self) -> ContextManager[None]:
+        """대장을 바꾸는 트랜잭션. 한 번에 하나만 들어오므로, 안에서 읽은 대장은 저장할 때까지 바뀌지 않는다."""
+
     @abstractmethod
     def list_assets(self) -> list[dict[str, Any]]: ...
 
@@ -27,8 +25,8 @@ class AssetRepository(ABC):
         """여러 자산을 한 번에 넣고 id 를 rows 순서대로 돌려준다. 유일 제약을 어기면 ConflictError."""
 
     @abstractmethod
-    def update_assets(self, changes: Sequence[tuple[int, int, dict[str, Any]]], at: str) -> None:
-        """(id, 기대한 revision, 값)으로 전체를 교체한다. 하나라도 revision 이 다르거나 없으면 StaleAssetError, 유일 제약을 어기면 ConflictError."""
+    def update_assets(self, changes: Sequence[tuple[int, dict[str, Any]]], at: str) -> None:
+        """(id, 값)으로 전체를 교체하고 revision 을 올린다. 유일 제약을 어기면 ConflictError."""
 
     @abstractmethod
     def delete_asset(self, asset_id: int) -> bool: ...

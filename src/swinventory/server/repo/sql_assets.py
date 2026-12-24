@@ -1,12 +1,13 @@
 """자산 대장 SQL."""
 from __future__ import annotations
 
-from typing import Any, Collection, Sequence
+from contextlib import contextmanager, nullcontext
+from typing import Any, Collection, Iterator, Sequence
 
-from sqlalchemy import bindparam, delete, insert, select, update
+from sqlalchemy import bindparam, delete, false, insert, select, text, update
 
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.assets import AssetRepository, StaleAssetError
+from swinventory.server.repo.assets import AssetRepository
 from swinventory.server.repo.sql_base import SqlMethods
 
 
@@ -19,6 +20,15 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
         out = {k: values.get(k, "") if k in {"primary_owner", "secondary_owner"} else values[k] for k in self._ASSET_FIELDS}
         out["asset_no_key"] = values["asset_no"].casefold()
         return out
+
+    @contextmanager
+    def asset_transaction(self) -> Iterator[None]:
+        postgres = self._engine.dialect.name == "postgresql"
+        # SQLite 인메모리 연결은 스레드가 공유한다. 파일 DB 에서는 읽기 전에 쓰기 잠금을 건다. PostgreSQL 의 이 잠금은 읽기를 막지 않는다
+        with (nullcontext() if postgres else self._auth_thread_lock), self.transaction(), self._conn(write=True) as c:
+            c.execute(text("LOCK TABLE assets IN SHARE ROW EXCLUSIVE MODE") if postgres
+                      else update(S.assets).where(false()).values(revision=S.assets.c.revision))
+            yield
 
     def list_assets(self) -> list[dict[str, Any]]:
         with self._conn() as c:
@@ -41,17 +51,14 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
             ids = {r.asset_no_key: r.id for r in c.execute(insert(S.assets).returning(S.assets.c.asset_no_key, S.assets.c.id), values)}
         return [ids[row["asset_no_key"]] for row in values]
 
-    def update_assets(self, changes: Sequence[tuple[int, int, dict[str, Any]]], at: str) -> None:
+    def update_assets(self, changes: Sequence[tuple[int, dict[str, Any]]], at: str) -> None:
         if not changes:
             return
         t = S.assets
         with self.transaction(), self._conn(write=True) as c:
-            done = c.execute(
-                update(t).where(t.c.id == bindparam("asset_id"), t.c.revision == bindparam("expected"))
-                .values(revision=t.c.revision + 1, updated_at=at, **{key: bindparam(key) for key in (*self._ASSET_FIELDS, "asset_no_key")}),
-                [{**self._asset_values(values), "asset_id": asset_id, "expected": revision} for asset_id, revision, values in changes])
-            if done.rowcount != len(changes):
-                raise StaleAssetError("다른 요청이 먼저 바꾼 자산입니다")
+            c.execute(update(t).where(t.c.id == bindparam("asset_id"))
+                      .values(revision=t.c.revision + 1, updated_at=at, **{key: bindparam(key) for key in (*self._ASSET_FIELDS, "asset_no_key")}),
+                      [{**self._asset_values(values), "asset_id": asset_id} for asset_id, values in changes])
 
     def delete_asset(self, asset_id: int) -> bool:
         with self.transaction(), self._conn(write=True) as c:
