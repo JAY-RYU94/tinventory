@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import pytest
 
 from swinventory.agent.collectors.containers import HelperContainers
 from swinventory.agent.runtime.fs import LocalFileReader
+from swinventory.common.models import K8sNodeInfo
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "agent" / "containers-helper.sh"
 TOOLS = ("sh", "basename", "cat", "chmod", "cut", "date", "flock", "grep", "ls", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum", "sleep", "timeout", "xargs")
@@ -51,7 +53,7 @@ class Host:
         self.env = {"PATH": os.pathsep.join(path)}
         self._sockets: dict[str, socket.socket] = {}
         self._script = root / "helper.sh"
-        self._script.write_text(re.sub(r"/run/", f"{root}/run/", SCRIPT.read_text(encoding="utf-8")), encoding="utf-8")
+        self._script.write_text(re.sub(r"/(run|etc/kubernetes|var/lib/rancher)/", rf"{root}/\1/", SCRIPT.read_text(encoding="utf-8")), encoding="utf-8")
 
     def install(self, cli: str, **answers: str) -> None:
         (self.bin / cli).write_text(STUB, encoding="utf-8")
@@ -314,6 +316,41 @@ def test_no_containers_is_an_empty_list(docker_host):
     assert docker_host.run().returncode == 0
     result = docker_host.collect()
     assert result.ok and result.value == ([], None)
+
+
+@pytest.mark.parametrize("ca, kubeconfig, command", [
+    ("etc/kubernetes/pki/ca.crt", "etc/kubernetes/kubelet.conf", "kubelet"),
+    ("var/lib/rancher/rke2/agent/server-ca.crt", "var/lib/rancher/rke2/agent/kubelet.kubeconfig", "rke2"),
+    ("var/lib/rancher/k3s/agent/server-ca.crt", "var/lib/rancher/k3s/agent/kubelet.kubeconfig", "k3s"),
+], ids=["kubeadm", "rke2", "k3s"])
+def test_a_kubernetes_node_publishes_its_identity_but_not_its_credentials(host, ca, kubeconfig, command):
+    """kubeconfig 의 키와 토큰으로 이 노드 행세를 할 수 있다. 에이전트 계정이 읽는 폴더에는 서버 주소만 나와야 한다."""
+    config = """apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: c2VrcmV0
+    server: https://10.0.0.1:6443
+  name: prod
+users:
+- name: node
+  user: {client-key-data: c2VrcmV0, token: c2VrcmV0}
+"""
+    for path, body in {ca: "certificate", kubeconfig: config}.items():
+        (host.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (host.root / path).write_text(body, encoding="utf-8")
+    host.install(command, version=f"{command} v1.34.1 (abc)\n")
+    host.install("crictl", **crictl_answers("coredns"))
+    host.listen(CONTAINERD)
+    assert host.run().returncode == 0
+    assert host.collect().value[1] == K8sNodeInfo(hashlib.sha256(b"certificate").hexdigest(), "https://10.0.0.1:6443", "v1.34.1", "containerd")
+    assert not [p.name for p in host.out.iterdir() if p.is_file() and "c2VrcmV0" in p.read_text(encoding="utf-8")]
+
+
+def test_docker_is_asked_only_for_fields_that_hold_no_secrets(docker_host):
+    """환경변수·라벨·마운트·명령줄에는 비밀번호가 들어 있기도 하다."""
+    calls = (docker_host.bin / "docker.calls").read_text(encoding="utf-8")
+    assert set(re.findall(r"{{(?:json )?(.*?)}}", calls)) == {
+        ".ID", ".Name", ".Config.Image", ".Image", ".State.Status", ".Created", ".Repository", ".Tag", ".Digest"}
 
 
 def test_an_interrupted_publication_is_not_read(docker_host):
