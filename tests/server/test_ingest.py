@@ -1,5 +1,7 @@
+from dataclasses import replace
 from datetime import timedelta
 
+from swinventory.common.models import PackageRecord
 from swinventory.server.domain import EventType
 from tests.server.conftest import T0, dpkg, make_snapshot, rpm
 
@@ -75,6 +77,15 @@ def test_packages_of_uncollected_sources_are_ignored(service, repo):
         at=T0 + timedelta(hours=1), collected=["os", "kernel"], packages=[dpkg("evil", "1")]))
     assert res.event_count == 0
     assert [p["name"] for p in repo.host_detail("h1")["packages"]] == ["bash"]
+
+
+def test_package_descriptions_follow_the_agent_without_becoming_changes(service, repo):
+    """소스 패키지와 유형은 취약점 대조에 쓰인다. 이미 설치된 항목에도 반영하고, 보내지 않은 회차가 지우지 않는다."""
+    plain = PackageRecord("custom", "libssl3", "3.0.2", "amd64")
+    described = replace(plain, source_name="openssl", source_version="3.0.2-0ubuntu1", package_type="os", dependency_scope="runtime")
+    for hour, package in enumerate((plain, described, plain)):
+        assert service.ingest(make_snapshot(at=T0 + timedelta(hours=hour), packages=[package], sources=("custom",))).event_count == 0
+        assert repo.load_packages("h1", ["custom"]) == [described if hour else plain]
 
 
 def test_duplicate_snapshot_is_ignored(service, repo):

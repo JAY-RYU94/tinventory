@@ -32,7 +32,7 @@ def load(path):
 
 def test_csharp_snapshot_validates_against_the_server_model_without_dropping_anything():
     data = load(V1)
-    snap = IngestSnapshot.model_validate(data).to_snapshot()
+    snap = IngestSnapshot.model_validate(data).accept().snapshot
     assert snap.collected == ["os", "kernel", "software.win_registry", "software.win_hotfix", "network.interfaces", "network.ports", "hardware"]
     assert snap.errors == {}
     assert snap.hardware is not None and (snap.hardware.kind, snap.hardware.virt, snap.hardware.serial) == ("virtual", "hyperv", "1234-5678-9012")

@@ -8,7 +8,7 @@ from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from typing import Any, Iterable, Iterator
 
-from sqlalchemy import and_, bindparam, case, delete, func, insert, or_, select, update
+from sqlalchemy import and_, bindparam, delete, func, insert, select, update
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
@@ -35,18 +35,14 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
     def get_host(self, host_id: str) -> HostRecord | None:
         with self._conn() as c:
             row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()
-        if row is None:
-            return None
-        d = dict(row)
-        d["last_errors"] = json.loads(d["last_errors"])
-        return HostRecord(**d)
+        return HostRecord(**{**row, "last_errors": json.loads(row["last_errors"]), "last_warnings": json.loads(row["last_warnings"])}) if row else None
 
     def upsert_host(self, host: HostRecord) -> None:
         values = {
             "hostname": host.hostname, "os_family": host.os_family, "os_name": host.os_name,
             "os_version": host.os_version, "agent_version": host.agent_version,
             "last_seen": host.last_seen, "last_snapshot_at": host.last_snapshot_at,
-            "last_errors": json.dumps(host.last_errors, sort_keys=True),
+            "last_errors": json.dumps(host.last_errors, sort_keys=True), "last_warnings": json.dumps(host.last_warnings, sort_keys=True),
         }
         with self._conn(write=True) as c:
             res = c.execute(update(S.hosts).where(S.hosts.c.host_id == host.host_id).values(**values))
@@ -68,18 +64,17 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
 
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None:
         t = S.host_source_freshness
-        successes = set(collected)
+        results = {**{source: ("failed", error) for source, error in errors.items()}, **{source: ("ok", "") for source in collected}}
+        if not results:
+            return
+        rows = [{"host_id": host_id, "source": source, "last_attempt_at": at, "last_success_at": at if state == "ok" else None,
+                 "state": state, "last_error": error} for source, (state, error) in results.items()]
         with self._conn(write=True) as c:
-            for source in sorted(successes | set(errors)):
-                if source in successes:
-                    stmt = upsert(c, t).values(host_id=host_id, source=source, last_success_at=at,
-                        last_attempt_at=at, state="ok", last_error="")
-                    updates = {"last_success_at": at, "last_attempt_at": at, "state": "ok", "last_error": ""}
-                else:
-                    stmt = upsert(c, t).values(host_id=host_id, source=source, last_success_at=None,
-                        last_attempt_at=at, state="failed", last_error=errors[source])
-                    updates = {"last_attempt_at": at, "state": "failed", "last_error": errors[source]}
-                c.execute(stmt.on_conflict_do_update(index_elements=[t.c.host_id, t.c.source], set_=updates))
+            stmt = upsert(c, t).values(rows)
+            new = stmt.excluded
+            c.execute(stmt.on_conflict_do_update(index_elements=[t.c.host_id, t.c.source], set_={
+                "last_attempt_at": new.last_attempt_at, "state": new.state, "last_error": new.last_error,
+                "last_success_at": func.coalesce(new.last_success_at, t.c.last_success_at)}))
 
     def synced_sources(self, host_id: str) -> set[str]:
         with self._conn() as c:
@@ -91,6 +86,12 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         if rows:
             with self._conn(write=True) as c:
                 c.execute(insert(S.host_sources), rows)
+
+    def forget_sources(self, host_id: str, sources: Iterable[str]) -> None:
+        t = S.host_sources
+        if names := sorted(sources):
+            with self._conn(write=True) as c:
+                c.execute(delete(t).where(t.c.host_id == host_id, t.c.source.in_(names)))
 
     def load_packages(self, host_id: str, sources: Iterable[str]) -> list[PackageRecord]:
         srcs = list(sources)
@@ -104,41 +105,23 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             return [PackageRecord(r.source, r.name, r.version, r.arch, r.source_name, r.source_version,
                                   r.package_type, r.dependency_scope) for r in rows]
 
-    def apply_package_changes(self, host_id: str, installed: list[PackageRecord],
-                              removed: list[PackageRecord]) -> None:
+    def apply_package_changes(self, host_id: str, installed: list[PackageRecord], removed: list[PackageRecord],
+                              described: list[PackageRecord]) -> None:
         t = S.installed_packages
+        key = ("source", "name", "arch", "version")
+        this_one = and_(t.c.host_id == host_id, *(t.c[name] == bindparam(f"old_{name}") for name in key))
+
+        def target(package: PackageRecord) -> dict[str, str]:
+            return {f"old_{name}": getattr(package, name) for name in key}
+
         with self._conn(write=True) as c:
-            for p in removed:
-                c.execute(delete(t).where(and_(
-                    t.c.host_id == host_id, t.c.source == p.source, t.c.name == p.name,
-                    t.c.arch == p.arch, t.c.version == p.version)))
+            if removed:
+                c.execute(delete(t).where(this_one), [target(p) for p in removed])
             if installed:
                 c.execute(insert(t), [{"host_id": host_id, **p.to_dict()} for p in installed])
-
-    def refresh_package_source_metadata(self, host_id: str, packages: list[PackageRecord]) -> None:
-        t = S.installed_packages
-        rows = [{"_host": host_id, "_source": p.source, "_name": p.name, "_arch": p.arch,
-                 "_version": p.version, "_source_name": p.source_name, "_source_version": p.source_version,
-                 "_package_type": p.package_type, "_dependency_scope": p.dependency_scope}
-                for p in packages]
-        if not rows:
-            return
-        metadata_changed = or_(
-            and_(bindparam("_source_name") != "", t.c.source_name != bindparam("_source_name")),
-            and_(bindparam("_source_version") != "", t.c.source_version != bindparam("_source_version")),
-            and_(bindparam("_package_type") != "", t.c.package_type != bindparam("_package_type")),
-            and_(bindparam("_dependency_scope") != "", t.c.dependency_scope != bindparam("_dependency_scope")),
-        )
-        statement = (update(t).where(and_(t.c.host_id == bindparam("_host"), t.c.source == bindparam("_source"),
-            t.c.name == bindparam("_name"), t.c.arch == bindparam("_arch"), t.c.version == bindparam("_version"),
-            metadata_changed))
-            .values(source_name=case((bindparam("_source_name") != "", bindparam("_source_name")), else_=t.c.source_name),
-                    source_version=case((bindparam("_source_version") != "", bindparam("_source_version")), else_=t.c.source_version),
-                    package_type=case((bindparam("_package_type") != "", bindparam("_package_type")), else_=t.c.package_type),
-                    dependency_scope=case((bindparam("_dependency_scope") != "", bindparam("_dependency_scope")),
-                                          else_=t.c.dependency_scope)))
-        with self._conn(write=True) as conn:
-            conn.execute(statement, rows)
+            if described:
+                c.execute(update(t).where(this_one), [{**target(p), "source_name": p.source_name, "source_version": p.source_version,
+                                                       "package_type": p.package_type, "dependency_scope": p.dependency_scope} for p in described])
 
     def get_kernel_state(self, host_id: str) -> KernelState | None:
         t = S.host_kernel_state
@@ -156,22 +139,24 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             if c.execute(update(st).where(st.c.host_id == host_id).values(**values)).rowcount == 0:
                 c.execute(insert(st).values(host_id=host_id, **values))
             c.execute(delete(hk).where(hk.c.host_id == host_id))
-            versions = dict.fromkeys(kernel.installed)
-            c.execute(insert(hk), [{"host_id": host_id, "version": v, "is_running": v == kernel.running}
-                                   for v in versions])
+            if versions := dict.fromkeys(kernel.installed):
+                c.execute(insert(hk), [{"host_id": host_id, "version": v, "is_running": v == kernel.running} for v in versions])
 
-    def get_network(self, host_id: str) -> tuple[list[NetworkInterface], list[ListeningPort]]:
+    def get_interfaces(self, host_id: str) -> list[NetworkInterface]:
+        interfaces, addresses = S.host_interfaces, S.host_addresses
+        by_interface: dict[str, list[str]] = defaultdict(list)
         with self._conn() as c:
-            ifs = sorted(c.execute(select(S.host_interfaces).where(S.host_interfaces.c.host_id == host_id)).mappings().all(),
-                         key=lambda i: i["name"])
-            addrs: dict[str, list[str]] = defaultdict(list)
-            for r in c.execute(select(S.host_addresses.c.interface, S.host_addresses.c.address)
-                               .where(S.host_addresses.c.host_id == host_id)):
-                addrs[r.interface].append(r.address)
-            ports = sorted(c.execute(select(S.host_ports).where(S.host_ports.c.host_id == host_id)).mappings().all(),
-                           key=lambda p: (p["proto"], p["port"], bind_sort_key(p["bind"])))
-        return ([NetworkInterface(i["name"], i["mac"], i["state"], tuple(sorted(addrs[i["name"]], key=ip_sort_key)))
-                 for i in ifs], [ListeningPort(p["proto"], p["port"], p["bind"]) for p in ports])
+            rows = c.execute(select(interfaces).where(interfaces.c.host_id == host_id)).all()
+            for r in c.execute(select(addresses.c.interface, addresses.c.address).where(addresses.c.host_id == host_id)):
+                by_interface[r.interface].append(r.address)
+        return [NetworkInterface(r.name, r.mac, r.state, tuple(sorted(by_interface[r.name], key=ip_sort_key)))
+                for r in sorted(rows, key=lambda r: r.name)]
+
+    def get_ports(self, host_id: str) -> list[ListeningPort]:
+        t = S.host_ports
+        with self._conn() as c:
+            rows = c.execute(select(t.c.proto, t.c.port, t.c.bind).where(t.c.host_id == host_id)).all()
+        return sorted((ListeningPort(*r) for r in rows), key=lambda p: (p.proto, p.port, bind_sort_key(p.bind)))
 
     def replace_interfaces(self, host_id: str, interfaces: list[NetworkInterface]) -> None:
         with self._conn(write=True) as c:

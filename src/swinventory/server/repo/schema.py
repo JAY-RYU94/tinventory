@@ -28,7 +28,8 @@ hosts = Table(
     Column("first_seen", _TS, nullable=False),
     Column("last_seen", _TS, nullable=False),
     Column("last_snapshot_at", _TS, nullable=False),
-    Column("last_errors", Text, nullable=False, default="{}"),  # 마지막 수집의 errors(JSON)
+    Column("last_errors", Text, nullable=False, default="{}"),    # 마지막 수집에서 실패한 수집기 → 사유(JSON)
+    Column("last_warnings", Text, nullable=False, default="{}"),  # 마지막 수집에서 일부만 모은 수집기 → 사유(JSON)
 )
 
 host_tags = Table(

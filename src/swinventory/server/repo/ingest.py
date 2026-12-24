@@ -25,23 +25,27 @@ class IngestRepository(HostLookup, ABC):
                         collected: list[str], errors: dict[str, str]) -> int: ...
 
     @abstractmethod
-    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None: ...
+    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None:
+        """수집기별 마지막 결과를 남긴다. 실패한 수집기의 마지막 성공 시각은 그대로 둔다."""
 
     @abstractmethod
-    def synced_sources(self, host_id: str) -> set[str]: ...
+    def synced_sources(self, host_id: str) -> set[str]:
+        """이전 상태가 온전해서 다음 회차와 비교할 수 있는 source."""
 
     @abstractmethod
     def mark_sources_synced(self, host_id: str, sources: Iterable[str], at: str) -> None: ...
 
     @abstractmethod
+    def forget_sources(self, host_id: str, sources: Iterable[str]) -> None:
+        """다음에 성공한 회차를 새 기준선으로 삼게 한다."""
+
+    @abstractmethod
     def load_packages(self, host_id: str, sources: Iterable[str]) -> list[PackageRecord]: ...
 
     @abstractmethod
-    def apply_package_changes(self, host_id: str, installed: list[PackageRecord],
-                              removed: list[PackageRecord]) -> None: ...
-
-    @abstractmethod
-    def refresh_package_source_metadata(self, host_id: str, packages: list[PackageRecord]) -> None: ...
+    def apply_package_changes(self, host_id: str, installed: list[PackageRecord], removed: list[PackageRecord],
+                              described: list[PackageRecord]) -> None:
+        """described 는 이미 있는 항목 중 키가 아닌 값(소스 패키지, 유형)만 바뀐 것이다."""
 
     @abstractmethod
     def get_kernel_state(self, host_id: str) -> KernelState | None: ...
@@ -50,7 +54,10 @@ class IngestRepository(HostLookup, ABC):
     def save_kernel_state(self, host_id: str, kernel: KernelInfo, latest_installed: str, at: str) -> None: ...
 
     @abstractmethod
-    def get_network(self, host_id: str) -> tuple[list[NetworkInterface], list[ListeningPort]]: ...
+    def get_interfaces(self, host_id: str) -> list[NetworkInterface]: ...
+
+    @abstractmethod
+    def get_ports(self, host_id: str) -> list[ListeningPort]: ...
 
     @abstractmethod
     def replace_interfaces(self, host_id: str, interfaces: list[NetworkInterface]) -> None: ...

@@ -73,7 +73,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
     @staticmethod
     def _host_dict(row: Any) -> dict[str, Any]:
         d = dict(row)
-        d["last_errors"] = json.loads(d["last_errors"])
+        d["last_errors"], d["warnings"] = json.loads(d["last_errors"]), json.loads(d.pop("last_warnings"))
         return d
 
     @staticmethod
@@ -117,15 +117,14 @@ class SqlHostMethods(SqlMethods, HostRepository):
             freshness = [dict(r) for r in c.execute(select(S.host_source_freshness).where(
                 S.host_source_freshness.c.host_id == host_id).order_by(S.host_source_freshness.c.source)).mappings()]
             events = self.list_events(host_id=host_id, limit=50)
-        ifaces, ports = self.get_network(host_id)
         hardware = self.get_hardware(host_id)
         k8s = self.get_k8s(host_id)
         return {
             "hardware": hardware.to_dict() if hardware else None,
             "containers": [c.to_dict() for c in self.get_containers(host_id)],
             "k8s": k8s.to_dict() if k8s else None,
-            "interfaces": [{"name": i.name, "mac": i.mac, "state": i.state, "addresses": list(i.addresses)} for i in ifaces],
-            "ports": [p.to_dict() for p in ports],
+            "interfaces": [i.to_dict() for i in self.get_interfaces(host_id)],
+            "ports": [p.to_dict() for p in self.get_ports(host_id)],
             "host": self._host_dict(host),
             "kernel": ({"running": ks["running"], "latest_installed": ks["latest_installed"],
                         "reboot_required": bool(ks["reboot_required"])} if ks else None),

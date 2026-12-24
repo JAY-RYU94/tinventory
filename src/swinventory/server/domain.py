@@ -4,6 +4,22 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+SOFTWARE_PREFIX = "software."
+_PROJECT_COLLECTOR = "software.project_dependencies"
+_PROJECT_SOURCES = ("npm", "pypi", "cargo", "composer", "nuget", "rubygems", "maven")
+
+
+def software_collector(source: str) -> str:
+    """이 source 의 설치 항목을 모으는 수집기. 프로젝트 의존성은 수집기 하나가 여러 source 를 모은다."""
+    return _PROJECT_COLLECTOR if source in _PROJECT_SOURCES else SOFTWARE_PREFIX + source
+
+
+def software_sources(collector: str) -> tuple[str, ...]:
+    """수집기가 모으는 설치 항목의 source. 소프트웨어 수집기가 아니면 없다."""
+    if collector == _PROJECT_COLLECTOR:
+        return _PROJECT_SOURCES
+    return (collector.removeprefix(SOFTWARE_PREFIX),) if collector.startswith(SOFTWARE_PREFIX) else ()
+
 
 class EventType(str, Enum):
     PACKAGE_INSTALLED = "package_installed"
@@ -45,6 +61,7 @@ class HostRecord:
     os_name: str = ""
     os_version: str = ""
     last_errors: dict[str, str] = field(default_factory=dict)
+    last_warnings: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
