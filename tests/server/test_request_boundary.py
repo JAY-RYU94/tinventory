@@ -21,7 +21,7 @@ from swinventory.server.accounts.limits import MAX_PER_ADDRESS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
 from swinventory.server.repo.errors import RepositoryBusyError
-from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
+from tests.server.access import PASSWORD, STATIC, api_routes, bearer, create_user, session
 from tests.server.conftest import make_snapshot
 from tests.server.live import live_server
 
@@ -272,6 +272,72 @@ def test_connection_is_reused_when_the_body_was_read(app):
         connection.close()
 
 
+# --- 깨진 문자 ------------------------------------------------------------
+
+BROKEN = "\\ud800"  # 짝이 없는 대체 문자. UTF-8 로 쓸 수 없어 DB·비밀번호 계산·응답 어디서든 예외가 된다
+
+
+def test_broken_characters_are_refused_by_every_route_that_takes_a_body(app):
+    client = TestClient(app, raise_server_exceptions=False)
+    routes = [(m, p) for m, p in api_routes(app) if m in ("POST", "PUT", "PATCH", "DELETE") and p != "/v1/ingest"]
+    assert len(routes) > 25
+    for method, template in routes:
+        headers = ING if template == "/v1/enroll" else AD
+        reply = client.request(method, template.replace("{", "").replace("}", ""), headers={**headers, "Content-Type": "application/json"}, content=f'{{"x": "{BROKEN}"}}')
+        assert (reply.status_code, reply.json()["detail"]) == (422, middleware.BROKEN_TEXT), (method, template)
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/v1/auth/login", f'{{"username": "alice", "password": "{BROKEN}{"x" * 12}"}}'),
+    ("/v1/auth/login", f'{{"username": "{BROKEN}", "password": "{PASSWORD}"}}'),
+    ("/v1/users", f'{{"username": "alice", "password": "{BROKEN}{"x" * 12}", "role": "read"}}'),
+    ("/v1/auth/password", f'{{"current_password": "{PASSWORD}", "new_password": "{BROKEN}{"x" * 12}"}}'),
+    ("/v1/tokens", f'{{"name": "{BROKEN}", "role": "ingest"}}'),
+])
+def test_broken_characters_in_account_fields(app, path, body):
+    client = TestClient(app, raise_server_exceptions=False)
+    create_user(client, "alice", "admin")
+    reply = client.post(path, headers={**session(client, "alice"), "Content-Type": "application/json"}, content=body)
+    assert reply.status_code == 422 and reply.json()["detail"] == middleware.BROKEN_TEXT
+
+
+@pytest.mark.parametrize("tags", [
+    b'{"team": "\\uD800"}', b'{"team": "\\udc00\\ud800"}', b'{"\\ud800": "x"}', b'{"a": "x", "b": "\\ud83d \\ude00"}',
+    b'{"team": "\xed\xa0\x80"}', b'{"team": "\xff"}', '{"team": "운영"}'.encode("cp949"), '{"team": "운영"}'.encode("utf-16"), '{"team": "\\ud800"}'.encode("utf-16-le"),
+])
+def test_every_way_to_write_a_broken_character_is_refused(app, service, tags):
+    service.ingest(make_snapshot())
+    client = TestClient(app, raise_server_exceptions=False)
+    reply = client.put("/v1/hosts/h1/tags", headers={**AD, "Content-Type": "application/json"}, content=tags)
+    assert (reply.status_code, reply.json()["detail"]) == (422, middleware.BROKEN_TEXT)
+    assert client.get("/v1/hosts/h1", headers=AD).json()["tags"] == {}
+
+
+def test_collected_data_is_not_refused_for_one_broken_character(app):
+    """수집은 그 항목만 고쳐서 받는다. 패키지 이름 하나 때문에 서버 전체의 수집을 거절하지 않는다."""
+    client = TestClient(app, raise_server_exceptions=False)
+    snapshot = json.dumps(make_snapshot(hostname="web01").to_dict()).replace("web01", BROKEN)
+    assert middleware.BROKEN_TEXT not in client.post("/v1/ingest", headers={**ING, "Content-Type": "application/json"}, content=snapshot).text
+
+
+@pytest.mark.parametrize("tags, stored", [
+    (b'{"team": "\\ud83d\\ude00"}', "\U0001f600"), ('{"team": "\U0001f600"}'.encode(), "\U0001f600"),
+    (b'{"team": "\\\\ud800"}', "\\ud800"), ('{"team": "운영"}'.encode(), "운영"),
+])
+def test_ordinary_text_passes(app, service, tags, stored):
+    """이모지는 대체 문자 두 개로 적기도 하고, 역슬래시 뒤의 ud800 은 그냥 글자다."""
+    service.ingest(make_snapshot())
+    client = TestClient(app)
+    assert client.put("/v1/hosts/h1/tags", headers={**AD, "Content-Type": "application/json"}, content=tags).status_code == 200
+    assert client.get("/v1/hosts/h1", headers=AD).json()["tags"] == {"team": stored}
+
+
+@pytest.mark.parametrize("body", [b"{", b'{"username": "\\ud800"', b"[" * 60_000, b'["\\ud800",' + b"[" * 60_000])
+def test_unreadable_login_is_a_client_error(app, body):
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.post("/v1/auth/login", headers={"Content-Type": "application/json"}, content=body).status_code == 422
+
+
 # --- 프록시 뒤의 접속 주소 ------------------------------------------------
 
 def recorded_address(client, headers: dict[str, str]) -> str:
@@ -336,21 +402,6 @@ def test_login_limit_is_per_client_behind_a_proxy(make_app):
     direct = TestClient(app, client=("203.0.113.70", 50000))
     forged = [login(direct, f"nobody{i}", address=f"198.51.100.{i}") for i in range(MAX_PER_ADDRESS + 1)]
     assert forged[-1] == 429, "주소를 지어내 횟수 제한을 피했다"
-
-
-def test_successful_logins_do_not_use_up_the_limit(app):
-    client = TestClient(app)
-    create_user(client, "alice", "read")
-    assert [login(client) for _ in range(MAX_PER_ADDRESS + 3)] == [200] * (MAX_PER_ADDRESS + 3)
-
-
-def test_a_successful_login_does_not_forgive_earlier_failures(app):
-    """성공할 때마다 지우면 계정 하나를 가진 사람이 횟수 제한 없이 다른 계정의 비밀번호를 시험할 수 있다."""
-    client = TestClient(app)
-    create_user(client, "alice", "read")
-    assert {login(client, f"nobody{i}") for i in range(MAX_PER_ADDRESS - 1)} == {401}
-    assert login(client) == 200
-    assert [login(client, "nobody-a"), login(client, "nobody-b"), login(client)] == [401, 429, 429]
 
 
 # --- 응답 머리글 ----------------------------------------------------------

@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import json
+import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -21,6 +23,8 @@ if TYPE_CHECKING:
 KIB, MIB = 1024, 1024 * 1024
 CALLER_MAX_AGE = 2.0  # 본문을 이보다 오래 받았으면 토큰을 다시 확인한다(초)
 LINGER_SECONDS = 5.0  # 거절한 뒤 아직 오고 있는 본문을 받아서 버리는 시간
+BROKEN_TEXT = "본문에 깨진 문자가 있습니다. 그 글자를 지우고 다시 입력하세요. API 로 보냈다면 UTF-8 로 적은 JSON 인지 확인하세요."
+_SURROGATE = re.compile(rb"\\u[dD][89a-fA-F]")
 
 
 def _is_api(path: str) -> bool:
@@ -30,6 +34,19 @@ def _is_api(path: str) -> bool:
 def _may_have_body(request: Request) -> bool:
     return (request.method not in ("GET", "HEAD", "OPTIONS")
             or "content-length" in request.headers or "transfer-encoding" in request.headers)
+
+
+def _has_broken_text(body: bytes) -> bool:
+    """UTF-8 로 쓸 수 없는 글자(짝이 없는 대체 문자)가 있는가. 그런 글자는 DB·비밀번호 계산·응답 어디서든 예외가 된다."""
+    try:
+        body.decode()
+        if _SURROGATE.search(body):
+            json.dumps(json.loads(body), ensure_ascii=False).encode()
+    except UnicodeError:
+        return True
+    except (ValueError, RecursionError):
+        return False  # JSON 이 아니다. 라우트가 거절한다
+    return b"\x00" in body  # UTF-16·32 로 적은 JSON 이다. 받으면 위의 검사를 비켜 간다
 
 
 def _headers_of(message: Message) -> MutableHeaders:
@@ -126,6 +143,7 @@ class BodyRule:
     limit: int
     roles: tuple[str, ...] | None = ("ingest", "read", "request", "admin")  # None 이면 토큰 없이도 받는다
     seconds: float = 120.0  # 이 시간 안에 모두 도착해야 한다
+    mends_text: bool = False  # 깨진 문자를 라우트가 고쳐서 받는다
 
     def too_large(self) -> HTTPException:
         return HTTPException(413, f"요청 본문이 너무 큽니다. {self.limit:,}바이트 이하로 줄여 다시 보내세요.")
@@ -140,14 +158,14 @@ def body_rules(ingest_limit: int) -> dict[str, BodyRule]:
     mcp = BodyRule(256 * KIB)
     return {
         "/v1/auth/login": PUBLIC_BODY,
-        "/v1/ingest": BodyRule(ingest_limit, roles=("ingest",)),
+        "/v1/ingest": BodyRule(ingest_limit, roles=("ingest",), mends_text=True),
         "/v1/assets/import": BodyRule(8 * MIB, roles=("admin",)),
         "/mcp": mcp, "/mcp/": mcp,
     }
 
 
 class BodyGateMiddleware(HttpMiddleware):
-    """토큰과 크기를 확인한 본문만 앱에 넘긴다.
+    """토큰과 크기, 글자를 확인한 본문만 앱에 넘긴다.
 
     FastAPI 는 권한 의존성보다 먼저 본문 전체를 읽고 JSON 으로 푼다. 맡겨 두면 토큰 없는 요청도 메모리와 이벤트 루프를 쓴다."""
 
@@ -170,6 +188,8 @@ class BodyGateMiddleware(HttpMiddleware):
         body = await self._read(receive, rule)
         if body is None:
             return
+        if not rule.mends_text and await run_in_threadpool(_has_broken_text, body):
+            raise HTTPException(422, BROKEN_TEXT)
         if time.monotonic() - started < CALLER_MAX_AGE:  # 오래 받는 사이에 회수됐을 수 있다. 그때는 라우트가 다시 확인한다
             request.state.caller = caller
         replay = iter([{"type": "http.request", "body": body, "more_body": False}])

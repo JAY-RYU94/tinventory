@@ -3,7 +3,7 @@ from typing import Literal
 
 from anyio import sleep
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from swinventory.server.accounts import Accounts, compute
 from swinventory.server.api.models import HostId
@@ -77,7 +77,7 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         address = client_address(request)
         try:
             body = Login.model_validate(await request.json())
-        except (TypeError, ValueError, ValidationError):
+        except (TypeError, ValueError, RecursionError):
             await compute(accounts.malformed_login, address)
             raise HTTPException(422, "입력값의 형식과 길이를 확인하세요.") from None
         await sleep(await compute(accounts.admit, body.username, address))
