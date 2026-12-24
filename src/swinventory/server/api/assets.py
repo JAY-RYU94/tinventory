@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from swinventory.common.hardware import clean_text
@@ -167,7 +168,7 @@ def build_router(repo: InventoryRepository, service: AssetService, access: Acces
         rows.sort(key=lambda r: (r["status"] == "unregistered", (r["asset"] or {}).get("asset_no", "").casefold(), r["hostname"].casefold()))
         if fmt == "csv":
             return csv_response([_flat(r) for r in rows], _CSV_COLUMNS, "assets.csv")
-        return rows
+        return JSONResponse(rows)
 
     @router.get("/summary", dependencies=read)
     def summary() -> dict:

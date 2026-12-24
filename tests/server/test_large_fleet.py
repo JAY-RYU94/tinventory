@@ -56,7 +56,7 @@ def test_a_long_list_does_not_stop_other_requests(client, monkeypatch):
     walked, encoder = [], routing.jsonable_encoder
     monkeypatch.setattr(routing, "jsonable_encoder", lambda content, **options: walked.append(content) or encoder(content, **options))
     sizes = {path: len(client.get(path, headers=bearer(STATIC["read"])).content) for path in (
-        "/v1/hosts", "/v1/kernels/hosts", "/v1/network/ips", "/v1/network/listening", "/v1/containers", "/v1/software/bash", "/v1/events")}
+        "/v1/hosts", "/v1/kernels/hosts", "/v1/network/ips", "/v1/network/listening", "/v1/containers", "/v1/software/bash", "/v1/events", "/v1/assets")}
     assert walked == [] and sizes["/v1/hosts"] > 100_000
 
 
