@@ -168,6 +168,26 @@ class Impacts:
                 counted |= servers
         return counts
 
+    def affected_host_counts(self) -> dict[str, int]:
+        """할 일이 남은 취약점마다 그 서버 수. 전체를 서버 수로 정렬할 때 쓴다."""
+        linked = _LOOKUP.alias("linked")
+        decided = select(_PERSON.c.cve_id).where(_JUDGED_BY_PERSON)
+        installed = self._installed(self._linked_products())
+        variants = self._variants(installed)
+        judged = self._judged(variants, decided)
+        located = installed.join(variants, _same(installed, variants, *_VARIANT))
+        matched = select(variants.c.finding_set, installed.c.host_id).select_from(located).where(variants.c.finding_set.is_not(None))
+        waiting = (select(linked.c.finding_set, installed.c.host_id).select_from(located.join(linked, _same(linked, variants, "source", "name")))
+                   .where(variants.c.otherwise == PENDING, linked.c.finding_set.is_not(None)))
+        by_person = (select(judged.c.cve_id, installed.c.host_id).join_from(judged, installed, _same(installed, judged, *_VARIANT))
+                     .where(judged.c.rank <= PENDING))
+        servers = _HostSets(self._conn.execute(union(matched, waiting)))
+        found: dict[str, int] = defaultdict(int)
+        for cve_id, finding_set in self._conn.execute(select(_FINDING.c.cve_id, _FINDING.c.finding_set).where(_FINDING.c.cve_id.not_in(decided))):
+            found[cve_id] |= servers[finding_set]
+        return ({cve_id: hosts.bit_count() for cve_id, hosts in found.items() if hosts}
+                | {cve_id: hosts.bit_count() for cve_id, hosts in _HostSets(self._conn.execute(by_person)).items()})
+
     def judgements(self, cve_id: str) -> list[dict[str, Any]]:
         """취약점 하나에 연결된 현재 설치와 그 판정. 서버 이름, 버전 순서다."""
         h = S.hosts

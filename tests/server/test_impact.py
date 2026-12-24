@@ -305,7 +305,7 @@ def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, 
             created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": f"{size}-{n}", "purpose": "업무에 필요합니다.",
                 "items": [{"source": "dpkg", "name": f"app-{m}", "arch": "amd64", "version": "1"} for m in range(size)]})
             assert created.status_code == 201, created.text
-        return [queries(*call) for call in (("/v1/vulnerabilities",), ("/v1/vulnerabilities/CVE-2026-1001",), ("/v1/overview",),
+        return [queries(*call) for call in (("/v1/vulnerabilities",), ("/v1/vulnerabilities?sort=host_count",), ("/v1/vulnerabilities/CVE-2026-1001",), ("/v1/overview",),
             (f"/v1/hosts/{size}-0/software-summary",), ("/v1/software-requests", admin), ("/v1/software-request-batches", admin))]
 
     assert grow(2) == grow(9)

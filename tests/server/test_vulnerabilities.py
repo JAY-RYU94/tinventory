@@ -114,13 +114,32 @@ def listing(repo, clock, install):
     return _client(repo, clock)
 
 
+@pytest.mark.parametrize("sort, descending, ascending", [
+    ("priority", "D C B A E", "A E B C D"),
+    ("cve_id", "D C B A E", "E A B C D"),
+    ("cvss_score", "B C A E D", "A C B E D"),
+    ("date_added", "C B E A D", "B C E A D"),
+    ("modified_at", "A C B D E", "D B C A E"),
+    ("host_count", "A E B D C", "C E B D A"),
+    ("impact_status", "A B D E C", "C E A B D"),
+])
+def test_the_whole_list_is_sorted_before_it_is_cut_into_pages(listing, sort, descending, ascending):
+    """값이 없는 줄은 어느 방향이든 뒤에 놓인다."""
+    names = {"CVE-2024-999": "A", "CVE-2024-1000": "B", "CVE-2024-2000": "C", "MAL-2024-7": "D", "CVE-2023-5000": "E"}
+    for direction, expected in (("desc", descending), ("asc", ascending)):
+        pages = [listing.get("/v1/vulnerabilities", headers=RD, params={"impact": "all", "sort": sort, "direction": direction, "page_size": 2, "page": page}).json()
+                 for page in (1, 2, 3, 4)]
+        assert [len(page["items"]) for page in pages] == [2, 2, 1, 0] and {page["total"] for page in pages} == {5}
+        assert " ".join(names[row["cve_id"]] for page in pages for row in page["items"]) == expected, direction
+
+
 def test_the_default_list_is_the_work_that_is_left_with_the_urgent_first(listing):
     rows = listing.get("/v1/vulnerabilities", headers=RD).json()["items"]
     assert [(row["cve_id"], row["impact_status"], row["host_count"]) for row in rows] == [
         ("MAL-2024-7", "confirmed", 1), ("CVE-2024-1000", "confirmed", 1), ("CVE-2024-999", "confirmed", 2), ("CVE-2023-5000", "pending", 1)]
 
 
-@pytest.mark.parametrize("params", [{"impact": "unknown"}, {"page": 0}, {"page_size": 201}])
+@pytest.mark.parametrize("params", [{"sort": "severity"}, {"sort": ""}, {"direction": "down"}, {"impact": "unknown"}, {"page": 0}, {"page_size": 201}])
 def test_an_unknown_choice_is_refused(listing, params):
     assert listing.get("/v1/vulnerabilities", headers=RD, params=params).status_code == 422
 

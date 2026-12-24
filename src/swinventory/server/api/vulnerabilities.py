@@ -16,6 +16,8 @@ from swinventory.server.auth import Access, HostScope
 from swinventory.server.impact import MAX_ID_LENGTH, VULNERABILITY_ID, Impact
 from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.repo.base import ConflictError, InventoryRepository
+from swinventory.server.repo.software import Direction
+from swinventory.server.repo.vulnerability import VulnerabilitySort
 from swinventory.server.timeutil import normalize_ts
 
 ImpactFilter = Literal["affected", "all", Impact]
@@ -144,6 +146,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
                         product_name: str | None = Query(None, min_length=1, max_length=512),
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
+                        sort: VulnerabilitySort = "priority", direction: Direction = "desc",
                         page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
                         scope: HostScope = Depends(access.host_scope)):
         """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
@@ -153,7 +156,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
         if scope.host_ids is not None and (host is None or not scope.allows(host)):
             raise HTTPException(403, "요청 권한 범위에 포함된 호스트를 host 로 지정하세요.")
         total, items = repo.list_vulnerabilities(
-            q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact,
+            q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, sort=sort, direction=direction,
             offset=(page - 1) * page_size, limit=page_size, host_id=host, product_source=product_source, product_name=product_name,
             product_arch=product_arch, product_version=product_version)
         return {"items": items, "total": total, "page": page, "page_size": page_size, "feeds": repo.vulnerability_feed_status()}
