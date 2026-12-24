@@ -77,5 +77,12 @@ class HostRepository(ABC):
         """호스트×주소 행: host_id, hostname, interface, mac, state, address(CIDR), ip, family."""
 
     @abstractmethod
-    def list_ports(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
-        """호스트×리슨 포트 행: host_id, hostname, proto, port, bind."""
+    def list_ports(self, tags: dict[str, str] | None = None, *, host_id: str | None = None,
+                   ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
+        """호스트×리슨 포트 행: host_id, hostname, proto, port, bind. ports 를 주면 그 (프로토콜, 포트)만 읽는다."""
+
+    @abstractmethod
+    def port_summary(self, tags: dict[str, str] | None = None, *, host_id: str | None = None,
+                     exposure: str | None = None) -> list[dict[str, Any]]:
+        """(프로토콜, 포트)별 호스트 수: proto, port, host_count, exposed_count(루프백이 아닌 주소로 연 호스트 수).
+        exposure 는 any|specific|loopback|exposed(루프백이 아닌 전부)."""

@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime
-from typing import Any, Callable
+from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 
-from swinventory.common.ports import notable_reason, service_name
+from swinventory.common.ports import NOTABLE_PORTS, notable_reason, service_name
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.params import FORMAT, parse_tags
 from swinventory.server.netview import annotate_port, ip_conflicts, is_internal, matches_exposure
@@ -86,14 +85,9 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
     def ports_summary(proto: str | None = _PROTO, exposure: str | None = _EXPOSURE, tag: list[str] = Query(default=[]),
                       host: str | None = Query(None, max_length=128)) -> list[dict]:
         """(프로토콜, 포트)별 호스트 수. exposed_count=루프백이 아닌 주소에 바인딩한 호스트 수."""
-        groups: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
-        for r in map(annotate_port, repo.list_ports(parse_tags(tag))):
-            if (host is None or r["host_id"] == host) and (proto is None or r["proto"] == proto) and matches_exposure(r, exposure):
-                groups[(r["proto"], r["port"])].append(r)
-        out = [{"proto": p, "port": n, "service": service_name(n), "host_count": len({r["host_id"] for r in rows}),
-                "exposed_count": len({r["host_id"] for r in rows if r["exposure"] != "loopback"}),
-                "notable": any(r["notable"] for r in rows), "notable_reason": notable_reason(p, n)}
-               for (p, n), rows in groups.items()]
+        out = [{**r, "service": service_name(r["port"]), "notable_reason": (reason := notable_reason(r["proto"], r["port"])),
+                "notable": bool(reason) and r["exposed_count"] > 0}
+               for r in repo.port_summary(parse_tags(tag), host_id=host, exposure=exposure) if proto in (None, r["proto"])]
         return sorted(out, key=lambda r: (-r["host_count"], r["port"], r["proto"]))
 
     @router.get("/listening", response_model=None)
@@ -104,9 +98,9 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
                   fmt: str = FORMAT) -> Response | list[dict]:
         """호스트×리슨 포트 평면 목록(감사·내보내기용)."""
         needle = (q or "").strip().lower()
-        rows = [r for r in map(annotate_port, repo.list_ports(parse_tags(tag)))
-                if (host is None or r["host_id"] == host) and (proto is None or r["proto"] == proto) and (port is None or r["port"] == port)
-                and matches_exposure(r, exposure) and (notable is None or r["notable"] is notable)
+        wanted = [("tcp", port), ("udp", port)] if port else NOTABLE_PORTS if notable else None
+        rows = [r for r in map(annotate_port, repo.list_ports(parse_tags(tag), host_id=host, ports=wanted))
+                if proto in (None, r["proto"]) and matches_exposure(r, exposure) and notable in (None, r["notable"])
                 and (not needle or needle in f"{r['port']} {r['service']} {r['proto']}".lower())]
         assets.annotate(rows)
         if fmt == "csv":

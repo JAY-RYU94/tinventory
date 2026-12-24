@@ -15,7 +15,7 @@ from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
+from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, upsert
 
 
 class SqlIngestMethods(SqlMethods, IngestRepository):
@@ -262,9 +262,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
     def list_containers(self) -> list[dict[str, Any]]:
         t, h = S.host_containers, S.hosts
         with self._conn() as c:
-            rows = c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
-                             .order_by(h.c.hostname, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)).mappings().all()
-        return [dict(r) for r in rows]
+            return as_dicts(c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
+                                      .order_by(h.c.hostname, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)))
 
     def list_k8s_nodes(self) -> list[dict[str, Any]]:
         t, h = S.host_k8s, S.hosts
