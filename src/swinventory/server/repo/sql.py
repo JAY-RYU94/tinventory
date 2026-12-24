@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import StaticPool
@@ -40,12 +42,12 @@ class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods
     @classmethod
     def from_url(cls, url: str, *, statement_timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS) -> "SqlInventoryRepository":
         """statement_timeout_ms 는 PostgreSQL 쿼리 하나의 상한이다. 정리·동기화처럼 오래 걸리는 관리 명령은 0(제한 없음)을 준다."""
+        options: dict[str, Any] = {"pool_pre_ping": True}
         if url in _MEMORY_URLS:  # 인메모리는 커넥션 하나를 스레드 간 공유해야 테이블이 유지된다
-            engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=StaticPool)
+            options = {"connect_args": {"check_same_thread": False}, "poolclass": StaticPool}
         elif make_url(url).get_backend_name() == "sqlite":
-            engine = create_engine(url, pool_pre_ping=True, connect_args={"timeout": _SQLITE_LOCK_WAIT_SECONDS})
-        else:
-            engine = create_engine(url, pool_pre_ping=True)
+            options["connect_args"] = {"timeout": _SQLITE_LOCK_WAIT_SECONDS}
+        engine = create_engine(url, hide_parameters=True, **options)  # 비밀번호 해시와 암호문이 오류 로그에 남지 않게 한다
         if engine.dialect.name == "sqlite":
             @event.listens_for(engine, "connect")
             def _fk_on(dbapi_conn, _record):  # noqa: ANN001
