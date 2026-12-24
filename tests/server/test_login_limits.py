@@ -257,6 +257,19 @@ def test_waiting_too_long_for_a_turn_is_told_to_come_back(busy_app, monkeypatch)
         assert {job.result(20).status_code for job in running} == {200}, "시작한 계산은 기다린 시간과 관계없이 끝까지 간다"
 
 
+@pytest.mark.parametrize("change", [{"active": False}, {"role": "request"}])
+def test_an_account_can_be_blocked_while_logins_take_every_turn(busy_app, monkeypatch, change):
+    """비밀번호를 계산하지 않는 변경까지 차례를 기다리면, 로그인이 몰리는 동안 관리자가 계정을 막지 못한다."""
+    monkeypatch.setattr(passwords, "QUEUE_SECONDS", 0.3)
+    bob = create_user(TestClient(busy_app), "bob", "read")
+    with real_client(busy_app) as client, slow_kdf(monkeypatch) as (kdf, send):
+        for _ in range(passwords.WORKERS):
+            send(login, client, "bob")
+        for _ in range(passwords.WORKERS):
+            kdf.wait_until_started()
+        assert client.patch(f"/v1/users/{bob['id']}", headers=ADMIN, json=change).status_code == 200
+
+
 @pytest.mark.parametrize("action, status", [("login", 200), ("unknown login", 401), ("change password", 200), ("create user", 201), ("reset password", 200)])
 def test_calculation_does_not_hold_the_account_lock(busy_app, monkeypatch, action, status):
     """잠금을 쥔 채 계산하면 로그인 하나가 도는 동안 토큰 발급·회수·승인이 모두 기다린다."""
