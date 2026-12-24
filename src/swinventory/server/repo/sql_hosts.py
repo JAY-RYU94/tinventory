@@ -257,9 +257,9 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:
         p = S.installed_packages
         version_count = func.count(distinct(p.c.version))
-        stmt = (select(p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"))
-                .group_by(p.c.name).having(version_count >= min_versions)
-                .order_by(version_count.desc(), p.c.name).limit(limit))
+        stmt = (select(p.c.source, p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"))
+                .group_by(p.c.source, p.c.name).having(version_count >= min_versions)
+                .order_by(version_count.desc(), p.c.name, p.c.source).limit(limit))
         with self._conn() as c:
             return [dict(r) for r in c.execute(stmt).mappings()]
 

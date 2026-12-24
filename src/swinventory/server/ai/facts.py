@@ -159,7 +159,7 @@ def build_facts(repo: InventoryRepository, policy: KernelPolicy, *, now: datetim
                                 for k in repo.kernel_distribution()[:CAP_DIST]],
         "os_distribution": [{"os": name, "host_count": n}
                             for name, n in sorted(os_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:CAP_DIST]],
-        "package_version_spread": [{"name": clean(p["name"], 120), "version_count": p["version_count"], "host_count": p["host_count"]}
+        "package_version_spread": [{"source": clean(p["source"]), "name": clean(p["name"], 120), "version_count": p["version_count"], "host_count": p["host_count"]}
                                    for p in repo.package_version_spread(3, CAP_SPREAD)],
         "by_team": dict(sorted(by_team.items(), key=lambda kv: (-kv[1]["noncompliant"], -kv[1]["hosts"], kv[0]))[:30]),
         "recent_events": {

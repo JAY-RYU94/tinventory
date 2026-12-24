@@ -11,6 +11,7 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
+from swinventory.common.models import PackageRecord
 from swinventory.server.ai.llm import (
     AiConfig, AiHttp, LlmError, LlmResult, OpenAICompatClient, UrllibAiHttp,
 )
@@ -512,9 +513,19 @@ def test_facts_endpoint_summarizes_fleet_without_ai(client, clock):
     assert [h["hostname"] for h in f["reboot_required_hosts"]] == ["web-old"]
     assert f["error_hosts"][0]["errors"] == {"software.dpkg": "CommandError: database locked"}
     assert {k["version"]: k["host_count"] for k in f["kernel_distribution"]} == {"5.15.0-91-generic": 1, "5.15.0-105-generic": 3}
-    assert f["package_version_spread"][0] == {"name": "openssl", "version_count": 3, "host_count": 3}
+    assert f["package_version_spread"] == [{"source": "dpkg", "name": "openssl", "version_count": 3, "host_count": 3}]
     assert f["by_team"]["infra"]["noncompliant"] == 1 and f["by_team"]["(태그 없음)"]["hosts"] == 2
     assert "generated_at" in f and "sk-" not in json.dumps(f)
+
+
+def test_version_spread_does_not_mix_packages_that_only_share_a_name(client):
+    """dpkg 의 redis 는 서버이고 npm 의 redis 는 클라이언트 라이브러리다."""
+    for i, (server, library) in enumerate([("5:7.0.15-1", "4.6.13"), ("5:7.0.15-1", "4.7.0"), ("5:6.0.16-1", "5.0.0")]):
+        packages = [dpkg("redis", server), PackageRecord("npm", "redis", library, "")]
+        snapshot = make_snapshot(host_id=f"h{i}", packages=packages, sources=("dpkg", "project_dependencies"))
+        assert client.post("/v1/ingest", headers=ING, json=snapshot.to_dict()).status_code == 200
+    assert client.get("/v1/reports/facts", headers=RD).json()["package_version_spread"] == [
+        {"source": "npm", "name": "redis", "version_count": 3, "host_count": 3}]
 
 
 def test_facts_include_network_exposure_and_ip_conflicts(client, clock):
