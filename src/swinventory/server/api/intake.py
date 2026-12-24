@@ -9,6 +9,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum, auto
+from itertools import islice
 from typing import Annotated, Any, Callable, Iterable, Self
 
 from annotated_types import MaxLen
@@ -24,13 +25,8 @@ def has_control(text: str) -> bool:
 
 
 def strip_controls(value: Any) -> Any:
-    if isinstance(value, str):
-        return _UNSTORABLE.sub("", value)
-    if isinstance(value, list):
-        return [strip_controls(v) for v in value]
-    if isinstance(value, dict):
-        return {strip_controls(k): strip_controls(v) for k, v in value.items()}
-    return value
+    """저장할 수 없는 글자를 뺀다. 문자열이 아니면 그대로 두어 타입 검증에 걸리게 한다."""
+    return _UNSTORABLE.sub("", value) if isinstance(value, str) else value
 
 
 def clean_text(value: Any) -> str:
@@ -58,7 +54,7 @@ class Tally:
     dropped: int = 0
     overflow: int = 0
     mended: int = 0
-    nested: int = 0  # 항목에 딸린 목록에서 지금까지 받은 수
+    nested: int = 0  # 항목에 딸린 목록에서 지금까지 살펴본 수
 
     @property
     def lost(self) -> int:
@@ -121,15 +117,15 @@ class Item(BaseModel):
 def usable(raw: Any, read: Callable[[str], str | None], limit: int, tally: Tally) -> list[str]:
     """항목에 딸린 문자열 목록에서 쓸 수 있는 값만 남긴다. read 는 못 쓰는 값에 None 을 돌려준다.
 
-    limit 은 항목 하나가 아니라 수집기 전체의 상한이다. 항목을 여러 개로 나눠 상한을 넘기지 못하게 한다.
+    limit 은 항목 하나가 아니라 수집기 전체에서 살펴볼 수다. 항목을 여러 개로 나누거나 틀린 값으로 채워 상한을 넘기지 못하게 한다.
     """
     values = raw if isinstance(raw, list) else [] if raw is None else [None]
-    found = [read(clean_text(value)) if isinstance(value, str) else None for value in values]
-    fit = [value for value in found if value is not None]
-    kept = fit[:max(0, limit - tally.nested)]
-    tally.dropped += len(found) - len(fit)
-    tally.overflow += len(fit) - len(kept)
-    tally.nested += len(kept)
+    seen = values[:limit - tally.nested]
+    found = [read(clean_text(value)) if isinstance(value, str) else None for value in seen]
+    kept = [value for value in found if value is not None]
+    tally.nested += len(seen)
+    tally.dropped += len(seen) - len(kept)
+    tally.overflow += len(values) - len(seen)
     return kept
 
 
@@ -164,10 +160,11 @@ MAX_REASON = 500
 
 
 def collector_names(raw: Any) -> list[str]:
-    names = dict.fromkeys(map(clean_text, raw)) if isinstance(raw, list) else {}
-    return [name for name in names if 0 < len(name) <= MAX_COLLECTOR_NAME][:MAX_COLLECTORS]
+    names = dict.fromkeys(map(clean_text, raw[:MAX_COLLECTORS])) if isinstance(raw, list) else {}
+    return [name for name in names if 0 < len(name) <= MAX_COLLECTOR_NAME]
 
 
 def collector_reasons(raw: Any) -> dict[str, str]:
-    reasons = {clean_text(name): clean_text(reason)[:MAX_REASON] for name, reason in raw.items()} if isinstance(raw, dict) else {}
+    entries = islice(raw.items(), MAX_COLLECTORS) if isinstance(raw, dict) else ()
+    reasons = {clean_text(name): clean_text(reason)[:MAX_REASON] for name, reason in entries}
     return {name: reasons[name] for name in collector_names(list(reasons))}

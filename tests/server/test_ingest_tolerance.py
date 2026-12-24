@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.common.models import ContainerRecord
+from swinventory.server.api.intake import collector_reasons
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.access import STATIC, bearer
 from tests.server.conftest import T0, ctr, dpkg, hw, iface, k8s, make_snapshot, port
@@ -217,6 +218,15 @@ def test_addresses_are_limited_per_host_not_per_interface(client):
     assert warnings(client) == {"network.interfaces": "한 번에 받는 상한을 넘은 2,000건을 버렸습니다."}
 
 
+def test_values_past_a_limit_are_not_even_read(client):
+    """틀린 값도 상한에 든다. 빼면 본문을 틀린 주소 800만 개로 채워 요청 하나로 CPU 를 수십 초 쓰게 할 수 있다."""
+    interfaces = [{"name": f"eth{n}", "addresses": ["x"] * 6000} for n in range(2)]
+    accepted(client, {**body_of(interfaces=[]), "interfaces": interfaces, "collected": ["network.interfaces", *[""] * 63, "os"],
+                      "errors": {**{f"{'n' * 65}{i}": "x" for i in range(64)}, "kernel": "x"}})
+    assert warnings(client) == {"network.interfaces": "길이나 형식이 맞지 않는 항목 10,000건을 버렸습니다. 한 번에 받는 상한을 넘은 2,000건을 버렸습니다."}
+    assert [row["source"] for row in detail(client)["source_freshness"]] == ["network.interfaces"]
+
+
 def test_packages_past_the_limit_do_not_look_removed(client, repo, monkeypatch):
     from swinventory.server.api import models
 
@@ -261,6 +271,15 @@ def test_collector_reports_are_limited_in_number_and_length(client, repo):
     assert len(json.dumps(client.get("/v1/hosts", headers=READ).json())) < 80_000
 
 
+def test_reasons_past_the_limit_are_not_even_read():
+    class Reasons(dict):
+        def items(self):
+            yield from ((f"c{n}", "x") for n in range(64))
+            pytest.fail("상한을 넘겨 읽었다")
+
+    assert len(collector_reasons(Reasons())) == 64
+
+
 @pytest.mark.parametrize("field, value", [("collected", "os"), ("collected", [5, None, "n" * 65, ""]), ("errors", ["x"]), ("errors", {"n" * 65: "x"}),
                                           ("warnings", 5), ("disabled", {"a": 1}), ("agent_version", 5), ("agent_version", None)])
 def test_unreadable_reports_do_not_reject_the_snapshot(client, field, value):
@@ -290,6 +309,11 @@ def test_long_agent_version_is_cut(client):
 def test_a_wrong_identity_is_rejected(client, repo, field, value):
     assert send(client, {**body_of(), field: value}).status_code == 422
     assert repo.list_hosts() == []
+
+
+def test_a_deeply_nested_name_is_a_422_not_a_500(client):
+    body = json.dumps({**body_of(), "hostname": "@"}).replace('"@"', "[" * 5000 + "]" * 5000)
+    assert client.post("/v1/ingest", content=body, headers={**INGEST, "Content-Type": "application/json"}).status_code == 422
 
 
 # --- 저장할 수 없는 문자 ---
