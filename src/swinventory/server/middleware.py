@@ -28,7 +28,7 @@ _SURROGATE = re.compile(rb"\\u[dD][89a-fA-F]")
 
 
 def _is_api(path: str) -> bool:
-    return path.startswith("/v1/") or path in ("/mcp", "/mcp/")
+    return path.startswith("/v1/") or path in ("/mcp", "/mcp/", "/metrics")
 
 
 def _may_have_body(request: Request) -> bool:

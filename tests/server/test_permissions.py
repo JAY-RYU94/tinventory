@@ -36,7 +36,7 @@ READ = {
     ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name:path}"), ("GET", "/v1/k8s/clusters"),
     ("GET", "/v1/k8s/clusters/{cluster_id}"), ("GET", "/v1/assets"), ("GET", "/v1/assets/summary"), ("GET", "/v1/assets/{asset_id}"),
     ("GET", "/v1/reports"), ("GET", "/v1/reports/facts"), ("GET", "/v1/reports/{report_id}"), ("GET", "/v1/vulnerability-feeds"),
-    ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"),
+    ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"), ("GET", "/metrics"),
 }
 ADMIN = {
     ("GET", "/v1/users"), ("POST", "/v1/users"), ("PATCH", "/v1/users/{user_id}"), ("GET", "/v1/tokens"), ("POST", "/v1/tokens"),
