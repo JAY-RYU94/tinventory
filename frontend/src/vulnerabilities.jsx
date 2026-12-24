@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { assetLink, assetOwnerCell, hostColumn } from "./cells";
+import { assetLink, assetOwnerCell, hostColumn, softwareHref } from "./cells";
 import { EditorDialog, FormField, FormMessage } from "./form-controls";
 import { impactLabel } from "./labels";
 import { FilterChip } from "./list-controls";
@@ -299,7 +299,7 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, impact, clear
       </section>
       <section className="panel"><h2>제품 영향 판정</h2>
         {matches.length ? matches.map((row) => <article className="match-card" key={productKey(row)}>
-          <div className="section-heading"><strong>{row.source === "windows_os" ? `${row.name} · Windows OS` : <a href={`#/software/${enc(row.name)}`}>{row.name} · {row.source} · {row.arch}</a>}</strong>
+          <div className="section-heading"><strong>{row.source === "windows_os" ? `${row.name} · Windows OS` : <a href={softwareHref(row)}>{row.name} · {row.source} · {row.arch}</a>}</strong>
             <div className="row-actions"><span className="badge neutral">{row.match_source === "osv" ? "OSV 자동 매핑" : row.match_source === "nvd_cpe" ? "Windows NVD CPE 자동 판정" : "수동 판정"}</span>
               {impactBadge(row.impact_status)}</div></div>
           <p>{row.evidence}</p>{row.conditions && <p className="muted">적용 조건: {row.conditions}</p>}

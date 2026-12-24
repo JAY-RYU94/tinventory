@@ -329,7 +329,7 @@ def test_mono_cells_never_break_inside_a_token(site, make_page):
 
 def test_h1_mono_keeps_the_heading_size(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl?below=9.0")
+    open_route(page, site.base, "#/software/openssl?source=dpkg&below=9.0")
     size = page.locator("h1.mono").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
     assert size >= 18, size
     assert page.locator("td.mono").first.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") <= 14   # 표 안 mono 는 작게 유지
@@ -710,7 +710,7 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 
 def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl")
+    open_route(page, site.base, "#/software/openssl?source=dpkg")
     version_row = page.get_by_role("row").filter(has=page.get_by_role("link", name="3.0.2", exact=True))
     exact_count = int(version_row.get_by_role("cell").last.inner_text())
     assert exact_count > 0
@@ -721,7 +721,7 @@ def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make
     expect(page.locator(".server-group-body tbody tr")).to_have_count(exact_count)
     assert set(page.locator(".server-group-body tbody td:nth-child(4)").all_inner_texts()) == {"3.0.2"}
     query = csv_query(page)
-    assert query["version"] == ["3.0.2"] and query["format"] == ["csv"]
+    assert query["source"] == ["dpkg"] and query["version"] == ["3.0.2"] and query["format"] == ["csv"]
 
     page.get_by_role("link", name="← 이전 화면", exact=True).click()
     below = page.get_by_role("textbox", name="이 버전 미만 호스트 보기")
@@ -1958,7 +1958,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     page.on("request", lambda request: requests.append(urlparse(request.url).path))
     open_route(page, site.base, "#/software?q=open", expand_inventory=False)
     catalog = page.get_by_role("region", name="소프트웨어", exact=True)
-    product = catalog.get_by_role("button", name="openssl", exact=True)
+    product = catalog.get_by_role("row", name=re.compile("^openssl dpkg ")).get_by_role("button", name="openssl", exact=True)
     expect(product).to_have_attribute("aria-expanded", "false")
     assert "/v1/software-versions" not in requests and "/v1/software-installations" not in requests
 
@@ -1979,7 +1979,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     with page.expect_response(lambda response: "/v1/software-installations?" in response.url) as installations:
         table.get_by_role("button", name=version, exact=True).click()
     query = parse_qs(urlparse(installations.value.url).query)
-    assert query["name"] == ["openssl"] and query["version"] == [version]
+    assert query["source"] == ["dpkg"] and query["name"] == ["openssl"] and query["version"] == [version]
     listed = installations.value.json()
     assert listed["items"] and all(row["version"] == version for row in listed["items"])
     hosts = page.get_by_role("region", name=f"openssl {version} 설치 호스트", exact=True)
