@@ -151,6 +151,7 @@ def test_full_debian_profile_partial_failure():
     })
     runner = FakeCommandRunner({
         ("uname", "-r"): CommandResult(0, "5.15.0-91-generic\n"),
+        ("uname", "-v"): CommandResult(0, "#101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023\n"),
         DPKG_KERNEL_CMD: CommandResult(1, "", "dpkg-query: no packages found matching linux-image-*"),
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })

@@ -8,7 +8,7 @@ from swinventory.agent.collectors.debian import DPKG_KERNEL_CMD, DPKG_LIST_CMD, 
 from swinventory.agent.runtime.command import CommandResult, SubprocessRunner
 from tests.fakes import FakeCommandRunner
 
-UNAME = ("uname", "-r")
+UNAME, BUILD = ("uname", "-r"), ("uname", "-v")
 GENERIC = "5.15.0-91-generic"
 
 
@@ -35,9 +35,8 @@ NOT_INSTALLED = ["rc ", "pc ", "un ", "pn ", "iH ", "ic ", "", "i"]
 def test_dpkg_state_decides_what_is_installed(status, installed):
     packages = CommandResult(0, f"tool\t1.0\tall\t{status}\ttool\t1.0\n")
     assert bool(DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: packages})).collect().value) is installed
-    kernels = CommandResult(0, f"linux-image-{GENERIC}\t{status}\n")
-    kernel = DebianKernel(FakeCommandRunner({UNAME: CommandResult(0, f"{GENERIC}\n"), DPKG_KERNEL_CMD: kernels})).collect().value
-    assert (kernel.reboot_required is False) is installed
+    kernels = CommandResult(0, f"linux-image-{GENERIC}\t5.15.0-91.101\t{status}\n")
+    assert (kernel_result(GENERIC, kernels).value.reboot_required is False) is installed
 
 
 @pytest.mark.skipif(shutil.which("dpkg-query") is None, reason="dpkg 가 없는 환경")
@@ -60,8 +59,7 @@ def test_real_dpkg_query_output(tmp_path, monkeypatch):
     assert {p.name for p in packages if "linux" not in p.name} == {"done", "half", "unpacked", "waiting", "pending"}
     assert {(p.version, p.arch, p.source_name.partition("-")[0], p.source_version) for p in packages} == {("1.0-1+b1", "amd64", "src", "1.0-1")}
 
-    runner = FakeCommandRunner({UNAME: CommandResult(0, f"{GENERIC}\n"), DPKG_KERNEL_CMD: SubprocessRunner().run(DPKG_KERNEL_CMD)})
-    kernel = DebianKernel(runner).collect().value
+    kernel = kernel_result(GENERIC, SubprocessRunner().run(DPKG_KERNEL_CMD), "#1 SMP Debian 1.0-1 (2023-07-14)").value
     assert set(kernel.installed) == {GENERIC, "5.15.0-100-generic"} and kernel.reboot_required is True
 
     (tmp_path / "status").write_text(paragraphs[0], encoding="utf-8")
@@ -80,9 +78,9 @@ def test_dpkg_failure_is_reported_not_raised():
     assert not res.ok and res.value is None and res.error
 
 
-def kernel(running: str, *packages: str):
-    out = "".join(f"linux-image-{package}\tii \n" for package in packages)
-    return DebianKernel(FakeCommandRunner({UNAME: CommandResult(0, f"{running}\n"), DPKG_KERNEL_CMD: CommandResult(0, out)})).collect().value
+def kernel_result(running: str, packages: CommandResult, build: str = "#101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023"):
+    return DebianKernel(FakeCommandRunner({UNAME: CommandResult(0, f"{running}\n"), BUILD: CommandResult(0, f"{build}\n"),
+                                           DPKG_KERNEL_CMD: packages})).collect()
 
 
 @pytest.mark.parametrize("running, packages, installed, reboot", [
@@ -102,32 +100,36 @@ def kernel(running: str, *packages: str):
     pytest.param("6.8.4-2-pve", ["6.1.0-28-amd64"], ["6.1.0-28-amd64"], None, id="실행 중 커널이 목록에 없다"),
 ])
 def test_reboot_is_decided_against_newer_kernels_of_the_same_flavor(running, packages, installed, reboot):
-    result = kernel(running, *packages)
+    result = kernel_result(running, CommandResult(0, "".join(f"linux-image-{package}\t1.0\tii \n" for package in packages))).value
     assert (result.running, list(result.installed), result.reboot_required) == (running, installed, reboot)
+
+
+@pytest.mark.parametrize("build, reboot", [
+    pytest.param("#1 SMP PREEMPT_DYNAMIC Debian 6.1.38-1 (2023-07-14)", True, id="새 이미지로 부팅하기 전"),
+    pytest.param("#1 SMP PREEMPT_DYNAMIC Debian 6.1.38-2 (2023-07-27)", False, id="부팅한 뒤"),
+    pytest.param("#1 SMP PREEMPT_DYNAMIC Debian 6.1.38-10 (2023-08-30)", False, id="옛 버전으로 되돌렸다"),
+    pytest.param("#101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023", False, id="패키지 버전을 적지 않는 배포판"),
+])
+def test_reboot_is_required_after_an_update_that_keeps_the_kernel_name(build, reboot):
+    """Debian 은 ABI 가 그대로면 이름이 같은 패키지로 새 커널을 낸다. 실제로 6.1.0-10-amd64 가 6.1.38-1 에서 6.1.38-2 로 바뀌었다."""
+    packages = "linux-image-6.1.0-10-amd64\t6.1.38-2\tii \nlinux-image-6.4.0-0.deb12.2-cloud-amd64\t6.4.4-3~bpo12+1\tii \n"
+    result = kernel_result("6.1.0-10-amd64", CommandResult(0, packages), build).value
+    assert result.reboot_required is reboot and len(result.installed) == 2
 
 
 @pytest.mark.parametrize("message", ["dpkg-query: no packages found matching linux-image-*\n",
                                      "dpkg-query: linux-image-* 패턴에 맞는 패키지가 없습니다\n"])
 def test_container_without_linux_image_reports_running_kernel_only(message):
     """커널이 호스트의 것이라 재부팅이 필요한지 판정할 수 없다. 안내 문구는 로캘마다 달라 종료 코드로 구분한다."""
-    c = DebianKernel(FakeCommandRunner({UNAME: CommandResult(0, "6.5.0-1-generic\n"), DPKG_KERNEL_CMD: CommandResult(1, "", message)}))
-    res = c.collect()
+    res = kernel_result("6.5.0-1-generic", CommandResult(1, "", message))
     assert res.ok
     assert (res.value.running, res.value.installed, res.value.reboot_required) == ("6.5.0-1-generic", ("6.5.0-1-generic",), None)
 
 
 def test_other_dpkg_failure_is_a_real_failure():
-    c = DebianKernel(FakeCommandRunner({
-        UNAME: CommandResult(0, "6.5.0-1-generic\n"),
-        DPKG_KERNEL_CMD: CommandResult(2, "", "dpkg-query: database corrupted"),
-    }))
-    res = c.collect()
+    res = kernel_result("6.5.0-1-generic", CommandResult(2, "", "dpkg-query: database corrupted"))
     assert not res.ok and "corrupted" in res.error
 
 
 def test_empty_uname_is_a_failure():
-    assert not kernel_result("\n").ok
-
-
-def kernel_result(uname: str):
-    return DebianKernel(FakeCommandRunner({UNAME: CommandResult(0, uname), DPKG_KERNEL_CMD: CommandResult(1)})).collect()
+    assert not kernel_result("", CommandResult(1)).ok

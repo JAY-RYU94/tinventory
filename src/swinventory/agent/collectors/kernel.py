@@ -18,6 +18,7 @@ class KernelCollector(BaseCollector[KernelInfo], ABC):
 class InstalledKernel(NamedTuple):
     release: str  # `uname -r` 과 같은 형식
     flavor: str   # generic·aws, kernel·kernel-uek 처럼 따로 갱신되는 계열
+    version: str = ""  # 패키지 버전. release 만으로 새 커널인지 알 수 있는 배포판은 비운다
 
 
 class LinuxKernelCollector(KernelCollector, ABC):

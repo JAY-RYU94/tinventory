@@ -18,8 +18,9 @@ def debian_env():
     })
     runner = FakeCommandRunner({
         ("uname", "-r"): CommandResult(0, "5.15.0-91-generic\n"),
+        ("uname", "-v"): CommandResult(0, "#101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023\n"),
         DPKG_LIST_CMD: CommandResult(0, "bash\t5.1\tamd64\tii \tbash\t5.1\n"),
-        DPKG_KERNEL_CMD: CommandResult(0, "linux-image-5.15.0-91-generic\tii \n"),
+        DPKG_KERNEL_CMD: CommandResult(0, "linux-image-5.15.0-91-generic\t5.15.0-91.101\tii \n"),
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })
     scanner = FakeDirectoryScanner({"/srv/shop/requirements.txt": "django==4.2.1\n"})
