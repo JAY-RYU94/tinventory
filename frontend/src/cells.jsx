@@ -13,7 +13,7 @@ export const assetLink = (path, text, className = "") => <a href={withReturn(pat
   onClick={(event) => { event.currentTarget.href = withReturn(path); }}>{text}</a>;
 
 // 호스트를 가진 모든 목록이 같은 두 열을 쓴다. 자산이 없어도 수집된 구분(감지)이 보이고 자산번호만 '미등록'이다.
-// 자산번호 칸은 nowrap 이 아니다: 링크만 끊기지 않고 불일치 배지는 아래 줄로 내려갈 수 있어야 한다(cls: "asset" 은 칸의 최소 너비).
+// 자산번호 칸은 nowrap 이 아니다: 자산번호와 불일치 묶음은 저마다 끊기지 않고, 묶음은 아래 줄로 내려간다(cls: "asset" 은 칸의 최소 너비).
 const assetCell = (r) => <>{r.asset_no ? assetLink(`#/assets/${r.asset_id}`, r.asset_no)
   : <span className="muted" title="자산 대장에 없음">미등록</span>}{flagBadges(r.asset_flags)}</>;
 export const assetCols = [

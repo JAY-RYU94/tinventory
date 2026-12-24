@@ -11,7 +11,7 @@ export const STATUS_ORDER = { stale: 0, error: 1, ok: 2 }; // 정렬할 때 문�
 const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
 export const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
 export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
-const FLAG_LABELS = { kind_mismatch: "구분 불일치", serial_mismatch: "시리얼 불일치", ip_mismatch: "IP 불일치" };
+const FLAG_LABELS = { kind_mismatch: "구분", serial_mismatch: "시리얼", hostname_mismatch: "호스트명", ip_mismatch: "IP" };
 export const MATCH_LABELS = { explicit: "수동 지정", serial: "시리얼", hostname: "호스트명", ip: "IP" };
 export const PRODUCT_CATEGORIES = {
   business_app: "업무용 앱", os_package: "OS 패키지",
@@ -38,8 +38,9 @@ export const kindBadge = (r) => {
   const source = r.kind_source === "asset" ? "자산 대장 값" : "에이전트 감지 값";
   return <span className={`badge ${k}`} title={`${r.virt ? r.virt + " · " : ""}${source}`}>{t}</span>;
 };
-export const flagBadges = (flags) => (flags || []).map((flag) => <span key={flag} className="badge warn"
-  title="자산 대장 값과 수집된 값이 다릅니다">{FLAG_LABELS[flag] || flag}</span>);
+// 배지마다 '불일치'를 붙이면 둘만 되어도 자산번호 칸의 한 줄을 넘어 호스트 표의 행이 세 줄이 된다. 앞의 공백은 자산번호·상태와 띄우고, 좁으면 거기서 줄을 바꾸게 한다.
+export const flagBadges = (flags) => flags?.length > 0 && <>{" "}<span className="flag-badges" title="자산 대장 값과 수집된 값이 다릅니다">
+  {flags.map((flag) => <span key={flag} className="badge warn">{FLAG_LABELS[flag] || flag}</span>)} 불일치</span></>;
 export const statusBadge = (host) => badge(...entryOf(STATUS, host.status));
 export const eventLabel = (type) => entryOf(EVENT_LABELS, type)[0];
 export const eventBadge = (type) => badge(...entryOf(EVENT_LABELS, type));

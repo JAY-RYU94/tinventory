@@ -552,8 +552,8 @@ def test_long_table_scrolls_with_the_page_on_phones_and_inside_its_box_on_deskto
 
 
 # 칸 하나가 글자 단위로 찌그러져 행이 4~5줄이 되던 결함(호스트 표 — 390px 에서 79~122px, 1360px 에서 65~80px)의 회귀 가드.
-# 원인: 자산번호 칸을 통째로 nowrap 으로 둬 '구분 불일치 IP 불일치' 배지까지 한 줄로 묶여 열이 200px 가 되고, auto 레이아웃이 OS 칸을 66px(min-content)로 줄여
-# 'Rocky Linux 9.4 (Blue Onyx)' 가 3~5줄로 쌓였다. 태그 칩도 좁은 칸에서 한 줄에 하나씩 쌓였다.
+# 원인: 자산번호 칸을 통째로 nowrap 으로 둬 자산번호와 불일치 배지까지 한 줄로 묶여 열이 200px 가 되고, auto 레이아웃이 OS 칸을 66px(min-content)로 줄여
+# 'Rocky Linux 9.4 (Blue Onyx)' 가 3~5줄로 쌓였다. 태그 칩도 좁은 칸에서 한 줄에 하나씩 쌓였다. 반대로 배지가 저마다 줄을 바꾸면 자산번호 칸이 세 줄이 된다.
 ROW_METRICS_JS = """() => {
   const td = document.querySelector('#app tbody td');
   const cs = getComputedStyle(td);
@@ -567,6 +567,13 @@ ROW_METRICS_JS = """() => {
     rows: [...document.querySelectorAll('#app tbody tr')].map((tr) => ({ host: tr.children[1].textContent.trim(), height: tr.getBoundingClientRect().height })),
   };
 }"""
+
+
+def rows_over_two_lines(metrics) -> list[tuple[str, float]]:
+    line = metrics["lineHeight"]
+    assert isinstance(line, (int, float)) and line > 0, line        # 'normal' 이면 NaN 이라 비교가 모두 거짓이 되어 빈 단언이 된다
+    limit = metrics["gutter"] + 2.5 * line                          # 인라인 배지·칩 상자가 줄을 조금 키우므로 반 줄의 여유. 세 줄은 넘는다
+    return sorted(((r["host"], r["height"]) for r in metrics["rows"] if r["height"] > limit), key=lambda t: -t[1])
 
 
 @pytest.mark.parametrize("width", [390, 1360])
@@ -583,15 +590,50 @@ def test_hosts_table_rows_never_need_more_than_two_text_lines(site, make_page, w
     assert len(rows) >= 28, len(rows)
     # 측정 대상에 원인 조건이 실제로 있었다: 배지가 둘 이상 붙은 자산번호 칸. 칸은 줄바꿈이 되고(normal) 링크만 끊기지 않는다(nowrap)
     assert m["flagged"] == {"cell": "normal", "link": "nowrap"}, m["flagged"]
-    assert isinstance(m["lineHeight"], (int, float)) and m["lineHeight"] > 0, m["lineHeight"]    # 'normal' 이면 NaN 이라 아래 비교가 모두 거짓이 되어 빈 단언이 된다
-    two_lines = m["gutter"] + 2 * m["lineHeight"]
-    limit = two_lines + m["lineHeight"] / 2          # 인라인 배지·칩 상자가 줄을 조금 키우므로 반 줄의 여유. 세 줄(+1줄)은 넘는다
-    tall = sorted(((r["host"], r["height"]) for r in rows if r["height"] > limit), key=lambda t: -t[1])
-    assert tall == [], f"{width}px: 두 줄({two_lines}px) 한도 {limit}px 를 넘는 행 {len(tall)}개 — 가장 큰 것 {tall[:3]}"
+    assert rows_over_two_lines(m) == [], width
     if width >= 1360:
         # 좌측 탐색으로 줄어든 콘텐츠 폭에서는 상세 열을 표 안에서 스크롤한다.
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert m["fits"] or page.locator(".scroll").first.evaluate("el => getComputedStyle(el).overflowX === 'auto'")
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_a_host_with_every_kind_of_mismatch_still_takes_two_lines(site, make_page, width):
+    flags = ["kind_mismatch", "serial_mismatch", "hostname_mismatch", "ip_mismatch"]
+
+    def mismatched(route):
+        response = route.fetch()
+        route.fulfill(response=response, json=[{**row, "asset_id": 1, "asset_no": "P-1099", "asset_flags": flags} for row in response.json()])
+
+    page = make_page(width=width)
+    page.route("**/v1/hosts?*", mismatched)
+    open_route(page, site.base, "#/hosts")
+    cell = page.locator("td.asset").first
+    expect(cell.locator(".badge")).to_have_text(["구분", "시리얼", "호스트명", "IP"])
+    expect(cell).to_have_text("P-1099 구분시리얼호스트명IP 불일치")
+    assert rows_over_two_lines(page.evaluate(ROW_METRICS_JS)) == []
+
+
+@pytest.mark.parametrize("route", ["#/hosts", "#/assets", "#/tokens", "#/reports"])
+def test_sort_headers_stay_still_under_the_pointer(site, make_page, route):
+    """가리키거나 눌렀을 때 열 너비가 바뀌면 단추가 마우스 밑에서 밀려나고, 누른 곳과 뗀 곳의 요소가 달라져 클릭이 사라진다."""
+    page = make_page()
+    open_route(page, site.base, route)
+    head = page.locator("#app thead").first
+    layout = lambda: head.evaluate("""(head) => [...head.querySelectorAll('th')].map((th) => {
+      const cell = th.getBoundingClientRect(), button = th.querySelector('button.sort')?.getBoundingClientRect();
+      return [cell.width, button && button.left - cell.left, button && button.width];
+    }).concat(head.closest('.scroll').scrollWidth)""")
+    buttons = head.locator("button.sort").all()
+    assert len(buttons) >= 3
+    before = layout()
+    for button in buttons:
+        button.hover()
+        assert layout() == before, button.get_attribute("aria-label")
+        page.mouse.down()
+        page.mouse.up()
+        expect(button.locator("xpath=..")).to_have_attribute("aria-sort", re.compile("ascending|descending"))
+        assert layout() == before, button.get_attribute("aria-label")
 
 
 # --------------------------------------------------------------------------- D. 필터 ↔ CSV ↔ URL
