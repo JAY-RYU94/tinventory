@@ -629,8 +629,8 @@ class VulnerabilityFeedService:
                     "modified_at": None, "references": []})
                 info["description"] = info["description"] or "OSV advisory reports this installed version as affected."
                 cve_values.append(info)
-            self.repo.upsert_osv_vulnerabilities(cve_values, attempted)
-            count = self.repo.replace_automated_vulnerability_matches(matches, actor_id, attempted)
+            self.repo.fill_vulnerabilities(cve_values)
+            count = self.repo.replace_automated_vulnerability_matches(matches, attempted, "osv")
             data_version = "osv-querybatch-v2"
             self.repo.record_vulnerability_feed("osv", "ok", attempted, attempted, "", data_version, count)
             return {"source": "osv", "state": "ok", "records": count, "data_version": data_version}
@@ -674,8 +674,7 @@ class VulnerabilityFeedService:
                 matches.append({**value, "confirmed_versions": confirmed, "review_versions": review,
                     "evidence": _text("NVD CPE의 Microsoft Windows 제품·빌드 조건 일치", 2000),
                     "conditions": _text(f"CPE 제품: {products}; OS 빌드 번호 기준", 1000)})
-            count = self.repo.replace_automated_vulnerability_matches(matches, actor_id, attempted,
-                                                                        match_source="nvd_cpe")
+            count = self.repo.replace_automated_vulnerability_matches(matches, attempted, "nvd_cpe")
             data_version = "nvd-windows-cpe-v1"
             self.repo.record_vulnerability_feed("nvd_cpe", "ok", attempted, attempted, "", data_version, count)
             return {"source": "nvd_cpe", "state": "ok", "records": count, "data_version": data_version}

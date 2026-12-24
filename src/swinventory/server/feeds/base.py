@@ -104,6 +104,10 @@ def dicts(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+def strings(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str) and item] if isinstance(value, list) else []
+
+
 def clean_links(items: Any, source: str = "") -> list[dict[str, Any]]:
     """화면이 그대로 여는 주소라 http(s) 만 남긴다. 같은 주소는 한 번만 적는다."""
     links: dict[str, dict[str, Any]] = {}

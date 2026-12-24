@@ -394,6 +394,14 @@ kev_entries = Table("kev_entries", metadata,
     Column("required_action", Text, nullable=False), Column("notes", Text, nullable=False, default=""),
     Column("catalog_version", String(32), nullable=False), Column("fetched_at", _TS, nullable=False),
 )
+# 받은 OSV 공지. 목록 조회가 준 수정 시각이 달라진 공지만 다시 받으려고 둔다. 큰 글은 뒤에 두어 번호만 훑을 때 읽지 않게 한다.
+osv_advisories = Table("osv_advisories", metadata,
+    Column("id", String(128), primary_key=True), Column("modified", String(64), nullable=False),
+    Column("withdrawn", _TS, nullable=True), Column("published", _TS, nullable=True),
+    Column("aliases", Text, nullable=False), Column("upstream", Text, nullable=False),
+    Column("severity", Text, nullable=False), Column("severity_label", String(32), nullable=False),
+    Column("fetched_at", _TS, nullable=False), Column("summary", Text, nullable=False), Column("links", Text, nullable=False),
+)
 vulnerability_feed_status = Table("vulnerability_feed_status", metadata,
     Column("source", String(16), primary_key=True), Column("state", String(16), nullable=False),
     Column("last_success_at", _TS, nullable=True), Column("last_attempt_at", _TS, nullable=True),
@@ -407,7 +415,8 @@ vulnerability_product_matches = Table("vulnerability_product_matches", metadata,
     Column("evidence", String(2000), nullable=False), Column("conditions", String(1000), nullable=False, default=""),
     Column("affected_versions", Text, nullable=False, default="[]"),
     Column("match_source", String(16), nullable=False, default="manual"),
-    Column("updated_by", String(32), ForeignKey("users.id"), nullable=False), Column("updated_at", _TS, nullable=False),
+    Column("updated_by", String(32), ForeignKey("users.id"), nullable=True),  # 자동 판정에는 사람이 없다
+    Column("updated_at", _TS, nullable=False),
     Column("revision", Integer, nullable=False, default=1),
     PrimaryKeyConstraint("cve_id", "source", "name", "arch"),
 )

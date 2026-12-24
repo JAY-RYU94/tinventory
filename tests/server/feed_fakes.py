@@ -128,6 +128,7 @@ class FakeOsv:
         self.bodies: list[dict[str, Any]] = []                      # 보낸 요청 본문 전부
         self.details: list[str] = []                                # 상세를 요청한 공지 번호
         self.broken: dict[str, FeedError] = {}
+        self.unknown: set[str] = set()                              # OSV 가 모르는 생태계. 하나라도 있으면 요청 전체를 거절한다
         self.query_error: FeedError | None = None
 
     def put(self, advisory_id: str, *installed: tuple[str, str, str], **fields: Any) -> None:
@@ -153,7 +154,9 @@ class FakeOsv:
             return {"results": [{"source_names": self.sources[name]} if name in self.sources else {} for name in payload["binary_names"]]}
         if self.query_error is not None:
             raise self.query_error
-        assert len(payload["queries"]) <= 1000, "OSV 는 한 요청에 질의 1,000개까지만 받는다"
+        assert 1 <= len(payload["queries"]) <= 1000, "OSV 는 한 요청에 질의 1,000개까지만 받는다"
+        if self.unknown & {query["package"]["ecosystem"] for query in payload["queries"]}:
+            raise FeedError("api.osv.dev 가 오류를 돌려줬습니다(HTTP 400).", status=400)
         return {"results": [self._result(query) for query in payload["queries"]]}
 
     def _result(self, query: dict[str, Any]) -> dict[str, Any]:
