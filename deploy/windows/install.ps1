@@ -23,6 +23,7 @@
   순서: 폴더 소유자 확인 → 에이전트 검증(해시·서명) → 토큰 교환 → 파일 교체 → 예약 작업 등록 → 첫 수집 확인.
   토큰 교환까지 실패하면 이미 설치된 에이전트와 설정은 바뀌지 않습니다.
   토큰은 -TokenFile, -Token, 환경변수 SWINV_TOKEN 가운데 하나로 줍니다. 이미 설치된 서버에서는 생략할 수 있습니다.
+  -Token 의 값은 명령 기록과 프로세스 목록에 남으니 되도록 -TokenFile 을 쓰세요.
   -NoEnroll 은 받은 토큰을 바꾸지 않고 그대로 저장하고, -NoTask 는 예약 작업을 건드리지 않습니다.
   종료 코드: 0 성공 · 1 설치·수집 실패 · 2 인자·설정 오류 · 3 서버에 전달하지 못함 · 4 서버가 거절(이미 등록된 서버 등) · 6 서버가 토큰을 거부
   수집과 전송의 기록은 ProgramData\swinventory\logs\agent.log 에 남습니다.
@@ -39,8 +40,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Windows PowerShell 5.1 은 진행 표시 때문에 내려받기가 몇 배 느려진다
-# 예약 작업 명령은 모듈의 함수라 위의 $ErrorActionPreference 를 보지 못하고, 실패해도 다음 줄로 넘어간다
-$PSDefaultParameterValues = $PSDefaultParameterValues + @{ '*-ScheduledTask*:ErrorAction' = 'Stop' }
+# 예약 작업 명령은 모듈의 함수라 위의 $ErrorActionPreference 를 보지 못하고, 실패해도 다음 줄로 넘어간다.
+# 폴더를 정하지 않으면 다른 폴더에 있는 같은 이름의 작업까지 찾는다.
+$PSDefaultParameterValues = $PSDefaultParameterValues + @{ '*-ScheduledTask*:ErrorAction' = 'Stop'; '*-ScheduledTask*:TaskPath' = '\' }
 $Given = $PSBoundParameters
 
 function Fail([string]$Message, [int]$Code = 1) { [Console]::Error.WriteLine("ERROR: $Message"); exit $Code }
@@ -105,7 +107,7 @@ if ($DownloadOnly) {   # 아래의 경로와 계정은 Windows 에만 있다. �
 
 # --- 경로와 계정 ----------------------------------------------------------------
 
-$InstallDir = Join-Path $env:ProgramFiles 'swinventory'
+$InstallDir = Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'swinventory'   # 32비트 PowerShell 의 ProgramFiles 는 (x86) 이다
 $DataDir = Join-Path $env:ProgramData 'swinventory'
 $Exe = Join-Path $InstallDir 'swinventory-agent.exe'
 $ConfigPath = Join-Path $DataDir 'agent.json'
@@ -163,22 +165,24 @@ function New-Security($Security, [string]$Inheritance, [string]$AgentRights) {
 # --- 폴더와 파일 ----------------------------------------------------------------
 
 # 다른 사용자가 먼저 만든 항목이면 멈춘다. 소유자는 우리가 정한 권한을 되돌려 토큰을 읽고 설정을 바꿀 수 있고,
-# 링크는 관리자 권한으로 하는 쓰기와 삭제를 다른 곳으로 돌린다. 링크 안으로는 들어가지 않는다.
-function Assert-Trusted([string]$Path, [string[]]$Owners = @($System, $Administrators, $TrustedInstaller)) {
+# 링크는 관리자 권한으로 하는 쓰기와 삭제를 다른 곳으로 돌린다(하드 링크에 쓴 토큰은 다른 이름으로 읽힌다). 링크 안으로는 들어가지 않는다.
+function Assert-Trusted([string]$Path, [switch]$Recurse, [string]$Folder = $Path, [string[]]$Owners = @($System, $Administrators, $TrustedInstaller)) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (-not $item) { return }
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
         Fail "$Path 은(는) 다른 위치를 가리키는 링크입니다. 다른 사용자가 만들었을 수 있어 건드리지 않고 멈췄습니다. 확인해서 지운 뒤 다시 실행하세요."
     }
-    $owner = Get-Owner $Path
+    try { $owner = Get-Owner $Path }
+    catch { if (Test-Path -LiteralPath $Path) { throw }; return }   # 도는 수집이 보관 파일을 방금 보내고 지웠다
     if ($Owners -notcontains $owner.Sid) {
+        # 안쪽 파일의 이름은 다른 사용자가 정한 것이라, 붙여 넣을 명령에는 폴더만 적는다
         Fail ("$Path 의 소유자가 관리자가 아닙니다($($owner.Name)). 다른 사용자가 먼저 만들었을 수 있어 건드리지 않고 멈췄습니다. " +
-            "내용을 확인해서 지우거나, 관리자가 만든 것이 확실하면 소유자를 바꾼 뒤 다시 실행하세요: icacls `"$Path`" /setowner *$Administrators /T /L")
+            "내용을 확인해서 지우거나, 관리자가 만든 것이 확실하면 소유자를 바꾼 뒤 다시 실행하세요: icacls `"$Folder`" /setowner *$Administrators /T /L")
     }
-    if (-not $item.PSIsContainer) { return }
+    if (-not ($Recurse -and $item.PSIsContainer)) { return }
     foreach ($child in [IO.Directory]::GetFileSystemEntries($Path)) {
         # 보관함과 로그의 파일은 수집 계정이 만든다
-        Assert-Trusted $child $(if (@($SpoolDir, $LogDir) -contains $child) { $Owners + $LocalService } else { $Owners })
+        Assert-Trusted $child -Recurse -Folder $Folder -Owners $(if (@($SpoolDir, $LogDir) -contains $child) { $Owners + $LocalService } else { $Owners })
     }
 }
 
@@ -186,6 +190,13 @@ function Assert-Trusted([string]$Path, [string[]]$Owners = @($System, $Administr
 function Stop-Collection { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
 
 function Get-StagedPath([string]$Target) { Join-Path (Split-Path $Target) ('new-' + (Split-Path $Target -Leaf)) }
+
+function Remove-Staged([string]$OnError) {
+    foreach ($target in $Exe, $ConfigPath, $TokenPath, (Join-Path $DataDir 'ca.pem'), (Join-Path $DataDir 'client.pem'), (Join-Path $DataDir 'client.key')) {
+        $staged = Get-StagedPath $target
+        if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction $OnError }
+    }
+}
 
 # 새 파일은 권한을 정해 옆에 두었다가 모든 확인이 끝난 뒤 바꾼다. 있던 파일에 덮어쓰면 그 파일의 소유자와 이미 열린 핸들이 남는다.
 function Save-Staged([string]$Target, [byte[]]$Content) {
@@ -230,7 +241,7 @@ function Uninstall-Agent {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
     }
     foreach ($folder in @($InstallDir) + @(if ($Purge) { $DataDir })) {
-        Assert-Trusted $folder
+        Assert-Trusted $folder -Recurse
         for ($retries = 15; Test-Path -LiteralPath $folder; $retries--) {
             try { Remove-Item -LiteralPath $folder -Recurse -Force }
             catch { if ($retries -le 0) { Fail "$folder 을(를) 지우지 못했습니다: $($_.Exception.Message)" }; Start-Sleep -Seconds 2 }
@@ -246,8 +257,7 @@ function Uninstall-Agent {
 function Read-Config {
     $config = [ordered]@{}
     if (Test-Path -LiteralPath $ConfigPath) {
-        $stored = $null
-        try { $stored = ConvertFrom-Json ([IO.File]::ReadAllText($ConfigPath)) } catch { Write-Verbose $_ }
+        $stored = try { ConvertFrom-Json ([IO.File]::ReadAllText($ConfigPath)) } catch { $null }   # 5.1 의 오류 문구에는 토큰이 든 원문이 들어간다
         if ($stored -isnot [Management.Automation.PSCustomObject]) {
             Fail "설정 파일을 JSON 으로 읽을 수 없습니다: $ConfigPath. 고치거나 지운 뒤 다시 실행하세요. 아무것도 바꾸지 않았습니다." 2
         }
@@ -300,7 +310,7 @@ function Install-Agent {
     $received = if ($TokenFile) { try { Read-Token $TokenFile } catch { Fail "-TokenFile 을 읽을 수 없습니다: $TokenFile" 2 } } elseif ($Token) { $Token.Trim() } elseif ($env:SWINV_TOKEN) { $env:SWINV_TOKEN.Trim() }
     Remove-Item Env:SWINV_TOKEN -ErrorAction SilentlyContinue
 
-    foreach ($folder in $InstallDir, $DataDir) { Assert-Trusted $folder }
+    foreach ($folder in $InstallDir, $DataDir) { Assert-Trusted $folder -Recurse }
     $config = Read-Config
     if ($ServerUrl) { $config['server_url'] = $ServerUrl; $config.Remove('json_dir') }
     if ($Given.ContainsKey('AllowInsecureHttp')) { $config['allow_insecure_http'] = [bool]$AllowInsecureHttp }
@@ -314,46 +324,60 @@ function Install-Agent {
     }
     if ([bool]$config['client_cert'] -ne [bool]$config['client_key']) { Fail '-ClientCert 와 -ClientKey 는 함께 지정하세요.' 2 }
 
-    $tokenFile = if ($config['token_file']) { $config['token_file'] } else { $TokenPath }
-    $stored = if ($config['token']) { $config['token'] } elseif (Test-Path -LiteralPath $tokenFile) { Read-Token $tokenFile }
+    if (-not $config['token'] -and -not $config['token_file']) { $config['token_file'] = $TokenPath }   # 설정만 지웠을 때 에이전트가 저장된 토큰을 찾는다
+    $stored = if ($config['token']) { $config['token'] } elseif (Test-Path -LiteralPath $config['token_file']) { Read-Token $config['token_file'] }
     if (-not $received) { $received = $stored }
     if (-not $received) { Fail '토큰이 필요합니다. -TokenFile, -Token, 환경변수 SWINV_TOKEN 가운데 하나로 주세요.' 2 }
     if ($received -notmatch '^[\x21-\x7E]+\z') { Fail '토큰은 공백 없는 ASCII 한 줄이어야 합니다. 토큰 파일에 여러 줄이 있으면 새 토큰 한 줄만 남기세요.' 2 }
 
-    # 여기서부터 디스크를 바꾼다
+    # 여기서부터 디스크를 바꾼다. 위의 확인 뒤에 다른 사용자가 만든 것이면 그 권한을 바꾸거나 그 안에 쓰기 전에 멈춘다.
     foreach ($folder in @($InstallDir, 'ReadAndExecute'), @($DataDir, 'ReadAndExecute'), @($SpoolDir, 'Modify'), @($LogDir, 'Modify')) {
-        if (Test-Path -LiteralPath $folder[0]) { Set-PrivateAcl @folder } else { New-PrivateDirectory @folder }
+        New-PrivateDirectory @folder   # 있던 폴더는 그대로 둔다
+        Assert-Trusted $folder[0]
+        Set-PrivateAcl @folder
     }
-    foreach ($folder in $InstallDir, $DataDir) { Assert-Trusted $folder }   # 확인과 생성 사이에 다른 사용자가 끼어들지 않았는지 본다
+    foreach ($folder in $InstallDir, $DataDir) { Assert-Trusted $folder -Recurse }   # 권한을 좁히기 전에 넣어 둔 것이 없는지 본다
 
-    Save-Agent (Get-StagedPath $Exe)
-    Set-PrivateAcl (Get-StagedPath $Exe)
-    foreach ($certificate in $certificates) { Save-Staged $certificate.Target $certificate.Content }
-    Save-Config $config
-    $issued = if ($NoEnroll) { $received } else { Get-IssuedToken $received }
-    foreach ($certificate in $certificates) { $config[$certificate.Key] = $certificate.Target }
-    if ($issued -cne $stored) {
-        Save-Staged $TokenPath ([Text.Encoding]::ASCII.GetBytes($issued))
-        $config['token_file'] = $TokenPath
-        $config.Remove('token')
-        if (-not $NoEnroll) { Info '이 서버에만 쓸 수 있는 토큰을 받아 저장합니다. 등록 토큰은 저장하지 않으니, 파일로 전달했다면 그 파일을 지우세요.' }
-    }
-    Save-Config $config
-
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    $resume = $task -and $task.State -ne 'Disabled'
+    $resume = $false
     try {
+        Remove-Staged Stop   # 도중에 강제로 끝난 설치가 남긴 것을 이번에 만든 것으로 쓰지 않는다
+        Save-Agent (Get-StagedPath $Exe)
+        Set-PrivateAcl (Get-StagedPath $Exe)
+        foreach ($certificate in $certificates) { Save-Staged $certificate.Target $certificate.Content }
+        Save-Config $config
+        $issued = if ($NoEnroll) { $received } else { Get-IssuedToken $received }
+        foreach ($certificate in $certificates) { $config[$certificate.Key] = $certificate.Target }
+        if ($issued -cne $stored) {
+            Save-Staged $TokenPath ([Text.Encoding]::ASCII.GetBytes($issued))
+            $config['token_file'] = $TokenPath
+            $config.Remove('token')
+            if (-not $NoEnroll) { Info '이 서버에만 쓸 수 있는 토큰을 받아 저장합니다. 등록 토큰은 저장하지 않으니, 파일로 전달했다면 그 파일을 지우세요.' }
+        }
+        Save-Config $config
+
+        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        if ($task -and -not $NoTask -and $task.Principal.LogonType -ne 'ServiceAccount') {   # 다른 사용자가 먼저 만든 작업. 덮어 등록하면 그 주기와 권한이 남는다
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+            $task = $null
+        }
+        $resume = $task -and $task.State -ne 'Disabled'
         if ($task) {   # 실행 중인 파일은 바꿀 수 없다
             Disable-ScheduledTask -TaskName $TaskName | Out-Null
             Stop-Collection
         }
         foreach ($target in @($Exe) + @($certificates | ForEach-Object { $_.Target }) + $TokenPath + $ConfigPath) { Publish-Staged $target }
         Info "에이전트를 설치했습니다: $Exe"
-        if ($NoTask) { return }
+        if ($NoTask) {
+            if ($task -and -not $resume) { Info "예약 작업 $TaskName 이(가) 꺼져 있고, 그대로 두었습니다. 정기 수집을 하려면 -NoTask 없이 다시 실행하세요." }
+            return
+        }
         Register-Collection $task
         $resume = $false
     }
-    finally { if ($resume) { Enable-ScheduledTask -TaskName $TaskName | Out-Null } }
+    finally {
+        Remove-Staged SilentlyContinue
+        if ($resume) { Enable-ScheduledTask -TaskName $TaskName | Out-Null }
+    }
     Confirm-FirstCollection
 }
 
@@ -374,26 +398,36 @@ function Register-Collection($Previous) {
         -Description 'swinventory: 설치 소프트웨어·커널·IP·열린 포트 수집' -Force | Out-Null
 }
 
+# 작업 스케줄러가 마지막으로 실행한 것. Get-ScheduledTaskInfo 는 Windows Server 2022 까지 실행 시각의 초 자리에 분을 넣어 돌려줘서
+# 같은 분에 다시 실행한 것을 알아볼 수 없다. COM 이 돌려주는 시각은 초까지 맞다.
+function Get-LastRun {
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $task = $service.GetFolder('\').GetTask($TaskName)
+    [pscustomobject]@{ Time = $task.LastRunTime; Result = $task.LastTaskResult; Active = 2, 4 -contains $task.State }   # 2 대기, 4 실행 중
+}
+
 # 정기 수집과 같은 작업을 지금 한 번 실행해, 저권한 계정으로 서버까지 전달되는지 종료 코드로 확인한다.
 function Confirm-FirstCollection {
     Info '첫 수집을 실행합니다. 끝날 때까지 기다립니다(최대 10분).'
-    $previous = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
+    $previous = (Get-LastRun).Time
+    Start-Sleep -Seconds 1   # 실행 시각은 초 단위라, 같은 초에 다시 돌면 새 실행인지 알 수 없다
     Start-ScheduledTask -TaskName $TaskName
     for ($checks = 300; $checks -gt 0; $checks--) {
         Start-Sleep -Seconds 2
-        $run = Get-ScheduledTaskInfo -TaskName $TaskName
-        if ($run.LastRunTime -gt $previous -and @('Running', 'Queued') -notcontains (Get-ScheduledTask -TaskName $TaskName).State) { break }
+        $run = Get-LastRun
+        if ($run.Time -ne $previous -and -not $run.Active) { break }
     }
     if (-not $checks) { Fail "설치는 끝났지만 첫 수집이 10분 안에 끝나지 않았습니다. 기록을 확인하세요: $LogFile" }
-    if ($run.LastTaskResult -eq 0) { Info "첫 스냅샷을 서버에 전달했습니다. 수집 기록: $LogFile"; return }
+    if ($run.Result -eq 0) { Info "첫 스냅샷을 서버에 전달했습니다. 수집 기록: $LogFile"; return }
 
     Get-Content -LiteralPath $LogFile -Tail 5 -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { [Console]::Error.WriteLine($_) }
-    $message, $code = switch ($run.LastTaskResult) {
+    $message, $code = switch ($run.Result) {
         2 { '수집 계정이 설정을 읽지 못했습니다.', 2 }
         4 { '서버가 스냅샷을 거절했습니다.', 4 }
         5 { '서버에 전달하지 못해 스냅샷을 보관했습니다. 연결되면 다음 수집 때 함께 보냅니다. 서버 주소·방화벽·인증서를 확인하세요.', 3 }
         6 { '서버가 이 서버의 토큰을 거부했습니다. 관리자가 토큰을 회수했으면 새 등록 토큰으로 다시 실행하세요.', 6 }
-        default { "수집이 실패했습니다(예약 작업 결과 $($run.LastTaskResult)).", 1 }
+        default { "수집이 실패했습니다(예약 작업 결과 $($run.Result)).", 1 }
     }
     Fail "설치는 끝났지만 $message 기록: $LogFile" $code
 }
@@ -403,9 +437,4 @@ try {
     if ($Uninstall) { Uninstall-Agent } else { Install-Agent }
 }
 catch { Fail "마치지 못했습니다: $($_.Exception.Message)" }
-finally {
-    foreach ($target in $Exe, $ConfigPath, $TokenPath, (Join-Path $DataDir 'ca.pem'), (Join-Path $DataDir 'client.pem'), (Join-Path $DataDir 'client.key')) {
-        Remove-Item -LiteralPath (Get-StagedPath $target) -Force -ErrorAction SilentlyContinue
-    }
-}
 exit 0

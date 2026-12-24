@@ -1,0 +1,16 @@
+{
+ "_comment": [
+  "수집할 네트워크 인터페이스를 이름으로 가르는 기준. 두 에이전트가 같은 원칙을 쓴다.",
+  "skipped: 컨테이너나 가상 머신이 뜨고 질 때마다 생겼다 사라지는 호스트 쪽 장치. MAC 이나 주소가 있어도 보내지 않는다.",
+  "collected: 실제 NIC 과 이 호스트의 주소를 담는 브리지·VPN·터널. 모든 서버에서 같은 주소를 쓰는 브리지(docker0 등)도 보내고, 주소 충돌로 셀지는 서버가 정한다."
+ ],
+ "linux": {
+  "skipped": ["veth1a2b3c4", "vethwepl0a1b2c3", "cali0123456789a", "lxc1a2b3c4d5e6f", "lxc_health", "eni0a1b2c3d4e5", "tap0", "tap1a2b3c4d-5e", "tap100i0", "vnet0", "vnet17",
+              "fwbr100i0", "fwln100i0", "fwpr100p0", "qbr1a2b3c4d-5e", "qvb1a2b3c4d-5e", "qvo1a2b3c4d-5e", "vif3.0"],
+  "collected": ["eth0", "ens5", "ens160", "enp39s0", "enp0s31f6", "enX0", "eno1", "em1", "ib0", "bond0", "bond0.100", "vlan100", "team0", "br0", "vmbr0", "br-ex", "wg0", "tun0", "ppp0", "tailscale0", "docker0", "br-1a2b3c4d5e6f", "virbr0", "lxcbr0", "lxdbr0", "cni0", "podman0", "kube-ipvs0", "cilium_host", "flannel.1", "vxlan.calico", "tunl0"]
+ },
+ "windows": {
+  "skipped": [],
+  "collected": ["Ethernet", "Ethernet0", "이더넷 2", "Wi-Fi", "NIC Team 1", "vEthernet (External)", "vEthernet (nat)", "vEthernet (Default Switch)"]
+ }
+}

@@ -23,6 +23,37 @@ public class CliTests : IDisposable
     }
 
     [Fact]
+    public void Skipped_and_turned_off_parts_are_reported_next_to_what_was_collected()
+    {
+        _host.Registry.Deny(WindowsKeys.Uninstall + @"\{B}").Deny(WindowsKeys.RebootPending);
+        _host.Env["SWINV_PROJECT_SCAN_ROOTS"] = "";
+        Assert.Equal(0, _host.Run("print"));
+        using var doc = JsonDocument.Parse(_host.Out);
+        var root = doc.RootElement;
+        Assert.Equal("""{"software.win_registry":"읽지 못한 설치 항목 1개"}""", root.GetProperty("warnings").GetRawText());
+        Assert.Equal("""["software.project_dependencies"]""", root.GetProperty("disabled").GetRawText());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("kernel").GetProperty("reboot_required").ValueKind);
+        Assert.Contains("software.win_registry", root.GetProperty("collected").EnumerateArray().Select(name => name.GetString()));
+        Assert.Contains("WARNING 일부만 수집함(계속 진행): software.win_registry: 읽지 못한 설치 항목 1개", _host.Err);
+    }
+
+    [Fact]
+    public void Verbose_names_the_skipped_paths_only_in_the_local_log()
+    {
+        var broken = Path.GetFullPath(Path.Combine(_host.Dir, "projects", "poetry.lock"));
+        File.WriteAllText(broken, "<html>");
+        Assert.Equal(0, _host.Run("print"));
+        Assert.Contains("해석하지 못한 잠금 파일 1개", _host.Out);
+        Assert.DoesNotContain("poetry.lock", _host.Out + _host.Log);
+        foreach (var flag in new[] { "-v", "--verbose" })
+        {
+            Assert.Equal(0, _host.Run("print", flag));
+            Assert.Contains($"DEBUG 프로젝트 스캔: 해석하지 못한 잠금 파일(1) '{broken}'", _host.Err);
+            Assert.DoesNotContain("poetry.lock", _host.Out);
+        }
+    }
+
+    [Fact]
     public void Collect_over_https_uses_the_token_file_and_default_endpoint()
     {
         var http = new FakeHttp();
@@ -62,6 +93,18 @@ public class CliTests : IDisposable
             Assert.Contains("Connection refused", text);
             Assert.DoesNotContain("secret-token-1", text);
         }
+    }
+
+    [Fact]
+    public void A_failed_collector_is_logged_and_the_rest_is_sent()
+    {
+        var http = new FakeHttp();
+        _host.Http = http;
+        _host.Runner = new FakeCommandRunner().Add(WindowsCommands.Hotfix, 1, "", "Access is denied");
+        Assert.Equal(0, _host.Run("collect", "--config", _host.ServerConfig()));
+        Assert.Contains("WARNING 수집기 실패(계속 진행): software.win_hotfix: ", _host.Log);
+        Assert.Contains("Access is denied", _host.Log);
+        Assert.Contains("\"Git\"", http.Requests.Single().Text);
     }
 
     [Fact]
@@ -258,7 +301,7 @@ public class CliTests : IDisposable
         Assert.Equal(1, Cli.Run(new[] { "collect", "--config", _host.ServerConfig() }, Broken()));
     }
 
-    private static CliRuntime Broken() => new(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe(), _ => throw new InvalidOperationException("뜻밖의 상태"),
+    private static CliRuntime Broken() => new(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe(), new FakeDirectoryScanner(), _ => throw new InvalidOperationException("뜻밖의 상태"),
         true, _ => { }, new Dictionary<string, string>(), TextReader.Null, TextWriter.Null, TextWriter.Null, null, () => Fx.Now, () => "h", Array.Empty<string>());
 
     [Fact]
@@ -305,7 +348,7 @@ public class ConfigTests
     public void Plain_http_needs_the_explicit_development_flag()
     {
         Assert.Throws<ConfigException>(() => Load(("SWINV_SERVER_URL", "http://127.0.0.1:8000")).RequireServer());
-        Assert.Equal(8000, Load(("SWINV_SERVER_URL", "http://127.0.0.1:8000"), ("SWINV_ALLOW_INSECURE_HTTP", "true")).RequireServer().Port);
+        Assert.Equal(8000, Load(("SWINV_SERVER_URL", "http://127.0.0.1:8000"), ("SWINV_ALLOW_INSECURE_HTTP", "True ")).RequireServer().Port);
         Assert.Throws<ConfigException>(() => Load(("SWINV_SERVER_URL", "ftp://x"), ("SWINV_ALLOW_INSECURE_HTTP", "true")).RequireServer());
         Assert.Throws<ConfigException>(() => Load().RequireServer());
     }
@@ -381,7 +424,44 @@ public class ConfigTests
     }
 
     [Theory]
-    [InlineData("SWINV_TIMEOUT", "0")] [InlineData("SWINV_TIMEOUT", "1e300")] [InlineData("SWINV_TIMEOUT", "NaN")] [InlineData("SWINV_TIMEOUT", "soon")]
+    [InlineData("""{"token": tSECRET}""", "설정 파일을 읽지 못했습니다")] [InlineData("""{"token": "SECRET" "timeout": 1}""", "설정 파일을 읽지 못했습니다")]
+    [InlineData("""{"token": ["SECRET"]}""", "token 의 형식")] [InlineData("""{"server_url": {"url": "https://a"}}""", "server_url 의 형식")]
+    [InlineData("""{"project_scan_roots": {"C:\\src": true}}""", "project_scan_roots 의 형식")] [InlineData("""{"project_scan_roots": true}""", "project_scan_roots 의 형식")]
+    [InlineData("""{"spool_path": 5}""", "spool_path 의 형식")] [InlineData("""{"timeout": [5]}""", "timeout 의 형식")]
+    public void A_malformed_file_is_refused_without_repeating_its_contents(string json, string hint)
+    {
+        var dir = Fx.TempDir();
+        try
+        {
+            var file = Path.Combine(dir, "agent.json");
+            File.WriteAllText(file, json);
+            var error = Assert.Throws<ConfigException>(() => AgentConfig.Load(file, new Dictionary<string, string>(), NoOverrides)).Message;
+            Assert.StartsWith(hint, error);
+            Assert.DoesNotContain("SECRET", error);
+        }
+        finally { Fx.Remove(dir); }
+    }
+
+    [Fact]
+    public void Numbers_and_switches_are_read_with_or_without_quotes()
+    {
+        var dir = Fx.TempDir();
+        try
+        {
+            var file = Path.Combine(dir, "agent.json");
+            foreach (var json in new[] { """{"timeout": 2.5, "spool_max_items": 7, "allow_insecure_http": true, "tls_check_revocation": true}""",
+                                         """{"timeout": "2.5", "spool_max_items": "7", "allow_insecure_http": "true", "tls_check_revocation": "true"}""" })
+            {
+                File.WriteAllText(file, json);
+                var cfg = AgentConfig.Load(file, new Dictionary<string, string>(), NoOverrides);
+                Assert.Equal((2.5, 7, true, true), (cfg.Timeout.TotalSeconds, cfg.SpoolMaxItems, cfg.AllowInsecureHttp, cfg.TlsCheckRevocation));
+            }
+        }
+        finally { Fx.Remove(dir); }
+    }
+
+    [Theory]
+    [InlineData("SWINV_TIMEOUT", "0")] [InlineData("SWINV_TIMEOUT", "3601")] [InlineData("SWINV_TIMEOUT", "NaN")] [InlineData("SWINV_TIMEOUT", "soon")]
     [InlineData("SWINV_SPOOL_MAX_ITEMS", "0")] [InlineData("SWINV_SPOOL_MAX_ITEMS", "1.5")] [InlineData("SWINV_SPOOL_MAX_ITEMS", "99999999999")]
     public void Out_of_range_numbers_are_config_errors(string key, string value) =>
         Assert.Contains(key["SWINV_".Length..].ToLowerInvariant(), Assert.Throws<ConfigException>(() => Load((key, value))).Message);

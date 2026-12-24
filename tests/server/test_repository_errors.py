@@ -37,6 +37,14 @@ def test_unique_violation_is_a_conflict(write):
         write(insert(S.app_settings).values(**SETTING))
 
 
+def test_the_cause_does_not_name_the_values(write):
+    """원인은 서버 로그에 그대로 남는다. 실패한 문장에는 비밀번호 해시나 암호문이 들어 있을 수 있다."""
+    write(insert(S.app_settings).values(**SETTING))
+    with pytest.raises(ConflictError) as caught:
+        write(insert(S.app_settings).values(**{**SETTING, "value": "pbkdf2_sha256$600000$salt$digest"}))
+    assert "INSERT INTO app_settings" in str(caught.value.__cause__) and "pbkdf2" not in str(caught.value.__cause__)
+
+
 @pytest.mark.parametrize("bad", [
     {"value": None},                    # NOT NULL
     {"value": "\ud800"},                # UTF-8 로 바꿀 수 없는 문자

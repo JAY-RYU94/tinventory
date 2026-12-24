@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from swinventory.server.ai.config import AiNotConfigured
 from swinventory.server.ai.llm import LlmError
 from swinventory.server.ai.service import ReportBusy, ReportService
+from swinventory.server.api.params import DbInt
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
 from swinventory.server.repo.base import InventoryRepository
@@ -38,14 +39,14 @@ def build_router(repo: InventoryRepository, access: Access, service: ReportServi
         return repo.list_reports()
 
     @router.get("/{report_id}", dependencies=read)
-    def get_report(report_id: int) -> dict:
+    def get_report(report_id: DbInt) -> dict:
         report = repo.get_report(report_id)
         if report is None:
             raise HTTPException(404, _NOT_FOUND)
         return report
 
     @router.delete("/{report_id}", dependencies=admin)
-    def delete_report(report_id: int, record: Recorder = Depends(access.audited)) -> dict:
+    def delete_report(report_id: DbInt, record: Recorder = Depends(access.audited)) -> dict:
         with repo.transaction():
             report = repo.get_report(report_id)
             if report is None or not repo.delete_report(report_id):

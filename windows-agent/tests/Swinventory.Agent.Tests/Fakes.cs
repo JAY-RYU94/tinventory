@@ -1,3 +1,4 @@
+using System.Security;
 using System.Text;
 using System.Text.Json;
 using Swinventory.Agent;
@@ -6,6 +7,18 @@ using Swinventory.Agent.Runtime;
 using Swinventory.Agent.Transport;
 
 namespace Swinventory.Agent.Tests;
+
+/// <summary>Windows 에서만 뜻이 있는 시험.</summary>
+internal sealed class WindowsFactAttribute : FactAttribute
+{
+    public WindowsFactAttribute() => Skip = OperatingSystem.IsWindows() ? null : "Windows 에서만 확인할 수 있다";
+}
+
+/// <summary>파일 권한에 막히는 것을 보는 시험. Linux 의 root 는 권한 검사를 받지 않는다.</summary>
+internal sealed class PermissionFactAttribute : FactAttribute
+{
+    public PermissionFactAttribute() => Skip = OperatingSystem.IsWindows() || !Environment.IsPrivilegedProcess ? null : "root 가 아닌 사용자로 돌려야 한다";
+}
 
 /// <summary>등록되지 않은 명령은 실제 환경처럼 FileNotFoundException.</summary>
 internal sealed class FakeCommandRunner : ICommandRunner
@@ -37,6 +50,7 @@ internal sealed class FakeCommandRunner : ICommandRunner
 internal sealed class FakeRegistry : IRegistryReader
 {
     private readonly Dictionary<(string, int), (string Path, Dictionary<string, object?> Values)> _keys = new();
+    private readonly Dictionary<(string, int), Exception> _denied = new();
     private static (string, int) Norm(string path, int view) => (path.Trim('\\').ToLowerInvariant(), view);
 
     public FakeRegistry Add(string path, int view, Dictionary<string, object?>? values = null)
@@ -45,11 +59,27 @@ internal sealed class FakeRegistry : IRegistryReader
         return this;
     }
 
-    public IReadOnlyDictionary<string, object?>? Values(string path, int view = 64) =>
-        _keys.TryGetValue(Norm(path, view), out var e) ? new Dictionary<string, object?>(e.Values) : null;
+    /// <summary>부모의 목록에는 보이지만 열면 실패하는 키.</summary>
+    public FakeRegistry Deny(string path, int view = 64, Exception? error = null)
+    {
+        _denied[Norm(path, view)] = error ?? new SecurityException("Requested registry access is not allowed.");
+        return Add(path, view);
+    }
+
+    private void Check(string path, int view)
+    {
+        if (_denied.TryGetValue(Norm(path, view), out var error)) throw error;
+    }
+
+    public IReadOnlyDictionary<string, object?>? Values(string path, int view = 64)
+    {
+        Check(path, view);
+        return _keys.TryGetValue(Norm(path, view), out var e) ? new Dictionary<string, object?>(e.Values, StringComparer.OrdinalIgnoreCase) : null;
+    }
 
     public IReadOnlyList<string> SubKeys(string path, int view = 64)
     {
+        Check(path, view);
         var parent = path.Trim('\\');
         var prefix = parent.ToLowerInvariant() + "\\";
         return _keys.Where(kv => kv.Key.Item2 == view && kv.Key.Item1.StartsWith(prefix, StringComparison.Ordinal)
@@ -57,7 +87,58 @@ internal sealed class FakeRegistry : IRegistryReader
             .Select(kv => kv.Value.Path[(parent.Length + 1)..]).ToList();
     }
 
-    public bool KeyExists(string path, int view = 64) => _keys.ContainsKey(Norm(path, view));
+    public bool KeyExists(string path, int view = 64)
+    {
+        Check(path, view);
+        return _keys.ContainsKey(Norm(path, view));
+    }
+}
+
+/// <summary>폴더는 파일의 경로로 추론하고 빈 폴더는 folders 로 더한다. 실제 구현처럼 이름순을 보장하지 않으려고 이름의 역순으로 낸다.</summary>
+internal class FakeDirectoryScanner : IDirectoryScanner
+{
+    private readonly Dictionary<string, SortedSet<string>> _children = new();
+    public Dictionary<string, byte[]> Files { get; }
+    public HashSet<string> Unreadable { get; }
+    public List<string> Listed { get; } = new();
+    public List<string> Read { get; } = new();
+
+    public FakeDirectoryScanner(Dictionary<string, string>? files = null, IEnumerable<string>? folders = null, IEnumerable<string>? unreadable = null)
+    {
+        Files = (files ?? new()).ToDictionary(file => file.Key, file => Encoding.UTF8.GetBytes(file.Value));
+        Unreadable = (unreadable ?? []).ToHashSet();
+        foreach (var folder in (folders ?? []).Concat(Unreadable).Where(path => !Files.ContainsKey(path))) _children.TryAdd(folder, new(StringComparer.Ordinal));
+        foreach (var start in Files.Keys.Concat(_children.Keys).ToArray())
+            for (var path = start; path.LastIndexOf('/') is >= 0 and var at && path != "/"; path = at == 0 ? "/" : path[..at])
+            {
+                var parent = at == 0 ? "/" : path[..at];
+                if (!_children.TryGetValue(parent, out var children)) _children[parent] = children = new(StringComparer.Ordinal);
+                children.Add(path);
+            }
+    }
+
+    public string? Resolve(string root) => _children.ContainsKey(root) ? root : null;
+
+    public virtual IEnumerable<DirectoryEntry> Entries(string directory)
+    {
+        Listed.Add(directory);
+        Check(directory);
+        return (_children.GetValueOrDefault(directory) ?? throw new DirectoryNotFoundException(directory)).Reverse()
+            .Select(path => new DirectoryEntry(path[(path.LastIndexOf('/') + 1)..], path, _children.ContainsKey(path)));
+    }
+
+    public virtual byte[]? ReadBytes(string path, int limit)
+    {
+        Read.Add(path);
+        Check(path);
+        var body = Files.GetValueOrDefault(path) ?? throw new FileNotFoundException(path);
+        return body.Length > limit ? throw new FileTooLargeException(path) : body;
+    }
+
+    private void Check(string path)
+    {
+        if (Unreadable.Contains(path)) throw new UnauthorizedAccessException(path);
+    }
 }
 
 internal sealed class FakeProbe : INetworkProbe
@@ -106,6 +187,22 @@ internal sealed class FakeHttp : IHttpClient
     public void Dispose() => Disposed++;
 }
 
+/// <summary>대역을 빠뜨린 시험이나 결함을 넣은 코드가 이 컴퓨터와 SWINV_E2E_SERVER 말고 다른 서버에 접속하지 못하게 한다.
+/// 에이전트는 접속 실패를 견디므로 예외만으로는 드러나지 않아 outside 로 알린다.</summary>
+internal sealed class LocalHttp(IHttpClient http, Action<Uri> outside) : IHttpClient
+{
+    public HttpResult Request(HttpMethod method, Uri url, IReadOnlyDictionary<string, string> headers, byte[]? body, TimeSpan timeout)
+    {
+        var chosen = Environment.GetEnvironmentVariable("SWINV_E2E_SERVER");
+        if (url.IsLoopback || (Uri.TryCreate(chosen, UriKind.Absolute, out var server) && server.Authority == url.Authority))
+            return http.Request(method, url, headers, body, timeout);
+        outside(url);
+        throw new InvalidOperationException("바깥 서버에는 접속하지 않는다");
+    }
+
+    public void Dispose() => http.Dispose();
+}
+
 /// <summary>가짜 Windows 서버 한 대에서 에이전트를 실행한다. 프로젝트 스캔의 기본 경로도 가짜라 실행하는 사람의 홈 폴더를 훑지 않는다.</summary>
 internal sealed class AgentHost : IDisposable
 {
@@ -114,6 +211,7 @@ internal sealed class AgentHost : IDisposable
     public FakeRegistry Registry { get; } = new();
     public ICommandRunner Runner { get; set; } = new FakeCommandRunner().Add(WindowsCommands.Hotfix, 0, "[{\"HotFixID\":\"KB1\"}]");
     public FakeProbe Probe { get; } = new();
+    public IDirectoryScanner Directories { get; set; } = new LocalDirectoryScanner();
     public IHttpClient? Http { get; set; }
     public bool IsWindows { get; set; } = true;
     public Dictionary<string, string> Env { get; } = new();
@@ -131,7 +229,7 @@ internal sealed class AgentHost : IDisposable
     public AgentHost(bool registry = true)
     {
         if (registry)
-            Registry.Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
+            Registry.Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentMajorVersionNumber"] = 10, ["CurrentMinorVersionNumber"] = 0, ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
                 .Add(WindowsKeys.Uninstall, 64)
                 .Add(WindowsKeys.Uninstall + @"\{A}", 64, new() { ["DisplayName"] = "Git", ["DisplayVersion"] = "2.45.0" })
                 .Add(@"SOFTWARE\Microsoft\Cryptography", 64, new() { ["MachineGuid"] = HostId });
@@ -144,10 +242,12 @@ internal sealed class AgentHost : IDisposable
     public int Run(params string[] args)
     {
         var (o, e) = (new StringWriter(), new StringWriter());
-        var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe,
-            cfg => Http ?? new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation),
+        Uri? outside = null;
+        var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe, Directories,
+            cfg => Http ?? new LocalHttp(new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation), url => outside = url),
             IsWindows, duration => { Sleeps.Add(duration); Sleep(duration); }, Env, new StringReader(Stdin), o, e, LogFile, () => Now, Hostname, new[] { Path.Combine(Dir, "projects") }));
         (Out, Err) = (o.ToString(), e.ToString());
+        Assert.True(outside is null, $"시험이 바깥 서버에 접속하려 했다: {outside}");
         return code;
     }
 

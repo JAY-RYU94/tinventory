@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 import httpx
 import jsonschema
-from fastapi import HTTPException
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
@@ -116,8 +115,8 @@ def install_mcp(app, auth, public_url: str | None) -> None:
             request = server.request_context.request
             headers = {'Authorization':request.headers.get('authorization', '')}
             # 재검증은 내부 REST 호출에서도 수행된다. 예외는 비밀을 포함할 수 있어 반사하지 않는다.
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-                                         base_url='http://inventory.internal', follow_redirects=False) as client:
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False, client=request.client or ('', 0))
+            async with httpx.AsyncClient(transport=transport, base_url='http://inventory.internal', follow_redirects=False) as client:
                 response = await client.get(path, params=params, headers=headers)
             if response.status_code != 200:
                 return _error(f'조회에 실패했습니다(HTTP {response.status_code}).')
@@ -132,8 +131,7 @@ def install_mcp(app, auth, public_url: str | None) -> None:
         except Exception:
             return _error('인벤토리 조회 중 오류가 발생했습니다.')
 
-    manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True,
-                                           max_request_body_size=256 * 1024)
+    manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -147,12 +145,7 @@ def install_mcp(app, auth, public_url: str | None) -> None:
     class Endpoint:
         async def __call__(self, scope, receive, send):
             request = Request(scope)
-            try:
-                await run_in_threadpool(auth.check, request.headers.get('authorization'), 'read')
-            except HTTPException as exc:
-                await JSONResponse({'detail':exc.detail}, status_code=exc.status_code,
-                                   headers=exc.headers)(scope, receive, send)
-                return
+            await run_in_threadpool(auth.check, request, 'read')
             origin = request.headers.get('origin')
             expected = urlsplit(public_url or str(request.base_url))
             if origin is not None:

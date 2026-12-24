@@ -48,7 +48,9 @@ internal sealed class Doctor(CliRuntime rt, AgentLog log)
     private void Collect(string name, ICollector collector, SnapshotBuilder builder, Func<SnapshotBuilder, string> detail)
     {
         var result = collector.Collect(builder);
-        Add(result.Ok ? "PASS" : "FAIL", name, result.Ok ? detail(builder) : result.Error ?? "");
+        if (!result.Ok) Add("FAIL", name, result.Error ?? "");
+        else if (result.Warning is { } skipped) Add("WARN", name, $"{detail(builder)}, {skipped}");
+        else Add("PASS", name, detail(builder));
     }
 
     private void CheckHost()
@@ -68,7 +70,8 @@ internal sealed class Doctor(CliRuntime rt, AgentLog log)
         }
         catch (InvalidOperationException ex) { Add("FAIL", "호스트 ID", ex.Message); }
         var builder = new SnapshotBuilder();
-        Collect("레지스트리 읽기(OS·커널, 비특권)", new WinKernel(rt.Registry), builder, b => $"커널 {b.Kernel!.Running}, 재부팅 필요 {b.Kernel.RebootRequired}");
+        Collect("레지스트리 읽기(OS·커널, 비특권)", new WinKernel(rt.Registry), builder,
+            b => $"커널 {b.Kernel!.Running}, {b.Kernel.RebootRequired switch { true => "재부팅 필요", false => "재부팅 필요 없음", null => "재부팅이 필요한지 알 수 없음" }}");
         Collect("레지스트리 읽기(설치 프로그램)", new WinRegistrySoftware(rt.Registry), builder, b => $"프로그램 {b.Packages.Count}개");
         Collect("PowerShell Get-HotFix", new WinHotfixSoftware(rt.Runner), builder, b => $"핫픽스 {b.Packages.Count(p => p.Source == "win_hotfix")}개");
     }

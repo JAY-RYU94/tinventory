@@ -83,7 +83,7 @@ CLUSTER_A, CLUSTER_B = "a1" * 32, "b2" * 32
 def containers_for(idx: int, round_no: int, xss: bool):
     """idx%4==0 → 운영 클러스터(A) 노드, idx%4==1 → 개발 클러스터(B) 노드, idx%6==2 → 일반 도커 서버. 2회차에는 일부 이미지 태그가 바뀐다."""
     def rec(runtime, name, image, state="running", pod="", namespace=""):
-        cid = f"{idx:02x}{abs(hash((name, pod))) % 10**10:010x}"[:12]
+        cid = f"{idx:02x}{abs(hash((name, pod, image))) % 10**10:010x}"[:12]    # 이미지를 바꾸면 컨테이너를 새로 만든다
         return ContainerRecord(runtime, cid, name, image, "sha256:" + "ab" * 32, "", state, "2026-11-05T09:00:00+00:00", pod, namespace)
     if idx % 4 in (0, 1):
         cluster = CLUSTER_A if idx % 4 == 0 else CLUSTER_B
@@ -232,9 +232,11 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
             return client.request(method, f"/v1/{path}", json=payload, headers=headers).raise_for_status().json()
 
         def create_account(username, role):
-            credentials = {"username": username, "password": passwords[username]}
-            account = send("POST", "users", {**credentials, "role": role}, bootstrap)
-            session = send("POST", "auth/login", credentials)
+            """첫 로그인의 비밀번호 변경까지 끝내, 출력한 비밀번호로 바로 쓸 수 있게 한다."""
+            first = {"username": username, "password": secrets.token_urlsafe(18)}
+            account = send("POST", "users", {**first, "role": role}, bootstrap)
+            login = send("POST", "auth/login", first)
+            session = send("POST", "auth/password", {"current_password": first["password"], "new_password": passwords[username]}, login["access_token"])
             return account["id"], session["access_token"]
 
         _, admin = create_account("demo-policy", "admin")

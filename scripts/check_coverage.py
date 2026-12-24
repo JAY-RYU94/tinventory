@@ -15,7 +15,8 @@ from typing import Iterator, Mapping
 
 # 시험 환경에서 실행할 수 없는 코드만 적는다. "파일" 또는 "파일:함수(클래스)" → 이유
 EXEMPT: Mapping[str, str] = {
-    "src/swinventory/agent/runtime/registry.py:WinRegistryReader": "Windows 레지스트리",
+    "src/swinventory/agent/runtime/registry.py": "Windows 레지스트리",
+    "src/swinventory/server/repo/migrations/m0001_initial_upgrades.py:WidenFeedCursor.apply": "PostgreSQL 에서만 할 일이 있다. PostgreSQL 시험이 확인한다",
 }
 
 

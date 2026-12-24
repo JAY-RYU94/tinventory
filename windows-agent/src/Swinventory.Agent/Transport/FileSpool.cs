@@ -117,7 +117,7 @@ public sealed class FileSpool
     private int Trim(string dir)
     {
         var rejected = dir == _rejected;
-        var files = Files(dir).Select(path => new FileInfo(path));
+        var files = Files(dir).Select(path => new FileInfo(path)).Where(file => file.Exists);   // 동시에 도는 다른 실행이 보내고 지운 것은 뺀다
         files = rejected ? files.OrderByDescending(f => f.LastWriteTimeUtc) : files.OrderByDescending(f => f.Name, StringComparer.Ordinal);
         var expiresBefore = rejected ? DateTime.UtcNow.AddDays(-14) : DateTime.MinValue;
         var (kept, bytes, removed) = (0, 0L, 0);
@@ -125,9 +125,16 @@ public sealed class FileSpool
         {
             bytes += file.Length;
             if (++kept <= _max && bytes <= _maxBytes && file.LastWriteTimeUtc >= expiresBefore) continue;
-            file.Delete();
-            File.Delete(Reason(file.FullName));
-            removed++;
+            try
+            {
+                file.Delete();
+                File.Delete(Reason(file.FullName));
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 지우지 못한 파일 하나 때문에 보관과 전송이 멈추지 않게 한다. 다음 실행이 다시 지운다
+            }
         }
         return removed;
     }

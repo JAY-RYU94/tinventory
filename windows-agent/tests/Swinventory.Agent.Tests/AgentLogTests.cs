@@ -26,6 +26,7 @@ public class AgentLogTests : IDisposable
     [InlineData("Authorization: Bearer abc.def-123", "Authorization: Bearer ***")]
     [InlineData("'authorization: bearer abc'; next", "'authorization: Bearer ***'; next")]
     [InlineData("long-secret and long", "*** and ***")]
+    [InlineData("proxy 'http://user:p@ss@10.0.0.1:8080/' failed, see https://example.com/a@b", "proxy 'http://***@10.0.0.1:8080/' failed, see https://example.com/a@b")]
     [InlineData("a\0b\u2028c\u202ed", "a b c d")]
     [InlineData("한글 😀 유지", "한글 😀 유지")]
     public void Untrusted_text_becomes_one_line_without_secrets(string text, string expected)
@@ -46,6 +47,15 @@ public class AgentLogTests : IDisposable
         var kept = File.ReadAllLines(LogPath + ".1").Concat(File.ReadAllLines(LogPath)).ToArray();
         Assert.StartsWith("line 099", kept[^1]);
         Assert.Equal(kept.Order(StringComparer.Ordinal), kept);
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_rotated_keeps_growing_instead_of_losing_lines()
+    {
+        Directory.CreateDirectory(LogPath + ".1");              // 이전 파일을 누가 열어 두고 있는 것과 같다
+        var sink = new RotatingFileSink(LogPath, maxBytes: 10);
+        foreach (var line in new[] { "first line", "second line", "third line" }) sink.Write(line);
+        Assert.Equal(new[] { "first line", "second line", "third line" }, File.ReadAllLines(LogPath));
     }
 
     [Fact]

@@ -9,25 +9,6 @@ x-restricted: &restricted
     driver: json-file
     options: {max-size: "20m", max-file: "5"}
 
-x-server: &server
-  <<: *restricted
-  image: swinventory-server
-  build:
-    context: .
-    args:
-      WITH_WINDOWS: ${WITH_WINDOWS:-1}   # 0 이면 Windows exe 빌드를 건너뛴다(빠른 검증용)
-  init: true
-  read_only: true                        # 쓰는 곳은 /data 볼륨과 /tmp 뿐이다
-  tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
-  mem_limit: ${SWINV_MEMORY_LIMIT:-2g}
-  depends_on:
-    db:
-      condition: service_healthy
-
-x-database: &database
-  SWINV_DB_URL: postgresql+psycopg://swinv@db:5432/swinv
-  SWINV_DB_PASSWORD: ${POSTGRES_PASSWORD}
-
 services:
   db:
     <<: *restricted
@@ -49,10 +30,23 @@ services:
       retries: 20
 
   server:
-    <<: *server
+    <<: *restricted
+    image: swinventory-server
+    build:
+      context: .
+      args:
+        WITH_WINDOWS: ${WITH_WINDOWS:-1}   # 0 이면 Windows exe 빌드를 건너뛴다(빠른 검증용)
     restart: unless-stopped
+    init: true
+    read_only: true                        # 쓰는 곳은 /data 볼륨과 /tmp 뿐이다
+    tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+    mem_limit: ${SWINV_MEMORY_LIMIT:-2g}
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
-      <<: *database
+      SWINV_DB_URL: postgresql+psycopg://swinv@db:5432/swinv
+      SWINV_DB_PASSWORD: ${POSTGRES_PASSWORD}
       SWINV_DB_STATEMENT_TIMEOUT_MS: ${SWINV_DB_STATEMENT_TIMEOUT_MS:-30000}
       SWINV_INGEST_TOKENS: ${SWINV_INGEST_TOKENS:-}
       SWINV_READ_TOKENS: ${SWINV_READ_TOKENS:-}
@@ -60,6 +54,7 @@ services:
       SWINV_REQUIRE_SCOPED_INGEST: ${SWINV_REQUIRE_SCOPED_INGEST:-}
       SWINV_ADMIN_USERNAME: ${SWINV_ADMIN_USERNAME:-}
       SWINV_ADMIN_PASSWORD: ${SWINV_ADMIN_PASSWORD:-}
+      SWINV_REQUIRE_MFA: ${SWINV_REQUIRE_MFA:-}
       SWINV_SECRET_KEY: ${SWINV_SECRET_KEY:-}
       SWINV_SECRET_KEY_PREVIOUS: ${SWINV_SECRET_KEY_PREVIOUS:-}
       SWINV_JWT_SECRET: ${SWINV_JWT_SECRET:-}
@@ -69,10 +64,14 @@ services:
       SWINV_NVD_API_KEY: ${SWINV_NVD_API_KEY:-}
       SWINV_OSV_ENABLED: ${SWINV_OSV_ENABLED:-}
       SWINV_OSV_EXCLUDE: ${SWINV_OSV_EXCLUDE:-}
+      SWINV_FEED_SYNC_HOURS: ${SWINV_FEED_SYNC_HOURS:-}
+      SWINV_PRUNE_SNAPSHOT_DAYS: ${SWINV_PRUNE_SNAPSHOT_DAYS:-}
+      SWINV_PRUNE_EVENT_DAYS: ${SWINV_PRUNE_EVENT_DAYS:-}
+      SWINV_PRUNE_HOST_DAYS: ${SWINV_PRUNE_HOST_DAYS:-}
+      SWINV_PRUNE_TOKEN_DAYS: ${SWINV_PRUNE_TOKEN_DAYS:-}
       SWINV_AI_ENDPOINT_ALLOWLIST: ${SWINV_AI_ENDPOINT_ALLOWLIST:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       SWINV_STALE_AFTER_HOURS: ${SWINV_STALE_AFTER_HOURS:-}
-      SWINV_MAX_FUTURE_SECONDS: ${SWINV_MAX_FUTURE_SECONDS:-}
       SWINV_MAX_BODY_BYTES: ${SWINV_MAX_BODY_BYTES:-}
       SWINV_ALLOW_SELF_APPROVAL: ${SWINV_ALLOW_SELF_APPROVAL:-}
       SWINV_API_DOCS_ENABLED: ${SWINV_API_DOCS_ENABLED:-}
@@ -81,14 +80,6 @@ services:
     ports:
       # 기본은 로컬만. 사내망에 열려면 SWINV_BIND=0.0.0.0 — 이때는 반드시 TLS 종단(리버스 프록시) 뒤에 둔다.
       - "${SWINV_BIND:-127.0.0.1}:${SWINV_PORT:-8000}:8000"
-
-  # 보존 정리: docker compose --profile maintenance run --rm prune   (cron 으로 주기 실행)
-  prune:
-    <<: *server
-    profiles: ["maintenance"]
-    environment:
-      <<: *database
-    command: ["python", "-m", "swinventory.server", "prune", "--snapshot-days", "30", "--event-days", "365", "--host-days", "180"]
 
 volumes:
   dbdata:

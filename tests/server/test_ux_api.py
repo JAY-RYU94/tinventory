@@ -155,10 +155,10 @@ def pairs(detail):
     ("1.1.1w", set()),                                                          # 같은 버전은 '미만'이 아니다
     ("1.1.1x", {(CHARLIE, "1.1.1w")}),                                          # 문자 토큰도 비교한다
     ("3", {(CHARLIE, "1.1.1w")}),                                               # 3.0.2 는 3 보다 높다(앞부분이 같으면 긴 쪽이 높다)
-    ("10.0.1", {(ALPHA, "3.0.2"), (BRAVO, "3.0.13"), (CHARLIE, "3.0.9"), (CHARLIE, "1.1.1w"), (DELTA, "10.0.0")}),   # 10 > 3
+    ("10.0.1", {(ALPHA, "3.0.2"), (CHARLIE, "3.0.9"), (CHARLIE, "1.1.1w"), (DELTA, "10.0.0")}),   # 10 > 3
 ], ids=["multi-digit", "boundary-3.0.2", "equal-is-not-below", "letter-suffix", "shorter-prefix", "ten-over-three"])
 def test_software_below_compares_version_tokens_numerically(seeded, below, expected):
-    assert pairs(sw(seeded, below=below)) == expected
+    assert pairs(sw(seeded, source="dpkg", below=below)) == expected
 
 
 @pytest.mark.parametrize("version, expected", [
@@ -173,35 +173,35 @@ def test_software_version_filter_is_an_exact_match(seeded, version, expected):
 
 
 def test_software_filters_only_narrow_hosts_and_the_distribution_stays_complete(seeded):
-    whole = sw(seeded)
-    assert [v["version"] for v in whole["versions"]] == ["10.0.0", "3.0.13", "3.0.9", "3.0.2", "1.1.1w"] and len(whole["hosts"]) == 5
-    for params in ({"below": "3.0.2"}, {"version": "3.0.13"}, {"version": "3.0.13", "below": "3.0.13"}, {"below": "0.1"}):
-        d = sw(seeded, **params)
+    whole = sw(seeded, source="dpkg")
+    assert [v["version"] for v in whole["versions"]] == ["10.0.0", "3.0.9", "3.0.2", "1.1.1w"] and len(whole["hosts"]) == 4
+    for params in ({"below": "3.0.2"}, {"version": "3.0.9"}, {"version": "3.0.9", "below": "3.0.9"}, {"below": "0.1"}):
+        d = sw(seeded, source="dpkg", **params)
         assert len(d["hosts"]) < len(whole["hosts"]), params                   # 호스트는 실제로 줄었는데
         assert d["versions"] == whole["versions"], params                      # 분포는 필터와 무관하게 전체다
         assert d["name"] == "openssl"
 
 
 def test_software_version_and_below_combine_with_and(seeded):
-    assert pairs(sw(seeded, version="3.0.2", below="3.0.13")) == {(ALPHA, "3.0.2")}
-    assert pairs(sw(seeded, version="3.0.13", below="3.0.13")) == set()           # 정확히 일치하지만 미만은 아니다
-    assert pairs(sw(seeded, version="10.0.0", below="3.0.13")) == set()
+    assert pairs(sw(seeded, source="dpkg", version="3.0.2", below="3.0.13")) == {(ALPHA, "3.0.2")}
+    assert pairs(sw(seeded, source="dpkg", version="3.0.9", below="3.0.9")) == set()           # 정확히 일치하지만 미만은 아니다
+    assert pairs(sw(seeded, source="dpkg", version="10.0.0", below="3.0.13")) == set()
 
 
 def test_software_response_echoes_the_filter_and_keeps_asset_columns(seeded):
-    assert sw(seeded)["filter"] == {"version": None, "below": None}
-    assert sw(seeded, version="3.0.13")["filter"] == {"version": "3.0.13", "below": None}
-    assert sw(seeded, below="3.0.13")["filter"] == {"version": None, "below": "3.0.13"}
-    assert sw(seeded, version="3.0.2", below="3.0.13")["filter"] == {"version": "3.0.2", "below": "3.0.13"}
-    assert sw(seeded, version="", below="")["filter"] == {"version": None, "below": None}      # 빈 값은 필터가 아니다
+    assert sw(seeded)["filter"] == {"source": None, "version": None, "below": None}
+    assert sw(seeded, version="3.0.13")["filter"] == {"source": None, "version": "3.0.13", "below": None}
+    assert sw(seeded, source="dpkg", below="3.0.13")["filter"] == {"source": "dpkg", "version": None, "below": "3.0.13"}
+    assert sw(seeded, source="dpkg", version="3.0.2", below="3.0.13")["filter"] == {"source": "dpkg", "version": "3.0.2", "below": "3.0.13"}
+    assert sw(seeded, version="", below="")["filter"] == {"source": None, "version": None, "below": None}      # 빈 값은 필터가 아니다
     assert len(sw(seeded, version="", below="")["hosts"]) == 5
     row = sw(seeded, version="3.0.13")["hosts"][0]
     assert (row["asset_no"], row["kind"], row["domain"]) == ("AST-0002", "physical", "lab.example.org")   # 거른 행에도 자산 열이 붙는다
 
 
 def test_software_filter_without_a_match_is_an_empty_list_and_only_a_missing_package_is_404(seeded):
-    d = sw(seeded, below="1.0")
-    assert d["hosts"] == [] and len(d["versions"]) == 5 and d["filter"]["below"] == "1.0"
+    d = sw(seeded, source="dpkg", below="1.0")
+    assert d["hosts"] == [] and len(d["versions"]) == 4 and d["filter"]["below"] == "1.0"
     assert seeded.get("/v1/software/nope", headers=RD).status_code == 404
     assert seeded.get("/v1/software/nope", params={"version": "1", "below": "9"}, headers=RD).status_code == 404
     assert seeded.get("/v1/software/nope", params={"format": "csv", "below": "9"}, headers=RD).status_code == 404
@@ -217,16 +217,26 @@ def test_software_below_filters_each_version_row_of_a_host_with_several_versions
     assert pairs(get(client, "/v1/software/kernel-core", below="5.14-500")) == {("r1", "5.14-362"), ("r1", "5.14-427"), ("r2", "5.14-427")}
 
 
+def test_software_below_reads_a_version_with_or_without_the_epoch(client):
+    """RHEL 의 openssl·bind, Debian 의 openssh 처럼 앞에 1: 이나 32: 가 붙는 패키지. 사람은 보통 뒤의 버전만 적는다."""
+    for host_id, openssl, bind in (("old", "1:3.0.7-27.el9", "32:9.16.23-18.el9"), ("new", "1:3.2.2-6.el9", "32:9.18.29-1.el9")):
+        push(client, make_snapshot(host_id=host_id, hostname=host_id, sources=("rpm",), packages=[rpm("openssl", openssl), rpm("bind", bind)]))
+    found = lambda name, below: {host_id for host_id, _ in pairs(get(client, f"/v1/software/{name}", below=below))}  # noqa: E731
+    assert found("openssl", "3.2.2") == found("openssl", "1:3.2.2") == found("bind", "9.18") == found("bind", "32:9.18") == {"old"}
+    assert found("bind", "9.16") == found("openssl", "0:9.9") == set() and found("bind", "33:1.0") == {"old", "new"}
+    assert [row["host_id"] for row in csv_rows(client, "/v1/software/bind", below="9.18")] == ["old"]
+
+
 def test_software_csv_applies_the_same_filters(seeded):
-    r = seeded.get("/v1/software/openssl", params={"format": "csv", "below": "3.0.13"}, headers=RD)
+    r = seeded.get("/v1/software/openssl", params={"format": "csv", "source": "dpkg", "below": "3.0.13"}, headers=RD)
     assert r.status_code == 200 and r.content.decode("utf-8-sig").splitlines()[0] == (
         "host_id,hostname,version,arch,source,asset_no,kind,domain,primary_owner,secondary_owner")
-    rows = csv_rows(seeded, "/v1/software/openssl", below="3.0.13")
+    rows = csv_rows(seeded, "/v1/software/openssl", source="dpkg", below="3.0.13")
     assert {(x["host_id"], x["version"]) for x in rows} == {(ALPHA, "3.0.2"), (CHARLIE, "3.0.9"), (CHARLIE, "1.1.1w")} and len(rows) == 3
     exact = csv_rows(seeded, "/v1/software/openssl", version="3.0.13")
     assert [(x["host_id"], x["version"], x["asset_no"]) for x in exact] == [(BRAVO, "3.0.13", "AST-0002")]
-    assert [(x["host_id"], x["version"]) for x in csv_rows(seeded, "/v1/software/openssl", version="3.0.2", below="3.0.13")] == [(ALPHA, "3.0.2")]
-    assert csv_rows(seeded, "/v1/software/openssl", below="1.0") == []               # 일치가 없어도 404 가 아니라 머리글만 있는 CSV
+    assert [(x["host_id"], x["version"]) for x in csv_rows(seeded, "/v1/software/openssl", source="dpkg", version="3.0.2", below="3.0.13")] == [(ALPHA, "3.0.2")]
+    assert csv_rows(seeded, "/v1/software/openssl", source="dpkg", below="1.0") == []               # 일치가 없어도 404 가 아니라 머리글만 있는 CSV
     assert len(csv_rows(seeded, "/v1/software/openssl")) == 5                         # 필터가 없으면 전부
 
 
@@ -297,7 +307,7 @@ def test_hosts_without_the_new_params_returns_every_host_as_before(seeded):
 
 
 def test_hosts_csv_has_exactly_the_documented_columns_and_values(editable):
-    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
+    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
     r = editable.get("/v1/hosts", params={"format": "csv"}, headers=RD)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert r.headers["content-disposition"] == 'attachment; filename="hosts.csv"'
@@ -361,12 +371,12 @@ def test_kernel_hosts_q_matches_hostname_host_id_and_asset_no(seeded, needle, ex
 
 def test_kernel_hosts_q_applies_to_csv_and_combines_with_other_filters(editable):
     header = editable.get("/v1/kernels/hosts", params={"format": "csv", "q": "web"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
-    assert header == "host_id,hostname,os_family,running,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
+    assert header == "host_id,hostname,os_family,running,kernel_rule,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="web")} == {"web01"}
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="ast-")} == {"web01", "db01"}
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="no-such-host")} == set()
     assert len(csv_rows(editable, "/v1/kernels/hosts")) == 4                           # q 가 없으면 커널 정보가 있는 4대 전부(bare01 은 커널 정보가 없다)
-    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
+    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
     assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="old")) == {"old01"}
     assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="cache")) == set()       # cache01 은 준수
     assert names(get(editable, "/v1/kernels/hosts", reboot_required="true", q="web")) == {"web01"}
@@ -459,7 +469,7 @@ def test_ips_q_by_asset_no_combines_with_conflicts_and_tag(seeded):
 
 def test_ips_q_by_asset_no_applies_to_csv_with_the_same_rows_and_columns(seeded):
     header = seeded.get("/v1/network/ips", params={"format": "csv", "q": "AST-0001"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
-    assert header == "ip,cidr,region,region_cidr,family,interface,mac,state,hostname,host_id,asset_no,kind,duplicate"
+    assert header == "ip,cidr,region,region_cidr,family,interface,mac,state,hostname,host_id,asset_no,kind,duplicate,internal"
     rows = csv_rows(seeded, "/v1/network/ips", q="AST-0001")
     assert [(x["ip"], x["hostname"], x["asset_no"], x["duplicate"]) for x in rows] == [("10.0.0.5", "web01", "AST-0001", "true")]
     for needle in ("ast-", "AST-0002", "X-9", "none", "old", "  AST-0001  "):                                      # 화면(JSON)과 CSV 는 같은 호스트×IP 를 담는다

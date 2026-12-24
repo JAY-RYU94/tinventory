@@ -1,14 +1,21 @@
 """자산 대장 SQL."""
 from __future__ import annotations
 
-from typing import Any
+from contextlib import contextmanager, nullcontext
+from datetime import datetime
+from typing import Any, Collection, Iterator, Sequence
 
-from sqlalchemy import and_, delete, insert, select, update
+from sqlalchemy import bindparam, delete, false, insert, select, text, update
 
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.assets import AssetRepository
 from swinventory.server.repo.sql_base import SqlMethods
+from swinventory.server.repo.sql_query import one_of
+
+
+def _first_revision(at: str) -> int:
+    """등록한 시각(분)에서 시작한다. 모두 1 에서 시작하면, 지우고 같은 번호로 다시 등록한 자산을 예전 파일이 같은 자산으로 알고 덮는다."""
+    return int(datetime.fromisoformat(at).timestamp()) // 60
 
 
 class SqlAssetMethods(SqlMethods, AssetRepository):
@@ -21,6 +28,15 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
         out["asset_no_key"] = values["asset_no"].casefold()
         return out
 
+    @contextmanager
+    def asset_transaction(self) -> Iterator[None]:
+        postgres = self._engine.dialect.name == "postgresql"
+        # SQLite 인메모리 연결은 스레드가 공유한다. 파일 DB 에서는 읽기 전에 쓰기 잠금을 건다. PostgreSQL 의 이 잠금은 읽기를 막지 않는다
+        with (nullcontext() if postgres else self._auth_thread_lock), self.transaction(), self._conn(write=True) as c:
+            c.execute(text("LOCK TABLE assets IN SHARE ROW EXCLUSIVE MODE") if postgres
+                      else update(S.assets).where(false()).values(revision=S.assets.c.revision))
+            yield
+
     def list_assets(self) -> list[dict[str, Any]]:
         with self._conn() as c:
             return [{k: v for k, v in r.items() if k != "asset_no_key"}
@@ -32,25 +48,40 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
         return {k: v for k, v in row.items() if k != "asset_no_key"} if row else None
 
     def create_asset(self, values: dict[str, Any], at: str) -> int:
-        with self.transaction(), self._conn(write=True) as c:
-            res = c.execute(insert(S.assets).values(**self._asset_values(values), created_at=at, updated_at=at))
-            return int(res.inserted_primary_key[0])
+        return self.create_assets([values], at)[0]
 
-    def update_asset(self, asset_id: int, values: dict[str, Any], at: str, expected_revision: int | None = None) -> bool:
-        with self.transaction(), self._conn(write=True) as c:
-            where = S.assets.c.id == asset_id
-            update_values = {**self._asset_values(values), "updated_at": at}
-            if expected_revision is not None:
-                where = and_(where, S.assets.c.revision == expected_revision)
-                update_values["revision"] = expected_revision + 1
-            else:  # 구형 클라이언트와의 호환 쓰기도 revision 을 증가시켜 열린 폼을 무효화한다.
-                update_values["revision"] = S.assets.c.revision + 1
-            res = c.execute(update(S.assets).where(where).values(**update_values))
-            if res.rowcount == 0 and expected_revision is not None:
-                if c.execute(select(S.assets.c.id).where(S.assets.c.id == asset_id)).first():
-                    raise ConflictError("asset revision changed")
-            return res.rowcount > 0
+    def create_assets(self, rows: Sequence[dict[str, Any]], at: str) -> list[int]:
+        if not rows:
+            return []
+        values = [{**self._asset_values(row), "created_at": at, "updated_at": at, "revision": _first_revision(at)} for row in rows]
+        with self.transaction(), self._conn(write=True) as c:    # 돌아오는 순서는 정해져 있지 않으므로 유일한 자산번호로 맞춘다
+            ids = {r.asset_no_key: r.id for r in c.execute(insert(S.assets).returning(S.assets.c.asset_no_key, S.assets.c.id), values)}
+        return [ids[row["asset_no_key"]] for row in values]
 
-    def delete_asset(self, asset_id: int) -> bool:
+    def update_assets(self, changes: Sequence[tuple[int, dict[str, Any]]], at: str) -> None:
+        if not changes:
+            return
+        t = S.assets
         with self.transaction(), self._conn(write=True) as c:
-            return c.execute(delete(S.assets).where(S.assets.c.id == asset_id)).rowcount > 0
+            c.execute(update(t).where(t.c.id == bindparam("asset_id"))
+                      .values(revision=t.c.revision + 1, updated_at=at, **{key: bindparam(key) for key in (*self._ASSET_FIELDS, "asset_no_key")}),
+                      [{**self._asset_values(values), "asset_id": asset_id} for asset_id, values in changes])
+
+    def delete_asset(self, asset_id: int) -> None:
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(delete(S.assets).where(S.assets.c.id == asset_id))
+
+    def release_hosts(self, asset_ids: Sequence[int]) -> None:
+        if not asset_ids:
+            return
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(update(S.assets).where(S.assets.c.id.in_(asset_ids)).values(host_id=None))
+
+    def host_ids(self) -> set[str]:
+        with self._conn() as c:
+            return set(c.execute(select(S.hosts.c.host_id)).scalars())
+
+    def deleted_hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
+        gone = S.deleted_hosts
+        with self._conn() as c:
+            return {r.host_id: r.hostname for r in c.execute(select(gone).where(one_of(gone.c.host_id, host_ids)))}

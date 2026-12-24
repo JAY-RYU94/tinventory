@@ -144,6 +144,18 @@ public class DoctorTests : IDisposable
         Assert.StartsWith("FAIL", Line("PowerShell"));
         Assert.Contains("진단 실패 1건", _host.Out);
         Assert.Contains("PowerShell Get-HotFix", _host.Log);
+        Assert.Equal("", _host.Err);                                 // 표에 적은 것을 콘솔에 또 적지 않는다
+    }
+
+    [Fact]
+    public void Parts_that_cannot_be_read_are_warnings_with_their_reason()
+    {
+        _host.Registry.Deny(WindowsKeys.Uninstall + @"\{B}").Deny(WindowsKeys.RebootPending);
+        Assert.Equal(0, Diagnose(Identity(AgentHost.HostId)));
+        Assert.StartsWith("WARN", Line("레지스트리 읽기(설치 프로그램)"));
+        Assert.Contains("프로그램 1개, 읽지 못한 설치 항목 1개", Line("레지스트리 읽기(설치 프로그램)"));
+        Assert.Contains("재부팅이 필요한지 알 수 없음", Line("레지스트리 읽기(OS·커널"));
+        Assert.Contains("읽지 못한 설치 항목 1개", _host.Log);
     }
 
     [Fact]

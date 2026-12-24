@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from typing import Any, Callable, Sequence
 
+from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server import containerview
 from swinventory.server.assets import AssetService
 from swinventory.server.netview import annotate_port, ip_conflicts
@@ -34,8 +35,18 @@ class Overview:
         return data
 
 
+class VulnerabilitySection(OverviewSection):
+    """설치에 걸린 취약점과, 아직 판정하지 못했거나 판정할 수 없는 서버의 수."""
+
+    def __init__(self, repo: InventoryRepository):
+        self._repo = repo
+
+    def build(self, now: datetime) -> dict[str, Any]:
+        return {"vulnerability_summary": self._repo.vulnerability_overview()}
+
+
 class InventorySection(OverviewSection):
-    """호스트·커널·취약점 집계와 자산·컨테이너·네트워크 요약."""
+    """호스트·커널 집계와 자산·컨테이너·네트워크 요약."""
 
     def __init__(self, repo: InventoryRepository, assets: AssetService, load_policy: Callable[[], KernelPolicy], stale_after_hours: float):
         self._repo = repo
@@ -47,7 +58,8 @@ class InventorySection(OverviewSection):
         repo, policy, book = self._repo, self._load_policy(), self._assets.book()
         data = repo.overview(normalize_ts(now - timedelta(hours=self._stale_after_hours)))
         self._assets.annotate(data["recent_events"], book)
-        ports = [annotate_port(row) for row in repo.list_ports()]
+        ports = [annotate_port(row) for row in repo.list_ports(ports=NOTABLE_PORTS)]
+        kernels = [policy.evaluate(host).compliant for host in repo.kernel_hosts()] if policy.active else []
         return {
             **data,
             "stale_after_hours": self._stale_after_hours,
@@ -56,6 +68,6 @@ class InventorySection(OverviewSection):
             "policy_active": policy.active,
             "ip_conflict_count": len(ip_conflicts(repo.list_ips())),                         # 같은 IP 를 둘 이상의 호스트가 쓰는 IP 수
             "notable_exposed_host_count": len({row["host_id"] for row in ports if row["notable"]}),  # 주의 포트를 비루프백 주소로 연 호스트 수
-            "noncompliant_count": sum(1 for host in repo.list_hosts() if policy.evaluate(host["os_family"], host["running"])[1] is False)
-            if policy.active else 0,
+            "noncompliant_count": kernels.count(False),
+            "kernel_unjudged_count": kernels.count(None),                                    # 맞는 하한선 규칙이 없는 호스트 수
         }

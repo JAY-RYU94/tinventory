@@ -6,9 +6,10 @@ namespace Swinventory.Agent.Transport;
 /// <summary>실패하면 스풀에 보관하고 다음 실행에서 오래된 순으로 다시 보낸다. 스풀이 남아 있으면 현재 스냅샷은 항상 맨 뒤다.
 /// 맨 앞 항목이 서버 오류(5xx)를 받으면 멈춘다. 서로 다른 실행에서 세 번째부터는 그 뒤의 것을 (받은 횟수 - 2)개까지 보내 본다.
 /// 뒤의 것이 성공하면 서버는 정상이고 앞의 것들의 내용이 원인이므로 격리한다. 모두 실패하면 서버 문제로 보고 아무것도 버리지 않는다.</summary>
-public sealed class SpoolingTransport(ITransport inner, FileSpool spool, AgentLog log, Func<DateTimeOffset> clock) : ITransport
+public sealed class SpoolingTransport(ITransport inner, FileSpool spool, AgentLog log, Func<TimeSpan>? uptime = null) : ITransport
 {
     private static readonly TimeSpan ResendBudget = TimeSpan.FromMinutes(2);
+    private readonly Func<TimeSpan> _uptime = uptime ?? (() => TimeSpan.FromMilliseconds(Environment.TickCount64));   // 도는 동안 시계를 맞춰도 바뀌지 않는다
 
     private sealed record Suspect(SpoolItem Item, ServerErrorException Cause);
 
@@ -48,7 +49,8 @@ public sealed class SpoolingTransport(ITransport inner, FileSpool spool, AgentLo
         }
         catch (SpoolException ex)
         {
-            throw cause is TokenRejectedException ? cause : new TransportException($"{cause.Message}. {ex.Message}");
+            log.Error(ex.Message);
+            throw cause;
         }
         log.Warning($"전송하지 못해 스풀에 보관했습니다(대기 {spool.Count}건): {cause.Message}");
         if (dropped > 0) log.Warning($"스풀 상한을 넘어 가장 오래된 스냅샷 {dropped}건을 지웠습니다");
@@ -58,12 +60,12 @@ public sealed class SpoolingTransport(ITransport inner, FileSpool spool, AgentLo
     /// <summary>보관 항목을 오래된 순으로 보낸다. 멈춰야 하면 그 이유를 던지고, 끝까지 갔으면 이번에 5xx 를 받은 항목이 suspects 에 남는다.</summary>
     private void Drain(List<Suspect> suspects, string? currentHost, TimeSpan budget)
     {
-        var started = clock();
+        var started = _uptime();
         var sent = 0;
-        foreach (var item in spool.Pending())
+        foreach (var item in spool.Pending().Where(item => File.Exists(item.Path)))   // 동시에 도는 다른 실행이 그사이 보낸 것은 건너뛴다
         {
             // 예약 작업의 실행 시간 제한에 걸리면 현재 스냅샷을 보내지도 보관하지도 못한다
-            if (clock() - started > budget) throw new TransportException("보관된 스냅샷을 다시 보내는 데 오래 걸려 나머지는 다음 실행에서 보냅니다");
+            if (_uptime() - started > budget) throw new TransportException("보관된 스냅샷을 다시 보내는 데 오래 걸려 나머지는 다음 실행에서 보냅니다");
             if (Read(item) is not { } snapshot) continue;
             try { inner.Send(snapshot); }
             catch (TransportException ex) when (ex is PermanentTransportException || Outdated(snapshot, currentHost, ex))
