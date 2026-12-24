@@ -252,7 +252,7 @@ def _windows_cve_status(configurations: Any, row: Mapping[str, Any]) -> str | No
 def _record_failed(repo: InventoryRepository, source: str, attempted: str, error: str) -> None:
     """실패 상태 쓰기도 안전한 예외로 감싸 SQL/바인드 값이 로그로 새지 않게 한다."""
     try:
-        repo.record_vulnerability_feed(source, "failed", attempted, None, error, "", 0)
+        repo.record_vulnerability_feed(source, "failed", attempted, None, error)
     except Exception:
         raise RuntimeError("feed_status_write_failed") from None
 
