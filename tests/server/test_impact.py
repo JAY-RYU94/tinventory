@@ -53,6 +53,31 @@ def answers(repo):
     return run
 
 
+# ---- 생태계
+
+@pytest.mark.parametrize("source, name, version, expected", [
+    ("dpkg", "Debian GNU/Linux 12 (bookworm)", "12", "Debian:12"),
+    ("dpkg", "Debian GNU/Linux 12 (bookworm)", "12.5", "Debian:12"),
+    ("dpkg", "Ubuntu 22.04.5 LTS", "22.04", "Ubuntu:22.04:LTS"),
+    ("dpkg", "Ubuntu 23.10", "23.10", "Ubuntu:23.10"),
+    ("rpm", "Rocky Linux 9.4 (Blue Onyx)", "9.4", "Rocky Linux:9"),
+    ("rpm", "Rocky Linux 8.10 (Green Obsidian)", "8.10", "Rocky Linux:8"),
+    ("rpm", "AlmaLinux 9.4 (Seafoam Ocelot)", "9.4", "AlmaLinux:9"),
+    ("npm", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4", "npm"),
+    ("pypi", "", "", "PyPI"),
+    ("windows_os", "Windows Server 2022 Standard", "21H2", "Windows:21H2"),
+    ("dpkg", "Debian GNU/Linux trixie/sid", "", None),
+    ("rpm", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4", None),
+    ("rpm", "Oracle Linux Server 9.4", "9.4", None),
+    ("rpm", "CentOS Stream 9", "9", None),
+    ("rpm", "Debian GNU/Linux 12 (bookworm)", "12", None),  # 데비안에 rpm 으로 설치한 것은 데비안 공지에 없다
+    ("windows_os", "Windows", "", None),
+    ("chocolatey", "Windows Server 2022 Standard", "21H2", None),
+])
+def test_the_ecosystem_comes_from_the_system_of_the_server(source, name, version, expected):
+    assert ecosystem(source, name, version) == expected
+
+
 # ---- 다섯 화면의 답
 
 @dataclass
@@ -180,6 +205,10 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     for status in IMPACTS:
         assert listed(client, impact=status).keys() == {cve_id for cve_id in cves if status_of[cve_id] == status}
     assert listed(client).keys() == {cve_id for cve_id in cves if status_of[cve_id] in ("confirmed", "needs_review", "pending")}
+    for sort, value in (("host_count", lambda row: row["host_count"]), ("impact_status", lambda row: -IMPACTS.index(row["impact_status"]))):
+        for direction in ("asc", "desc"):
+            values = [value(row) for row in listed(client, impact="all", sort=sort, direction=direction).values()]
+            assert values == sorted(values, reverse=direction == "desc"), (sort, direction)
     for host_id in hosts:
         on_host = {cve_id: found for cve_id in cves if (found := rules.hosts(cve_id, host=host_id))}
         assert {cve_id: row["impact_status"] for cve_id, row in listed(client, impact="all", host=host_id).items()} == {
@@ -257,6 +286,20 @@ def test_one_server_is_counted_once_for_each_vulnerability(client, install, know
     row = listed(client)["CVE-2026-1000"]
     assert (row["impact_status"], row["host_count"]) == ("needs_review", 1)
     assert {status: row[f"{status}_host_count"] for status in IMPACTS} == {**dict.fromkeys(IMPACTS, 0), "needs_review": 1}
+
+
+def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
+    """OSV 만 다시 받아도 NVD 로 한 판정은 그대로다."""
+    def judge(feed, name, cve_id):
+        repo.replace_assessments(feed, [Assessment([("npm", "npm", name, "1")], {cve_id: Finding("confirmed")}, "no_observed_match")], AT)
+
+    install("h1", "Debian:12", *(PackageRecord("npm", name, "1") for name in ("left-pad", "lodash")))
+    known("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000")
+    judge("osv", "left-pad", "CVE-2026-1000"), judge("nvd_cpe", "lodash", "CVE-2026-2000")
+    judge("osv", "left-pad", "CVE-2026-3000")
+    assert listed(client).keys() == {"CVE-2026-2000", "CVE-2026-3000"}
+    judge("nvd_cpe", "lodash", "CVE-2026-1000")
+    assert listed(client).keys() == {"CVE-2026-1000", "CVE-2026-3000"}
 
 
 def test_a_removed_product_leaves_no_work_behind(client, install, known, answers):

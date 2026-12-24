@@ -151,6 +151,7 @@ def test_kernel_advisories_cost_in_proportion_to_their_number(repo, osv, install
     ("DRUPAL-CONTRIB-2024-001", {}, "DRUPAL-CONTRIB-2024-001"),
     ("GHSA-jfh8-c2jp-5v3q", {"related": ["CVE-2024-1000"]}, "GHSA-jfh8-c2jp-5v3q"),  # GitHub 공지의 related 는 다른 취약점이다
     ("GHSA-jfh8-c2jp-5v3q", {"aliases": ["CVE-2024-1000", "MAL-2024-1"]}, "CVE-2024-1000"),
+    ("GHSA-jfh8-c2jp-5v3q", {"aliases": ["MAL-2024-1"]}, "MAL-2024-1"),
 ])
 def test_an_advisory_without_a_cve_keeps_its_own_number(repo, osv, install, sync, advisory_id, fields, number):
     install("h1", "Debian:12", npm("left-pad", "1.0.0"))
@@ -158,6 +159,7 @@ def test_an_advisory_without_a_cve_keeps_its_own_number(repo, osv, install, sync
     assert sync().records == 1
     [row] = repo.list_vulnerabilities(impact_status="affected")[1]
     assert (row["cve_id"], row["impact_status"], row["description"]) == (number, "confirmed", f"{advisory_id} 요약")
+    assert row["malicious"] == any(name.startswith("MAL-") for name in (advisory_id, *fields.get("aliases", ())))
     [match] = repo.vulnerability_detail(number)["matches"]
     assert advisory_id in match["evidence"] and on_tab(repo, "h1") == {"left-pad": ("confirmed", 1)}
 
