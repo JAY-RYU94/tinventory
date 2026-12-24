@@ -1,17 +1,27 @@
 import { Fragment, useState } from "react";
+import { AdminNote } from "./form-controls";
+import { adminOnlyReason } from "./session";
 import { GridBody, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
 
+// 정규식은 모두 줄 길이에 비례하는 시간에 끝나야 한다. 모델이 같은 글자를 수만 번 되풀이하면 제곱으로 느려지는 식 하나가 화면을 멈춘다.
 function inlineMarkdown(text) {
   return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, index) => {
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <code key={index}>{part.slice(1, -1)}</code>;
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={index}>{part.slice(2, -2)}</strong>;
-    return part.replace(/\[([^\]]*)\]\(([^)]*)\)/g, "$1");
+    return part.replace(/\[([^[\]]*)\]\([^()]*\)/g, "$1");
   });
 }
 
-const splitTableRow = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
-const listItem = /^\s*([-*+]|\d+\.)\s+(.*)$/;
+const MAX_TABLE_COLUMNS = 30;
+
+// 열 수는 머리글이 정한다. 남는 칸은 마지막 칸에 이어 붙여 내용을 잃지 않는다.
+function splitTableRow(line, width) {
+  const cells = line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+  return cells.length <= width ? cells : [...cells.slice(0, width - 1), cells.slice(width - 1).filter(Boolean).join(" | ")];
+}
+
+const listItem = /^\s*([-*+]|\d+\.)\s+(.*)$/s;
 
 export function ReportMarkdown({ text }) {
   const blocks = [];
@@ -26,7 +36,7 @@ export function ReportMarkdown({ text }) {
       blocks.push(<pre><code>{code.join("\n")}</code></pre>);
       continue;
     }
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,4})\s+(.*)$/s.exec(line);
     if (heading) {
       const Tag = ["h2", "h2", "h3", "h4"][heading[1].length - 1];
       blocks.push(<Tag>{inlineMarkdown(heading[2])}</Tag>);
@@ -36,14 +46,13 @@ export function ReportMarkdown({ text }) {
       blocks.push(<hr />);
       continue;
     }
-    if (/^\s*\|/.test(line) && index < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[index]) && lines[index].includes("-")) {
-      const header = splitTableRow(line);
+    if (/^\s*\|/.test(line) && index < lines.length && /^[\s:|-]+$/.test(lines[index]) && lines[index].includes("-")) {
+      const header = splitTableRow(line, MAX_TABLE_COLUMNS);
       const rows = [];
       index++;
-      while (index < lines.length && /^\s*\|/.test(lines[index])) rows.push(splitTableRow(lines[index++]));
-      const width = rows.reduce((maximum, row) => Math.max(maximum, row.length), header.length);
-      const columns = Array.from({ length: width }, (_, column) => ({
-        title: <>{inlineMarkdown(header[column] || "")}</>,
+      while (index < lines.length && /^\s*\|/.test(lines[index])) rows.push(splitTableRow(lines[index++], header.length));
+      const columns = header.map((title, column) => ({
+        title: <>{inlineMarkdown(title)}</>,
         render: (row) => <>{inlineMarkdown(row[column] || "")}</>,
       }));
       blocks.push(<div className="list-dataset"><GridBody columns={columns} rows={rows}
@@ -72,7 +81,8 @@ export function ReportMarkdown({ text }) {
   return <div className="md">{blocks.map((block, index) => <Fragment key={index}>{block}</Fragment>)}</div>;
 }
 
-export function ReportsList({ rows, columns, create, disabledReason, errorMessage, adminNotice }) {
+export function ReportsList({ rows, columns, create, errorMessage }) {
+  const disabledReason = adminOnlyReason();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function generate() {
@@ -89,7 +99,7 @@ export function ReportsList({ rows, columns, create, disabledReason, errorMessag
   return <div className="list-workspace">
     <div className="page-heading"><h1><Icon name="reports" />AI 종합 분석 리포트</h1></div>
     <div className="notice">리포트 생성 시 조치가 필요한 항목을 먼저 선별하고, 해당 호스트명·설치 버전·CVE/KEV·수집 오류·네트워크 근거만 설정한 AI 엔드포인트로 전송합니다. 조치 항목이 없으면 AI를 호출하지 않습니다. 외부 엔드포인트를 사용하면 설정에서 신뢰 영역을 확인하세요.</div>
-    {adminNotice}
+    <AdminNote />
     {busy && <p className="muted" role="status">생성 중… 집계를 AI 에 보내 분석하는 데 수십 초에서 수 분이 걸릴 수 있습니다.</p>}
     {error && <div className="error" role="alert">{error}</div>}
     <SortableGrid frame={{ title: "생성 이력", icon: "reports", actions }} columns={columns} rows={rows}

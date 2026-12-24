@@ -122,11 +122,16 @@ class SchemaManager:
 
     @staticmethod
     def _rebuild(conn: Connection, table: Table) -> None:
-        """SQLite 는 열의 제약을 바꾸지 못하므로 지금 모델의 구조로 새로 만들어 행을 옮긴다(공식 문서의 절차)."""
+        """SQLite 는 열의 제약을 바꾸지 못하므로 지금 모델의 구조로 새로 만들어 행을 옮긴다(공식 문서의 절차).
+
+        모델에서 없앤 열도 옮긴다. 그 값을 옮기고 열을 지우는 이관은 이 뒤에 실행된다."""
         name, temporary = table.name, f"{table.name}__new"
+        removed = [column for column in inspect(conn).get_columns(name) if column["name"] not in table.columns]
         ddl = str(CreateTable(table).compile(dialect=conn.dialect))
         conn.exec_driver_sql(ddl.replace(f"CREATE TABLE {name}", f"CREATE TABLE {temporary}", 1))
-        columns = ", ".join(column.name for column in table.columns)
+        for column in removed:
+            conn.exec_driver_sql(f"ALTER TABLE {temporary} ADD COLUMN {column['name']} {column['type'].compile(dialect=conn.dialect)}")
+        columns = ", ".join([*table.columns.keys(), *(column["name"] for column in removed)])
         conn.exec_driver_sql(f"INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {name}")
         conn.exec_driver_sql(f"DROP TABLE {name}")
         conn.exec_driver_sql(f"ALTER TABLE {temporary} RENAME TO {name}")

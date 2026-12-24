@@ -65,11 +65,13 @@ def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
     args += f" -CaFile {ps_quote(r'C:\path\to\ca.pem')}" if ca else ""
     args += " -AllowInsecureHttp" if insecure else ""
     return ("& { $ErrorActionPreference = 'Stop'; "
+            # Windows Server 2016 까지는 기본값에 TLS 1.2 가 없다. 0 은 운영체제 설정을 따른다는 뜻이라 그대로 둔다
+            "$p = [Net.ServicePointManager]::SecurityProtocol; if ([int]$p) { [Net.ServicePointManager]::SecurityProtocol = $p -bor [Net.SecurityProtocolType]::Tls12 }; "
             "$f = Join-Path $env:TEMP ('swinv-' + [Guid]::NewGuid().ToString('N') + '.ps1'); try { "
             f"Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 {ps_quote(info['installer_url'])} -OutFile $f; "
             f"if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '{info['installer_sha256']}') "
             "{ throw '설치 스크립트 SHA-256 불일치' }; "
-            f"powershell -NoProfile -ExecutionPolicy Bypass -File $f {args}"
+            fr'& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $f {args}'
             " } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }")
 
 

@@ -29,6 +29,7 @@ from swinventory.agent.masking import MaskingFormatter, TokenMask
 from swinventory.agent.orchestrator import SnapshotOrchestrator
 from swinventory.agent.profiles import PlatformProfile, UnsupportedPlatformError, detect_profile
 from swinventory.agent.runtime.command import CommandRunner, SubprocessRunner
+from swinventory.agent.runtime.directory import DirectoryScanner, LocalDirectoryScanner
 from swinventory.agent.runtime.fs import FileReader, LocalFileReader
 from swinventory.agent.runtime.registry import RegistryReader
 from swinventory.agent.transport import (
@@ -157,6 +158,8 @@ class _Agent:
         snapshot = SnapshotOrchestrator(self.profile(), clock=self.clock).collect()
         for name, error in snapshot.errors.items():
             log.warning("수집기 실패(계속 진행): %s: %s", name, error)
+        for name, reason in snapshot.warnings.items():
+            log.warning("일부만 수집함(계속 진행): %s: %s", name, reason)
         return snapshot
 
     def _server_transport(self) -> SpoolingTransport:
@@ -200,11 +203,11 @@ def _exit_code(command: Callable[[], int]) -> int:
 def main(
     argv: Sequence[str] | None = None, *,
     fs: FileReader | None = None, runner: CommandRunner | None = None,
-    registry: RegistryReader | None = None, system: str | None = None,
+    scanner: DirectoryScanner | None = None, registry: RegistryReader | None = None, system: str | None = None,
     http: HttpClient | None = None, sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), env: Mapping[str, str] | None = None,
 ) -> int:
-    """모든 외부 접근(파일·명령·레지스트리·HTTP·시계)을 주입할 수 있다(테스트용)."""
+    """모든 외부 접근(파일·폴더·명령·레지스트리·HTTP·시계)을 주입할 수 있다(테스트용)."""
     args_in = list(sys.argv[1:] if argv is None else argv)
     if not args_in or args_in[0].startswith("-") and args_in[0] not in {"-h", "--help"}:
         args_in.insert(0, "collect")
@@ -212,7 +215,7 @@ def main(
     mask = _start_logging(args.verbose)
 
     system = system or platform.system()
-    fs, runner = fs or LocalFileReader(), runner or SubprocessRunner()
+    fs, runner, scanner = fs or LocalFileReader(), runner or SubprocessRunner(), scanner or LocalDirectoryScanner()
     if registry is None and system.lower() == "windows":
         from swinventory.agent.runtime.registry import WinRegistryReader  # noqa: PLC0415
         registry = WinRegistryReader()
@@ -220,7 +223,7 @@ def main(
     def execute() -> int:
         cfg = AgentConfig.load(args.config, os.environ if env is None else env, {
             "server_url": args.server_url, "json_dir": args.json_dir, "spool_path": args.spool_path})
-        agent = _Agent(cfg, lambda: detect_profile(fs=fs, runner=runner, registry=registry, system=system,
+        agent = _Agent(cfg, lambda: detect_profile(fs=fs, runner=runner, scanner=scanner, registry=registry, system=system,
                                                    project_scan_roots=cfg.project_scan_roots), http, clock, mask)
         if args.command == "collect":
             return agent.collect(args.require_delivery)

@@ -109,6 +109,33 @@ def test_required_column_becomes_optional_without_losing_rows_indexes_or_referen
         c.execute(text("INSERT INTO item_links (item_id) VALUES (99)"))  # 준비가 끝난 연결은 다시 참조를 검사한다
 
 
+def test_column_removed_from_the_model_keeps_its_values_until_a_migration_moves_them(empty_engines):
+    """SQLite 가 제약을 바꾸려고 테이블을 다시 만들 때 모델에 없는 열을 버리면, 그 값을 옮기려던 이관이 할 일을 잃는다."""
+    engine, _ = empty_engines
+    old = _metadata(extra=False)
+    old.tables["items"].append_column(Column("closed", Integer, nullable=False))
+    old.tables["items"].append_column(Column("due", Integer, nullable=False))
+    old.tables["items"].create(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO items (id, name, closed, due) VALUES (1, 'web', 1, 5), (2, 'db', 0, 7)"))
+    new = _metadata(extra=False)
+    new.tables["items"].append_column(Column("due", Integer, nullable=True))  # 필수를 풀어 테이블을 다시 만들게 한다
+    new.tables["items"].append_column(Column("closed_at", String(32), nullable=True))
+
+    class CloseTime(Migration):
+        version, name = 9, "닫힘을 시각으로"
+
+        def apply(self, conn):
+            conn.execute(text("UPDATE items SET closed_at = :at WHERE closed = 1"), {"at": NOW})
+            conn.execute(text("ALTER TABLE items DROP COLUMN closed"))
+
+    for _ in range(2):
+        SchemaManager(engine, new, [CloseTime()]).upgrade()
+    with engine.connect() as c:
+        assert c.execute(text("SELECT id, name, due, closed_at FROM items ORDER BY id")).all() == [(1, "web", 5, NOW), (2, "db", 7, None)]
+    assert {c["name"] for c in inspect(engine).get_columns("items")} == {"id", "name", "due", "closed_at"}
+
+
 def test_reference_removed_from_the_model_is_dropped_without_losing_rows(empty_engines):
     """모델에서 외래 키를 없애면(이력을 남기려고 참조를 끊는 경우) 기존 DB 도 풀린다. 다른 참조는 그대로다."""
     engine, _ = empty_engines
@@ -210,21 +237,74 @@ def _structure(engine) -> dict:
     return out
 
 
+def _first_deployed(engine) -> None:
+    """첫 배포 때의 테이블을 만든다."""
+    baseline = (BASELINE / f"baseline.{engine.dialect.name}.sql").read_text(encoding="utf-8")
+    with engine.begin() as c:
+        for statement in "\n".join(line for line in baseline.splitlines() if not line.startswith("--")).split(";"):
+            if statement.strip():
+                c.exec_driver_sql(statement)
+
+
 def test_first_deployed_schema_upgrades_to_exactly_the_current_schema(empty_engines):
     """첫 배포 구조의 DB 를 올린 결과가 새로 만든 DB 와 같아야 한다. 이관을 빠뜨린 변경은 여기서 드러난다."""
     from swinventory.server.repo.sql import SqlInventoryRepository
 
     old, new = empty_engines
-    baseline = (BASELINE / f"baseline.{old.dialect.name}.sql").read_text(encoding="utf-8")
-    with old.begin() as c:
-        for statement in "\n".join(line for line in baseline.splitlines() if not line.startswith("--")).split(";"):
-            if statement.strip():
-                c.exec_driver_sql(statement)
+    _first_deployed(old)
     SqlInventoryRepository(old)
     SqlInventoryRepository(new)
     upgraded, created = _structure(old), _structure(new)
     assert set(upgraded) == set(created)
     assert {t: upgraded[t] for t in created if upgraded[t] != created[t]} == {t: created[t] for t in created if upgraded[t] != created[t]}
+
+
+def test_judgements_made_by_people_survive_the_upgrade(empty_engines):
+    """옛 자동 판정에는 배포판이 없어 옮길 수 없다. 다음 동기화가 다시 만든다. 사람의 판정은 버전까지 그대로 남는다."""
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    product = "'dpkg', 'openssl', 'amd64'"
+    with engine.begin() as c:
+        c.exec_driver_sql(f"""INSERT INTO users (id, username, password_hash, role, active, generation, failed_logins, locked_until, created_at)
+            VALUES ('u1', 'alice', '-', 'admin', {'true' if engine.dialect.name == 'postgresql' else 1}, 1, 0, 0, '{NOW}')""")
+        for cve_id, score in (("CVE-1", "'9.8'"), ("CVE-2", "NULL"), ("CVE-3", "'5.0'")):
+            c.exec_driver_sql(f"""INSERT INTO vulnerability_cves (cve_id, description, cvss_score, cvss_metrics, nvd_status, "references", configurations)
+                VALUES ('{cve_id}', '', {score}, '{{}}', '', '[]', '[]')""")
+        for cve_id, source, status, versions in (("CVE-1", "manual", "affected_confirmed", ["1", "2"]), ("CVE-2", "manual", "not_affected", []), ("CVE-3", "osv", "affected_confirmed", ["3"])):
+            c.exec_driver_sql(f"""INSERT INTO vulnerability_product_matches (cve_id, source, name, arch, status, evidence, conditions, affected_versions, match_source, updated_by, updated_at, revision)
+                VALUES ('{cve_id}', {product}, '{status}', '근거', '조건', '[]', '{source}', 'u1', '{NOW}', 3)""")
+            for version in versions:
+                c.exec_driver_sql(f"INSERT INTO vulnerability_match_versions (cve_id, source, name, arch, version, status) VALUES ('{cve_id}', {product}, '{version}', 'affected_confirmed')")
+        c.exec_driver_sql(f"""INSERT INTO vulnerability_match_events (cve_id, source, name, arch, new_status, evidence, changed_by, changed_at)
+            VALUES ('CVE-1', {product}, 'affected_confirmed', '근거', 'u1', '{NOW}')""")
+
+    for _ in range(2):  # 다시 기동해도 그대로다
+        repo = SqlInventoryRepository(engine)
+        confirmed, safe, automatic = (repo.get_vulnerability_match(cve_id, "dpkg", "openssl", "amd64") for cve_id in ("CVE-1", "CVE-2", "CVE-3"))
+        assert (confirmed["status"], confirmed["affected_versions"], confirmed["evidence"], confirmed["conditions"], confirmed["updated_by"]) == (
+            "affected_confirmed", ["1", "2"], "근거", "조건", "u1")
+        assert (safe["status"], safe["match_source"]) == ("not_affected", "manual")
+        assert (automatic["status"], automatic["edited"]) == (None, False)
+        with engine.connect() as c:
+            assert c.execute(text("SELECT cve_id, version FROM vulnerability_match_versions ORDER BY version")).all() == [("CVE-1", "1"), ("CVE-1", "2")]
+            assert c.execute(text("SELECT cve_id, cvss_source FROM vulnerability_cves ORDER BY cve_id")).all() == [("CVE-1", "nvd"), ("CVE-2", ""), ("CVE-3", "nvd")]
+            assert c.execute(text("SELECT changed_by FROM vulnerability_match_events")).all() == [("u1",)]
+
+
+def test_tokens_revoked_before_the_upgrade_stay_revoked(empty_engines):
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    with engine.begin() as c:
+        for name, revoked in (("쓰는 토큰", False), ("회수한 토큰", True)):
+            c.execute(text("INSERT INTO access_tokens (id, token_hash, generation, name, role, kind, created_at, expires_at, revoked) "
+                           "VALUES (:name, :name, 0, :name, 'ingest', 'api', :at, 2000000000, :revoked)"), {"name": name, "at": NOW, "revoked": revoked})
+    rows = {row["name"]: row["revoked_at"] for row in SqlInventoryRepository(engine).list_tokens()}
+    assert rows["쓰는 토큰"] is None
+    assert rows["회수한 토큰"] is not None and rows["회수한 토큰"] > NOW, "언제 회수했는지 모르므로 올린 때부터 센다"
 
 
 def test_starting_twice_on_the_test_database_changes_nothing(repo):

@@ -33,7 +33,7 @@ def test_the_report_is_written_from_what_the_server_sends(repo, clock, fake, cap
     for name in ("web01", "web02"):
         snapshot = make_snapshot(host_id=name, hostname=name, ports=[port("tcp", 6379)]).to_dict()
         assert client.post("/v1/ingest", json=snapshot, headers={"Authorization": "Bearer ing"}).status_code == 200
-    policy = {"rules": [{"os_family": "debian", "min_kernel": "99.0"}]}
+    policy = {"rules": [{"os": "debian", "min_kernel": "99.0"}]}
     assert client.put("/v1/settings/kernel-policy", json=policy, headers=ADMIN).status_code == 200
     connection = {"base_url": f"http://127.0.0.1:{fake.server_port}/v1", "model": "fake-model", "trust_zone": "internal", "api_key": "sk-fake-secret",
                   "extra_headers": [{"name": "X-Gateway", "value": "gateway-secret"}], "auth_header": "X-Gateway"}

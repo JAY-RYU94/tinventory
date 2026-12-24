@@ -29,6 +29,10 @@ where = ["src"]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
 
+[tool.coverage.run]
+source = ["src/swinventory"]
+relative_files = true
+
 [tool.ruff.lint]
 select = ["E9", "F"]
 

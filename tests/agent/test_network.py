@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -33,6 +34,9 @@ IP_JSON = json.dumps([
 ])
 
 
+INTERFACES = json.loads((Path(__file__).parents[2] / "contracts/interface-vectors.json").read_text(encoding="utf-8"))
+
+
 def ip_collector(stdout=IP_JSON, rc=0):
     return IpAddrInterfaces(FakeCommandRunner({IP_ADDR_CMD: CommandResult(rc, stdout)}))
 
@@ -55,6 +59,29 @@ def test_tunnel_pseudo_devices_without_mac_or_address_are_dropped_and_non_mac_is
     odd = json.dumps([{"ifname": "tun9", "operstate": "UP", "link_type": "none", "address": "10.1.1.1",
                        "addr_info": [{"family": "inet", "local": "10.8.0.1", "prefixlen": 24, "scope": "global"}]}])
     assert ip_collector(odd).collect().value == [NetworkInterface("tun9", "", "up", ("10.8.0.1/24",))]   # 주소가 있으면 남기되 MAC 은 비운다
+
+
+@pytest.mark.parametrize("name, collected", [*((n, False) for n in INTERFACES["linux"]["skipped"]), *((n, True) for n in INTERFACES["linux"]["collected"])])
+def test_shared_interface_names(name, collected):
+    device = {"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",
+              "addr_info": [{"family": "inet", "local": "10.0.0.5", "prefixlen": 24, "scope": "global"}]}
+    assert [i.name for i in ip_collector(json.dumps([device])).collect().value] == ([name] if collected else [])
+
+
+def test_a_busy_kubernetes_node_reports_only_its_own_interfaces():
+    """파드마다 호스트 쪽 장치가 하나씩 생긴다. 이름은 CNI 마다 다르지만 모두 다른 네임스페이스로 이어지고 이 호스트의 주소가 없다."""
+    names = [f"{prefix}{n:011x}" for prefix in ("cali", "lxc", "eni", "azv", "gke", "") for n in range(260)]
+    pods = [{"ifindex": 10 + n, "link_index": 2, "ifname": name, "operstate": "UP", "link_type": "ether", "address": "ee:ee:ee:ee:ee:ee",
+             "link_netnsid": n, "addr_info": [{"family": "inet6", "local": "fe80::ecee:eeff:feee:eeee", "prefixlen": 64, "scope": "link"}]}
+            for n, name in enumerate(names)]
+    assert [i.name for i in ip_collector(json.dumps([*pods, *json.loads(IP_JSON)])).collect().value] == ["docker0", "eth0", "eth1", "wg0"]
+
+
+def test_the_agent_in_a_system_container_reports_its_own_interface():
+    """컨테이너 안에서 보면 자기 eth0 도 다른 네임스페이스로 이어진 장치다."""
+    own = json.dumps([{"ifindex": 2, "link_index": 5, "ifname": "eth0", "operstate": "UP", "link_type": "ether", "address": "02:42:ac:11:00:02",
+                       "link_netnsid": 0, "addr_info": [{"family": "inet", "local": "10.244.1.5", "prefixlen": 32, "scope": "global"}]}])
+    assert ip_collector(own).collect().value == [NetworkInterface("eth0", "02:42:ac:11:00:02", "up", ("10.244.1.5/32",))]
 
 
 @pytest.mark.parametrize("runner,why", [
@@ -136,23 +163,42 @@ def test_malformed_proc_line_is_a_failure_not_silently_skipped():
 # --- Windows (Fake 로만 검증) -----------------------------------------------
 
 def test_windows_interfaces_merge_adapters_and_addresses():
-    adapters = json.dumps([{"Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"},
-                           {"Name": "Ethernet 2", "MacAddress": "00-15-5D-0A-0B-0C", "Status": "Disconnected"}])
+    adapters = json.dumps([{"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"},
+                           {"InterfaceIndex": 7, "Name": "Ethernet 2", "MacAddress": "00-15-5D-0A-0B-0C", "Status": "Disconnected"}])
     addrs = json.dumps([
-        {"InterfaceAlias": "Ethernet", "IPAddress": "10.1.2.3", "PrefixLength": 24},
-        {"InterfaceAlias": "Ethernet", "IPAddress": "fe80::1%12", "PrefixLength": 64},
-        {"InterfaceAlias": "Ethernet", "IPAddress": "2001:db8::9", "PrefixLength": 64},
-        {"InterfaceAlias": "Loopback Pseudo-Interface 1", "IPAddress": "127.0.0.1", "PrefixLength": 8},
-        {"InterfaceAlias": "Ethernet 2", "IPAddress": "169.254.1.1", "PrefixLength": 16}])
+        {"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24},
+        {"InterfaceIndex": 12, "IPAddress": "fe80::1%12", "PrefixLength": 64},
+        {"InterfaceIndex": 12, "IPAddress": "2001:db8::9", "PrefixLength": 64},
+        {"InterfaceIndex": 1, "IPAddress": "127.0.0.1", "PrefixLength": 8},
+        {"InterfaceIndex": 7, "IPAddress": "169.254.1.1", "PrefixLength": 16}])
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
     assert res.ok
     assert res.value == [NetworkInterface("Ethernet", "00:15:5d:01:02:03", "up", ("10.1.2.3/24", "2001:db8::9/64")),
                          NetworkInterface("Ethernet 2", "00:15:5d:0a:0b:0c", "down", ())]
 
 
+def test_shared_windows_interface_names():
+    names = INTERFACES["windows"]["collected"]
+    adapters = json.dumps([{"InterfaceIndex": i, "Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"}
+                           for i, n in enumerate([*names, *INTERFACES["windows"]["skipped"]])])
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, "")})).collect()
+    assert [i.name for i in res.value] == sorted(names)
+
+
+def test_long_windows_interface_names_are_shortened_but_stay_distinct():
+    """서버는 64자를 넘는 이름의 인터페이스를 주소째 버린다."""
+    first, second, longest = (f"vEthernet ({'x' * 60} - {n})" for n in ("A", "B", "C"))
+    adapters = json.dumps([{"InterfaceIndex": i, "Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"} for i, n in enumerate((first, second, longest[:64]))])
+    addrs = json.dumps({"InterfaceIndex": 0, "IPAddress": "10.1.2.3", "PrefixLength": 24})
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
+    names = [i.name for i in res.value]
+    assert len(set(names)) == 3 and [len(n) for n in names] == [64, 64, 64] and longest[:64] in names
+    assert [i.addresses for i in res.value if i.name != longest[:64] and i.addresses] == [("10.1.2.3/24",)]
+
+
 def test_windows_single_object_json_is_normalized():
-    adapters = json.dumps({"Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
-    addrs = json.dumps({"InterfaceAlias": "Ethernet", "IPAddress": "10.1.2.3", "PrefixLength": 24})
+    adapters = json.dumps({"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
+    addrs = json.dumps({"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24})
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
     assert res.ok and res.value[0].addresses == ("10.1.2.3/24",)
 

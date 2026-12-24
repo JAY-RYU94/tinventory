@@ -22,8 +22,8 @@ up --build
 
 echo "--- 컨트롤 노드와 대상 서버 준비"
 quiet docker build -t "$RUN-control:1" - <<'DOCKERFILE'
-FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client openssl && pip install ansible-core ansible-lint
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client openssl && pip install ansible-core==2.22.1 ansible-lint==26.11.1
 DOCKERFILE
 quiet docker run -d --name "$RUN-control" --network "$NET" -v "$PWD/deploy:/repo/deploy:ro" "$RUN-control:1" sleep infinity
 quiet on control ssh-keygen -q -t ed25519 -N '' -f /root/id
@@ -95,14 +95,14 @@ says "  이유를 알린다" "에이전트의 SHA-256 이 다릅니다"
 same "  설치된 에이전트·설정·토큰은 그대로다" "$before" "$(for n in $TARGETS; do installed "$n"; done)"
 
 echo "--- 재등록"
-token_id=$(admin /v1/tokens | field "next(t['id'] for t in d if t['host_id'] == '$(host_id ubuntu)')")
+token_id=$(admin "/v1/tokens?host_id=$(host_id ubuntu)" | field "d['items'][0]['id']")
 quiet admin "/v1/tokens/$token_id" -X DELETE
 exits 6 "[ubuntu] 회수한 토큰으로는 수집하지 못한다" agent ubuntu collect
 check "[ubuntu] swinv_force 로 다시 등록한다" deploy -e swinv_force=true --limit ubuntu -vvv
 check "[ubuntu] 다시 수집한다" agent ubuntu collect --require-delivery
 
 echo "--- 토큰 비노출"
-says "-vvv 로그를 남겼다" '"module_args"' "$TMP/ansible.log"
+says "-vvv 로그를 남겼다" "SSH: EXEC" "$TMP/ansible.log"
 for n in $TARGETS; do
   on "$n" cat /root/argv >"$TMP/argv-$n"
   says "[$n] 설치 명령의 인자를 기록했다" "--token-file" "$TMP/argv-$n"

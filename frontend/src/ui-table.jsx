@@ -9,27 +9,30 @@ const columnIcons = new Map([
 ]);
 
 function HeaderCell({ column, index, active, direction, toggle }) {
-  const className = classes("grid-cell grid-column", column.headerClass, column.cls, column.align === "right" && "numeric");
+  const className = classes("grid-cell grid-column", column.cls, column.align === "right" && "numeric");
   const label = column.title || column.srTitle || "표시";
   const title = column.title || <span className="sr-only">{label}</span>;
   const icon = column.icon || columnIcons.get(column.title);
   if (!column.sort && !column.serverSort) {
-    if (icon) return <th scope="col" className={className}><span className="grid-column-label"><Icon name={icon} />{title}</span></th>;
-    if (!column.title) return <th scope="col" className={className}>{title}</th>;
-    return <th scope="col" className={className}>{column.title}</th>;
+    return <th scope="col" className={className}>
+      {icon ? <span className="grid-column-label"><Icon name={icon} />{title}</span> : title}
+    </th>;
   }
   const descending = direction === "desc";
   return <th scope="col" className={className} aria-sort={active ? (descending ? "descending" : "ascending") : undefined}>
     <button type="button" className="sort" data-col={index} onClick={() => toggle(index)}
-      aria-label={`${label} 정렬${active ? (descending ? " 내림차순" : " 오름차순") : ""}`}
-      title={column.sortHint}>
+      aria-label={`${label} 정렬${active ? (descending ? " 내림차순" : " 오름차순") : ""}`}>
       {icon && <Icon name={icon} />}{title}
       <span className="arrow" aria-hidden="true">{active ? (descending ? "↓" : "↑") : ""}</span>
     </button>
   </th>;
 }
 
-export function DataTable({ columns, rows, options, sortIndex, direction, toggle }) {
+// 펼칠 수 있는 표(options.renderExpanded)에서 행을 여닫는 칸의 render
+export const expandCell = (label, className) => (row, { expanded, toggle }) => <button type="button"
+  className={classes("row-expand-toggle", className)} aria-expanded={expanded} onClick={toggle}>{label(row)}</button>;
+
+function DataTable({ columns, rows, options, sortIndex, direction, toggle }) {
   const [expandedRows, setExpandedRows] = useState(() => new Set());
   const expandable = typeof options.renderExpanded === "function";
   return <table className={classes("data-grid", options.fixed && "grid-fixed", options.pinFirst && "grid-pin-first", options.tableClass)}
@@ -47,7 +50,7 @@ export function DataTable({ columns, rows, options, sortIndex, direction, toggle
         return next;
       });
       return <Fragment key={key}>
-        <tr className={classes(options.rowClass?.(row), expanded && "has-expanded-row")}>
+        <tr className={classes(expanded && "has-expanded-row")}>
           {columns.map((column, index) => {
             const Cell = column.rowHeader ? "th" : "td";
             return <Cell key={index} scope={column.rowHeader ? "row" : undefined}
@@ -63,7 +66,7 @@ export function DataTable({ columns, rows, options, sortIndex, direction, toggle
   </table>;
 }
 
-const collator = new Intl.Collator("ko", { numeric: true, sensitivity: "base" });
+export const collator = new Intl.Collator("ko", { numeric: true, sensitivity: "base" });
 const blank = (value) => value === null || value === undefined || value === "" || (typeof value === "number" && Number.isNaN(value));
 const compare = (left, right) => (typeof left === "number" && typeof right === "number"
   ? left - right
@@ -76,17 +79,15 @@ export function orderedRows(rows, column, direction) {
   return [...present, ...keyed.filter((item) => blank(item.key))].map((item) => item.row);
 }
 
-
-export function GridToolbar({ children }) {
+function GridToolbar({ children }) {
   return <div className="grid-filters" role="group" aria-label="표 검색 및 정렬">{children}</div>;
 }
 
-export function GridFrame({ title, icon, count, countUnit = "개", countLabel, actions, toolbar, children, as: Heading = "h2" }) {
+export function GridFrame({ title, icon, count, countUnit = "개", actions, toolbar, children, as: Heading = "h2" }) {
   return <section className="list-dataset dataset-framed" aria-label={typeof title === "string" ? title : undefined}>
     <div className="grid-heading">
       <Heading className="grid-heading-title">{icon && <Icon name={icon} />}{title}</Heading>
-      {count != null && <span className="grid-toolbar-count" role={countLabel ? "status" : undefined}
-        aria-label={countLabel}>{count.toLocaleString("ko-KR")}{countUnit}</span>}
+      {count != null && <span className="grid-toolbar-count">{count.toLocaleString("ko-KR")}{countUnit}</span>}
       {actions && <div className="grid-heading-actions">{actions}</div>}
     </div>
     {toolbar && <GridToolbar>{toolbar}</GridToolbar>}
@@ -94,7 +95,7 @@ export function GridFrame({ title, icon, count, countUnit = "개", countLabel, a
   </section>;
 }
 
-export function GridFilter({ label, active, children }) {
+function GridFilter({ label, active, children }) {
   return <span className={`grid-filter${active ? " is-active" : ""}`}>
     <span className="grid-filter-label">{label}</span>{children}
   </span>;
@@ -119,13 +120,14 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
   const enabled = limited.filter(({ option: [, , disabled] }) => !disabled);
   const safeActiveIndex = Math.min(activeIndex, Math.max(0, enabled.length - 1));
   const activeOption = enabled[safeActiveIndex];
+  const activeId = activeOption && `${id}-option-${activeOption.index}`;
 
   useEffect(() => {
     if (open) searchInput.current?.focus();
   }, [open]);
   useEffect(() => {
-    if (open) document.getElementById(activeOption ? `${id}-option-${activeOption.index}` : "")?.scrollIntoView({ block: "nearest" });
-  }, [open, id, activeOption?.index]);
+    if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [open, activeId]);
   useEffect(() => {
     if (!open) return undefined;
     const closeOutside = (event) => {
@@ -194,7 +196,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
           <Icon name="search" />
           <input ref={searchInput} type="search" role="combobox" aria-label={`${ariaLabel} 검색`}
             aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
-            aria-activedescendant={activeOption ? `${id}-option-${activeOption.index}` : undefined}
+            aria-activedescendant={activeId}
             autoComplete="off" placeholder={`${label} 검색`} value={query}
             onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }}
             onKeyDown={(event) => {
@@ -250,8 +252,10 @@ export function GridSearch({ label, placeholder, value, onChange, inputRef, maxL
   </label>;
 }
 
-export function GridBody({ columns, rows, options = {}, sortIndex = -1, direction = "asc", toggle, emptyMessage, pageSize = 200, footer, beforeRows }) {
-  const [limit, setLimit] = useState(pageSize);
+const ROWS_AT_ONCE = 200; // 나머지는 '더 보기'로 잇는다
+
+export function GridBody({ columns, rows, options = {}, sortIndex = -1, direction = "asc", toggle, emptyMessage, footer, beforeRows }) {
+  const [limit, setLimit] = useState(ROWS_AT_ONCE);
   const scroll = useRef(null);
   const focusAfterMore = useRef(false);
   const remaining = rows.length - limit;
@@ -268,11 +272,11 @@ export function GridBody({ columns, rows, options = {}, sortIndex = -1, directio
       <DataTable columns={columns} rows={visibleRows} options={options} sortIndex={sortIndex} direction={direction} toggle={toggle} />
     </div>
     {!rows.length && <div className="empty">{emptyMessage}</div>}
-    {rows.length > pageSize && <div className="more">
+    {rows.length > ROWS_AT_ONCE && <div className="more">
       <button type="button" hidden={remaining <= 0} onClick={() => {
-        focusAfterMore.current = remaining <= pageSize;
-        setLimit((current) => current + pageSize);
-      }}>{Math.min(pageSize, Math.max(0, remaining))}개 더 보기</button>
+        focusAfterMore.current = remaining <= ROWS_AT_ONCE;
+        setLimit((current) => current + ROWS_AT_ONCE);
+      }}>{Math.min(ROWS_AT_ONCE, Math.max(0, remaining))}개 더 보기</button>
       <span className="muted" role="status">전체 {rows.length}개 중 {Math.min(limit, rows.length)}개 표시</span>
     </div>}
     {footer}

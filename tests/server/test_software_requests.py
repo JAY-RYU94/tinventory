@@ -4,10 +4,11 @@ from fastapi.testclient import TestClient
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
+from tests.server.access import create_user
 from tests.server.test_api import AD, ING, RD
 from tests.server.conftest import make_snapshot
 
-PASSWORD = "long-test-password-2026"
+PASSWORD = "software-approval-test-2026"
 KEY = "software-request-test-key-" + "x" * 40
 
 
@@ -18,9 +19,7 @@ def client(repo, clock):
 
 
 def _user(client, username: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD, json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, username: str) -> dict:
@@ -84,7 +83,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
     assert client.post("/v1/software-requests", headers=request_headers, json=removed_field).status_code == 422
     created = client.post("/v1/software-requests", headers=request_headers, json=body)
     assert created.status_code == 201, created.text
-    item = created.json()
+    [item] = created.json()["requests"]
     assert "license_evidence" not in item
     assert item["request_no"].startswith("SW-") and item["status"] == "submitted"
     assert client.post("/v1/software-requests", headers=request_headers, json=body).status_code == 409
@@ -128,7 +127,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     assert approved.json()["approvals"][0]["effective_state"] == "active"
     already = client.post("/v1/software-requests", headers=request_headers, json=body)
-    assert already.status_code == 409 and already.json()["detail"] == "유효한 승인이 이미 있습니다."
+    assert already.status_code == 409 and "유효한 승인이 이미 있습니다." in already.json()["detail"]
     cancelled = client.post(f"/v1/software-requests/{item['id']}/actions", headers=admin_headers,
         json={"action": "revoke_approval", "expected_revision": 6, "reason": "계약 종료"})
     assert cancelled.status_code == 200

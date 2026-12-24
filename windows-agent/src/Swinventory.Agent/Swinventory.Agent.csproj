@@ -10,5 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Swinventory.Agent.Tests" />
+    <!-- 남이 스캔 경로에 둔 잠금 파일 때문에 서버의 메모리를 다 쓰지 않게 한다. 넘으면 프로젝트 의존성 수집만 실패한다 -->
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="1073741824" />
   </ItemGroup>
 </Project>
