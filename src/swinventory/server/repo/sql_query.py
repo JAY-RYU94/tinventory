@@ -2,14 +2,39 @@
 from __future__ import annotations
 
 import ipaddress
+import json
+from typing import Iterable
 
-from sqlalchemy import Connection, Table
+from sqlalchemy import ColumnElement, Connection, Table
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 
 def upsert(conn: Connection, table: Table):
     """ON CONFLICT 를 지원하는 INSERT. 두 DB 의 문법은 같지만 SQLAlchemy 가 방언별 함수로 나눠 둔다."""
     return (postgresql if conn.dialect.name == "postgresql" else sqlite).insert(table)
+
+
+class _Elements(FunctionElement[str]):
+    """JSON 배열을 담은 바인드 하나를 행으로 푸는 하위 쿼리."""
+
+    inherit_cache = True
+
+
+@compiles(_Elements, "sqlite")
+def _sqlite_elements(element, compiler, **kw) -> str:
+    return f"(SELECT value FROM json_each({compiler.process(element.clauses, **kw)}))"
+
+
+@compiles(_Elements, "postgresql")
+def _postgresql_elements(element, compiler, **kw) -> str:
+    return f"(SELECT jsonb_array_elements_text(CAST({compiler.process(element.clauses, **kw)} AS JSONB)))"
+
+
+def one_of(column: ColumnElement[str], values: Iterable[str]) -> ColumnElement[bool]:
+    """column IN (values). 값의 수가 호스트 수를 따라가는 곳에 쓴다: 바인드 하나에 모두 담아 쿼리의 변수 수 한도에 걸리지 않는다."""
+    return column.op("IN", is_comparison=True)(_Elements(json.dumps(list(values))))
 
 
 def escape_like(text: str) -> str:

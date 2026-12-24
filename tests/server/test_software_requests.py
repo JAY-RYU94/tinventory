@@ -84,7 +84,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
     assert client.post("/v1/software-requests", headers=request_headers, json=removed_field).status_code == 422
     created = client.post("/v1/software-requests", headers=request_headers, json=body)
     assert created.status_code == 201, created.text
-    item = created.json()
+    [item] = created.json()["requests"]
     assert "license_evidence" not in item
     assert item["request_no"].startswith("SW-") and item["status"] == "submitted"
     assert client.post("/v1/software-requests", headers=request_headers, json=body).status_code == 409
@@ -128,7 +128,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     assert approved.json()["approvals"][0]["effective_state"] == "active"
     already = client.post("/v1/software-requests", headers=request_headers, json=body)
-    assert already.status_code == 409 and already.json()["detail"] == "유효한 승인이 이미 있습니다."
+    assert already.status_code == 409 and "유효한 승인이 이미 있습니다." in already.json()["detail"]
     cancelled = client.post(f"/v1/software-requests/{item['id']}/actions", headers=admin_headers,
         json={"action": "revoke_approval", "expected_revision": 6, "reason": "계약 종료"})
     assert cancelled.status_code == 200

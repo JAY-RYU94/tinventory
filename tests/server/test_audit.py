@@ -65,7 +65,7 @@ def world(client, repo, service):
         "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
     assert single.status_code == 201, single.text
     report = repo.add_report(AT, "m", "본문", {}, None, None)
-    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report}
+    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json()["requests"][0], "report": report}
 
 
 def _scenarios(w) -> dict[tuple[str, str], Call]:

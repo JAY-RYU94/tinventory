@@ -30,6 +30,7 @@ from swinventory.server.api import network as network_api
 from swinventory.server.api import read as read_api
 from swinventory.server.api import reports as reports_api
 from swinventory.server.api import settings as settings_api
+from swinventory.server.api import software_approvals as software_approvals_api
 from swinventory.server.api import software_inventory as software_inventory_api
 from swinventory.server.api import software_requests as software_requests_api
 from swinventory.server.api import vulnerabilities as vulnerabilities_api
@@ -45,6 +46,7 @@ from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
 from swinventory.server.secrets import SecretBox
+from swinventory.server.services.approval_overview import ApprovalSection
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
 
@@ -139,7 +141,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access))
     asset_service = AssetService(repo)
-    overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours)], clock)
+    overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours), ApprovalSection(repo)], clock)
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_inventory_api.build_router(repo, access, asset_service))
     include_router(containers_api.build_router(repo, asset_service, access, clock))
@@ -149,7 +151,9 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(network_api.build_router(repo, access, asset_service, clock))
     include_router(settings_api.build_router(repo, access, policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, access, reports))
-    include_router(software_requests_api.build_router(repo, accounts, asset_service, access, clock))
+    include_router(software_requests_api.build_router(repo, accounts, asset_service, access, clock,
+                                                      allow_self_approval=settings.allow_self_approval))
+    include_router(software_approvals_api.build_router(repo, access, asset_service, clock))
     include_router(audit_api.build_router(repo, access))
     vulnerability_feeds = VulnerabilityFeedService(repo, clock, nvd_api_key=env.get("SWINV_NVD_API_KEY"))
     include_router(vulnerabilities_api.build_router(repo, accounts, vulnerability_feeds, access, clock))

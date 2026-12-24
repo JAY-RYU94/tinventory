@@ -20,6 +20,7 @@ REQUESTER = {
     ("GET", "/v1/software-request-batches"), ("GET", "/v1/software-request-batches/{batch_id}"),
     ("POST", "/v1/software-requests"), ("POST", "/v1/software-requests/{request_id}/actions"),
     ("POST", "/v1/software-request-batches"), ("POST", "/v1/software-request-batches/{batch_id}/actions"),
+    ("GET", "/v1/software-approvals/expiring"),
 }
 # 승인 업무는 요청자와 관리자만 쓴다(조회 역할은 403).
 APPROVAL = {r for r in REQUESTER if "software-request" in r[1]}
@@ -27,6 +28,7 @@ READ = {
     ("GET", "/v1/overview"), ("GET", "/v1/kernels"), ("GET", "/v1/kernels/hosts"), ("GET", "/v1/settings/kernel-policy"),
     ("GET", "/v1/software"), ("GET", "/v1/software-hosts"), ("GET", "/v1/software/{name:path}"), ("GET", "/v1/software-catalog"),
     ("GET", "/v1/software-versions"), ("GET", "/v1/software-installations"), ("GET", "/v1/software-products"),
+    ("GET", "/v1/software-approvals/unapproved"), ("GET", "/v1/software-approvals/unapproved/hosts"),
     ("GET", "/v1/software-classification-history"), ("GET", "/v1/network/ips"), ("GET", "/v1/network/ip-ranges"),
     ("GET", "/v1/network/ip-conflicts"), ("GET", "/v1/network/ports"), ("GET", "/v1/network/listening"),
     ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name:path}"), ("GET", "/v1/k8s/clusters"),
