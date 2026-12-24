@@ -15,11 +15,14 @@ from swinventory.server.services.ingest import IngestService
 
 T0 = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
 SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트가 보내는 OS. 뒤의 셋은 판정하지 못하는 OS 다
+    "Debian:13": OsInfo("debian", "Debian GNU/Linux 13 (trixie)", "13"),
     "Debian:12": OsInfo("debian", "Debian GNU/Linux 12 (bookworm)", "12"),
     "Debian:11": OsInfo("debian", "Debian GNU/Linux 11 (bullseye)", "11"),
     "Ubuntu:22.04:LTS": OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04"),
+    "Ubuntu:20.04:LTS": OsInfo("debian", "Ubuntu 20.04.6 LTS", "20.04"),
     "Ubuntu:23.10": OsInfo("debian", "Ubuntu 23.10", "23.10"),
     "Rocky Linux:9": OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4"),
+    "Rocky Linux:8": OsInfo("rhel", "Rocky Linux 8.10 (Green Obsidian)", "8.10"),
     "AlmaLinux:8": OsInfo("rhel", "AlmaLinux 8.10 (Cerulean Leopard)", "8.10"),
     "RHEL": OsInfo("rhel", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4"),
     "Amazon": OsInfo("rhel", "Amazon Linux 2023", "2023"),

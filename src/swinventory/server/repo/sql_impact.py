@@ -344,9 +344,10 @@ class Impacts:
         return reduce(or_, (servers.get(variant, 0) for variant in waiting), 0).bit_count()
 
     def unassessed_systems(self) -> list[dict[str, Any]]:
-        """OS 패키지를 판정하지 못하는 서버를 OS 별로 센다. 지원하지 않는 배포판과, 조회를 끄거나 거절당했거나 아직 조회하지 않은 배포판이다."""
+        """OS 패키지를 판정하지 못하는 서버를 OS 별로 센다. 우리가 지원하지 않거나 제조사의 지원이 끝난 배포판과, 조회를 끄거나 거절당했거나 아직 조회하지
+        않은 배포판이다. 걸린 것이 몇 개 있어도 걸리지 않은 것을 믿을 수 없으면 판정한 것이 아니다."""
         h, l = S.hosts, _LOOKUP
-        answered = set(self._conn.scalars(select(l.c.ecosystem).distinct().where((l.c.otherwise != IMPACTS[NOT_ASSESSED]) | l.c.finding_set.is_not(None))))
+        answered = set(self._conn.scalars(select(l.c.ecosystem).distinct().where(l.c.otherwise != IMPACTS[NOT_ASSESSED])))
         systems = self._conn.execute(select(h.c.os_name, h.c.os_version, func.count()).group_by(h.c.os_name, h.c.os_version))
         rows = [{"os_name": name, "os_version": version, "host_count": number} for name, version, number in systems
                 if answered.isdisjoint(ecosystem(source, name, version) for source in OS_SOURCES)]
