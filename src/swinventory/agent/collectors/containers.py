@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from swinventory.agent.collectors.base import BaseCollector
 from swinventory.agent.runtime.fs import FileReader
-from swinventory.common.containers import normalize_image_ref, split_image
+from swinventory.common.containers import normalize_image_ref
 from swinventory.common.hardware import clean_text
 from swinventory.common.models import ContainerRecord, K8sNodeInfo
 
