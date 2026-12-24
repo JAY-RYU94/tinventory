@@ -75,7 +75,7 @@ public static class HardwareCommands
 
     // HypervisorPresent 는 Hyper-V 역할이 있는 물리 서버에서도 참이라 쓰지 않는다 — 제조사·모델 문자열로만 판정한다.
     public static readonly IReadOnlyList<string> System = Ps("Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,Domain,PartOfDomain,DNSHostName");
-    // Win32_BIOS.SerialNumber 는 관리자 권한 없이 조회된다(실제 Windows 에서 LOCAL SERVICE 로는 검증하지 못했다).
+    // Win32_BIOS.SerialNumber 는 관리자 권한 없이 조회된다. LOCAL SERVICE 로도 되는지는 scripts/e2e_windows_install.ps1 이 확인한다.
     public static readonly IReadOnlyList<string> Bios = Ps("Get-CimInstance Win32_BIOS | Select-Object SerialNumber");
 }
 
@@ -86,7 +86,7 @@ public sealed class WinHardware(ICommandRunner runner) : CollectorBase<(string S
     protected override (string System, string Bios) Run()
     {
         var sys = runner.Run(HardwareCommands.System, TimeSpan.FromSeconds(60));
-        if (sys.ExitCode != 0) throw new InvalidOperationException($"powershell exited {sys.ExitCode}: {(sys.Stderr.Length > 0 ? sys.Stderr : sys.Stdout).Trim()}");
+        if (sys.ExitCode != 0) throw new InvalidOperationException($"장비 정보를 조회하지 못했습니다(종료 코드 {sys.ExitCode}): {(sys.Stderr.Length > 0 ? sys.Stderr : sys.Stdout).Trim()}");
         string bios;
         try   // 시리얼만 못 얻어도 나머지 장비 정보는 남긴다
         {
@@ -111,7 +111,7 @@ public sealed class WinHardware(ICommandRunner runner) : CollectorBase<(string S
     private static string Str(JsonElement? e, string name) =>
         e is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? HardwareRules.CleanText(v.GetString()) : "";
 
-    protected override HardwareInfo Parse((string System, string Bios) raw)
+    protected override Parsed<HardwareInfo> Parse((string System, string Bios) raw)
     {
         var sys = First(raw.System);
         var vendor = Str(sys, "Manufacturer");

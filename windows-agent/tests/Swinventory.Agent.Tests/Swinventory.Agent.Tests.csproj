@@ -20,7 +20,7 @@
     <ProjectReference Include="..\..\src\Swinventory.Agent\Swinventory.Agent.csproj" />
     <!-- 공유 계약 예시(Python 서버와 같은 파일) -->
     <Content Include="..\..\..\contracts\golden\*.json" Link="golden\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <!-- 장비 판정 규칙의 공유 conformance 벡터(Python 과 같은 파일) -->
-    <Content Include="..\..\..\contracts\hardware-vectors.json" Link="contracts\hardware-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 수집 규칙의 공유 conformance 벡터(Python 과 같은 파일) -->
+    <Content Include="..\..\..\contracts\*-vectors.json" Link="contracts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

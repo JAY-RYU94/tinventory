@@ -4,7 +4,7 @@
   실제 Windows 에서 install.ps1 과 에이전트를 설치부터 제거까지 실행해 확인합니다(CI 의 Windows 실행기용).
 
 .DESCRIPTION
-  로컬 사용자·예약 작업·신뢰하는 인증 기관을 만들었다가 지우므로 일회용 컴퓨터에서만 실행하세요. swinventory 가 이미 있는 컴퓨터에서는 시작하지 않습니다.
+  로컬 사용자·예약 작업·신뢰하는 인증 기관·C:\src\swinv-e2e 폴더를 만들었다가 지우므로 일회용 컴퓨터에서만 실행하세요. swinventory 가 이미 있는 컴퓨터에서는 시작하지 않습니다.
   전제: 관리자 권한, 이 저장소의 서버가 설치된 Python, win-x64 로 게시한 에이전트.
   install.ps1 은 Windows PowerShell 5.1 로 실행하고, 업그레이드는 PowerShell 7 이 있으면 그것으로도 한 번 더 합니다.
   확인마다 PASS 나 FAIL 을 한 줄씩 냅니다. 종료 코드: 0 모두 통과 · 1 실패가 있음 · 2 전제가 맞지 않음
@@ -32,6 +32,7 @@ $Exe = Join-Path $InstallDir 'swinventory-agent.exe'
 $ConfigPath, $TokenPath, $SpoolDir, $LogDir = 'agent.json', 'token', 'spool', 'logs' | ForEach-Object { Join-Path $DataDir $_ }
 $LogFile = Join-Path $LogDir 'agent.log'
 $TaskName = 'swinventory-agent'
+$ProjectDir = 'C:\src\swinv-e2e'   # 에이전트가 설정 없이도 훑는 경로의 안
 
 $System, $LocalService, $Administrators = 'S-1-5-18', 'S-1-5-19', 'S-1-5-32-544'
 $TestUser = 'swinv-e2e'
@@ -50,6 +51,12 @@ function Check([string]$What, $Passed, [string]$Detail) {
 
 function Check-Exit([string]$What, $Result, [int]$Expected) {
     Check "$What(종료 코드 $Expected)" ($Result.Code -eq $Expected) "종료 코드 $($Result.Code)`n$($Result.Text)"
+}
+
+# 이 컴퓨터의 값이 서버에 모두 있는지 본다
+function Check-Sent([string]$What, [string[]]$Here, [string[]]$Sent) {
+    $missing = @($Here | Where-Object { $Sent -cnotcontains $_ })
+    Check "$What($($Here.Count)개)" ($Here -and -not $missing) "서버에 없는 것: $($missing -join ', ')`n서버에 있는 것: $($Sent -join ', ')"
 }
 
 # 한 시나리오가 예외로 멈춰도 다음 것은 계속한다
@@ -131,6 +138,30 @@ function Revoke-HostToken {
     foreach ($token in $issued.items | Where-Object { -not $_.revoked_at }) {
         [void](Invoke-Api "/v1/tokens/$($token.id)" -Token $Tokens.Admin -Method Delete)
     }
+}
+
+# --- Windows 의 명령으로 본 이 컴퓨터 ---------------------------------------------
+
+# 켜져 있고 IPv4 주소가 있는 어댑터의 MAC 과 주소. 주소가 없는 것은 다른 어댑터의 밑에서만 쓰인다(Azure 의 Mellanox 가상 어댑터 등).
+function Get-Adapter {
+    foreach ($adapter in Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }) {
+        $addresses = @(Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+        if ($addresses) { @("$($adapter.MacAddress)".Replace('-', ':').ToLowerInvariant()) + $addresses | Where-Object { $_ } | ForEach-Object { "$($adapter.Name) $_" } }
+    }
+}
+
+# 다른 컴퓨터가 닿을 수 있는 TCP 포트
+function Get-OpenPort {
+    foreach ($socket in Get-NetTCPConnection -State Listen) {
+        $address = [Net.IPAddress]($socket.LocalAddress -replace '%.*')
+        if (-not [Net.IPAddress]::IsLoopback($address)) { "$address $($socket.LocalPort)" }
+    }
+}
+
+function Test-RebootPending {
+    $markers = 'Component Based Servicing\RebootPending', 'WindowsUpdate\Auto Update\RebootRequired'
+    [bool]($markers | Where-Object { Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\$_" })
 }
 
 # --- 설치된 것 ------------------------------------------------------------------
@@ -333,6 +364,33 @@ try {
         Check 'doctor 가 여러 서버용 등록 토큰을 알아본다' ($doctor.Code -eq 1 -and $doctor.Text -match '(?m)^FAIL .*등록용 토큰') $doctor.Text
     }
 
+    # LOCAL SERVICE 가 보낸 값을 관리자가 본 값과 견준다. 권한이 모자라면 오류 없이 빠지는 값도 있다.
+    Scenario '수집한 값' {
+        [void](New-Item -ItemType Directory -Path $ProjectDir)
+        "django==4.2.1`r`nflask==3.0.2 ; python_version >= '3.10'" > "$ProjectDir\requirements.txt"   # Windows PowerShell 의 > 는 UTF-16 으로 쓴다
+        $open = @(Get-OpenPort)
+        $result = Invoke-Collection
+        $open = @(Get-OpenPort | Where-Object { $open -contains $_ })   # 수집하는 사이에 열리거나 닫힌 포트는 뺀다
+        Check '예약 작업으로 다시 수집한다' ($result -eq 0) "결과 $result`n$(Get-LogTail)"
+        $partial = @(Get-Content -LiteralPath $LogFile -Encoding UTF8) -match '일부만 수집함'
+        Check '읽지 못해 건너뛴 것이 없다' (-not $partial) ($partial -join "`n")
+
+        $view = Invoke-Api "/v1/hosts/$HostId"
+        $system, $bios, $hardware = (Get-CimInstance Win32_ComputerSystem), (Get-CimInstance Win32_BIOS), $view.hardware
+        # HypervisorPresent 는 Hyper-V 를 켠 물리 컴퓨터에서도 참이지만 이 시험은 일회용 가상 머신에서 돈다
+        $kind = if ($system.HypervisorPresent) { 'virtual' } else { 'physical' }
+        Check-Sent '장비 정보가 모두 서버에 있다' @("종류 $kind", "제조사 $($system.Manufacturer)", "모델 $($system.Model)", "시리얼 $($bios.SerialNumber)") `
+            @("종류 $($hardware.kind)", "제조사 $($hardware.vendor)", "모델 $($hardware.model)", "시리얼 $($hardware.serial)")
+        Check-Sent '설치된 핫픽스가 모두 서버에 있다' @(Get-HotFix | ForEach-Object { $_.HotFixID } | Where-Object { $_ } | Sort-Object -Unique) `
+            @($view.packages | Where-Object { $_.source -eq 'win_hotfix' } | ForEach-Object { $_.name })
+        Check-Sent '프로젝트 폴더의 의존성이 모두 서버에 있다' @('django 4.2.1', 'flask 3.0.2') @($view.packages | Where-Object { $_.source -eq 'pypi' } | ForEach-Object { "$($_.name) $($_.version)" })
+        $adapters = @(foreach ($interface in $view.interfaces) { @($interface.mac) + $interface.addresses | ForEach-Object { "$($interface.name) $_" } })
+        Check-Sent "켜진 어댑터의 MAC 과 IPv4 가 모두 서버에 있다: $($adapters -join ', ')" @(Get-Adapter) $adapters
+        Check-Sent '열린 TCP 포트가 모두 서버에 있다' $open @($view.ports | Where-Object { $_.proto -eq 'tcp' } | ForEach-Object { "$($_.bind) $($_.port)" })
+        $pending = Test-RebootPending
+        Check "재부팅이 필요한지가 같다($pending)" ($view.kernel.reboot_required -eq $pending) "서버의 값 '$($view.kernel.reboot_required)'"
+    }
+
     Scenario '업그레이드' {
         Edit-Config @{ project_scan_roots = @("$env:SystemRoot\System32\drivers\etc"); timeout = 45; spool_max_items = 7 }
         Set-Content -LiteralPath (Join-Path $DataDir 'memo.txt') -Value '관리자가 만든 파일'
@@ -425,7 +483,7 @@ finally {
         [void](Invoke-Native 'net.exe' @('user', $TestUser, '/delete'))
     }
     if ($Failures -and (Test-Path -LiteralPath "$Work\server.log")) { Write-Host '== 서버 기록(마지막 20줄)'; Get-Content -LiteralPath "$Work\server.log" -Tail 20 | Write-Host }
-    Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Work, $ProjectDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host

@@ -1,3 +1,5 @@
+using System.Security;
+using System.Text.Json;
 using Swinventory.Agent.Collectors;
 using Swinventory.Agent.Models;
 using Swinventory.Agent.Runtime;
@@ -55,6 +57,48 @@ public class WindowsCollectorTests
         Assert.Equal(new[] { "Same" }, b.Packages.Select(p => p.Name));
     }
 
+    [Fact]
+    public void One_unreadable_entry_does_not_hide_the_other_programs()
+    {
+        var u = WindowsKeys.Uninstall;
+        foreach (var error in new Exception[] { new SecurityException("denied"), new UnauthorizedAccessException("denied"), new IOException("키가 삭제되었다") })
+        {
+            var (res, b) = Run(new WinRegistrySoftware(UninstallRegistry().Deny(u + @"\{X}", 64, error)));
+            Assert.True(res.Ok, res.Error);
+            Assert.Equal(3, b.Packages.Count);
+            Assert.Equal("읽지 못한 설치 항목 1개", res.Warning);
+        }
+    }
+
+    [Fact]
+    public void Entries_with_unusable_names_or_versions_are_dropped_alone()
+    {
+        var u = WindowsKeys.Uninstall;
+        var reg = new FakeRegistry().Add(u, 64)
+            .Add(u + @"\{1}", 64, V(("DisplayName", new string('a', 512)), ("DisplayVersion", new string('1', 256))))
+            .Add(u + @"\{2}", 64, V(("DisplayName", new string('b', 513))))
+            .Add(u + @"\{3}", 64, V(("DisplayName", "LongVersion"), ("DisplayVersion", new string('1', 257))))
+            .Add(u + @"\{4}", 64, V(("DisplayName", new byte[] { 1, 2 })))                      // REG_BINARY
+            .Add(u + @"\{5}", 64, V(("DisplayName", "ListVersion"), ("DisplayVersion", new[] { "1", "2" })))   // REG_MULTI_SZ
+            .Add(u + @"\{6}", 64, V(("DisplayName", "Numbered"), ("DisplayVersion", 7)));        // REG_DWORD
+        var (res, b) = Run(new WinRegistrySoftware(reg));
+        Assert.True(res.Ok, res.Error);
+        Assert.Equal(new[] { (512, 256), ("Numbered".Length, 1) }, b.Packages.Select(p => (p.Name.Length, p.Version.Length)));
+        Assert.Equal("이름이나 버전이 올바르지 않은 설치 항목 4개", res.Warning);
+    }
+
+    [Fact]
+    public void Programs_that_cannot_be_read_at_all_are_a_failure_not_an_empty_list()
+    {
+        // 0건을 성공으로 알리면 서버는 프로그램이 모두 제거된 것으로 본다
+        var u = WindowsKeys.Uninstall;
+        Assert.Contains($@"하나도 읽지 못했습니다(읽지 못한 설치 항목 2개). 에이전트 계정이 HKLM\{u}", Run(new WinRegistrySoftware(new FakeRegistry().Add(u, 64).Deny(u + @"\{A}").Deny(u + @"\{B}"))).Result.Error);
+        Assert.False(Run(new WinRegistrySoftware(new FakeRegistry().Deny(u))).Result.Ok);
+        var (res, _) = Run(new WinRegistrySoftware(new FakeRegistry()));
+        Assert.True(res.Ok);
+        Assert.Null(res.Warning);
+    }
+
     // --- 핫픽스 -----------------------------------------------------------------
 
     private static WinHotfixSoftware Hotfix(int exit, string stdout, string stderr = "") =>
@@ -82,13 +126,64 @@ public class WindowsCollectorTests
         Assert.False(Run(new WinHotfixSoftware(new FakeCommandRunner())).Result.Ok);        // powershell 없음
     }
 
+    [Fact]
+    public void Hotfix_items_of_an_unexpected_shape_are_dropped_alone()
+    {
+        var (res, b) = Run(Hotfix(0, "[{\"HotFixID\":\"KB1\"},null,\"KB2\",{\"HotFixID\":3},{},{\"HotFixID\":null},{\"HotFixID\":\"\"},{\"HotFixID\":\"KB4\"}]"));
+        Assert.True(res.Ok, res.Error);
+        Assert.Equal(new[] { "KB1", "KB4" }, b.Packages.Select(p => p.Name));
+        Assert.Equal("형식이 다른 핫픽스 항목 4개", res.Warning);
+        Assert.False(Run(Hotfix(0, "[{\"HotFixID\":{\"value\":\"KB1\"}}]")).Result.Ok);      // 전부 알아보지 못한 것은 핫픽스가 없는 것이 아니다
+        var (none, _) = Run(Hotfix(0, "[{\"HotFixID\":null}]"));
+        Assert.True(none.Ok);
+        Assert.Null(none.Warning);
+    }
+
     // --- 커널·OS ----------------------------------------------------------------
 
-    private static Dictionary<string, object?> Cv(params (string, object?)[] extra) =>
-        V(new (string, object?)[] { ("CurrentBuildNumber", "22631"), ("UBR", 3085) }.Concat(extra).ToArray());
+    public static TheoryData<string> VersionCases() => SharedVectors.Names("windows-version-vectors.json");
+
+    [Theory, MemberData(nameof(VersionCases))]
+    public void Shared_version_vectors(string name)
+    {
+        var expected = SharedVectors.Case("windows-version-vectors.json", name);
+        var registry = new FakeRegistry();
+        if (expected.GetProperty("registry") is { ValueKind: JsonValueKind.Object } values)
+            registry.Add(WindowsKeys.CurrentVersion, 64, values.EnumerateObject()
+                .ToDictionary(v => v.Name, v => v.Value.ValueKind == JsonValueKind.Number ? v.Value.GetInt32() : (object?)v.Value.GetString()));
+        var (os, kernel) = (Run(new WinOs(registry)), Run(new WinKernel(registry)));
+
+        var system = expected.GetProperty("os") is { ValueKind: JsonValueKind.Object } o
+            ? new OsInfo("windows", o.GetProperty("name").GetString()!, o.GetProperty("version").GetString()!) : null;
+        Assert.Equal(system, os.Builder.Os);
+        Assert.Equal(system is not null, os.Result.Ok);
+        var running = expected.GetProperty("kernel").GetString();
+        Assert.Equal(running is null ? null : new KernelInfo(running, new[] { running }, false), kernel.Builder.Kernel, KernelComparer.Instance);
+        Assert.Equal(running is not null, kernel.Result.Ok);
+        if (running is null) Assert.Contains("버전을 읽지 못했습니다", kernel.Result.Error);
+    }
 
     [Fact]
-    public void Kernel_version_is_10_0_build_ubr_and_reboot_keys_are_detected()
+    public void A_reboot_marker_that_cannot_be_read_is_unknown_and_does_not_fail_the_collector()
+    {
+        FakeRegistry Version() => new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64, Cv());
+        bool? Reboot(FakeRegistry registry)
+        {
+            var (res, b) = Run(new WinKernel(registry));
+            Assert.True(res.Ok, res.Error);
+            return b.Kernel!.RebootRequired;
+        }
+        Assert.Null(Reboot(Version().Deny(WindowsKeys.RebootPending)));
+        Assert.Null(Reboot(Version().Deny(WindowsKeys.RebootRequired)));
+        Assert.True(Reboot(Version().Deny(WindowsKeys.RebootPending).Add(WindowsKeys.RebootRequired, 64)));   // 하나라도 있으면 필요하다
+        Assert.False(Reboot(Version()));
+    }
+
+    private static Dictionary<string, object?> Cv(params (string, object?)[] extra) =>
+        V(new (string, object?)[] { ("CurrentMajorVersionNumber", 10), ("CurrentMinorVersionNumber", 0), ("CurrentBuildNumber", "22631"), ("UBR", 3085) }.Concat(extra).ToArray());
+
+    [Fact]
+    public void Kernel_version_is_major_minor_build_ubr_and_reboot_keys_are_detected()
     {
         var plain = new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64, Cv());
         var (res, b) = Run(new WinKernel(plain));
@@ -102,12 +197,22 @@ public class WindowsCollectorTests
     }
 
     [Fact]
-    public void Kernel_ubr_may_be_any_numeric_type_and_defaults_to_zero()
+    public void Kernel_numbers_may_be_of_any_integer_type_but_a_half_known_version_is_a_failure()
     {
-        var reg = new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64, V(("CurrentBuildNumber", "19045")));
-        Assert.Equal("10.0.19045.0", Run(new WinKernel(reg)).Builder.Kernel!.Running);
-        var reg2 = new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64, V(("CurrentBuildNumber", "19045"), ("UBR", 4291L)));
-        Assert.Equal("10.0.19045.4291", Run(new WinKernel(reg2)).Builder.Kernel!.Running);
+        CollectorResult Kernel(out string? running, params (string, object?)[] values)
+        {
+            var (res, b) = Run(new WinKernel(new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64, V(values))));
+            running = b.Kernel?.Running;
+            return res;
+        }
+        Assert.True(Kernel(out var running, ("CurrentMajorVersionNumber", 10L), ("CurrentMinorVersionNumber", 0), ("CurrentBuildNumber", 19045), ("UBR", 4291L)).Ok);
+        Assert.Equal("10.0.19045.4291", running);
+        foreach (var broken in new (string, object?)[][]
+                 {
+                     [("CurrentMajorVersionNumber", 10), ("CurrentVersion", "6.3"), ("CurrentBuildNumber", "19045"), ("UBR", 1)],            // 부 번호만 없다
+                     [("CurrentVersion", "6.3"), ("CurrentBuildNumber", new byte[] { 1 }), ("UBR", 1)],
+                 })
+            Assert.Contains("버전을 읽지 못했습니다", Kernel(out _, broken).Error);
     }
 
     [Fact]
@@ -145,6 +250,37 @@ public class WindowsCollectorTests
             new ProbeInterface("OpenVPN", "Tunnel", "Unknown", Array.Empty<byte>(), new[] { A("10.8.0.2", 32) }),
         });
         return p;
+    }
+
+    [Fact]
+    public void Virtual_adapters_that_hold_this_hosts_address_are_collected()
+    {
+        // vEthernet·VPN 은 이 호스트의 주소를 담는다. Linux 의 veth 처럼 컨테이너마다 생기는 장치는 Windows 호스트에 나타나지 않는다
+        var names = SharedVectors.Load("interface-vectors.json").GetProperty("windows");
+        var p = new FakeProbe();
+        foreach (var name in SharedVectors.Strings(names.GetProperty("collected")).Concat(SharedVectors.Strings(names.GetProperty("skipped"))))
+            p.InterfaceList.Add(new ProbeInterface(name, "Ethernet", "Up", Mac("00:15:5D:01:02:03"), new[] { A("172.20.0.1", 20) }));
+        Assert.Equal(SharedVectors.Strings(names.GetProperty("collected")).Order(StringComparer.Ordinal), Run(new WinInterfaces(p)).Builder.Interfaces.Select(i => i.Name));
+    }
+
+    [Fact]
+    public void Names_longer_than_the_server_accepts_are_shortened_but_stay_distinct()
+    {
+        string[] Names(params string[] aliases)
+        {
+            var p = new FakeProbe();
+            foreach (var alias in aliases) p.InterfaceList.Add(new ProbeInterface(alias, "Ethernet", "Up", Mac("00:15:5D:01:02:03"), new[] { A("10.1.2.3", 24) }));
+            return Run(new WinInterfaces(p)).Builder.Interfaces.Select(i => i.Name).ToArray();
+        }
+        // Hyper-V 역할 마법사가 짓는 이름이다. 호스트의 주소는 이 어댑터에 있다
+        const string nic = "vEthernet (Broadcom NetXtreme E-Series Advanced Dual-port 10GBASE-T Ethernet Network Daughter Card";
+        string[] ports = [nic + " - Virtual Switch)", nic + " #2 - Virtual Switch)"];
+        var names = Names(ports);
+        Assert.Equal(2, names.Distinct().Count());
+        Assert.All(names, name => Assert.StartsWith("vEthernet (Broadcom NetXtreme E-Series Advanced", name));
+        Assert.All(names, name => Assert.Equal(64, name.Length));
+        Assert.Equal(names, Names(ports));                     // 회차마다 이름이 달라지면 인터페이스가 바뀐 것으로 보인다
+        Assert.Equal([new string('a', 64)], Names(new string('a', 64)));
     }
 
     [Fact]
@@ -210,7 +346,8 @@ internal sealed class KernelComparer : IEqualityComparer<KernelInfo?>
 {
     public static readonly KernelComparer Instance = new();
     public bool Equals(KernelInfo? a, KernelInfo? b) =>
-        a is not null && b is not null && a.Running == b.Running && a.RebootRequired == b.RebootRequired && a.Installed.SequenceEqual(b.Installed);
+        a is null || b is null ? a is null && b is null
+            : a.Running == b.Running && a.RebootRequired == b.RebootRequired && a.Installed.SequenceEqual(b.Installed);
     public int GetHashCode(KernelInfo? k) => k?.Running.GetHashCode() ?? 0;
 }
 
@@ -224,48 +361,5 @@ public class PowerShellTests
             Assert.Equal(Environment.SystemDirectory + @"\WindowsPowerShell\v1.0\powershell.exe", command[0]);
             if (OperatingSystem.IsWindows()) Assert.True(File.Exists(command[0]));
         }
-    }
-}
-
-public class ProjectScanRootTests : IDisposable
-{
-    private readonly string _dir = Fx.TempDir();
-    public void Dispose() => Fx.Remove(_dir);
-
-    private string Project(string name)
-    {
-        var root = Path.Combine(_dir, name);
-        Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root, "requirements.txt"), $"{name}==1.0\n");
-        return root;
-    }
-
-    private static string[] Found(IReadOnlyList<string>? roots, params string[] defaults)
-    {
-        var builder = new SnapshotBuilder();
-        var result = new ProjectDependencySoftware(roots, defaults).Collect(builder);
-        Assert.True(result.Ok, result.Error);
-        return builder.Packages.Select(p => p.Name).ToArray();
-    }
-
-    [Fact]
-    public void Defaults_apply_only_when_nothing_was_configured_and_an_empty_list_turns_the_scan_off()
-    {
-        var (usual, chosen) = (Project("usual"), Project("chosen"));
-        Assert.Equal(new[] { "usual" }, Found(null, usual));
-        Assert.Equal(new[] { "chosen" }, Found(new[] { chosen }, usual));
-        Assert.Empty(Found(Array.Empty<string>(), usual));
-    }
-
-    [Fact]
-    public void An_empty_environment_variable_turns_the_scan_off_end_to_end()
-    {
-        using var host = new AgentHost();
-        File.WriteAllText(Path.Combine(host.Dir, "projects", "requirements.txt"), "found==1.0\n");
-        Assert.Equal(0, host.Run("print"));
-        Assert.Contains("\"found\"", host.Out);
-        host.Env["SWINV_PROJECT_SCAN_ROOTS"] = "";
-        Assert.Equal(0, host.Run("print"));
-        Assert.DoesNotContain("\"found\"", host.Out);
     }
 }

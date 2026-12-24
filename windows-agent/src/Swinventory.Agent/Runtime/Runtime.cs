@@ -77,7 +77,7 @@ public sealed class WindowsRegistryReader : IRegistryReader
         if (!OperatingSystem.IsWindows()) return null;
         using var key = Open(path, view);
         if (key is null) return null;
-        var values = new Dictionary<string, object?>();
+        var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);   // 레지스트리의 값 이름은 대소문자를 가리지 않는다
         foreach (var name in key.GetValueNames()) values[name] = key.GetValue(name);   // 람다 안에서는 분석기가 가드를 인식하지 못해 루프로 쓴다
         return values;
     }

@@ -21,13 +21,21 @@
       "source": "dpkg",
       "name": "bash",
       "version": "5.1-6ubuntu1",
-      "arch": "amd64"
+      "arch": "amd64",
+      "source_name": "bash",
+      "source_version": "5.1-6ubuntu1",
+      "package_type": "os",
+      "dependency_scope": "unknown"
     },
     {
       "source": "dpkg",
       "name": "openssl",
       "version": "3.0.2-0ubuntu1.15",
-      "arch": "amd64"
+      "arch": "amd64",
+      "source_name": "openssl",
+      "source_version": "3.0.2-0ubuntu1.15",
+      "package_type": "os",
+      "dependency_scope": "unknown"
     }
   ],
   "interfaces": [
@@ -101,5 +109,9 @@
     "api_server": "https://127.0.0.1:6443",
     "version": "v1.34.1+k3s1",
     "runtime": "containerd"
-  }
+  },
+  "warnings": {},
+  "disabled": [
+    "software.project_dependencies"
+  ]
 }
