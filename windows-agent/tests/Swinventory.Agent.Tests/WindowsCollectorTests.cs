@@ -88,6 +88,19 @@ public class WindowsCollectorTests
     }
 
     [Fact]
+    public void Registry_text_ends_at_the_first_nul_like_regedit_shows_it()
+    {
+        // .NET 은 설치 프로그램이 NUL 뒤에 남긴 쓰레기까지 돌려준다. 서버는 NUL 만 지우므로 이름과 붙어 버린다
+        var u = WindowsKeys.Uninstall;
+        var reg = new FakeRegistry().Add(u, 64)
+            .Add(u + @"\{1}", 64, V(("DisplayName", "Tool \0garbage"), ("DisplayVersion", "1.0\0" + new string('x', 256))))
+            .Add(u + @"\{2}", 64, V(("DisplayName", "\0garbage")));                              // 이름이 없는 항목이다
+        var (res, b) = Run(new WinRegistrySoftware(reg));
+        Assert.Equal(new[] { ("Tool", "1.0") }, b.Packages.Select(p => (p.Name, p.Version)));
+        Assert.Null(res.Warning);
+    }
+
+    [Fact]
     public void Programs_that_cannot_be_read_at_all_are_a_failure_not_an_empty_list()
     {
         // 0건을 성공으로 알리면 서버는 프로그램이 모두 제거된 것으로 본다
@@ -229,6 +242,14 @@ public class WindowsCollectorTests
         Assert.Equal(new OsInfo("windows", "Windows Server 2022 Standard", "21H2"), Run(new WinOs(reg)).Builder.Os);
         var reg2 = new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64, Cv(("ProductName", "Windows Server 2016 Standard"), ("ReleaseId", "1607")));
         Assert.Equal("1607", Run(new WinOs(reg2)).Builder.Os!.Version);
+    }
+
+    [Fact]
+    public void Os_values_that_are_not_text_are_treated_as_missing()
+    {
+        var reg = new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64,
+            V(("ProductName", new byte[] { 1, 2 }), ("DisplayVersion", new[] { "a", "b" }), ("ReleaseId", "2009"), ("CurrentBuildNumber", "19045")));
+        Assert.Equal(new OsInfo("windows", "Windows", "2009"), Run(new WinOs(reg)).Builder.Os);
     }
 
     // --- 네트워크(관리형 API 의 Fake) ----------------------------------------------

@@ -62,8 +62,8 @@ def _remedy(key: str) -> str:
 
 
 def _text(values: dict[str, Any], key: str) -> str | None:
-    """값이 없으면 빈 문자열, 글자나 정수가 아니면(REG_BINARY·REG_MULTI_SZ) None."""
-    value = values.get(key)
+    """값이 없으면 빈 문자열, 글자나 정수가 아니면(REG_BINARY·REG_MULTI_SZ) None. 레지스트리의 값 이름은 대소문자를 가리지 않는다."""
+    value = next((value for name, value in values.items() if name.lower() == key.lower()), None)
     if value is None:
         return ""
     return str(value).strip() if isinstance(value, (str, int)) else None
@@ -191,10 +191,10 @@ class WinOs(OsCollector):
     def _parse(self, raw: Any) -> OsInfo:
         if not raw:
             raise LookupError(f"Windows 의 이름을 읽지 못했습니다. {_remedy(CURRENT_VERSION_KEY)}")
-        name, build = str(raw.get("ProductName") or "Windows"), str(raw.get("CurrentBuildNumber") or "")
+        name, build = _text(raw, "ProductName") or "Windows", _text(raw, "CurrentBuildNumber") or ""
         if build.isdecimal() and int(build) >= _FIRST_WINDOWS_11_BUILD:
             name = re.sub(r"^Windows 10\b", "Windows 11", name)  # 레지스트리에는 Windows 11 도 10 으로 적혀 있다
-        return OsInfo(family="windows", name=name, version=str(raw.get("DisplayVersion") or raw.get("ReleaseId") or build))
+        return OsInfo(family="windows", name=name, version=_text(raw, "DisplayVersion") or _text(raw, "ReleaseId") or build)
 
 
 def _short_interface_name(name: str) -> str:

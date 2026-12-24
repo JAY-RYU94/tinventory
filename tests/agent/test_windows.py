@@ -64,6 +64,12 @@ def test_entries_with_unusable_names_or_versions_are_dropped_alone(bad):
     assert ([(p.name, p.version) for p in result.value], result.warning) == ([("x" * 512, "7")], "이름이나 버전이 올바르지 않은 설치 항목 1개")
 
 
+def test_registry_value_names_are_case_insensitive():
+    """설치 프로그램마다 값 이름을 다르게 적는다. Windows 의 프로그램 목록은 대소문자를 가리지 않는다."""
+    result = WinRegistrySoftware(_programs(Git={"displayname": "Git", "DISPLAYVERSION": "2.45.0"}, Hidden={"DisplayName": "Part", "systemcomponent": 1})).collect()
+    assert [(p.name, p.version) for p in result.value] == [("Git", "2.45.0")]
+
+
 def test_programs_that_cannot_be_read_at_all_are_a_failure_not_an_empty_list():
     """성공 0건으로 알리면 서버는 모든 프로그램이 제거된 것으로 본다."""
     result = WinRegistrySoftware(_programs("A", "B")).collect()
@@ -130,6 +136,12 @@ def test_version_vectors(case):
         assert (kernel.value.installed, kernel.value.reboot_required, os_.value.family) == ((case["kernel"],), False, "windows")
     else:
         assert "Windows 버전을 읽지 못했습니다" in kernel.error and CURRENT_VERSION_KEY in kernel.error
+
+
+def test_os_values_that_are_not_text_are_treated_as_missing():
+    values = {"ProductName": b"\x01\x02", "DisplayVersion": ["a", "b"], "ReleaseId": "2009", "CurrentBuildNumber": "19045"}
+    os_ = WinOs(_version_registry(values)).collect().value
+    assert (os_.name, os_.version) == ("Windows", "2009")
 
 
 @pytest.mark.parametrize("missing", ["CurrentMajorVersionNumber", "CurrentMinorVersionNumber", "CurrentBuildNumber"])
