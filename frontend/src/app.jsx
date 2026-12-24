@@ -1,4 +1,5 @@
 import { viewMyAccount, viewTokens, viewUsers } from "./account-routes";
+import { ApiError } from "./api-client";
 import { viewBusinessSoftware, viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
 import { viewContainers } from "./container-routes";
@@ -10,12 +11,12 @@ import { parseHash } from "./navigation";
 import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
-import { expandedServers, forgetScreenState, inventorySort, unsavedAsset } from "./screen-state";
+import { claimDrafts, expandedServers, forgetDrafts, inventorySort, leaveScreens, unsavedAsset } from "./screen-state";
 import { api, endSession, loadIdentity, onSessionEnd, session, signInWithAccount, signInWithToken } from "./session";
 import { viewSettings } from "./settings-routes";
 import { viewSoftware } from "./software-routes";
 import { viewVulnerabilities } from "./vulnerability-routes";
-import { screenNames, updateWorkspace } from "./workspace";
+import { SCREEN_BROKEN, screenNames, updateWorkspace } from "./workspace";
 
 // 주소의 첫 마디로 고르는 화면. 화면 함수는 (나머지 마디, 주소의 조건, 아직 이 화면인지 묻는 함수)를 받아 그릴 요소를 돌려준다.
 // 그 요소의 documentTitle 또는 data-title 이 문서 제목 앞에 붙는다.
@@ -76,7 +77,8 @@ async function render() {
   }
   if (!session.token) return renderLogin();
   const { segments, query } = parseHash();
-  const name = VIEWS[segments[0]] ? segments[0] : "overview";
+  // VIEWS["constructor"] 도 함수라, 값이 있는지만 보면 주소에 적힌 내장 이름을 화면으로 부르게 된다.
+  const name = Object.hasOwn(VIEWS, segments[0]) ? segments[0] : "overview";
   if (name !== currentName) { inventorySort.value = ""; currentName = name; }
   const path = segments.join("/");
   if (path !== groupPath) { expandedServers.clear(); groupPath = path; }
@@ -87,10 +89,11 @@ async function render() {
   try {
     if (!session.role && !(await loadIdentity())) return;
     if (mine !== generation) return;
+    claimDrafts(session.userId);
     updateWorkspace({ role: session.role, authKind: session.authKind });
     if (session.role === "request" && !REQUESTER_VIEWS.has(name) && path !== "business-apps/allowlist") {
       if (name === "overview") { location.replace("#/hosts"); return; }
-      throw new Error("요청자 계정으로 볼 수 없는 화면입니다. 메뉴에서 다른 화면을 여세요.");
+      throw new ApiError(403, "요청자 계정으로 볼 수 없는 화면입니다. 메뉴에서 다른 화면을 여세요.");
     }
     const node = await VIEWS[name](segments.slice(1), query, () => mine === generation);
     if (mine === generation && node) {
@@ -101,7 +104,8 @@ async function render() {
   } catch (err) {
     if (mine !== generation || err.status === 401) return;
     lastPath = ""; // 오류 화면은 어느 화면도 아니다 — 다시 그려지면(원래 보던 화면으로 돌아와도) 새 화면으로 보고 제목으로 초점을 보낸다
-    updateWorkspace({ view: { error: err.message } });
+    if (!(err instanceof ApiError)) console.error(err);
+    updateWorkspace({ view: { error: err instanceof ApiError ? `불러오지 못했습니다: ${err.message}` : SCREEN_BROKEN } });
   }
 }
 
@@ -113,22 +117,29 @@ function renderLogin(message) {
   });
 }
 
+const LOGOUT_UNCONFIRMED = "이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, 바로 끝내려면 서버에 다시 연결됐을 때 로그인해 비밀번호를 바꾸세요.";
 async function logout() {
   if (unsavedAsset.current?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
+  let notice;
   try {
-    await api("/v1/auth/logout", { method: "POST" });
-    endSession();
-  } catch (err) { if (err.status !== 401) alert(`로그아웃 실패: ${err.message}. 다시 시도하세요.`); }
+    await api("/v1/auth/logout", { method: "POST", signal: AbortSignal.timeout(5000) });
+  } catch (err) {
+    // 401 은 이미 끝난 로그인이고, 공용 토큰(legacy)은 로그아웃해도 서버에서 끝나는 것이 없다.
+    if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED;
+  }
+  forgetDrafts();
+  endSession(notice);
 }
 
 export function startApp() {
   onSessionEnd((message) => {
     generation++;
     groupPath = "";
-    forgetScreenState();
-    renderLogin(message);
+    const kept = leaveScreens();
+    renderLogin(kept ? `${message} 입력하던 자산 정보는 이 탭에 남아 있습니다. 같은 계정으로 로그인하면 이어서 편집할 수 있습니다.` : message);
   });
   updateWorkspace({ onLogout: logout });
   window.addEventListener("hashchange", render);
+  window.addEventListener("beforeunload", (event) => { if (unsavedAsset.current?.isDirty()) event.preventDefault(); });
   render();
 }

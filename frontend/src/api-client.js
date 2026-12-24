@@ -8,6 +8,8 @@ export class ApiError extends Error {
 
 export function createApiClient({ getToken, onUnauthorized }) {
   async function request(path, opts = {}) {
+    // 브라우저는 주소의 '..' 마디를 접는다. 이름에 든 '..' 을 그대로 보내면 다른 API 를 부른다.
+    if (/\/\.\.?(?=[/?]|$)/.test(path)) throw new ApiError(400, "이름에 '.' 또는 '..' 마디가 있어 열 수 없습니다. 주소나 이름을 확인하세요.");
     const headers = { Authorization: `Bearer ${getToken()}` };
     if (opts.body) headers["Content-Type"] = "application/json";
     let res;

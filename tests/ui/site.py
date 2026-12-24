@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_A = "a1" * 32
 BIG_HOST = "b" * 32
 RD, ADM, ING = "rd", "adm", "ing"
+PASSWORD = "correct horse battery staple"
 
 
 @contextmanager
