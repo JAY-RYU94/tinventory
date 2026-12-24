@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from http import client as http_client
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from swinventory.agent.cli import main
 from swinventory.agent.collectors.debian import DPKG_KERNEL_CMD, DPKG_LIST_CMD
 from swinventory.agent.runtime.command import CommandResult
 from swinventory.agent.collectors.linux_network import IP_ADDR_CMD
+from swinventory.agent.transport.spool import SqliteSpool
 from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeFileReader, FakeHttpClient
 
 
@@ -134,6 +136,23 @@ def test_a_full_disk_does_not_stop_delivery(tmp_path, full_disk, already_used):
     sent = [r.json()["collected_at"] for r in http.requests]
     assert sent and sent == sorted(sent)
     assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 1
+
+
+def test_one_snapshot_the_server_cannot_process_does_not_block_the_rest(tmp_path):
+    class Server(FakeHttpClient):
+        def request(self, method, url, headers, body=None, timeout=30.0):
+            poisonous = json.loads(body)["collected_at"].startswith("2026-12-24T00")
+            self.answers = [500 if poisonous else 200]
+            return super().request(method, url, headers, body, timeout)
+
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    server, hours = Server(200), iter(range(24))
+    for _ in range(4):
+        hour = next(hours)
+        assert main(["collect", "--config", cfg], http=server, clock=lambda: datetime(2026, 12, 24, hour, tzinfo=timezone.utc), **debian_env()) == 0
+    delivered = [r.json()["collected_at"][11:13] for r in server.requests if not r.json()["collected_at"].startswith("2026-12-24T00")]
+    spool = SqliteSpool(tmp_path / "spool.db")
+    assert delivered == ["01", "02", "03"] and (spool.count(), spool.rejected_count()) == (0, 1)
 
 
 def test_flush_exit_code_when_still_failing(tmp_path):

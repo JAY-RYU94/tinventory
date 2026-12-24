@@ -1,4 +1,5 @@
 """스풀(보내지 못한 스냅샷의 보관함)과 재전송 순서."""
+import contextlib
 import json
 import sqlite3
 from contextlib import closing
@@ -7,7 +8,9 @@ from dataclasses import replace
 import pytest
 
 from swinventory.agent.transport import spool as spool_module
-from swinventory.agent.transport.base import BaseTransport, PermanentTransportError, SendOutcome, TransportError
+from swinventory.agent.transport.base import (
+    BaseTransport, PermanentTransportError, SendOutcome, ServerFaultError, TokenRejectedError, TransportError,
+)
 from swinventory.agent.transport.spool import SpoolError, SqliteSpool
 from swinventory.agent.transport.spooling import SpoolingTransport
 from swinventory.common.models import Snapshot
@@ -223,7 +226,7 @@ def test_failure_spools_and_next_send_flushes_oldest_first():
     t, inner, spool = make(DOWN, DOWN)
     assert t.send(snap(1)) is SendOutcome.SPOOLED
     assert t.send(snap(2)) is SendOutcome.SPOOLED
-    assert list(waiting(spool)) == [1, 2]
+    assert waiting(spool) == {1: 0, 2: 0}
     assert t.send(snap(3)) is SendOutcome.SENT
     assert inner.sent == [1, 2, 3] and spool.count() == 0
 
@@ -285,3 +288,133 @@ def test_failing_to_send_and_to_keep_is_an_error():
         with pytest.raises(TransportError, match="last" if stored else "first"):
             t.send(snap(3))
         assert inner.tried == tried  # 방금 실패한 것을 바로 또 보내지 않는다
+
+
+# --- 서버 오류(5xx)를 받는 항목 --------------------------------------------------
+
+class PickyServer(BaseTransport):
+    """answers 에 적은 스냅샷에는 그 예외를 낸다. down 이면 모두에게 낸다."""
+
+    def __init__(self, answers=None):
+        self.answers, self.down, self.tried, self.sent = dict(answers or {}), None, [], []
+
+    def send(self, snapshot):
+        n = number(snapshot)
+        self.tried.append(n)
+        if error := self.down or self.answers.get(n):
+            raise error
+        self.sent.append(n)
+        return SendOutcome.SENT
+
+
+FAULT = ServerFaultError("서버에서 오류가 났습니다 (HTTP 500)", 500)
+
+
+def test_an_item_the_server_cannot_process_is_set_aside_when_a_later_one_passes():
+    server, spool = PickyServer({1: FAULT}), FakeSpool(snap(1), snap(2))
+    t = SpoolingTransport(server, spool)
+    assert t.send(snap(3)) is t.send(snap(4)) is SendOutcome.SPOOLED
+    assert server.tried == [1, 1] and waiting(spool) == {1: 2, 2: 0, 3: 0, 4: 0}  # 두 번까지는 서버가 잠시 고장 난 것으로 본다
+    server.tried.clear()
+    assert t.send(snap(5)) is SendOutcome.SENT
+    assert server.tried == [1, 2, 3, 4, 5] and server.sent == [2, 3, 4, 5] and spool.count() == 0
+    assert spool.rejected == [(1, str(FAULT))]
+
+
+def test_the_item_is_set_aside_even_if_the_connection_drops_afterwards():
+    server, spool = PickyServer({1: FAULT, 3: TransportError("끊김")}), FakeSpool()
+    spool.put(snap(1), server_errors=2)
+    spool.put(snap(2))
+    assert SpoolingTransport(server, spool).send(snap(3)) is SendOutcome.SPOOLED
+    assert [item for item, _ in spool.rejected] == [1] and waiting(spool) == {3: 0}
+
+
+def test_the_current_snapshot_can_be_the_one_that_passes():
+    server, spool = PickyServer({1: FAULT}), FakeSpool()
+    t = SpoolingTransport(server, spool)
+    assert t.send(snap(1)) is SendOutcome.SPOOLED and waiting(spool) == {1: 1}  # 바로 보내서 받은 5xx 도 센다
+    assert t.send(snap(2)) is SendOutcome.SPOOLED and waiting(spool) == {1: 2, 2: 0}
+    server.answers[2] = PermanentTransportError("422")
+    assert t.send(snap(3)) is SendOutcome.SENT
+    assert [item for item, _ in spool.rejected] == [2, 1]
+
+
+def test_a_long_outage_loses_nothing():
+    server, spool = PickyServer(), FakeSpool()
+    server.down = FAULT
+    t = SpoolingTransport(server, spool)
+    for n in range(1, 13):
+        assert t.send(snap(n)) is SendOutcome.SPOOLED
+    with pytest.raises(ServerFaultError):
+        t.flush()
+    assert list(waiting(spool)) == list(range(1, 13)) and spool.rejected == []
+    server.down = None
+    assert t.send(snap(13)) is SendOutcome.SENT
+    assert server.sent == list(range(1, 14)) and spool.rejected == []
+
+
+def test_items_that_fail_one_after_another_are_all_passed():
+    """스냅샷은 매번 전체 상태라 문제 파일이 남아 있는 동안 쌓인 것은 모두 막는다. 파일을 지우면 풀려야 한다."""
+    server, spool = PickyServer({1: FAULT, 2: FAULT, 3: FAULT}), FakeSpool()
+    t = SpoolingTransport(server, spool)
+    outcomes = [t.send(snap(n)) for n in range(1, 9)]
+    assert outcomes[-1] is SendOutcome.SENT and server.sent == [4, 5, 6, 7, 8]
+    assert [item for item, _ in spool.rejected] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("error", [
+    TransportError("끊김"), TransportError("429", 429), TransportError("404", 404), TransportError("409", 409),
+    TokenRejectedError("401", 401), TokenRejectedError("403", 403),
+], ids=str)
+def test_only_server_faults_are_counted(error):
+    server, spool = PickyServer({1: error}), FakeSpool(snap(1), snap(2))
+    t = SpoolingTransport(server, spool)
+    for _ in range(4):
+        with pytest.raises(type(error)):
+            t.flush()
+    assert waiting(spool) == {1: 0, 2: 0} and server.tried == [1] * 4
+
+
+def test_a_rejected_item_does_not_prove_that_the_server_works():
+    """422 는 저장하기 전의 검사에서 나온다. 저장이 되는지는 성공한 것만 보여 준다."""
+    server, spool = PickyServer({1: FAULT, 2: PermanentTransportError("422"), 3: TransportError("끊김")}), FakeSpool(snap(1), snap(2))
+    t = SpoolingTransport(server, spool)
+    for _ in range(3):
+        assert t.send(snap(3)) is SendOutcome.SPOOLED
+    assert [item for item, _ in spool.rejected] == [2] and list(waiting(spool))[0] == 1
+
+
+def test_flush_fails_while_only_suspects_remain():
+    server, spool = PickyServer({1: FAULT}), FakeSpool(snap(1))
+    t = SpoolingTransport(server, spool)
+    for _ in range(4):
+        with pytest.raises(ServerFaultError):
+            t.flush()
+    assert waiting(spool) == {1: 4}
+
+
+def test_delivery_counts_even_if_the_suspect_cannot_be_moved():
+    server, spool = PickyServer({1: FAULT}), FakeSpool(snap(1), broken=["reject"])
+    t = SpoolingTransport(server, spool)
+    assert [t.send(snap(n)) for n in (2, 3)] == [SendOutcome.SPOOLED] * 2
+    spool.items = spool.items[:1]
+    assert t.send(snap(4)) is SendOutcome.SENT and server.sent == [4]
+
+
+def test_items_of_a_former_identity_are_set_aside():
+    """복제한 서버의 식별자를 새로 만들고 다시 등록하면, 새 토큰으로는 옛 식별자의 스냅샷을 영원히 보낼 수 없다."""
+    refused = TokenRejectedError("다른 서버의 토큰입니다", 403)
+    server, spool = PickyServer({1: refused, 2: refused}), FakeSpool(snap(1, "old"), snap(2, "old"))
+    t = SpoolingTransport(server, spool)
+    with pytest.raises(TokenRejectedError):
+        t.flush()  # 지금 식별자를 모르면 토큰 문제일 수 있다
+    assert t.send(snap(3, "new")) is SendOutcome.SENT
+    assert [item for item, _ in spool.rejected] == [1, 2] and server.sent == [3]
+
+
+@pytest.mark.parametrize(("status", "stored_host"), [(401, "old"), (403, "new")])
+def test_a_refused_token_does_not_discard_other_items(status, stored_host):
+    server, spool = PickyServer({1: TokenRejectedError("거부", status)}), FakeSpool(snap(1, stored_host))
+    with contextlib.suppress(TokenRejectedError):
+        SpoolingTransport(server, spool).send(snap(2, "new"))
+    assert waiting(spool) == {1: 0, 2: 0} and spool.rejected == [] and server.tried == [1]
