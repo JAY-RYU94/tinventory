@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import delete, insert
 
 from swinventory.common.models import PackageRecord
+from swinventory.server.repo import schema as S
 from tests.server.approvals import office, product
 from tests.server.conftest import dpkg
 
@@ -109,3 +111,34 @@ def test_a_resubmission_keeps_a_due_date_that_has_not_passed(site, waiting):
     due_at = site.request(waiting)["due_at"]
     request = site.act("kim", waiting, "resubmit", purpose=PURPOSE).json()
     assert request["due_at"] == due_at and "due_at" not in request["history"][-1]["detail"]
+
+
+# --- 승인을 저장하기 직전의 확인 ---
+
+def _uninstalled(site, connection, request):
+    connection.execute(delete(S.installed_packages).where(S.installed_packages.c.name == "CorpDesk"))
+
+
+def _reclassified(site, connection, request):
+    connection.execute(S.software_classifications.update().values(category="os_package"))
+
+
+def _approved_elsewhere(site, connection, request):
+    connection.execute(insert(S.software_approvals).values(**DESK, request_id=request["id"], host_id="app1", state="active",
+        valid_from=request["created_at"], valid_until=site.after(days=5), decided_by=site.ids["bob"], reason="", end_reason=""))
+
+
+@pytest.mark.parametrize("change", [_uninstalled, _reclassified, _approved_elsewhere])
+def test_an_approval_is_not_saved_when_the_server_changes_after_the_decision(site, monkeypatch, change):
+    request = site.requested("kim", "app1", DESK)
+    site.assign(request["id"])
+    save = site.repo.update_software_request_batch
+
+    def interrupted(*args):  # 수집은 승인과 다른 잠금을 쓰므로 결정을 계산한 뒤에도 설치가 바뀔 수 있다
+        with site.repo._conn(write=True) as connection:
+            change(site, connection, request)
+        return save(*args)
+
+    monkeypatch.setattr(site.repo, "update_software_request_batch", interrupted)
+    assert site.approve("alice", request["id"], days=30).status_code == 409
+    assert (site.request(request["id"])["status"], site.request(request["id"])["approvals"]) == ("reviewing", [])

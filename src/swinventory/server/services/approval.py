@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Literal, Mapping, Protocol, Sequence
 
 from swinventory.server.audit import Recorder
@@ -19,6 +20,7 @@ _ACTION_STATES = {
     "withdraw": OPEN_STATUSES,
 }
 ADMIN_ACTIONS = frozenset(_ACTION_STATES) - {"resubmit", "withdraw"}
+RENEWAL_WINDOW = timedelta(days=30)
 
 
 class ApprovalError(Exception):
@@ -81,7 +83,12 @@ def _approval_state(approval: dict, now: str) -> str:
         return "revoked"
     if approval["valid_until"] <= now:
         return "expired"
-    return "active" if approval["valid_from"] <= now else "not_active"
+    return "active" if approval["valid_from"] <= now else "scheduled"
+
+
+def renewal_open(approved_until: str, now: str) -> bool:
+    """유효한 승인을 지금 갱신할 수 있는지. 만료가 멀면 아직 받지 않는다."""
+    return approved_until <= normalize_ts(datetime.fromisoformat(now) + RENEWAL_WINDOW)
 
 
 class SoftwareApprovalService:
@@ -91,7 +98,7 @@ class SoftwareApprovalService:
     def submit(self, host_id: str, products: Sequence[Mapping[str, str]], purpose: str, requester_id: str, now: str, record: Recorder) -> int:
         """서버 한 대의 신청 묶음을 접수하고 묶음 번호를 돌려준다. 신청할 수 없는 제품이 있으면 아무것도 접수하지 않는다."""
         for product in products:
-            refusal = self._refusal(self._repo.approval_target(product, host_id, now), host_id, requester_id)
+            refusal = self._refusal(self._repo.approval_target(product, host_id, now), host_id, requester_id, now)
             if refusal is None and self._repo.has_open_software_request(product, host_id, requester_id):
                 refusal = DecisionConflict("이미 진행 중인 신청이 있습니다. 결과를 기다리거나 그 신청을 철회한 뒤 다시 신청하세요.")
             if refusal:
@@ -100,7 +107,7 @@ class SoftwareApprovalService:
         record("request.create", "software_request_batch", batch_id, after={"host_id": host_id, "purpose": purpose, "items": list(products)})
         return batch_id
 
-    def _refusal(self, target: ApprovalTarget, host_id: str, requester_id: str) -> ApprovalError | None:
+    def _refusal(self, target: ApprovalTarget, host_id: str, requester_id: str, now: str) -> ApprovalError | None:
         """새 신청과 재제출이 함께 지키는 조건."""
         requester = self._repo.get_user(requester_id)
         if requester["role"] == "request" and host_id not in self._repo.get_software_request_scope(requester_id):
@@ -111,8 +118,14 @@ class SoftwareApprovalService:
             return InvalidRequest("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
         if target.centrally_allowed:
             return DecisionConflict("중앙에서 사전 허용한 소프트웨어입니다. 신청하지 않아도 사용할 수 있습니다.")
-        if target.approved_until:
-            return DecisionConflict("유효한 승인이 이미 있습니다.")
+        if early := self._too_early(target, now):
+            return DecisionConflict(early)
+        return None
+
+    @staticmethod
+    def _too_early(target: ApprovalTarget, now: str) -> str | None:
+        if target.approved_until and not renewal_open(target.approved_until, now):
+            return f"유효한 승인이 이미 있습니다. 만료 {RENEWAL_WINDOW.days}일 전부터 갱신할 수 있습니다."
         return None
 
     def _blocker(self, action: str, item: dict, target: ApprovalTarget, now: str) -> str | None:
@@ -122,15 +135,22 @@ class SoftwareApprovalService:
                 return "승인하려면 제품을 업무용 앱으로 분류하세요."
             if not target.installed:
                 return "승인하려면 요청한 서버에 같은 버전이 설치되어 있어야 합니다."
-            if target.approved_until:
-                return "유효한 승인이 이미 있습니다."
+            return self._too_early(target, now)
         if action == "revoke_approval" and not any(
-            _approval_state(approval, now) == "active" for approval in item["approvals"]
+            _approval_state(approval, now) in ("active", "scheduled") for approval in item["approvals"]
         ):
             return "현재 유효한 승인이 없습니다."
-        if action == "resubmit" and (refusal := self._refusal(target, _host_id(item), item["requester_id"])):
+        if action == "resubmit" and (refusal := self._refusal(target, _host_id(item), item["requester_id"], now)):
             return str(refusal)
         return None
+
+    def host_summary(self, host_id: str, now: str, *, requester_id: str | None, include_request_state: bool) -> list[dict]:
+        """서버에 설치된 소프트웨어의 승인·보안 상태. 신청 상태는 볼 수 있는 사람에게만 넣는다."""
+        rows = self._repo.host_software_summary(host_id, now, requester_id=requester_id, include_request_state=include_request_state)
+        for row in rows:
+            row["renewable"] = (row["approval_until"] is not None and renewal_open(row["approval_until"], now)
+                                and row["category"] in REQUESTABLE_CATEGORIES and not row["centrally_allowed"])
+        return rows
 
     def describe(self, item: dict, access: ApprovalAccess, now: str) -> dict:
         target = self._repo.approval_target(item, _host_id(item), now)
@@ -162,13 +182,13 @@ class SoftwareApprovalService:
             raise DecisionConflict("요청이 변경되었습니다. 새로고침 후 다시 시도하세요.")
         if item["status"] not in _ACTION_STATES[action]:
             raise DecisionConflict("현재 요청 상태에서 해당 작업을 할 수 없습니다.")
-        if blocked := self._blocker(action, item, self._repo.approval_target(item, _host_id(item), now), now):
+        target = self._repo.approval_target(item, _host_id(item), now)
+        if blocked := self._blocker(action, item, target, now):
             raise DecisionConflict(blocked)
 
         values: dict = {}
         detail: dict = {}
-        approvals = None
-        revoke = action == "revoke_approval"
+        approval = None
         if action == "assign":
             if not command.assignee_id:
                 raise DecisionConflict("담당자를 선택하세요.")
@@ -195,21 +215,22 @@ class SoftwareApprovalService:
             values["decision_reason"] = reason
             if action == "approve":
                 until = _timestamp(command.approval_until, "승인 유효 기한", now)
+                starts = target.approved_until or now  # 갱신은 지금 승인에 이어서 시작한다
+                if until <= starts:
+                    raise InvalidRequest("승인 유효 기한은 지금 승인이 끝나는 시각보다 뒤여야 합니다.")
                 values.update(status="approved", approval_until=until)
-                host_ids = [host["host_id"] for host in item["hosts"]]
-                approvals = [dict(request_id=item["id"], source=item["source"], name=item["name"], arch=item["arch"],
-                                  version=item["version"], host_id=host_id, state="active", valid_from=now,
-                                  valid_until=until, decided_by=actor_id, reason=reason, ended_at=None, end_reason="")
-                             for host_id in host_ids]
-                detail.update(approval_until=until, host_ids=host_ids)
+                approval = dict(request_id=item["id"], source=item["source"], name=item["name"], arch=item["arch"],
+                                version=item["version"], host_id=_host_id(item), state="active", valid_from=starts,
+                                valid_until=until, decided_by=actor_id, reason=reason, ended_at=None, end_reason="")
+                detail.update(approval_from=starts, approval_until=until, host_ids=[_host_id(item)])
             elif action == "request_changes":
                 values["status"] = "needs_changes"
             elif action == "reject":
                 values["status"] = "rejected"
 
         return {"request_id": item["id"], "expected_revision": expected_revision, "values": values,
-                "action": action, "reason": reason, "detail": detail, "approvals": approvals,
-                "revoke_approvals": revoke}
+                "action": action, "reason": reason, "detail": detail, "approvals": [approval] if approval else [],
+                "revoke_approvals": action == "revoke_approval"}
 
     @staticmethod
     def _record(record: Recorder, item: dict, plan: dict) -> None:
@@ -239,3 +260,13 @@ class SoftwareApprovalService:
         self._repo.update_software_request_batch(batch_id, plans, actor_id, now)
         for (item, _), plan in zip(selected, plans):
             self._record(record, item, plan)
+            if command.action == "revoke_approval":
+                self._revoke_renewal(item, command, actor_id, now, record)
+
+    def _revoke_renewal(self, item: dict, command: Action, actor_id: str, now: str, record: Recorder) -> None:
+        """이어서 시작할 갱신도 취소한다. 남겨 두면 취소한 사용이 갱신 시작 시각에 다시 허용된다."""
+        [approval] = item["approvals"]
+        renewal_id = self._repo.renewal_request(approval)
+        if renewal_id is not None:
+            renewal = self._repo.get_software_request(renewal_id)
+            self._decide(renewal["batch_id"], [(renewal, renewal["revision"])], command, actor_id, now, record)

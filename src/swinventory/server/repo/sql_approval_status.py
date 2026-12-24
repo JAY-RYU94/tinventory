@@ -51,3 +51,10 @@ def approved(target: Mapping[str, Any], at: str) -> Any:
     approvals = S.software_approvals
     return exists(select(approvals.c.id).where(approvals.c.host_id == target["host_id"], matches(approvals, target),
                                                unexpired(at), approvals.c.valid_from <= at))
+
+
+def approved_until(target: Mapping[str, Any], at: str) -> Any:
+    """승인이 끝나는 시각. 이어서 시작할 갱신까지 본다. 유효한 승인이 없으면 NULL."""
+    approvals = S.software_approvals
+    return select(func.max(approvals.c.valid_until)).where(approvals.c.host_id == target["host_id"], matches(approvals, target),
+                                                           unexpired(at)).scalar_subquery()

@@ -238,7 +238,7 @@ def _conflict_message(error: ConflictError) -> str:
         return "승인하려면 제품을 업무용 앱으로 분류하고, 같은 버전이 호스트에 설치되어 있어야 합니다."
     if message == "exact software approval already exists":
         return "유효한 승인이 이미 있습니다."
-    if message in {"batch child host scope changed", "batch approval scope changed"}:
+    if message == "batch approval scope changed":
         return "요청 항목의 호스트 범위가 바뀌어 처리할 수 없습니다."
     return "요청이 변경되었습니다. 새로고침 후 다시 시도하세요."
 
@@ -326,8 +326,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         requester_id = None
         if role == "request":
             requester_id = _actor(accounts, authorization, "request")["user_id"]
-        items = repo.host_software_summary(host_id, normalize_ts(clock()), requester_id=requester_id,
-                                           include_request_state=include_request_state)
+        items = service.host_summary(host_id, normalize_ts(clock()), requester_id=requester_id,
+                                     include_request_state=include_request_state)
         return {"host_id": host_id, "last_seen": host.last_seen, "items": items}
 
     @router.get("/software-classification-history", dependencies=read)

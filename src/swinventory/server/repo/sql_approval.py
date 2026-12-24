@@ -11,8 +11,8 @@ from sqlalchemy import Connection, String, and_, case, cast, delete, distinct, e
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import OPEN_STATUSES, ApprovalTarget, SoftwareApprovalRepository
 from swinventory.server.repo.errors import ConflictError
-from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, approved, centrally_allowed, effective_category, matches,
-                                                         reported_category, unexpired, with_classification)
+from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KEY, approved, approved_until, centrally_allowed,
+                                                         effective_category, matches, reported_category, unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import escape_like
 
@@ -130,7 +130,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                   centrally_allowed(p.c).label("centrally_allowed"),
                   case((approved(p.c, at), "active"), (category == "business_app", "not_active"),
                        (category.in_(("os_package", "development_dependency")), "not_required"),
-                       else_="classification_required").label("approval_status"), impact, impact_count]
+                       else_="classification_required").label("approval_status"),
+                  approved_until(p.c, at).label("approval_until"), impact, impact_count]
         from_clause = with_classification(p)
         if include_request_state:
             request, target = S.software_requests, S.software_request_hosts
@@ -473,8 +474,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if not actions or len({a["request_id"] for a in actions}) != len(actions):
             raise ValueError("요청 항목을 확인하세요.")
         b, bi, t = S.software_request_batches, S.software_request_batch_items, S.software_requests
-        targets = S.software_request_hosts
-        a, events, approvals = S.software_approvals, S.software_request_events, S.software_approvals
+        events, approvals = S.software_request_events, S.software_approvals
         with self.transaction(), self._conn(write=True) as c:
             batch = c.execute(select(b.c.host_id).where(b.c.id == batch_id)).scalar_one_or_none()
             if batch is None:
@@ -486,24 +486,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             if len(memberships) != len(actions):
                 raise ValueError("묶음에 포함된 요청 항목만 처리할 수 있습니다.")
             by_id = {row["request_id"]: row for row in memberships}
-            host_rows = c.execute(select(targets.c.request_id, targets.c.host_id).where(
-                targets.c.request_id.in_(request_ids))).all()
-            child_hosts: dict[int, set[str]] = defaultdict(set)
-            for request_id, host_id in host_rows:
-                child_hosts[request_id].add(host_id)
             for action in actions:
-                current = by_id.get(action["request_id"])
-                if current is None or current["revision"] != action["expected_revision"]:
+                current = by_id[action["request_id"]]
+                if current["revision"] != action["expected_revision"]:
                     raise ConflictError("software request batch revision changed")
-                if action.get("values", {}).get("status") == "approved":
-                    if child_hosts.get(action["request_id"]) != {batch}:
-                        raise ConflictError("batch child host scope changed")
-                    self._check_approval_target(c, current, batch, at)
-                    for approval in action.get("approvals") or []:
-                        if (approval["host_id"] != batch or approval["source"] != current["source"] or
-                                approval["name"] != current["name"] or approval["arch"] != current["arch"] or
-                                approval["version"] != current["version"]):
-                            raise ConflictError("batch approval scope changed")
+                for approval in action["approvals"]:
+                    if approval["host_id"] != batch or any(approval[key] != current[key] for key in VERSION_KEY):
+                        raise ConflictError("batch approval scope changed")
+                    self._check_approval(c, approval, at)
             for action in actions:
                 rid, expected = action["request_id"], action["expected_revision"]
                 current = by_id[rid]
@@ -516,10 +506,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 c.execute(insert(events).values(request_id=rid, actor_id=actor_id, action=action["action"],
                     from_status=current["status"], to_status=next_status, reason=action["reason"],
                     detail=json.dumps(action["detail"], sort_keys=True), revision=expected + 1, occurred_at=at))
-                if action.get("approvals"):
+                if action["approvals"]:
                     c.execute(insert(approvals), action["approvals"])
-                if action.get("revoke_approvals"):
-                    c.execute(update(a).where(and_(a.c.request_id == rid, a.c.state == "active")).values(
+                if action["revoke_approvals"]:
+                    c.execute(update(approvals).where(and_(approvals.c.request_id == rid, approvals.c.state == "active")).values(
                         state="revoked", ended_at=at, end_reason=action["reason"]))
 
     def list_software_requests(self, *, requester_id: str | None = None, status: str | None = None, q: str = "",
@@ -642,6 +632,12 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             data["approvals"] = [dict(a) for a in approvals]
             return data
 
+    def renewal_request(self, approval: Mapping[str, Any]) -> int | None:
+        a = S.software_approvals
+        with self._conn() as c:
+            return c.scalar(select(a.c.request_id).where(a.c.host_id == approval["host_id"], matches(a, approval), a.c.state == "active",
+                                                         a.c.valid_from == approval["valid_until"]))
+
     def close_host_requests(self, host_id: str, at: str) -> None:
         t, targets, events, approvals = S.software_requests, S.software_request_hosts, S.software_request_events, S.software_approvals
         with self.transaction(), self._conn(write=True) as c:
@@ -675,9 +671,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                               installed=bool(reported), centrally_allowed=bool(connection.scalar(select(centrally_allowed(item)))),
                               approved_until=max(ends, default=None))
 
-    def _check_approval_target(self, connection: Connection, item: Mapping[str, Any], host_id: str, at: str) -> None:
-        target = self._approval_target(connection, item, host_id, at, lock=True)
+    def _check_approval(self, connection: Connection, approval: Mapping[str, Any], at: str) -> None:
+        """승인을 결정한 뒤 저장하기 전에 분류·설치·지금 승인이 바뀌지 않았는지 행을 잠그고 다시 본다."""
+        target = self._approval_target(connection, approval, approval["host_id"], at, lock=True)
         if target.category != "business_app" or not target.installed:
             raise ConflictError("exact installed business application changed")
-        if target.approved_until:
+        if approval["valid_from"] != (target.approved_until or at):
             raise ConflictError("exact software approval already exists")

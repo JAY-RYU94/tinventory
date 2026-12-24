@@ -98,5 +98,9 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
                                       actor_id: str, at: str) -> None: ...
 
     @abstractmethod
+    def renewal_request(self, approval: Mapping[str, Any]) -> int | None:
+        """이 승인이 끝나는 시각에 이어서 시작하도록 승인한 갱신 신청의 번호."""
+
+    @abstractmethod
     def close_host_requests(self, host_id: str, at: str) -> None:
         """삭제하는 호스트의 유효한 승인을 끝내고 진행 중 신청을 닫는다."""

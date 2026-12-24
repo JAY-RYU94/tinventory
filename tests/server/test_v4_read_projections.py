@@ -219,7 +219,7 @@ def test_request_queue_pending_first_filters_and_request_number_search(repo, clo
 
     def change(request_id, revision, action, values):
         repo.update_software_request_batch(batch_id, [{"request_id": request_id, "expected_revision": revision, "action": action,
-            "values": values, "reason": "보완 필요", "detail": {}, "approvals": None, "revoke_approvals": False}], admin_user["id"], at)
+            "values": values, "reason": "보완 필요", "detail": {}, "approvals": [], "revoke_approvals": False}], admin_user["id"], at)
 
     # The only pending row is deliberately the oldest, after it 50 needs_changes rows are inserted.
     batch_id = repo.create_software_request_batch("queue-host", [
