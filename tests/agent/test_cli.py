@@ -80,10 +80,11 @@ def test_collect_over_https_with_token_file_and_spool(tmp_path):
     assert sent.json()["host_id"] == "mid-1"
 
 
-def test_server_down_spools_and_exits_zero_then_flush_delivers(tmp_path):
+def test_server_down_spools_and_exits_zero_then_flush_delivers(tmp_path, caplog):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))
     assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 0
+    assert "스풀에 보관: 서버에서 오류가 났습니다 (HTTP 503" in caplog.text
     good = FakeHttpClient(200)
     assert main(["flush", "--config", cfg], http=good, **debian_env()) == 0
     assert len(good.requests) == 1
