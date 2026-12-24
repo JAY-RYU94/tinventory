@@ -9,16 +9,10 @@ playwright 나 Chrome 이 없으면 모듈 전체를 건너뛴다.
 """
 from __future__ import annotations
 
-import importlib.util
-import itertools
 import json
 import os
 import re
-import socket
-import threading
 import time
-import urllib.request
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,28 +20,19 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from cryptography.fernet import Fernet
-from tests.ui.browser import choose_grid_option, grid_trigger, launch_chromium
+from tests.ui.browser import (
+    choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_route, press_and_wait_for_rerender, settle,
+)
+from tests.ui.site import ADM, BIG_HOST, CLUSTER_A, ING, RD, REPO_ROOT, Site, call, host_tags, serving
 
-pytest.importorskip("playwright.sync_api", reason="playwright 가 설치되어 있지 않다")
-pytest.importorskip("uvicorn", reason="uvicorn 이 설치되어 있지 않다")
-from playwright.sync_api import expect, sync_playwright  # noqa: E402
+from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapshot
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.ai.llm import LlmResult
+from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.secrets import SecretBox
+from swinventory.server.services.ingest import IngestService
 
-import uvicorn  # noqa: E402
-
-from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapshot  # noqa: E402
-from swinventory.server import app as server_app  # noqa: E402
-from swinventory.server.app import ApiSettings, create_app  # noqa: E402
-from swinventory.server.ai.llm import LlmResult  # noqa: E402
-from swinventory.server.repo.sql import SqlInventoryRepository  # noqa: E402
-from swinventory.server.secrets import SecretBox  # noqa: E402
-from swinventory.server.services.ingest import IngestService  # noqa: E402
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-WEB = Path(server_app.WEB_DIR)   # 서버가 서빙하는 정적 파일 디렉터리 — 소스 단언도 같은 곳을 읽는다
 ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다"
-CLUSTER_A = "a1" * 32
-BIG_HOST = "b" * 32
-RD, ADM, ING = "rd", "adm", "ing"
 
 # 한 화면씩(해시 라우트) — 상세 화면은 site 에서 만든 id 로 채운다
 STATIC_ROUTES = [
@@ -57,121 +42,12 @@ STATIC_ROUTES = [
 ]
 
 
-# --------------------------------------------------------------------------- 서버·브라우저 준비
-
-def _load_seed():
-    spec = importlib.util.spec_from_file_location("seed_demo_for_ui", REPO_ROOT / "scripts" / "seed_demo.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _serve(app) -> tuple[uvicorn.Server, threading.Thread, str]:
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.time() + 20
-    while not server.started:
-        assert time.time() < deadline, "서버가 시작되지 않았다"
-        time.sleep(0.05)
-    return server, thread, f"http://127.0.0.1:{port}"
-
-
-def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None):
-    req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req) as res:
-        raw = res.read()
-    return json.loads(raw) if raw else None
-
-
-@contextmanager
-def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
-    """호스트 태그를 잠시 바꾸고(관리자 API) 끝나면 원래대로 돌린다 — 모듈 단위로 공유하는 시드를 뒤의 테스트도 본다. tags 가 None 이면 아무것도 하지 않는다."""
-    if tags is None:
-        yield
-        return
-    before = call(base, f"/v1/hosts/{host_id}")["tags"]
-    call(base, f"/v1/hosts/{host_id}/tags", method="PUT", body=tags)
-    try:
-        yield
-    finally:
-        call(base, f"/v1/hosts/{host_id}/tags", method="PUT", body=before)
-
-
-@dataclass
-class Site:
-    base: str
-    base_with_agents: str
-    unknown_kind_host: str      # 자산 미등록 + 장비 정보 없음(구분을 알 수 없음)
-    unregistered_vm_host: str   # 자산 미등록 + VM 으로 감지
-    mismatch_asset: int         # 대장과 수집값이 어긋난 자산(P-1099)
-    linked_asset: int
-    report_id: int
-
-    def route(self, name: str) -> str:
-        return {"host_detail": f"#/hosts/{self.unknown_kind_host}", "cluster": f"#/containers/clusters/{CLUSTER_A}",
-                "asset_edit": f"#/assets/{self.mismatch_asset}/edit", "report": f"#/reports/{self.report_id}",
-                "big_host": f"#/hosts/{BIG_HOST}"}[name]
-
-
 @dataclass
 class AiHeaderSite:
     base: str
     repo: SqlInventoryRepository
     box: SecretBox
     llm: object
-
-
-def _add_big_host(repo, now: datetime) -> None:
-    """패키지 450개 호스트 — 200행 상한·'더 보기'·버전 정렬(2.2.x < 2.10.x)을 시험하려면 행이 많아야 한다."""
-    pkgs = [PackageRecord("dpkg", f"pkg-{i:03d}", f"2.{i % 12}.{i % 5}", "amd64") for i in range(450)]
-    snap = Snapshot(host_id=BIG_HOST, hostname="big01.corp.example", collected_at=now.isoformat(), agent_version="0.1.0",
-                    os=OsInfo("debian", "Ubuntu 22.04.4 LTS", "22.04"), kernel=KernelInfo("5.15.0-100-generic", ("5.15.0-100-generic",), False),
-                    packages=pkgs, interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
-                    collected=["os", "kernel", "software.dpkg"], errors={})
-    IngestService(repo, clock=lambda: now).ingest(snap)
-
-
-@pytest.fixture(scope="module")
-def site(tmp_path_factory):
-    root = tmp_path_factory.mktemp("ui")
-    url = f"sqlite:///{root / 'ui.db'}"
-    now = datetime.now(timezone.utc)
-    _load_seed().seed(url, now)
-    repo = SqlInventoryRepository.from_url(url)
-    _add_big_host(repo, now)
-    repo.add_report(now.isoformat(), "test-model", "# 제목\n\n| 열 | 값 |\n|---|---|\n| a | 1 |\n\n- 항목", {"hosts": 1}, 10, 20)
-    settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,),
-                           public_url="https://inventory.example.test")
-    empty_agents = root / "agents-empty"
-    empty_agents.mkdir()
-    full_agents = root / "agents-full"
-    full_agents.mkdir()
-    for name in ("swinventory-agent.pyz", "install.sh", "swinventory-agent-win-x64.exe", "install.ps1"):
-        (full_agents / name).write_bytes(b"x" * 64)
-    s1, t1, base = _serve(create_app(repo, settings, env={"SWINV_JWT_SECRET": "ui-test-secret-" + "x" * 48}, agent_dir=empty_agents))
-    s2, t2, base2 = _serve(create_app(repo, settings, env={"SWINV_JWT_SECRET": "ui-test-secret-" + "x" * 48}, agent_dir=full_agents))
-
-    unreg = call(base, "/v1/assets?status=unregistered")
-    unknown = next(r for r in unreg if r["kind"] == "unknown" and r["host_id"] != BIG_HOST)
-    vm = next(r for r in unreg if r["kind"] == "virtual")
-    assets = call(base, "/v1/assets")
-    mismatch = next(r for r in assets if r["asset"] and r["flags"])["asset"]["id"]
-    linked = next(r for r in assets if r["asset"] and r["status"] == "linked" and not r["flags"])["asset"]["id"]
-    reports = call(base, "/v1/reports")
-    yield Site(base, base2, unknown["host_id"], vm["host_id"], mismatch, linked, reports[0]["id"])
-    for s in (s1, s2):
-        s.should_exit = True
-    for t in (t1, t2):
-        t.join(10)
 
 
 EVENT_HOST = "ee" * 16
@@ -196,10 +72,8 @@ def events_base(tmp_path_factory):
     ingest.ingest(snap(LATE_AT, ["early-pkg", "late-pkg"]))                 # 이벤트: late-pkg 설치
     agents = root / "agents"
     agents.mkdir()
-    server, thread, base = _serve(create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,)), env={}, agent_dir=agents))
-    yield base
-    server.should_exit = True
-    thread.join(10)
+    with serving(create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,)), env={}, agent_dir=agents)) as base:
+        yield base
 
 
 @pytest.fixture
@@ -224,84 +98,13 @@ def ai_header_site(tmp_path):
     env = {"SWINV_JWT_SECRET": "ui-ai-test-secret-" + "x" * 48}
     settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,),
                            ai_endpoint_allowlist=("llm.corp.example", "next.corp.example"))
-    server, thread, base = _serve(create_app(repo, settings,
-                                       secret_box=box, llm_factory=llm, env=env, agent_dir=agents))
-    yield AiHeaderSite(base, repo, box, llm)
-    server.should_exit = True
-    thread.join(10)
-
-
-@pytest.fixture(scope="module")
-def chrome():
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        yield browser
-        browser.close()
-
-
-@pytest.fixture
-def make_page(chrome):
-    contexts = []
-
-    def make(token: str | None = ADM, width: int = 1360, height: int = 900, scheme: str = "light", timezone_id: str | None = None):
-        # timezone_id: 시각 표시·날짜 입력이 브라우저 시간대에 기대는 시험은 기계의 시간대에 맡기지 않고 고정한다(None 이면 기본값)
-        ctx = chrome.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, accept_downloads=True, timezone_id=timezone_id)
-        if token:
-            ctx.add_init_script(f"try {{ sessionStorage.setItem('swinv.token', {json.dumps(token)}); }} catch (e) {{}}")
-        page = ctx.new_page()
-        page.problems = []   # 콘솔 오류·미처리 예외(CSP 위반 포함)
-        page.on("console", lambda m: page.problems.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
-        page.on("pageerror", lambda e: page.problems.append(f"pageerror: {e}"))
-        contexts.append(ctx)
-        return page
-
-    yield make
-    for ctx in contexts:
-        ctx.close()
-
-
-_seq = itertools.count(1)
-READY = "#app table, #app .server-groups, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
-
-
-def settle(page) -> None:
-    """화면이 그려졌다는 신호(제목 + 표/빈 상태/오류/폼/패널) — 고정 대기 없이 선언적으로 기다린다."""
-    expect(page.locator("#app h1").first).to_be_visible()
-    expect(page.locator(READY).first).to_be_visible()
-
-
-def open_route(page, base: str, route: str, *, expand_inventory: bool = True) -> None:
-    """매번 새 문서로 연다(?v=N) — 해시만 바꾸면 이전 화면이 남아 '그려졌다' 신호가 거짓이 된다."""
-    page.goto(f"{base}/?v={next(_seq)}{route}")
-    settle(page)
-    if expand_inventory:
-        expand_groups(page)
-
-
-def expand_groups(page):
-    """기존 표 동작 검사는 사용자가 요약을 펼친 후 진행한다."""
-    for details in page.locator("details.server-group, details.inventory-section").all():
-        if details.get_attribute("open") is None:
-            details.locator(":scope > summary").click()
-    for body in page.locator(".server-group-body").all():
-        expect(body.locator("table, .empty, .error").first).to_be_visible()
+    with serving(create_app(repo, settings, secret_box=box, llm_factory=llm, env=env, agent_dir=agents)) as base:
+        yield AiHeaderSite(base, repo, box, llm)
 
 
 def all_routes(site: Site) -> list[str]:
     return STATIC_ROUTES + [site.route("host_detail"), site.route("big_host"), site.route("asset_edit"), site.route("cluster"), site.route("report"),
                             "#/containers/images/nginx"]
-
-
-def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
-    """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
-    with page.expect_request(lambda r: "format=csv" in r.url) as info:
-        page.get_by_role("button", name=button).click()
-    return parse_qs(urlparse(info.value.url).query)
-
-
-def hash_query(page) -> dict[str, list[str]]:
-    frag = page.evaluate("() => location.hash")
-    return parse_qs(frag.split("?", 1)[1]) if "?" in frag else {}
 
 
 # --------------------------------------------------------------------------- A. 역할·로그인
@@ -499,7 +302,7 @@ def test_mobile_layouts_collapse_and_tables_scroll_inside_their_container(site, 
     open_route(page, site.base, site.route("host_detail"))
     assert page.locator("dl.kv").first.evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
     assert page.locator(".grid2").first.evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     assert page.locator(".enroll-grid").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
     # 표는 칸이 찌그러지지 않고 .scroll 안에서 가로로 스크롤된다
@@ -1011,7 +814,7 @@ def test_every_input_select_textarea_and_button_has_an_accessible_name(site, mak
     expect(page.get_by_label("자산번호 *")).to_be_visible()
     assert page.evaluate(NAME_CHECK_JS)["bad"] == []
     # 서버 등록(에이전트 파일 있음)·이벤트 호스트 선택도
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     res = page.evaluate(NAME_CHECK_JS)
     assert res["bad"] == [] and res["skips"] == [], res
@@ -1106,14 +909,6 @@ def test_a_late_response_never_replaces_the_screen_opened_after_it(site, make_pa
     late.value.finished()
     page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
     expect(title).to_have_text(re.compile(r"호스트 \("))     # 먼저 연 자산 화면이 덮어쓰지 않았다
-
-
-def press_and_wait_for_rerender(page, control, key: str) -> None:
-    """키를 누르고, 그 컨트롤이 다시 그려질 때까지(옛 요소가 DOM 에서 빠질 때까지) 기다린다. 눌린 직후의 옛 요소는 '체크됨·초점 있음'이라
-    기다리지 않으면 다시 그리기 전에 단언이 먼저 통과하고, 다음 키가 사라지는 중인 화면(초점이 body)에 들어가 간헐적으로 실패한다."""
-    control.evaluate("el => { el.dataset.beforeRender = '1'; }")
-    page.keyboard.press(key)
-    expect(page.locator("[data-before-render]")).to_have_count(0)
 
 
 def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(site, make_page):
@@ -1245,7 +1040,7 @@ def test_enroll_copy_feedback_is_announced_and_polling_errors_surface_after_thre
 
     page.route("**/v1/hosts", hosts)
     page.clock.install()
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     expect(page.get_by_role("textbox", name="서버 주소")).to_have_value("https://inventory.example.test")
     expect(page.get_by_text("등록 대기 중")).to_be_visible()
@@ -1282,7 +1077,7 @@ def test_enroll_without_agent_files_hides_the_waiting_panel_and_says_why(site, m
 
 def test_enroll_card_headings_are_h2_not_h3(site, make_page):
     page = make_page()
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     assert page.locator(".enroll-grid h3").count() == 0
     assert page.locator(".enroll-grid h2").count() == 2
@@ -1765,7 +1560,7 @@ def test_events_since_date_is_sent_as_the_utc_instant_of_local_midnight(site, ma
     기대값(utc)은 시간대 규칙을 손으로 계산해 적었다 — 구현과 같은 계산을 다시 하지 않는다."""
     page = make_page(timezone_id=tz)
     with page.expect_request(lambda r: urlparse(r.url).path == "/v1/events") as info:
-        page.goto(f"{site.base}/?v={next(_seq)}#/events?since={day}")
+        page.goto(fresh_url(site.base, f"#/events?since={day}"))
     since = parse_qs(urlparse(info.value.url).query)["since"][0]
     got = datetime.fromisoformat(since.replace("Z", "+00:00"))
     assert got.tzinfo is not None, f"since={since!r} 에 시간대가 없다"
@@ -1800,7 +1595,7 @@ def test_events_since_keeps_events_between_local_and_utc_midnight(events_base, m
 def test_events_with_an_unparsable_since_report_the_server_error_instead_of_crashing(site, make_page):
     """주소를 손으로 고친 잘못된 날짜는 브라우저 예외(Invalid time value)가 아니라 서버의 422 안내가 화면에 나온다."""
     page = make_page(timezone_id="Asia/Seoul")
-    page.goto(f"{site.base}/?v={next(_seq)}#/events?since=내일")
+    page.goto(fresh_url(site.base, "#/events?since=내일"))
     expect(page.get_by_role("alert")).to_contain_text("since")
     expect(page.get_by_role("alert")).not_to_contain_text("Invalid time value")
 
@@ -2042,7 +1837,7 @@ def test_ai_custom_headers_desktop_screenshot(ai_header_site, make_page, tmp_pat
 def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(site, make_page):
     page = make_page(token=ADM)
     page.route("**/v1/overview", lambda r: r.abort())
-    page.goto(f"{site.base}/?v={next(_seq)}#/overview")
+    page.goto(fresh_url(site.base, "#/overview"))
     expect(page.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다(잠시 후 다시 시도).")
     page.unroute("**/v1/overview")
     expect(page.get_by_role("button", name="다시 시도")).to_be_visible()
@@ -2075,7 +1870,7 @@ def test_traversing_every_screen_with_both_tokens_raises_no_console_errors_or_li
         assert page.problems == [], (token, page.problems)
     assert len(linked) > 1
     # 서버 등록(에이전트 파일 있음)도
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     assert not re.search(r"(^|\s)null(\s|$)", page.locator("#app").inner_text())
     assert page.problems == []
@@ -2428,7 +2223,7 @@ def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page
 
 
 def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site,make_page):
-    created=call(site.base,'/v1/tokens',method='POST',body={'name':'ux-protected','role':'ingest','expires_hours':1})
+    call(site.base,'/v1/tokens',method='POST',body={'name':'ux-protected','role':'ingest','expires_hours':1})
     page=make_page();open_route(page,site.base,'#/tokens')
     requests=[];page.on('request',lambda r:requests.append(r.method+' '+urlparse(r.url).path))
     row=page.locator('tr').filter(has=page.get_by_role('cell',name='ux-protected',exact=True))
