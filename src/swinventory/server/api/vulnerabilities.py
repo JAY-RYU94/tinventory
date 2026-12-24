@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -12,9 +12,9 @@ from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
+from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
-from swinventory.server.vulnerabilities import VulnerabilityFeedService
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
 _IMPACT = {"affected", "confirmed", "needs_review", "no_observed_match", "not_assessed", "not_affected"}
@@ -57,28 +57,36 @@ def _bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def build_router(repo: InventoryRepository, accounts: Accounts, feeds: VulnerabilityFeedService,
+def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner, feed_sync: Job,
                  access: Access, clock: Callable) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read, admin = [Depends(access.read)], [Depends(access.admin)]
 
+    def last_sync() -> dict[str, Any] | None:
+        return next((row for row in jobs.status() if row["name"] == feed_sync.name), None)
+
     @router.get("/vulnerability-feeds", dependencies=read)
     def feeds_status():
-        return repo.vulnerability_feed_status()
+        """피드별 마지막 결과(feeds)와 마지막 동기화 실행(job). 실행 중이면 job.detail.feeds 에 피드별 진행 상황이 있다."""
+        return {"feeds": repo.vulnerability_feed_status(), "job": last_sync()}
 
     @router.get("/vulnerability-products", dependencies=read)
     def vulnerability_products(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200)):
         return {"items": repo.vulnerability_product_search(q.strip(), limit)}
 
-    @router.post("/vulnerabilities/sync", dependencies=admin)
+    @router.post("/vulnerabilities/sync", dependencies=admin, status_code=202)
     def sync(authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        # 개인 관리자 세션만 호출 가능하다. 환경 API 키/토큰은 URL·응답·감사 기록에 넣지 않는다.
+        """동기화를 백그라운드에서 시작한다. 이미 실행 중이면 새로 시작하지 않고 started 가 false 다."""
         principal = accounts.principal(_bearer(authorization))
         if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
             raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
         with accounts.admin(_bearer(authorization)):
-            record("vulnerability.sync", "vulnerability_feed", "all")
-        return feeds.sync()
+            begin = jobs.reserve(feed_sync, record.actor.name)
+            if begin is not None:
+                record("vulnerability.sync", "vulnerability_feed", "all")
+        if begin is not None:
+            begin()
+        return {"started": begin is not None, "job": last_sync()}
 
     @router.get("/vulnerabilities")
     def vulnerabilities(q: str = Query("", max_length=200), kev: bool = False,

@@ -26,7 +26,7 @@ EXEMPT = {
     ("POST", "/v1/auth/logout"): "자기 세션 종료",
     ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",
     ("POST", "/v1/reports"): "LLM 호출이 필요해 아래에서 따로 확인한다",
-    ("POST", "/v1/vulnerabilities/sync"): "외부 통신이 필요해 아래에서 따로 확인한다",
+    ("POST", "/v1/vulnerabilities/sync"): "백그라운드 작업을 시작한다. test_feed_sync.py 에서 확인한다",
 }
 
 
@@ -173,12 +173,7 @@ def test_import_records_every_changed_asset(client, world):
     assert updated["detail"] == {"before": {"note": ""}, "after": {"note": "옮김"}}
 
 
-def test_generated_report_and_feed_sync_name_the_person(app, client, world, monkeypatch):
-    from swinventory.server import vulnerabilities as V
-
-    monkeypatch.setattr(V.VulnerabilityFeedService, "sync", lambda self: {"feeds": []})
-    assert client.post("/v1/vulnerabilities/sync", headers=world["admin"]).status_code == 200
-    assert (_entries(client)["items"][0]["action"], _entries(client)["items"][0]["actor_name"]) == ("vulnerability.sync", "admin-a")
+def test_generated_report_names_the_person(client, world):
     client.put("/v1/settings/ai", headers=world["admin"], json=AI_SETTINGS)
     created = client.post("/v1/reports", headers=world["admin"])
     assert created.status_code == 200, created.text

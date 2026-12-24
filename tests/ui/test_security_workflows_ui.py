@@ -23,9 +23,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapshot  # noqa: E402
 from swinventory.server.app import ApiSettings, create_app  # noqa: E402
+from swinventory.server.jobs import Job, JobResult  # noqa: E402
 from swinventory.server.repo.sql import SqlInventoryRepository  # noqa: E402
 from swinventory.server.services.ingest import IngestService  # noqa: E402
-from swinventory.server.vulnerabilities import VulnerabilityFeedService  # noqa: E402
 
 ADMIN_TOKEN = "security-ui-admin-token"
 READ_TOKEN = "security-ui-read-token"
@@ -35,6 +35,23 @@ HOST_ID = "ab" * 16
 PRODUCT = "corp-tool"
 CVE_ID = "CVE-2026-12345"
 ARTIFACT_DIR = Path(os.environ.get("SWINV_UI_ARTIFACT_DIR", Path(tempfile.gettempdir()) / "swinventory-ui-artifacts"))
+
+
+class FakeFeedSync(Job):
+    """외부와 통신하지 않는 동기화. 첫 실행은 NVD 를 끝까지 받지 못한다."""
+
+    name, title = "vulnerability_feeds", "취약점 자료 동기화"
+
+    def __init__(self, repo, now):
+        self.repo, self.now, self.attempts = repo, now.isoformat(), 0
+
+    def run(self, progress):
+        self.attempts += 1
+        state = "partial" if self.attempts == 1 else "ok"
+        error = "NVD 를 끝까지 받지 못했습니다." if state == "partial" else ""
+        self.repo.record_vulnerability_feed("nvd", state, self.now, self.now if state == "ok" else None, error, "test-window-2", 200)
+        row = {"source": "nvd", "title": "NVD", "state": state, "done": 200, "total": 200, "records": 200, "error": error}
+        return JobResult(state, {"feeds": [row]}, error)
 
 
 def _free_port() -> int:
@@ -105,7 +122,8 @@ def app_site(tmp_path_factory):
 
     # ASGI lifespan 안의 MCP 세션 매니저는 단일 앱 인스턴스에서 한 번만 실행된다.
     # 시드 API가 닫힌 뒤 같은 공유 DB를 바라보는 별도 앱 인스턴스로 실제 브라우저 서버를 띄운다.
-    app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root)
+    feed_sync = FakeFeedSync(repo, now)
+    app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root, feed_sync=feed_sync)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
@@ -117,7 +135,7 @@ def app_site(tmp_path_factory):
     try:
         yield {"base": f"http://127.0.0.1:{port}", "request_token": request_session,
                "admin_token": admin_session, "admin_user_id": created_admin.json()["id"],
-               "request_user_id": created_requester.json()["id"], "now": now, "repo": repo,
+               "request_user_id": created_requester.json()["id"], "now": now, "repo": repo, "feed_sync": feed_sync,
                "asset_id": vm_asset.json()["id"], "parent_asset_id": parent_asset.json()["id"]}
     finally:
         server.should_exit = True
@@ -166,18 +184,7 @@ def _seed_v4_workflows(app_site):
     return {"asset_id": asset["id"], "host_id": owners_host}
 
 
-def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatch):
-    attempts = []
-
-    def sync(feed_service):
-        attempts.append(True)
-        now = feed_service.clock().isoformat()
-        state = "partial" if len(attempts) == 1 else "ok"
-        feed_service.repo.record_vulnerability_feed("nvd", state, now, None if state == "partial" else now,
-                                                    "", "test-window-2", 200)
-        return {"feeds": [{"source": "cisa_kev", "state": "ok"}, {"source": "nvd", "state": state}]}
-
-    monkeypatch.setattr(VulnerabilityFeedService, "sync", sync)
+def test_settings_feed_sync_is_available_to_personal_admins(app_site):
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
         settings_url = f"{app_site['base']}/#/settings"
@@ -194,14 +201,14 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
                 expect(section.get_by_text("개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.")).to_be_visible()
             else:
                 button.click()
-                expect(section.get_by_role("status")).to_contain_text("다음 NVD 페이지")
-                expect(section.get_by_text("test-window-2", exact=False)).to_be_visible()
+                expect(section.get_by_text("NVD 를 끝까지 받지 못했습니다.", exact=False).first).to_be_visible()
+                expect(button).to_be_enabled()
                 button.click()
-                expect(section.get_by_role("status")).to_contain_text("동기화했습니다")
+                expect(section.get_by_text("NVD 를 끝까지 받지 못했습니다.", exact=False)).to_have_count(0)
                 page.goto(f"{app_site['base']}/#/cves")
                 expect(page.get_by_role("button", name="피드 동기화")).to_be_enabled()
             context.close()
-        assert len(attempts) == 2
+        assert app_site["feed_sync"].attempts == 2
         browser.close()
 
 

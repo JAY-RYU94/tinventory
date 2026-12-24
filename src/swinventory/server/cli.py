@@ -2,6 +2,7 @@
 
     python -m swinventory.server serve [--host 0.0.0.0 --port 8000 --ssl-certfile C --ssl-keyfile K]
     python -m swinventory.server prune --snapshot-days 90 --event-days 365 [--host-days 180]
+    python -m swinventory.server sync-feeds [--only kev,nvd,osv]
 
 종료 코드: 0 성공 · 1 실행 실패 · 2 설정/인자 오류
 """
@@ -43,6 +44,7 @@ def main(
 ) -> int:
     args = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # 요청마다 한 줄씩 남겨, 공지 수천 건을 받으면 다른 기록이 묻힌다
     context = CommandContext(env=os.environ if env is None else env, now=now, run_server=run, repo=repo)
     try:
         return args.handler.run(args, context)
