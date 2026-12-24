@@ -23,7 +23,7 @@ async function viewPreapprovals(q) {
   };
   const initialResult = await load(initial);
   if (initialResult.page !== initial.page) replaceQuery(base, { ...initial, page: initialResult.page });
-  const columns = (refresh, _criteria, notify) => [
+  const columns = (refresh, notify) => [
     { title: "패키지명", icon: "software", sort: (row) => row.name, render: (row) => <strong>{row.name}</strong> },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version },
     { title: "출처", sort: (row) => row.source, render: (row) => row.source },
@@ -77,7 +77,7 @@ export async function viewBusinessSoftware(rest, q, alive) {
     const result = await api(`/v1/software-products?${params}`);
     return { rows: result.items, total: result.total };
   };
-  const columns = (refresh, _criteria, notice) => [
+  const columns = (refresh, notice) => [
     { title: "제품", icon: "software", sort: (p) => p.product_name || p.name, render: (p) => <>
       <a className="record-link" href={`#/software/${enc(p.name)}`}>{p.product_name || p.name}</a>
       {p.product_name && p.product_name !== p.name && <span className="muted"> · {p.name}</span>}

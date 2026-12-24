@@ -53,6 +53,21 @@ def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None)
     return json.loads(raw) if raw else None
 
 
+def sign_in(base: str, username: str, role: str) -> str:
+    """개인 계정을 만들어 로그인한 토큰. 승인·판정처럼 누가 했는지 남기는 일은 공용 토큰으로 할 수 없다."""
+    account = {"username": username, "password": "correct horse battery staple"}
+    call(base, "/v1/users", method="POST", body={**account, "role": role})
+    return call(base, "/v1/auth/login", method="POST", body=account)["access_token"]
+
+
+def host_snapshot(host_id: str, hostname: str, at: datetime, packages=()) -> Snapshot:
+    """OS·커널·dpkg 만 수집한 Ubuntu 호스트."""
+    return Snapshot(host_id=host_id, hostname=hostname, collected_at=at.isoformat(), agent_version="0.1.0",
+                    os=OsInfo("debian", "Ubuntu 22.04.4 LTS", "22.04"), kernel=KernelInfo("5.15.0-100-generic", ("5.15.0-100-generic",), False),
+                    packages=list(packages), interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
+                    collected=["os", "kernel", "software.dpkg"], errors={})
+
+
 @contextmanager
 def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
     """호스트 태그를 잠시 바꾸고(관리자 API) 끝나면 원래대로 돌린다 — 모듈 단위로 공유하는 시드를 뒤의 테스트도 본다. tags 가 None 이면 아무것도 하지 않는다."""
@@ -65,6 +80,16 @@ def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
         yield
     finally:
         call(base, f"/v1/hosts/{host_id}/tags", method="PUT", body=before)
+
+
+# 메뉴마다 목록과 상세를 하나씩. 자료의 번호가 필요한 상세는 Site.routes 가 더한다.
+SCREENS = (
+    "#/overview", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
+    "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
+    "#/business-apps", "#/business-apps/allowlist", "#/sw-requests", "#/cves", "#/events", "#/reports", "#/reports/facts", "#/enroll",
+    "#/settings", "#/accounts", "#/users", "#/tokens",
+)
+ASSET_TABS = ("overview", "software", "vulnerabilities", "network", "history")
 
 
 @dataclass
@@ -82,6 +107,12 @@ class Site:
                 "asset_edit": f"#/assets/{self.mismatch_asset}/edit", "report": f"#/reports/{self.report_id}",
                 "big_host": f"#/hosts/{BIG_HOST}"}[name]
 
+    @property
+    def routes(self) -> list[str]:
+        """'모든 화면'을 말하는 시험이 도는 주소."""
+        details = [self.route(name) for name in ("host_detail", "big_host", "asset_edit", "cluster", "report")]
+        return [*SCREENS, *details, *(f"#/assets/{self.linked_asset}?tab={tab}" for tab in ASSET_TABS)]
+
 
 def _load_seed():
     spec = importlib.util.spec_from_file_location("seed_demo_for_ui", REPO_ROOT / "scripts" / "seed_demo.py")
@@ -92,12 +123,8 @@ def _load_seed():
 
 def _add_big_host(repo, now: datetime) -> None:
     """패키지 450개 호스트 — 200행 상한·'더 보기'·버전 정렬(2.2.x < 2.10.x)을 시험하려면 행이 많아야 한다."""
-    pkgs = [PackageRecord("dpkg", f"pkg-{i:03d}", f"2.{i % 12}.{i % 5}", "amd64") for i in range(450)]
-    snap = Snapshot(host_id=BIG_HOST, hostname="big01.corp.example", collected_at=now.isoformat(), agent_version="0.1.0",
-                    os=OsInfo("debian", "Ubuntu 22.04.4 LTS", "22.04"), kernel=KernelInfo("5.15.0-100-generic", ("5.15.0-100-generic",), False),
-                    packages=pkgs, interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
-                    collected=["os", "kernel", "software.dpkg"], errors={})
-    IngestService(repo, clock=lambda: now).ingest(snap)
+    packages = [PackageRecord("dpkg", f"pkg-{i:03d}", f"2.{i % 12}.{i % 5}", "amd64") for i in range(450)]
+    IngestService(repo, clock=lambda: now).ingest(host_snapshot(BIG_HOST, "big01.corp.example", now, packages))
 
 
 @contextmanager

@@ -69,6 +69,32 @@ def expand_groups(page):
         expect(body.locator("table, .empty, .error").first).to_be_visible()
 
 
+SPILLED_CELLS_JS = """() => {
+  const spilled = [];
+  for (const cell of document.querySelectorAll('#app table th, #app table td')) {
+    const box = cell.getBoundingClientRect(), texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let text; box.height && (text = texts.nextNode());) {
+      if (!text.data.trim() || text.parentElement.closest('.sr-only')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      let { left, right } = range.getBoundingClientRect();
+      for (let el = text.parentElement; el !== cell; el = el.parentElement) {
+        if (getComputedStyle(el).overflowX === 'visible') continue;
+        const clip = el.getBoundingClientRect();
+        left = Math.max(left, clip.left); right = Math.min(right, clip.right);
+      }
+      if (left < box.left - 1 || right > box.right + 1) spilled.push([text.data.trim(), Math.round(box.width), Math.round(right - box.right)]);
+    }
+  }
+  return spilled;
+}"""
+
+
+def spilled_cells(page) -> list[list]:
+    """글자가 칸 밖으로 나와 옆 칸과 겹치는 표 칸: [글자, 칸의 너비, 넘친 폭]"""
+    return page.evaluate(SPILLED_CELLS_JS)
+
+
 def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
     """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
     with page.expect_request(lambda r: "format=csv" in r.url) as info:

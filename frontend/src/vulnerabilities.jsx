@@ -2,16 +2,33 @@ import { useEffect, useState } from "react";
 import { assetLink, assetOwnerCell, hostColumn } from "./cells";
 import { EditorDialog, FormField, FormMessage } from "./form-controls";
 import { impactLabel } from "./labels";
+import { FilterChip } from "./list-controls";
 import { enc } from "./navigation";
 import { api, errMsg, isAdminSession } from "./session";
 import { compactKstTime, timeEl } from "./time";
 import { expandCell, SortableGrid } from "./ui-table";
 import { feedTone } from "./vulnerability-feeds";
 
+export const PRODUCT_LIMIT = 100; // 판정할 제품을 검색할 때 한 번에 받는 후보 수
 export const vulnerabilityOptions = {
   fixed: true, pinFirst: true, wrapClass: "vulnerability-grid", tableClass: "vulnerability-table",
   ariaLabel: "CVE 영향 현황", caption: "CVE 영향 현황",
 };
+
+// 목록과 상세가 함께 쓰는 조회 범위. 주소의 이름 → 설치 행의 필드다. 값이 null 이면 좁히지 않고, 빈 문자열은 '값이 없는 설치'만 뜻한다.
+const SCOPE_FIELDS = { host: "host_id", product_source: "source", product_name: "name", product_arch: "arch", product_version: "version" };
+export const PRODUCT_SCOPE = ["product_source", "product_name", "product_arch", "product_version"];
+export const scopeFrom = (q) => ({ host: q.get("host") || null, ...Object.fromEntries(PRODUCT_SCOPE.map((key) => [key, q.get(key)])) });
+
+export function ScopeChips({ scope, hostLabel, impact, clear }) {
+  const product = PRODUCT_SCOPE.some((key) => scope[key] !== null) && [
+    scope.product_name, scope.product_version === "" ? "버전 미기록" : scope.product_version, scope.product_source, scope.product_arch,
+  ].filter(Boolean).join(" · ");
+  return [["호스트", scope.host && hostLabel, ["host"]], ["제품", product, PRODUCT_SCOPE], ["영향 판정", impact, ["impact"]]]
+    .filter(([, value]) => value)
+    .map(([label, value, keys]) => <FilterChip key={label} text={`${label}: ${value}`} label={label}
+      onRemove={() => clear(Object.fromEntries(keys.map((key) => [key, null])))} />);
+}
 
 // 판정마다 호스트 수를 보여 주는 열: 판정, 열의 CSS 이름, 호스트 수
 const impactCounts = [
@@ -46,45 +63,49 @@ export function vulnerabilityColumns(detailHref, expandable = false) {
 }
 
 const productKey = (product) => [product.source, product.name, product.arch || ""].join("\u001f");
+const productText = (product) => `${product.product_name || product.name} · ${product.source} · ${product.arch || "-"}`;
 // 판정 기록의 상태 → 설치 행의 영향 판정
 const fallbackStatus = { needs_review: "needs_review", affected_confirmed: "confirmed", not_affected: "not_affected" };
 
-const matchError = (failure) => failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure);
+// 판정할 제품은 사람이 고른다. 후보는 일부만 오므로 첫 후보를 대신 고르면 엉뚱한 제품에 저장된다.
+function ProductPicker({ search, selected, onSelect }) {
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState({ rows: [], loading: true });
+  useEffect(() => {
+    let ignore = false;
+    setResult((current) => ({ ...current, loading: true }));
+    const timer = setTimeout(() => {
+      search(query.trim()).then((rows) => { if (!ignore) setResult({ rows }); })
+        .catch((failure) => { if (!ignore) setResult({ rows: [], error: errMsg(failure) }); });
+    }, 250);
+    return () => { ignore = true; clearTimeout(timer); };
+  }, [query, search]);
+  const value = selected ? productKey(selected) : "";
+  const options = selected && !result.rows.some((row) => productKey(row) === value) ? [selected, ...result.rows] : result.rows;
+  const placeholder = result.loading ? "제품을 불러오는 중…" : options.length ? "제품을 선택하세요" : "조건에 맞는 제품이 없습니다.";
+  return <>
+    <FormField label="제품 검색"><input type="search" placeholder="패키지명 검색" value={query} onChange={(event) => setQuery(event.target.value)} /></FormField>
+    <FormField label="설치 제품" error={result.error}
+      hint={result.rows.length >= PRODUCT_LIMIT && `처음 ${PRODUCT_LIMIT}개만 표시합니다. 이름을 더 입력해 좁히세요.`}>
+      <select required value={value} onChange={(event) => onSelect(options.find((row) => productKey(row) === event.target.value))}>
+        <option value="">{placeholder}</option>
+        {options.map((row) => <option key={productKey(row)} value={productKey(row)}>{productText(row)}</option>)}
+      </select></FormField>
+  </>;
+}
 
 function MatchEditor({ match, opener, onClose, searchProducts, save }) {
-  const [query, setQuery] = useState(match?.name || "");
-  const [products, setProducts] = useState([]);
-  const [product, setProduct] = useState(match ? productKey(match) : "");
+  const [product, setProduct] = useState(match);
   const [state, setState] = useState(match?.status || "needs_review");
   const [versions, setVersions] = useState(() => (match?.affected_versions || []).join(", "));
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState({});
-  useEffect(() => {
-    let ignore = false;
-    setLoading(true);
-    const timer = setTimeout(() => {
-      searchProducts(query.trim()).then((rows) => {
-        if (ignore) return;
-        setProducts(rows);
-        setProduct((value) => rows.some((row) => productKey(row) === value) ? value : rows.length ? productKey(rows[0]) : "");
-        setLoading(false);
-        setMessage({});
-      }).catch((failure) => {
-        if (ignore) return;
-        setProducts([]);
-        setLoading(false);
-        setMessage({ error: matchError(failure) });
-      });
-    }, 250);
-    return () => { ignore = true; clearTimeout(timer); };
-  }, [query, searchProducts]);
   return <EditorDialog title={match ? "CVE 제품 영향 판정 편집" : "CVE 제품 영향 판정 추가"} opener={opener} busy={busy} onClose={onClose}>
     {(close) => <form className="form" onSubmit={async (event) => {
       event.preventDefault();
-      if (loading || busy || !product) return;
+      if (busy) return;
       const data = new FormData(event.currentTarget);
-      const [source, name, arch] = product.split("\u001f");
+      const { source, name, arch = "" } = product;
       const affectedVersions = state === "affected_confirmed"
         ? [...new Set(versions.split(",").map((value) => value.trim()).filter(Boolean))] : [];
       setBusy(true);
@@ -93,15 +114,12 @@ function MatchEditor({ match, opener, onClose, searchProducts, save }) {
         await save({ source, name, arch, status: state, evidence: data.get("evidence").trim(), conditions: data.get("conditions").trim(),
           affected_versions: affectedVersions, expected_revision: match?.revision ?? null });
         close("saved");
-      } catch (failure) { setMessage({ error: matchError(failure) }); }
-      finally { setBusy(false); }
+      } catch (failure) {
+        setMessage({ error: failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure) });
+      } finally { setBusy(false); }
     }}>
-      <FormField label="제품 검색"><input type="search" aria-label="영향 제품 검색" placeholder="패키지명 검색"
-        value={query} onChange={(event) => setQuery(event.target.value)} /></FormField>
-      <FormField label="설치 제품"><select required aria-label="영향 제품" value={product} onChange={(event) => setProduct(event.target.value)}>
-        {!products.length && <option value="">{loading ? "제품을 불러오는 중…" : "조건에 맞는 제품이 없습니다."}</option>}
-        {products.map((row) => <option key={productKey(row)} value={productKey(row)}>{row.product_name || row.name} · {row.source} · {row.arch || "-"}</option>)}
-      </select></FormField>
+      {match ? <FormField label="설치 제품"><output className="read-value">{productText(match)}</output></FormField>
+        : <ProductPicker search={searchProducts} selected={product} onSelect={setProduct} />}
       <FormField label="판정"><select value={state} onChange={(event) => setState(event.target.value)}>
         {Object.entries(fallbackStatus).map(([value, impact]) => <option key={value} value={value}>{impactLabel(impact)}</option>)}
       </select></FormField>
@@ -115,7 +133,7 @@ function MatchEditor({ match, opener, onClose, searchProducts, save }) {
       <div className="full"><FormMessage message={message} /></div>
       <div className="dialog-actions full">
         <button type="button" disabled={busy} onClick={() => close()}>취소</button>
-        <button type="submit" className="primary" disabled={loading || busy}>판정 저장</button>
+        <button type="submit" className="primary" disabled={busy}>판정 저장</button>
       </div>
     </form>}
   </EditorDialog>;
@@ -222,21 +240,22 @@ export function VulnerabilityExpansion({ cveId, detailHref }) {
   </div>;
 }
 
-export function VulnerabilityDetail({ cveId, initial, back, scope, searchProducts, saveMatch }) {
+export function VulnerabilityDetail({ cveId, initial, back, scope, impact, clearScope, searchProducts, saveMatch }) {
   const [item, setItem] = useState(initial);
   const [editor, setEditor] = useState(null);
   const matches = item.matches || [];
   const references = item.references || [];
   const kev = item.kev;
   const admin = isAdminSession();
-  const scopeFields = { host: "host_id", product_source: "source", product_name: "name", product_arch: "arch", product_version: "version" };
-  const installations = matches.flatMap((record) => {
+  const observed = matches.flatMap((record) => {
     const rows = Array.isArray(record.observed_installations) ? record.observed_installations : record.installations || [];
     return rows.map((row) => ({ ...row, name: row.name || record.name, source: row.source || record.source, arch: row.arch || record.arch,
       impact_status: row.impact_status || fallbackStatus[record.status] || "needs_review", evidence: row.evidence || record.evidence }));
-  }).filter((row) => (!scope.get("impact") || (scope.get("impact") === "affected"
-      ? ["confirmed", "needs_review"].includes(row.impact_status) : row.impact_status === scope.get("impact"))) &&
-    Object.entries(scopeFields).every(([query, key]) => !scope.has(query) || String(row[key] ?? "") === scope.get(query)));
+  });
+  const narrowed = Boolean(impact) || Object.values(scope).some((value) => value !== null);
+  const installations = observed.filter((row) =>
+    (!impact || (impact === "affected" ? ["confirmed", "needs_review"].includes(row.impact_status) : row.impact_status === impact))
+    && Object.entries(SCOPE_FIELDS).every(([key, field]) => scope[key] === null || String(row[field] ?? "") === scope[key]));
   const columns = [
     hostColumn,
     { title: "자산번호", render: (row) => row.asset_no ? installationAsset(row) : "미등록" },
@@ -292,12 +311,12 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, searchProduct
     </div>
     <section className="panel">
       <SortableGrid frame={{ title: <>설치 호스트 영향 판정 ({installations.length})</>, icon: "hosts", count: null }}
-        columns={columns} rows={installations} emptyMessage={scope.get("impact") ? "선택한 판정의 설치행이 없습니다." : "이 CVE와 연결된 관측 설치행이 없습니다."} />
-      {(scope.has("host") || scope.has("product_name")) && <p className="muted">{[
-        scope.has("host") ? `호스트 ${scope.get("host")}` : "",
-        scope.has("product_name") ? `제품 ${scope.get("product_name")} ${scope.get("product_version") || "(버전 미기록)"}` : "",
-        scope.get("impact") ? impactLabel(scope.get("impact")) : "",
-      ].filter(Boolean).join(" · ")}</p>}
+        columns={columns} rows={installations} toolbar={narrowed && <>
+          <ScopeChips scope={scope} hostLabel={observed.find((row) => row.host_id === scope.host)?.hostname || scope.host}
+            impact={impact && impactLabel(impact)} clear={clearScope} />
+          <span className="table-toolbar-result" role="status">설치 {observed.length}건 가운데 {installations.length}건 표시</span>
+        </>}
+        emptyMessage={observed.length ? "이 범위에 맞는 설치가 없습니다. 범위를 해제하면 모든 설치를 볼 수 있습니다." : "이 CVE와 연결된 관측 설치행이 없습니다."} />
       <p className="table-note">자동 확정은 OSV 배포판 공지와 정확한 설치 버전이 일치한 경우에만 표시합니다. 배포판 결과가 다르거나 버전을 연결하지 못하면 확인 필요로 둡니다.</p>
     </section>
     <SortableGrid frame={{ title: "피드 상태", icon: "cves" }} columns={feeds} rows={item.feed_status || []}
