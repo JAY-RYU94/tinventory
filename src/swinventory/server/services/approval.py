@@ -101,7 +101,7 @@ class SoftwareApprovalService:
         """서버 한 대의 신청 묶음을 접수하고 묶음 번호를 돌려준다. 신청할 수 없는 제품이 있으면 아무것도 접수하지 않는다."""
         if refusal := self._requester_refusal(host_id, requester_id):
             raise refusal
-        self._repo.lock_host(host_id)  # 확인한 뒤 접수하기 전에 서버가 지워지면 닫을 사람이 없는 신청이 남는다
+        self._repo.lock_host(host_id)  # 설치를 확인한 뒤 서버가 지워지면, 지운 서버의 신청이 열린 채 남는다
         for product in products:
             refusal = self._product_refusal(self._repo.approval_target(product, host_id, now), now)
             if refusal is None and self._repo.has_open_software_request(product, host_id, requester_id):

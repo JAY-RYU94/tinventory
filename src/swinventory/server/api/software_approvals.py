@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
@@ -13,8 +13,8 @@ from swinventory.server.api.params import FORMAT, SOURCE
 from swinventory.server.api.software_inventory import InstallationItem, Page, annotate_hosts
 from swinventory.server.assets import AssetService
 from swinventory.server.auth import Access, Caller, HostScope
-from swinventory.server.repo.approval_status import (ApprovalStatusRepository, ExpiringSort, RequestableCategory, UnapprovedHostSort,
-                                                     UnapprovedSort)
+from swinventory.server.repo.approval_status import (ApprovalStatusRepository, ExpiringSort, RequestableCategory, Rows,
+                                                     UnapprovedHostSort, UnapprovedSort)
 from swinventory.server.repo.software import Direction
 from swinventory.server.services.approval import RENEWAL_WINDOW
 from swinventory.server.timeutil import normalize_ts
@@ -58,14 +58,21 @@ class Listing:
     page_size: int = Query(50, ge=1, le=200)
     fmt: str = FORMAT
 
-    @property
-    def window(self) -> dict[str, int | None]:
-        return {"offset": 0, "limit": None} if self.fmt == "csv" else {"offset": (self.page - 1) * self.page_size, "limit": self.page_size}
-
-    def respond(self, total: int, rows: list[dict[str, Any]], columns: tuple[str, ...], filename: str) -> Response | dict[str, Any]:
+    def respond(self, found: Rows, columns: tuple[str, ...], filename: str, assets: AssetService | None = None) -> Response | dict[str, Any]:
+        """assets 를 주면 서버 행에 자산 번호와 담당자를 붙인다."""
         if self.fmt == "csv":
-            return csv_response(rows, columns, filename)
+            return csv_response(_with_assets(assets, found.every()) if assets else found.every(), columns, filename)
+        total, rows = found.page((self.page - 1) * self.page_size, self.page_size)
+        if assets:
+            annotate_hosts(assets, rows)
         return {"items": rows, "total": total, "page": self.page, "page_size": self.page_size}
+
+
+def _with_assets(assets: AssetService, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    book = assets.book()
+    for row in rows:
+        annotate_hosts(assets, [row], book)
+        yield row
 
 
 def build_router(repo: ApprovalStatusRepository, access: Access, assets: AssetService, clock: Callable[[], datetime]) -> APIRouter:
@@ -77,9 +84,9 @@ def build_router(repo: ApprovalStatusRepository, access: Access, assets: AssetSe
                    host: str | None = Query(None, max_length=128), q: str = Query("", max_length=200), sort: UnapprovedSort = "name",
                    direction: Direction = "asc", listing: Listing = Depends()) -> Response | dict:
         """유효한 승인도 사전 허용도 없이 설치된 소프트웨어와 설치된 서버 수."""
-        total, rows = repo.unapproved_software(normalize_ts(clock()), category=category, source=source, host=host, q=q.strip(), sort=sort,
-                                               direction=direction, **listing.window)
-        return listing.respond(total, rows, (*_SOFTWARE, "host_count"), "unapproved-software.csv")
+        found = repo.unapproved_software(normalize_ts(clock()), category=category, source=source, host=host, q=q.strip(), sort=sort,
+                                         direction=direction)
+        return listing.respond(found, (*_SOFTWARE, "host_count"), "unapproved-software.csv")
 
     @router.get("/unapproved/hosts", dependencies=read, response_model=Page[UnapprovedInstallation])
     def unapproved_hosts(source: str | None = SOURCE, name: str | None = Query(None, max_length=512),
@@ -89,11 +96,9 @@ def build_router(repo: ApprovalStatusRepository, access: Access, assets: AssetSe
                          listing: Listing = Depends()) -> Response | dict:
         """승인 없이 설치된 소프트웨어가 있는 서버. source·name·arch·version 을 주면 그 소프트웨어만 본다."""
         product = {"source": source, "name": name, "arch": arch, "version": version}
-        total, rows = repo.unapproved_installations(normalize_ts(clock()), category=category, host=host, q=q.strip(), sort=sort,
-                                                    product={key: value for key, value in product.items() if value is not None},
-                                                    direction=direction, **listing.window)
-        annotate_hosts(assets, rows)
-        return listing.respond(total, rows, ("host_id", "hostname", *_SOFTWARE, *_HOST), "unapproved-software-hosts.csv")
+        found = repo.unapproved_installations(normalize_ts(clock()), category=category, host=host, q=q.strip(), sort=sort,
+                                              product={key: value for key, value in product.items() if value is not None}, direction=direction)
+        return listing.respond(found, ("host_id", "hostname", *_SOFTWARE, *_HOST), "unapproved-software-hosts.csv", assets)
 
     @router.get("/expiring", response_model=Page[ExpiringApproval], response_model_exclude_unset=True)
     def expiring(days: int = Query(RENEWAL_WINDOW.days, ge=1, le=365, description="이 날수 안에 끝나는 승인"),
@@ -102,11 +107,10 @@ def build_router(repo: ApprovalStatusRepository, access: Access, assets: AssetSe
                  caller: Caller = Depends(access.signed_in)) -> Response | dict:
         """곧 끝나는데 갱신을 승인하지 않은 승인. 요청자는 지정된 서버와 본인 신청의 상태만 본다."""
         now, role = clock(), caller.top_role
-        total, rows = repo.expiring_approvals(normalize_ts(now), normalize_ts(now + timedelta(days=days)), host_ids=scope.host_ids, host=host,
-                                              q=q.strip(), requester_id=caller.principal["user_id"] if role == "request" else None,
-                                              include_request_state=role != "read", sort=sort, direction=direction, **listing.window)
-        annotate_hosts(assets, rows)
+        found = repo.expiring_approvals(normalize_ts(now), normalize_ts(now + timedelta(days=days)), host_ids=scope.host_ids, host=host,
+                                        q=q.strip(), requester_id=caller.principal["user_id"] if role == "request" else None,
+                                        include_request_state=role != "read", sort=sort, direction=direction)
         state = ("request_no", "request_status") if role != "read" else ()
-        return listing.respond(total, rows, ("host_id", "hostname", *_SOFTWARE, "approval_until", *state, *_HOST), "expiring-approvals.csv")
+        return listing.respond(found, ("host_id", "hostname", *_SOFTWARE, "approval_until", *state, *_HOST), "expiring-approvals.csv", assets)
 
     return router

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import csv
 import io
+import tracemalloc
 
 import pytest
+from sqlalchemy import insert
 
 from swinventory.common.models import PackageRecord
+from swinventory.server.repo import schema as S
 from tests.server.approvals import office, product
 from tests.server.conftest import Clock, dpkg
 
@@ -133,6 +136,22 @@ def test_software_returns_to_the_list_when_its_approval_ends(repo, clock):
     assert [row["host_id"] for row in site.get("read", HOSTS, name="CorpDesk")["items"]] == ["app2"]
     site.clock.advance(days=20)
     assert [row["host_id"] for row in site.get("read", HOSTS, name="CorpDesk")["items"]] == ["app1", "app2"]
+
+
+def test_a_large_export_does_not_hold_every_row_in_memory(repo, clock):
+    """행은 서버 수만큼 늘어난다. 모두 올려 두면 내보내기 한 번에 서버의 메모리가 모자란다."""
+    site = office(repo, clock)
+    with repo._engine.begin() as connection:
+        connection.execute(insert(S.installed_packages), [
+            {"host_id": "app1", "source": "registry", "name": f"App {number:05}", "arch": "x64", "version": "1.0"} for number in range(20_000)])
+    tracemalloc.start()
+    try:
+        response = site.client.get(HOSTS, headers=site.headers("read"), params={"format": "csv", "category": "needs_review"})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert response.status_code == 200 and response.text.count("\n") == 1 + 20_000
+    assert peak < 10 * len(response.content)
 
 
 # --- 곧 끝나는 승인 ---

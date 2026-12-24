@@ -1,14 +1,14 @@
 """승인 상태를 정하는 SQL 식. 서버 화면, 신청·승인 검사, 전체 목록이 같은 식을 쓴다."""
 from __future__ import annotations
 
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, ContextManager, Iterable, Iterator, Mapping, Sequence
 
-from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, or_, select
+from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, or_, select, text
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import OPEN_STATUSES, REQUESTABLE_CATEGORIES
-from swinventory.server.repo.approval_status import (ApprovalStatusRepository, ExpiringSort, RequestableCategory, UnapprovedHostSort,
-                                                     UnapprovedSort)
+from swinventory.server.repo.approval_status import (ApprovalStatusRepository, ExpiringSort, RequestableCategory, Rows,
+                                                     UnapprovedHostSort, UnapprovedSort)
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import escape_like
@@ -125,18 +125,36 @@ def _contains(q: str, *fields: Any) -> Any:
     return or_(*(func.lower(field).like(pattern, escape="\\") for field in fields))
 
 
-def _page(c: Connection, stmt: Select, key: Any, direction: Direction, unique: Sequence[Any], offset: int,
-          limit: int | None) -> tuple[int, list[dict[str, Any]]]:
-    """전체 수를 같은 조회에서 센다. unique 는 순서를 하나로 정하는 열이다."""
-    ordered = stmt.add_columns(func.count().over().label("total")).order_by(key.desc() if direction == "desc" else key.asc(), *unique)
-    rows = [dict(row) for row in c.execute(ordered.offset(offset).limit(limit)).mappings()]
-    if not rows and offset:  # 마지막 쪽을 넘으면 전체 수를 실은 행도 없다
-        return c.scalar(select(func.count()).select_from(stmt.subquery())), []
-    totals = [row.pop("total") for row in rows]
-    return (totals[0] if totals else 0), rows
+_Complete = Callable[[Connection, Iterable[dict[str, Any]]], Iterable[dict[str, Any]]]
 
 
-def _add_requests(c: Connection, rows: list[dict[str, Any]], requester_id: str | None) -> None:
+class _SqlRows(Rows):
+    """unique 는 순서를 하나로 정하는 열이고, complete 는 읽은 행에 다른 표의 값을 더한다."""
+
+    def __init__(self, connect: Callable[[], ContextManager[Connection]], stmt: Select, key: Any, direction: Direction, unique: Sequence[Any],
+                 complete: _Complete = lambda c, rows: rows):
+        self._connect, self._stmt, self._complete = connect, stmt, complete
+        self._order = (key.desc() if direction == "desc" else key.asc(), *unique)
+
+    def page(self, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        counted = self._stmt.add_columns(func.count().over().label("total")).order_by(*self._order).offset(offset).limit(limit)
+        with self._connect() as c:
+            rows = list(self._complete(c, map(dict, c.execute(counted).mappings())))
+            if not rows and offset:  # 마지막 쪽을 넘으면 전체 수를 실은 행도 없다
+                return c.scalar(select(func.count()).select_from(self._stmt.subquery())), []
+        totals = [row.pop("total") for row in rows]
+        return (totals[0] if totals else 0), rows
+
+    def every(self) -> Iterator[dict[str, Any]]:
+        with self._connect() as c:
+            if c.dialect.name == "postgresql":  # 커서로 읽으면 앞쪽 일부만 빨리 주는 계획을 고른다. 여기서는 끝까지 읽는다
+                c.execute(text("SET LOCAL cursor_tuple_fraction = 1"))
+            found = c.execute(self._stmt.order_by(*self._order), execution_options={"yield_per": 1000})
+            yield from self._complete(c, map(dict, found.mappings()))
+
+
+def _with_requests(c: Connection, rows: Iterable[dict[str, Any]], requester_id: str | None) -> list[dict[str, Any]]:
+    rows = list(rows)
     key, shown = ("host_id", *VERSION_KEY), shown_requests({row["host_id"] for row in rows}, requester_id)
     found = {tuple(request[k] for k in key): request for request in c.execute(select(shown)).mappings()}
     for row in rows:
@@ -144,11 +162,12 @@ def _add_requests(c: Connection, rows: list[dict[str, Any]], requester_id: str |
         for column in ("request_id", "request_status", "batch_id"):
             row[column] = request[column] if request else None
         row["request_no"] = request_no(request["request_id"]) if request else None
+    return rows
 
 
 class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
     def unapproved_software(self, at: str, *, category: RequestableCategory | None, source: str | None, host: str | None, q: str,
-                            sort: UnapprovedSort, direction: Direction, offset: int, limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+                            sort: UnapprovedSort, direction: Direction) -> Rows:
         u = _unapproved(at).subquery("unapproved")
         software = [*_versions(u), u.c.category, u.c.product_name, u.c.publisher]
         hosts = func.count()
@@ -158,12 +177,11 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
                 stmt = stmt.where(column == value)
         if q:
             stmt = stmt.where(_contains(q, u.c.name, u.c.product_name, u.c.publisher))
-        with self._conn() as c:
-            return _page(c, stmt, {"name": func.lower(u.c.name), "hosts": hosts}[sort], direction,
-                         [func.lower(u.c.name), u.c.name, u.c.source, u.c.arch, u.c.version], offset, limit)
+        return _SqlRows(self._conn, stmt, {"name": func.lower(u.c.name), "hosts": hosts}[sort], direction,
+                        [func.lower(u.c.name), u.c.name, u.c.source, u.c.arch, u.c.version])
 
     def unapproved_installations(self, at: str, *, category: RequestableCategory | None, product: Mapping[str, str], host: str | None, q: str,
-                                 sort: UnapprovedHostSort, direction: Direction, offset: int, limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+                                 sort: UnapprovedHostSort, direction: Direction) -> Rows:
         u, h = _unapproved(at).subquery("unapproved"), S.hosts
         stmt = select(u, h.c.hostname).select_from(u.join(h, h.c.host_id == u.c.host_id)).where(*(u.c[key] == value for key, value in product.items()))
         if category is not None:
@@ -172,13 +190,11 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
             stmt = stmt.where(u.c.host_id == host)
         if q:
             stmt = stmt.where(_contains(q, h.c.hostname, u.c.host_id, u.c.name, u.c.product_name, u.c.publisher))
-        with self._conn() as c:
-            return _page(c, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
-                         [h.c.hostname, u.c.host_id, func.lower(u.c.name), *_versions(u)], offset, limit)
+        return _SqlRows(self._conn, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
+                        [h.c.hostname, u.c.host_id, func.lower(u.c.name), *_versions(u)])
 
     def expiring_approvals(self, at: str, until: str, *, host_ids: Collection[str] | None, host: str | None, q: str,
-                           requester_id: str | None, include_request_state: bool, sort: ExpiringSort, direction: Direction,
-                           offset: int, limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+                           requester_id: str | None, include_request_state: bool, sort: ExpiringSort, direction: Direction) -> Rows:
         e = _expiring(at, until).subquery("expiring")
         stmt = select(e)
         if host_ids is not None:
@@ -188,11 +204,10 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         if q:
             stmt = stmt.where(_contains(q, e.c.hostname, e.c.host_id, e.c.name, e.c.product_name, e.c.publisher))
         key = {"until": e.c.approval_until, "hostname": func.lower(e.c.hostname), "name": func.lower(e.c.name)}[sort]
-        with self._conn() as c:
-            total, rows = _page(c, stmt, key, direction, [e.c.approval_until, e.c.hostname, e.c.host_id, *_versions(e)], offset, limit)
-            if include_request_state:
-                _add_requests(c, rows, requester_id)
-        return total, rows
+        unique = [e.c.approval_until, e.c.hostname, e.c.host_id, *_versions(e)]
+        if not include_request_state:
+            return _SqlRows(self._conn, stmt, key, direction, unique)
+        return _SqlRows(self._conn, stmt, key, direction, unique, lambda c, rows: _with_requests(c, rows, requester_id))
 
     def approval_counts(self, at: str, until: str) -> dict[str, Any]:
         u = _unapproved(at).cte("unapproved")
