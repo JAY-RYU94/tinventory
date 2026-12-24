@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import has_control
-from swinventory.server.netview import annotate_port
+from swinventory.server.netview import annotate_port, is_internal
 from swinventory.server.assets import AssetService
 from swinventory.server.api.params import FORMAT as _FORMAT
 from swinventory.server.api.params import parse_tags as _parse_tags
@@ -86,6 +86,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         with_status(detail["host"], cutoff)
         for row in detail["source_freshness"]:  # 지금 보이는 값이 오래된 수집기. 꺼진 수집기는 보이는 값이 없다
             row["stale"] = row["state"] != "disabled" and row["last_success_at"] is not None and row["last_success_at"] < cutoff
+        for interface in detail["interfaces"]:
+            interface["internal"] = is_internal(interface["name"])
         detail["ports"] = [annotate_port(p) for p in detail["ports"]]
         detail["asset"] = assets.book().host_view(host_id)
         if detail["kernel"]:

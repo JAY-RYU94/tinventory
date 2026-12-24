@@ -469,7 +469,7 @@ def test_ips_q_by_asset_no_combines_with_conflicts_and_tag(seeded):
 
 def test_ips_q_by_asset_no_applies_to_csv_with_the_same_rows_and_columns(seeded):
     header = seeded.get("/v1/network/ips", params={"format": "csv", "q": "AST-0001"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
-    assert header == "ip,cidr,region,region_cidr,family,interface,mac,state,hostname,host_id,asset_no,kind,duplicate"
+    assert header == "ip,cidr,region,region_cidr,family,interface,mac,state,hostname,host_id,asset_no,kind,duplicate,internal"
     rows = csv_rows(seeded, "/v1/network/ips", q="AST-0001")
     assert [(x["ip"], x["hostname"], x["asset_no"], x["duplicate"]) for x in rows] == [("10.0.0.5", "web01", "AST-0001", "true")]
     for needle in ("ast-", "AST-0002", "X-9", "none", "old", "  AST-0001  "):                                      # 화면(JSON)과 CSV 는 같은 호스트×IP 를 담는다

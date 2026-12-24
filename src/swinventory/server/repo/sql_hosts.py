@@ -9,6 +9,7 @@ from typing import Any, Collection, Literal
 from sqlalchemy import Column, Connection, and_, delete, distinct, exists, func, insert, select, update
 
 from swinventory.common.versioning import version_key
+from swinventory.server.netview import is_internal
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import DeadlockError, retry_once_on
 from swinventory.server.repo.hosts import HostRepository
@@ -118,14 +119,17 @@ class SqlHostMethods(SqlMethods, HostRepository):
         with self._conn() as c:
             rows = c.execute(stmt).mappings().all()
             tags = self._tags_for(c, [r["host_id"] for r in rows])
-            ips: dict[str, set[str]] = defaultdict(set)
-            for r in c.execute(select(S.host_addresses.c.host_id, S.host_addresses.c.ip)):
-                ips[r.host_id].add(r.ip)
+            a = S.host_addresses
+            internal: dict[str, dict[str, bool]] = defaultdict(dict)  # 호스트의 IP → 서버 안에서만 쓰는 장치에만 있는가
+            for r in c.execute(select(a.c.host_id, a.c.ip, a.c.interface)):
+                internal[r.host_id][r.ip] = internal[r.host_id].get(r.ip, True) and is_internal(r.interface)
         out = []
         for r in rows:
             d = self._host_dict(r)
             d["tags"] = tags.get(d["host_id"], {})
-            d["ips"] = sorted(ips.get(d["host_id"], ()), key=lambda ip: ip_sort_key(ip))
+            ips = internal.get(d["host_id"], {})
+            d["ips"] = sorted(ips, key=lambda ip: (ips[ip], ip_sort_key(ip)))
+            d["internal_ips"] = [ip for ip in d["ips"] if ips[ip]]
             out.append(d)
         return out
 
