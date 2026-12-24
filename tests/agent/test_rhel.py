@@ -95,13 +95,16 @@ AMZN_6_1, AMZN_6_12 = "6.1.79-99.164.amzn2023", "6.12.20-23.97.amzn2023"
                  ["5.4.17-2136.330.7.1.el8uek.x86_64"], False, id="kernel-uek 하나뿐인 UEK 6"),
     pytest.param(f"{OLD}.x86_64+rt", [("kernel-core", OLD), ("kernel-rt-core", OLD), ("kernel-rt-core", NEW), ("kernel-rt", NEW)],
                  [f"{OLD}.x86_64", f"{OLD}.x86_64+rt", f"{NEW}.x86_64+rt"], True, id="실시간 커널(기본 커널과 같은 소스)"),
+    pytest.param(f"{OLD}.x86_64", [("kernel-uki-virt", OLD), ("kernel-modules-core", OLD), ("kernel-uki-virt", NEW)],
+                 [f"{OLD}.x86_64", f"{NEW}.x86_64"], True, id="가상 머신용 통합 이미지만 있는 서버"),
     pytest.param("4.18.0-553.rt7.342.el8_10.x86_64", [("kernel-core", "4.18.0-553.5.1.el8_10"), ("kernel-rt-core", "4.18.0-553.rt7.342.el8_10")],
                  ["4.18.0-553.5.1.el8_10.x86_64", "4.18.0-553.rt7.342.el8_10.x86_64"], False, id="실시간 커널(버전에 .rt 가 있는 옛 형식)"),
     pytest.param("5.4.265-1.el7.elrepo.x86_64", [("kernel", "3.10.0-1160.el7"), ("kernel-lt", "5.4.265-1.el7.elrepo"), ("kernel-ml", "6.7.4-1.el7.elrepo")],
                  ["3.10.0-1160.el7.x86_64", "5.4.265-1.el7.elrepo.x86_64", "6.7.4-1.el7.elrepo.x86_64"], False, id="ELRepo"),
     pytest.param(f"{NEW}.x86_64", [("kernel-core", NEW), *((name, "9.9-1") for name in (
         "kernel-headers", "kernel-devel", "kernel-tools", "kernel-tools-libs", "kernel-modules", "kernel-modules-core", "kernel-uek-modules",
-        "kernel-rt-modules-core", "kernel-debug-core", "kernel-srpm-macros", "kernel-livepatch-6.1.79-99.164", "kernel6.12-devel", "kernelshark"))],
+        "kernel-rt-modules-core", "kernel-rt-kvm", "kernel-uki-virt-addons", "kernel-debug-core", "kernel-srpm-macros",
+        "kernel-livepatch-6.1.79-99.164", "kernel6.12-devel", "kernelshark"))],
         [f"{NEW}.x86_64"], False, id="커널 이미지가 아닌 패키지"),
     pytest.param(f"{UEK_300}.x86_64", [("kernel-core", NEW)], [f"{NEW}.x86_64"], None, id="실행 중 커널이 목록에 없다"),
     pytest.param("5.14.0-1.el9.x86_64", [], ["5.14.0-1.el9.x86_64"], None, id="커널 패키지가 없는 컨테이너"),
@@ -111,10 +114,10 @@ def test_reboot_is_decided_against_newer_kernels_of_the_same_package(running, pa
     assert (result.running, list(result.installed), result.reboot_required) == (running, installed, reboot)
 
 
-@pytest.mark.parametrize("variant", ["64k", "rt-64k"])
-def test_64k_page_kernel_on_arm(variant):
-    result = kernel(f"{OLD}.aarch64+{variant}", ("kernel-core", NEW), (f"kernel-{variant}-core", OLD), arch="aarch64")
-    assert result.installed == (f"{NEW}.aarch64", f"{OLD}.aarch64+{variant}") and result.reboot_required is False
+@pytest.mark.parametrize("variant, arch", [("64k", "aarch64"), ("rt-64k", "aarch64"), ("kvm", "ppc64le")])
+def test_variants_of_the_default_kernel_carry_their_name_in_uname(variant, arch):
+    result = kernel(f"{OLD}.{arch}+{variant}", ("kernel-core", NEW), (f"kernel-{variant}-core", OLD), arch=arch)
+    assert result.installed == (f"{NEW}.{arch}", f"{OLD}.{arch}+{variant}") and result.reboot_required is False
 
 
 def test_kernels_are_listed_without_depending_on_messages():
