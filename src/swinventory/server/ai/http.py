@@ -10,13 +10,14 @@ from typing import Iterator, Mapping
 import httpx
 
 _MAX_RESPONSE_MB = 8
+_CONNECT_SECONDS = 10.0  # 방화벽이 패킷을 버리면 거절도 오지 않는다. 답을 기다리는 시간과 따로 끊어야 연결이 안 된다고 알릴 수 있다.
 
-_REASONS: tuple[tuple[type[Exception], str], ...] = (  # 앞의 것이 더 구체적이다
+_REASONS: tuple[tuple[type[Exception] | tuple[type[Exception], ...], str], ...] = (  # 앞의 것이 더 구체적이다
     (httpx.ProxyError, "프록시가 AI 서버로 가는 연결을 거부했습니다. 서버의 HTTPS_PROXY 설정과 프록시의 허용 목록을 확인하세요."),
     (ssl.SSLCertVerificationError, "AI 서버의 인증서를 믿을 수 없습니다. 사내에서 발급한 인증서라면 사설 CA 파일을 지정하고, 아니면 인증서의 호스트 이름과 유효 기간을 확인하세요."),
     (ssl.SSLError, "AI 서버와 TLS 연결을 맺지 못했습니다. 엔드포인트가 https 를 받는 포트인지, 클라이언트 인증서를 요구하는지 확인하세요."),
-    (socket.gaierror, "AI 서버의 호스트 이름을 찾지 못했습니다. 엔드포인트의 철자와 서버의 DNS 설정을 확인하세요."),
-    (httpx.ConnectError, "AI 서버에 연결하지 못했습니다. 엔드포인트의 호스트와 포트, 방화벽과 프록시를 확인하세요."),
+    (socket.gaierror, "AI 서버의 호스트 이름을 찾지 못했습니다. 엔드포인트의 철자와 서버의 DNS·프록시 설정을 확인하세요."),
+    ((httpx.ConnectError, httpx.ConnectTimeout), "AI 서버에 연결하지 못했습니다. 엔드포인트의 호스트와 포트, 방화벽과 프록시를 확인하세요."),
     (httpx.HTTPError, "AI 서버가 답을 끝까지 보내지 않고 연결을 끊었습니다. 다시 시도하고, 계속되면 AI 서버와 중간 프록시의 상태를 확인하세요."),
 )
 
@@ -51,7 +52,9 @@ class AiHttp:
         except (httpx.HTTPError, ssl.SSLError) as exc:
             causes = list(_causes(exc))
             message = next(message for kind, message in _REASONS if any(isinstance(cause, kind) for cause in causes))
-            raise AiHttpError(message, f"{type(causes[-1]).__name__}: {causes[-1]}") from exc
+            root = causes[-1]
+            roots = root.exceptions if isinstance(root, ExceptionGroup) else [root]  # 주소가 여럿인 호스트는 주소마다의 원인이 묶여 온다
+            raise AiHttpError(message, "; ".join(f"{type(each).__name__}: {each}" for each in roots)) from exc
         finally:
             loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
@@ -71,12 +74,13 @@ class AiHttp:
     def _client(self) -> httpx.AsyncClient:
         try:
             # 리다이렉트를 따라가면 인증 헤더가 다른 서버로 간다. 압축된 답은 작은 조각 하나가 크기 상한을 크게 넘길 수 있어 청하지 않는다.
-            return httpx.AsyncClient(verify=self._tls, timeout=None, follow_redirects=False, headers={"Accept-Encoding": "identity"})
+            return httpx.AsyncClient(verify=self._tls, timeout=httpx.Timeout(None, connect=_CONNECT_SECONDS), follow_redirects=False,
+                                     headers={"Accept-Encoding": "identity"})
         except (httpx.InvalidURL, ValueError, ImportError) as exc:
             raise AiHttpError("서버의 프록시 환경변수(HTTPS_PROXY, NO_PROXY)를 읽을 수 없습니다. 값의 형식을 확인하세요.", type(exc).__name__) from exc
 
 
-def _causes(exc: BaseException | None) -> Iterator[BaseException]:
-    while exc is not None:
+def _causes(exc: BaseException | None) -> Iterator[Exception]:
+    while isinstance(exc, Exception):  # 시간 초과의 맨 안쪽에는 오류가 아닌 CancelledError 가 있다
         yield exc
         exc = exc.__cause__ or exc.__context__

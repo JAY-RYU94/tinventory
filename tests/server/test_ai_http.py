@@ -222,8 +222,9 @@ def test_the_second_attempt_shares_the_time_limit(connect):
         assert len(server.requests) == 2
 
 
-def test_an_answer_that_takes_a_while_to_start_is_received():
-    """LLM 은 답을 다 만든 뒤에 보내기 시작한다. HTTP 라이브러리의 기본 대기 시간(5초)에 끊으면 안 된다."""
+def test_an_answer_that_takes_a_while_to_start_is_received(monkeypatch):
+    """LLM 은 답을 다 만든 뒤에 보내기 시작한다. 연결을 기다리는 시간이나 HTTP 라이브러리의 기본 대기 시간(5초)에 끊으면 안 된다."""
+    monkeypatch.setattr("swinventory.server.ai.http._CONNECT_SECONDS", 3)
     with AiServer(WHOLE, delay=5.5) as server:
         assert ask(server, timeout=60).text == REPORT
 
@@ -335,7 +336,31 @@ def test_a_refused_connection_and_an_unknown_name_are_explained(connect, monkeyp
     monkeypatch.setattr(socket, "getaddrinfo", unknown)
     configure(client, base_url="http://ai.corp.example/v1")
     for message in failures(client):
-        assert "호스트 이름" in message and "DNS" in message
+        assert "호스트 이름" in message and "DNS" in message and "프록시" in message
+
+
+def test_a_server_that_cannot_be_reached_is_not_waited_for_until_the_time_limit(connect, monkeypatch, caplog):
+    """방화벽이 패킷을 버리면 거절도 오지 않는다. 제한 시간까지 기다린 뒤 타임아웃을 늘리라고 하면 고칠 곳을 알 수 없다."""
+    monkeypatch.setattr("swinventory.server.ai.http._CONNECT_SECONDS", 0.5)
+    with AiServer(None) as server:
+        client = connect(server.url.replace("http:", "https:"), timeout=60)
+        started = time.monotonic()
+        for message in failures(client):
+            assert "연결하지 못했습니다" in message and "방화벽" in message
+        assert time.monotonic() - started < 20
+    assert "TimeoutError" in caplog.text and "Cancelled" not in caplog.text
+
+
+def test_every_address_that_failed_is_logged(connect, monkeypatch, caplog):
+    """이름 하나에 주소가 여럿이면(IPv6 와 IPv4) 라이브러리가 원인을 묶어서 준다. 묶음의 이름만 남기면 이유를 알 수 없다."""
+    with socket.create_server(("127.0.0.1", 0)) as unused:
+        port = unused.getsockname()[1]
+    client, lookup = connect(f"http://ai.corp.example:{port}/v1"), socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *args, **kwargs: [
+        found for address in ("127.0.0.1", "127.0.0.2") for found in lookup(address, *args, **kwargs)])
+    with caplog.at_level(logging.WARNING):
+        failures(client)
+    assert "127.0.0.1" in caplog.text and "127.0.0.2" in caplog.text
 
 
 def test_a_proxy_that_refuses_the_connection_is_explained(connect, monkeypatch):
@@ -413,7 +438,7 @@ LEAK = {"error": {"message": f"Incorrect API key provided: {KEY[:5]}***, was {KE
     ("422 Unprocessable Entity", {"error": "context too long"}, "context too long"),
     ("400 Bad Request", {"object": "error", "message": "max_tokens is too large", "code": 400}, "max_tokens is too large"),
     ("400 Bad Request", {"error": {"message": {"nested": "x"}}}, "거부했습니다(400)"), ("400 Bad Request", {"error": None}, "거부했습니다(400)"),
-    ("400 Bad Request", [1], "거부했습니다(400)"), ("400 Bad Request", b"<html>no</html>", "거부했습니다(400)"), ("400 Bad Request", b"[" * 200_000, "거부했습니다(400)"),
+    ("400 Bad Request", [1], "거부했습니다(400)"), ("400 Bad Request", b"<html>no</html>", "엔드포인트"), ("400 Bad Request", b"[" * 200_000, "거부했습니다(400)"),
     ("401 Unauthorized", LEAK, "인증을 거부했습니다(401)"), ("403 Forbidden", LEAK, "인증을 거부했습니다(403)"),
     ("404 Not Found", LEAK, "/v1/chat/completions"), ("429 Too Many Requests", LEAK, "한도"),
     ("500 Internal Server Error", LEAK, "오류가 났습니다(500)"), ("503 Service Unavailable", b"", "오류가 났습니다(503)"),
