@@ -11,6 +11,7 @@ from sqlalchemy import event
 from swinventory.common.models import HardwareInfo
 from swinventory.server.api.csvutil import csv_response, unguarded
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer
 from tests.server.conftest import hw, iface, make_snapshot
 
@@ -102,15 +103,16 @@ def test_export_keeps_ledger_and_collected_values_apart(client, ledger):
     assert filled == {"status", "collected_host_id", "collected_hostname", "collected_kind"}, "등록하지 않은 서버는 대장 열이 비어 있다"
 
 
-def test_only_edited_cells_are_saved(client, repo, ledger):
+def test_only_edited_cells_are_saved(client, repo, ledger, clock):
     before = {asset["asset_no"]: asset for asset in repo.list_assets()}
     rows = export(client)
     pick(rows, "P-1").update(primary_owner="김새담당", collected_hostname="무시", collected_serial="무시", status="무시", flags="무시")
+    clock.advance(hours=1)
     result = upload(client, rows)
     assert counts(result) == {"inserted": 0, "updated": 1, "unchanged": 4, "skipped": 1}
     assert result["rows"] == [{"line": 2 + rows.index(pick(rows, "P-1")), "asset_no": "P-1", "action": "updated"}]
     after = {asset["asset_no"]: asset for asset in repo.list_assets()}
-    assert after["P-1"] == {**before["P-1"], "primary_owner": "김새담당", "revision": before["P-1"]["revision"] + 1}
+    assert after["P-1"] == {**before["P-1"], "primary_owner": "김새담당", "revision": before["P-1"]["revision"] + 1, "updated_at": normalize_ts(clock())}
     assert {no: asset for no, asset in after.items() if no != "P-1"} == {no: asset for no, asset in before.items() if no != "P-1"}
     entry = client.get("/v1/audit", headers=ADMIN).json()["items"][0]
     assert (entry["action"], entry["detail"]) == ("asset.update", {"before": {"primary_owner": "홍길동"}, "after": {"primary_owner": "김새담당"}})
@@ -205,6 +207,8 @@ def test_an_old_file_does_not_overwrite_an_asset_registered_again_under_the_same
 def test_revision_can_be_left_out_but_not_made_up(client, repo):
     add(client, "P-1")
     assert counts(upload(client, [{"asset_no": "P-1", "revision": "", "note": "직접 만든 파일"}]))["updated"] == 1
+    current = repo.list_assets()[0]["revision"]
+    assert counts(upload(client, [{"asset_no": "P-1", "revision": f" {current} ", "note": "칸에 공백이 있는 파일"}]))["updated"] == 1
     assert "revision" in upload(client, [{"asset_no": "P-1", "revision": "둘", "note": "x"}], status=422)
     renumbered = upload(client, [{"asset_no": "P-100", "kind": "physical", "revision": "1"}], status=409)
     assert "P-100" in renumbered and "revision" in renumbered, "파일에서 자산번호를 바꾼 행이 새 자산으로 늘어나지 않는다"
@@ -302,6 +306,14 @@ def test_a_file_whose_header_is_not_ours_is_refused(client, repo, ledger):
     korean, nameless = [{"자산번호": row["asset_no"], "비고": "고침"} for row in rows], [{"asset": row.pop("asset_no"), **row, "note": "고침"} for row in rows]
     assert "asset_no" in upload(client, korean, status=422) and "asset_no" in upload(client, nameless, status=422)
     assert repo.list_assets() == before
+
+
+def test_messages_point_at_the_line_in_the_file(client):
+    """비고에 줄바꿈이 있으면 파일의 줄 번호와 자산의 순서가 다르다. 줄 번호가 없으면 머리글 다음을 2행으로 센다."""
+    broken = {"asset_no": "N-1", "kind": "?"}
+    assert upload(client, [{**broken, "_line": 7}], status=422).startswith("7행 N-1:")
+    response = client.post("/v1/assets/import", headers=ADMIN, json={"rows": [broken]})
+    assert response.status_code == 422 and response.json()["detail"].startswith("2행 N-1:")
 
 
 def test_long_messages_are_cut(client):

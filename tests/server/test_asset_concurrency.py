@@ -130,7 +130,9 @@ def test_only_one_of_two_edits_of_the_same_version_is_saved(repos, rack, overlap
     assert [(a["note"], a["revision"]) for a in repos[0].list_assets()] == [("내 값", rack["revision"] + 1)]
     gone, late = overlap(remove(1), change(1, "P-1", expected_revision=rack["revision"] + 1))
     assert (gone.status_code, late.status_code) == (200, 404) and late.json()["detail"].endswith("요.")
-    assert [entry["action"] for entry in repos[0].list_audit()[1]] == ["asset.delete", "asset.update", "asset.create"], "거절된 변경은 기록에도 없다"
+    deleted, updated, _ = entries = repos[0].list_audit()[1]
+    assert [entry["action"] for entry in entries] == ["asset.delete", "asset.update", "asset.create"], "거절된 변경은 기록에도 없다"
+    assert updated["detail"] == {"before": {"note": ""}, "after": {"note": "내 값"}} and deleted["detail"]["before"]["note"] == "내 값"
 
 
 def test_the_same_number_is_registered_once(repos, overlap):
@@ -158,6 +160,7 @@ def test_files_that_move_the_same_links_do_not_wait_for_each_other_forever(repos
         IngestService(repos[0], clock).ingest(make_snapshot(host_id=host_id, hostname=host_id))
     create("P-1")(servers[0])
     create("P-9", host_id="h1")(servers[0])
-    links, notes = load({"asset_no": "P-1", "host_id": "h2"}, {"asset_no": "P-9", "host_id": "h3"}), load({"asset_no": "P-1", "note": "x"}, {"asset_no": "P-9", "note": "y"})
-    assert [r.status_code for r in overlap(links, notes, after="release_hosts")] == [200, 200]
-    assert [(a["host_id"], a["note"]) for a in repos[0].list_assets()] == [("h2", "x"), ("h3", "y")]
+    first = load({"asset_no": "P-1", "host_id": "h2"}, {"asset_no": "P-9", "host_id": "h3"})
+    second = load({"asset_no": "P-1", "note": "x"}, {"asset_no": "P-9", "note": "y", "host_id": "h1"})
+    assert [r.status_code for r in overlap(first, second, after="release_hosts")] == [200, 200]
+    assert [(a["host_id"], a["note"]) for a in repos[0].list_assets()] == [("h2", "x"), ("h1", "y")]

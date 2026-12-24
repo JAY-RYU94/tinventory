@@ -59,6 +59,15 @@ def test_response_names_the_linked_host_that_is_gone(client, repo, orphan):
     assert row(client, add(client, asset_no="A-3").json()["id"])["missing_host"] is None
 
 
+def test_the_missing_host_is_reported_even_when_another_server_matches(client, service, orphan):
+    service.ingest(make_snapshot(host_id="h2", hostname="web01"))
+    named = client.put(f"/v1/assets/{orphan['id']}", headers=ADMIN, json={"asset_no": "A-1", "kind": "physical", "host_id": "h1", "hostname": "web01"})
+    assert named.status_code == 200, named.text
+    found = row(client, orphan["id"])
+    assert (found["status"], found["host_id"], found["match_by"]) == ("linked", "h2", "hostname")
+    assert found["missing_host"] == {"host_id": "h1", "hostname": "web01"}
+
+
 def test_another_link_to_a_host_that_does_not_exist_is_still_refused(client, orphan):
     body = {"asset_no": "A-1", "kind": "physical", "host_id": "h9"}
     refused = client.put(f"/v1/assets/{orphan['id']}", headers=ADMIN, json=body)
@@ -91,7 +100,7 @@ def test_lengths_are_checked_as_they_will_be_stored(client):
 
 # --- 줄바꿈 ---
 def test_note_keeps_its_lines_and_other_values_become_one_line(client):
-    saved = add(client, note=" 랙 A3\r\n  이관 예정\r3층\t창고\x00\n", primary_owner="홍길동\n(인프라)", serial="SN\t1", hostname="web01\r\n").json()
+    saved = add(client, note=" 랙 A3\r\n  이관 예정\r3층\t창고\x00\n", primary_owner="홍길동\n(인프라)", serial="SN\t1\x1b\x7f", hostname="web01\r\n").json()
     assert saved["note"] == "랙 A3\n  이관 예정\n3층 창고"
     assert (saved["primary_owner"], saved["serial"], saved["hostname"]) == ("홍길동 (인프라)", "SN 1", "web01")
     entry = client.get("/v1/audit", headers=ADMIN).json()["items"][0]
@@ -133,6 +142,21 @@ def test_rule_errors_name_the_asset_in_the_way(client, service):
     for response, status, words in cases:
         assert (response.status_code, words in response.json()["detail"]) == (status, True), response.text
         assert response.json()["detail"].endswith("요."), "무엇을 하면 되는지까지 말한다"
+
+
+def test_a_renamed_asset_gives_up_its_old_number(client):
+    renamed = add(client, asset_no="P-1").json()
+    assert client.put(f"/v1/assets/{renamed['id']}", headers=ADMIN, json={"asset_no": "P-2", "kind": "physical"}).status_code == 200
+    assert [add(client, asset_no=no).status_code for no in ("P-1", "p-2")] == [201, 409]
+
+
+def test_a_long_list_of_vms_is_sorted_and_cut(client):
+    rack = add(client, asset_no="P-1").json()
+    for number in range(12, 0, -1):
+        add(client, asset_no=f"V-{number:02}", kind="virtual", parent_asset_id=rack["id"])
+    refused = client.delete(f"/v1/assets/{rack['id']}", headers=ADMIN)
+    assert refused.status_code == 409
+    assert ": V-01, V-02, V-03, V-04, V-05, V-06, V-07, V-08, V-09, V-10 외 2개. " in refused.json()["detail"]
 
 
 # --- 지운 자산 ---
