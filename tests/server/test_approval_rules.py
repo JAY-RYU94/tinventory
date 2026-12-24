@@ -118,6 +118,15 @@ def test_a_resubmission_keeps_a_due_date_that_has_not_passed(site, waiting):
     assert request["due_at"] == due_at and "due_at" not in request["history"][-1]["detail"]
 
 
+@pytest.mark.parametrize("due_at, reason", [(None, "입력하세요"), ("", "입력하세요"), ("2026-12-01T09:00:00", "시간대"), ("2026-12-01", "시간대"),
+                                            ("2026-13-01T09:00:00Z", "날짜와 시간"), ("2026-11-05T00:00:00Z", "현재 이후")])
+def test_a_deadline_must_be_a_real_time_in_the_future(site, due_at, reason):
+    request = site.requested("kim", "app1", DESK)
+    refused = site.act("alice", request["id"], "assign", assignee_id=site.ids["alice"], due_at=due_at)
+    assert refused.status_code == 422 and reason in refused.json()["detail"], refused.text
+    assert site.request(request["id"])["status"] == "submitted"
+
+
 # --- 승인을 저장하기 직전의 확인 ---
 
 def _uninstalled(site, connection, request):

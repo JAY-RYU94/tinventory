@@ -19,7 +19,7 @@ function KernelPolicy({ initial, save }) {
     setBusy(true);
     setMessage({ pending: "저장 중…" });
     try {
-      const result = await save(rules.map((rule) => ({ os_family: rule.os_family, min_kernel: rule.min_kernel.trim() })));
+      const result = await save(rules.map((rule) => ({ os: rule.os, min_kernel: rule.min_kernel.trim() })));
       setRules(result.rules);
       setMessage({ success: result.rules.length ? `저장했습니다. 현재 하한선 미달 호스트: ${result.noncompliant}대`
         : "저장했습니다. 하한선이 해제됐습니다." });
@@ -33,8 +33,8 @@ function KernelPolicy({ initial, save }) {
       <div className="rules">
         {!rules.length && <div className="muted">하한선이 없습니다. 규칙을 추가하면 하한선보다 낮은 호스트가 ‘미달’로 표시됩니다.</div>}
         {rules.map((rule, index) => <div className="rule" key={index}>
-          <select aria-label={`규칙 ${index + 1} OS 계열`} value={rule.os_family} disabled={disabled} title={disabledReason}
-            onChange={(event) => update(index, { os_family: event.target.value })}>
+          <select aria-label={`규칙 ${index + 1} OS 계열`} value={rule.os} disabled={disabled} title={disabledReason}
+            onChange={(event) => update(index, { os: event.target.value })}>
             {Object.entries(families).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
           <input type="text" aria-label={`규칙 ${index + 1} 최소 커널`} placeholder="최소 커널 (예: 5.15.0-100)"
@@ -46,8 +46,8 @@ function KernelPolicy({ initial, save }) {
       </div>
       <div className="toolbar">
         <button type="button" disabled={disabled} title={disabledReason} onClick={() => {
-          const family = ["debian", "rhel", "windows", "*"].find((key) => rules.every((rule) => rule.os_family !== key));
-          setRules([...rules, { os_family: family || "*", min_kernel: "" }]);
+          const family = ["debian", "rhel", "windows", "*"].find((key) => rules.every((rule) => rule.os !== key));
+          setRules([...rules, { os: family || "*", min_kernel: "" }]);
         }}>+ 규칙 추가</button>
         <button type="submit" className="primary" disabled={disabled} title={disabledReason}>저장</button>
         <FormMessage message={message} />

@@ -6,13 +6,21 @@ contracts/snapshot.v1.schema.json 은 서버 수신 모델에서 생성한다. �
 import json
 from pathlib import Path
 
-from swinventory.server.contract import render_schema
+from swinventory.server.contract import main, render_schema
 
 SCHEMA = Path(__file__).resolve().parents[2] / "contracts" / "snapshot.v1.schema.json"
 
 
 def test_checked_in_schema_matches_server_model():
     assert SCHEMA.read_text(encoding="utf-8") == render_schema()
+
+
+def test_schema_is_written_only_when_asked(tmp_path, capsys):
+    path = tmp_path / "schema.json"
+    main([], path)
+    assert capsys.readouterr().out == render_schema() and not path.exists()
+    main(["--write"], path)
+    assert path.read_text(encoding="utf-8") == render_schema()
 
 
 def test_golden_snapshot_is_accepted_by_server_model():

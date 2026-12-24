@@ -1,4 +1,6 @@
 import json
+import runpy
+import sys
 from datetime import timedelta
 
 import pytest
@@ -7,6 +9,13 @@ from swinventory.server.cli import main
 from tests.server.conftest import T0, dpkg, make_snapshot
 
 ENV = {"SWINV_READ_TOKENS": "r" * 32, "SWINV_DB_URL": "sqlite://"}
+
+
+def test_commands_run_with_python_dash_m(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["swinventory.server", "--help"])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("swinventory.server", run_name="__main__")
+    assert stopped.value.code == 0 and "serve" in capsys.readouterr().out
 
 
 def test_prune_requires_at_least_one_retention_option(repo, clock, capsys):
