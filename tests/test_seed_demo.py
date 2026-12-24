@@ -25,13 +25,14 @@ def test_approval_demo_is_ready_for_scoped_requests_and_review(tmp_path):
             return {"Authorization": "Bearer " + response.json()["access_token"]}
 
         requester, admin = login("demo-request"), login("demo-policy")
-        host_id, other = "design-workstation-01", "engineering-workstation-02"
+        host_id = "design-workstation-01"
         assert client.get("/v1/software-request-scopes/me", headers=requester).json()["host_ids"] == [host_id]
-        for host, viewer in ((host_id, requester), (host_id, admin), (other, admin)):
-            rows = client.get(f"/v1/hosts/{host}/software-summary", headers=viewer).json()["items"]
+        other_host = "engineering-workstation-02"
+        for host, headers in ((host_id, requester), (host_id, admin), (other_host, admin)):
+            rows = client.get(f"/v1/hosts/{host}/software-summary", headers=headers).json()["items"]
             by_name = {row["name"]: row for row in rows}
             assert by_name["7-Zip"]["approval_status"] == "active"
-        assert client.get(f"/v1/hosts/{other}/software-summary", headers=requester).status_code == 404, "지정되지 않은 서버는 보이지 않는다"
+        assert client.get(f"/v1/hosts/{other_host}/software-summary", headers=requester).status_code == 404
         pending = client.get("/v1/software-request-batches", params={"scope": "pending"}, headers=admin).json()["items"]
         assert len(pending) == 1 and pending[0]["host"]["host_id"] == host_id
         batch_path = f"/v1/software-request-batches/{pending[0]['id']}"
