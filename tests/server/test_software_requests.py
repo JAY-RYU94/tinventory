@@ -136,7 +136,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
 
 def test_scope_requires_admin_session_and_business_app_classification(client):
     _seed(client)
-    admin = _user(client, "sw-admin", "admin")
+    _user(client, "sw-admin", "admin")
     requester = _user(client, "requester", "request")
     admin_headers = _login(client, "sw-admin")
     request_headers = _login(client, "requester")

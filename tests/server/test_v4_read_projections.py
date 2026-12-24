@@ -55,7 +55,6 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
         json=make_snapshot(host_id="host-b", packages=[packages[0]]).to_dict()).status_code == 200
 
     admin_user = _user(client, "projection-admin", "admin")
-    admin = _login(client, "projection-admin")
     at = normalize_ts(clock())
     repo.upsert_nvd_vulnerabilities([_nvd("CVE-2026-7001"), _nvd("CVE-2026-7002")], at)
     _match(repo, "CVE-2026-7001", "dpkg", "CorpDesk", "amd64", "affected_confirmed",
