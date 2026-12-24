@@ -46,7 +46,7 @@ New-Module -Name FakeScheduledTasks {
     function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskName) [pscustomobject]$global:LastRun }
     function Disable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('disable'); $global:Task.State = 'Disabled' }
     function Enable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('enable'); $global:Task.State = 'Ready' }
-    function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('stop') }
+    function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) if (Denied Stop) { Write-Error '실행 중이 아닙니다'; return }; $global:Calls.Add('stop') }
     function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param($TaskName)
         if (Denied Unregister) { Write-Error '액세스가 거부되었습니다'; return }
         $global:Calls.Add('unregister'); $global:Task = $null }

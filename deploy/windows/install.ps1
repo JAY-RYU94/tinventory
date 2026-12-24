@@ -182,6 +182,9 @@ function Assert-Trusted([string]$Path, [string[]]$Owners = @($System, $Administr
     }
 }
 
+# 도는 수집이 없으면 멈추지 못했다는 오류가 날 수 있어 무시한다. 정말 멈추지 못했으면 뒤에서 파일을 바꾸거나 지울 때 드러난다.
+function Stop-Collection { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
+
 function Get-StagedPath([string]$Target) { Join-Path (Split-Path $Target) ('new-' + (Split-Path $Target -Leaf)) }
 
 # 새 파일은 권한을 정해 옆에 두었다가 모든 확인이 끝난 뒤 바꾼다. 있던 파일에 덮어쓰면 그 파일의 소유자와 이미 열린 핸들이 남는다.
@@ -223,7 +226,7 @@ function Remove-KeyCopy {
 
 function Uninstall-Agent {
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $TaskName
+        Stop-Collection
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
     }
     foreach ($folder in @($InstallDir) + @(if ($Purge) { $DataDir })) {
@@ -341,7 +344,7 @@ function Install-Agent {
     try {
         if ($task) {   # 실행 중인 파일은 바꿀 수 없다
             Disable-ScheduledTask -TaskName $TaskName | Out-Null
-            Stop-ScheduledTask -TaskName $TaskName
+            Stop-Collection
         }
         foreach ($target in @($Exe) + @($certificates | ForEach-Object { $_.Target }) + $TokenPath + $ConfigPath) { Publish-Staged $target }
         Info "에이전트를 설치했습니다: $Exe"

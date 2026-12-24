@@ -380,6 +380,12 @@ def test_a_task_that_cannot_be_registered_or_removed_is_reported(installer):
     assert remove.tree[EXE] == upgrade.tree[EXE] and TOKEN in remove.tree                      # 남은 작업이 없는 파일을 실행하지 않게
 
 
+def test_a_task_that_is_not_running_does_not_hold_back_an_upgrade_or_removal(installer):
+    _, upgrade, remove = installer(FIRST, "touch /t/deny-Stop", UPGRADE, {"Uninstall": True})
+    assert upgrade.code == 0 and upgrade.tree[EXE]["text"] == V2, upgrade.out
+    assert remove.code == 0 and remove.task is None and EXE not in remove.tree, remove.out
+
+
 def test_no_task_prepares_files_and_leaves_the_task_as_it_was(installer):
     fresh, = installer({**FIRST, "NoTask": True})
     assert fresh.code == 0 and fresh.task is None and TOKEN in fresh.tree, fresh.out
