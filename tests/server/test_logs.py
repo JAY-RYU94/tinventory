@@ -188,7 +188,7 @@ def test_answer_that_breaks_off_is_cut_and_its_cause_is_logged_once(client, capl
     with live_server(client.app, access_log=False) as port:
         with pytest.raises(IncompleteRead):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/half", timeout=10).read()
-    assert "\n".join(LineFormatter().format(r) for r in caplog.records).count("RuntimeError: 도중에 실패") == 1
+    assert sum("RuntimeError: 도중에 실패" in LineFormatter().format(r) for r in caplog.records) == 1
 
 
 # --- 프록시 설정을 빠뜨린 배포 ------------------------------------------------------
