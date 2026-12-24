@@ -94,9 +94,9 @@ AMZN_6_1, AMZN_6_12 = "6.1.79-99.164.amzn2023", "6.12.20-23.97.amzn2023"
     pytest.param("5.4.17-2136.330.7.1.el8uek.x86_64", [("kernel-uek", "5.4.17-2136.330.7.1.el8uek")],
                  ["5.4.17-2136.330.7.1.el8uek.x86_64"], False, id="kernel-uek 하나뿐인 UEK 6"),
     pytest.param(f"{OLD}.x86_64+rt", [("kernel-core", OLD), ("kernel-rt-core", OLD), ("kernel-rt-core", NEW), ("kernel-rt", NEW)],
-                 [f"{OLD}.x86_64", f"{OLD}.x86_64+rt", f"{NEW}.x86_64+rt"], True, id="실시간 커널(RHEL 9.3 이상)"),
+                 [f"{OLD}.x86_64", f"{OLD}.x86_64+rt", f"{NEW}.x86_64+rt"], True, id="실시간 커널(기본 커널과 같은 소스)"),
     pytest.param("4.18.0-553.rt7.342.el8_10.x86_64", [("kernel-core", "4.18.0-553.5.1.el8_10"), ("kernel-rt-core", "4.18.0-553.rt7.342.el8_10")],
-                 ["4.18.0-553.5.1.el8_10.x86_64", "4.18.0-553.rt7.342.el8_10.x86_64"], False, id="실시간 커널(RHEL 8)"),
+                 ["4.18.0-553.5.1.el8_10.x86_64", "4.18.0-553.rt7.342.el8_10.x86_64"], False, id="실시간 커널(버전에 .rt 가 있는 옛 형식)"),
     pytest.param("5.4.265-1.el7.elrepo.x86_64", [("kernel", "3.10.0-1160.el7"), ("kernel-lt", "5.4.265-1.el7.elrepo"), ("kernel-ml", "6.7.4-1.el7.elrepo")],
                  ["3.10.0-1160.el7.x86_64", "5.4.265-1.el7.elrepo.x86_64", "6.7.4-1.el7.elrepo.x86_64"], False, id="ELRepo"),
     pytest.param(f"{NEW}.x86_64", [("kernel-core", NEW), *((name, "9.9-1") for name in (
@@ -111,9 +111,10 @@ def test_reboot_is_decided_against_newer_kernels_of_the_same_package(running, pa
     assert (result.running, list(result.installed), result.reboot_required) == (running, installed, reboot)
 
 
-def test_64k_page_kernel_on_arm():
-    result = kernel(f"{OLD}.aarch64+64k", ("kernel-core", NEW), ("kernel-64k-core", OLD), arch="aarch64")
-    assert result.installed == (f"{NEW}.aarch64", f"{OLD}.aarch64+64k") and result.reboot_required is False
+@pytest.mark.parametrize("variant", ["64k", "rt-64k"])
+def test_64k_page_kernel_on_arm(variant):
+    result = kernel(f"{OLD}.aarch64+{variant}", ("kernel-core", NEW), (f"kernel-{variant}-core", OLD), arch="aarch64")
+    assert result.installed == (f"{NEW}.aarch64", f"{OLD}.aarch64+{variant}") and result.reboot_required is False
 
 
 def test_kernels_are_listed_without_depending_on_messages():

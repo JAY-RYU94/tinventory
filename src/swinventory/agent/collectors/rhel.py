@@ -15,7 +15,7 @@ RPM_KERNEL_CMD = ("rpm", "-qa", "--qf", r"%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH
 _SOURCE_RPM = re.compile(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm")
 # 커널 이미지가 든 패키지. RHEL 8 부터 이미지는 -core 에 있고, -core 를 뗀 이름의 묶음 패키지가 같은 버전으로 함께 깔린다.
 # kernel6.12 는 Amazon Linux 2023, kernel-lt 와 kernel-ml 은 ELRepo 의 이름이다.
-_KERNEL_IMAGE = re.compile(r"(kernel[\d.]*(?:-(uek|rt|64k|lt|ml))?)(?:-core)?")
+_KERNEL_IMAGE = re.compile(r"(kernel[\d.]*(?:-(uek|rt|64k|rt-64k|lt|ml))?)(?:-core)?")
 
 
 class RpmSoftware(SoftwareCollector):
@@ -54,5 +54,5 @@ class RhelKernel(LinuxKernelCollector):
             if image:
                 flavor, variant = image.groups()
                 # 기본 커널과 한 소스로 만든 변형은 uname 끝에 +rt, +64k 가 붙는다. 옛 실시간 커널은 버전에 .rtNN 이 들어 있다.
-                suffix = f"+{variant}" if variant in {"rt", "64k"} and f".{variant}" not in version else ""
+                suffix = f"+{variant}" if variant in {"rt", "64k", "rt-64k"} and f".{variant}" not in version else ""
                 yield InstalledKernel(f"{version}.{arch}{suffix}", flavor)
