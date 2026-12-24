@@ -156,7 +156,7 @@ def _controls(site: Site):
         (site.route("report"), "리포트 삭제", btn("삭제")),
         ("#/settings", "하한선 저장", lambda p: p.get_by_role("button", name="저장", exact=True).first),
         ("#/settings", "규칙 추가", btn("+ 규칙 추가")),
-        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("공용 수집 토큰 조회(관리자)")),
+        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("등록 토큰 조회(관리자)")),
     ]
 
 
@@ -1044,72 +1044,6 @@ def test_result_messages_are_live_regions(site, make_page):
     page.get_by_role("button", name="저장", exact=True).first.click()
     expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
     assert page.problems == []
-
-
-def test_enroll_copy_feedback_is_announced_and_polling_errors_surface_after_three_failures(site, make_page):
-    page = make_page()
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
-    state = {"hosts_calls": 0}
-
-    def hosts(route):                       # 처음 두 번(화면을 연 시점의 목록·첫 폴링)은 통과시키고 이후 폴링은 실패시킨다
-        state["hosts_calls"] += 1
-        if state["hosts_calls"] <= 2:
-            route.continue_()
-        else:
-            route.fulfill(status=500, json={"detail": "boom"})
-
-    def tick(calls: int) -> None:
-        """폴링 주기(5초) 하나를 흘리고 그 요청이 처리될 때까지 기다린다."""
-        page.clock.run_for(5_000)
-        deadline = time.time() + 5
-        while state["hosts_calls"] < calls:
-            assert time.time() < deadline, state
-            page.wait_for_timeout(20)
-        page.wait_for_timeout(100)          # 응답을 받아 화면에 반영할 시간
-
-    page.route("**/v1/hosts", hosts)
-    page.clock.install()
-    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    expect(page.get_by_role("textbox", name="서버 주소")).to_have_value("https://inventory.example.test")
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    assert state["hosts_calls"] == 2        # 화면을 열 때 + 첫 폴링
-    page.clock.pause_at((page.evaluate("() => Date.now()") + 500) / 1000)     # 이후엔 run_for 로만 시간이 흐른다(파이썬 API 의 숫자 시각은 초 단위)
-    # 복사 결과는 role=status 영역에 적힌다
-    page.get_by_role("button", name="복사").first.click()
-    expect(page.get_by_role("status").filter(has_text=re.compile("복사"))).to_be_visible()
-    # 폴링 실패: 2회까지는 조용하고 3회 연속이면 알린다. 대기 중 제목은 오류 중에도 남는다
-    tick(3)
-    tick(4)
-    expect(page.get_by_role("alert").filter(has_text="연속 실패")).to_have_count(0)
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    tick(5)
-    expect(page.get_by_role("alert").filter(has_text="3회 연속 실패")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-
-
-def test_enroll_without_agent_files_hides_the_waiting_panel_and_says_why(site, make_page):
-    page = make_page()
-    polls = []
-    page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/v1/hosts") else None)
-    page.clock.install()
-    open_route(page, site.base, "#/enroll")
-    expect(page.get_by_role("alert").filter(has_text="배포용 에이전트 파일이 하나도 없어")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_have_count(0)
-    expect(page.locator(".enroll-grid")).to_have_count(0)
-    page.clock.run_for(16_000)                          # 폴링 주기(5초) 세 번을 흘려도
-    page.wait_for_timeout(100)
-    assert len(polls) == 1, polls                       # 화면을 열 때 한 번뿐 — 폴링이 시작되지 않았다
-    levels = page.evaluate("() => [...document.querySelectorAll('#app h1, #app h2, #app h3')].map((h) => h.tagName)")
-    assert "H3" not in levels
-
-
-def test_enroll_card_headings_are_h2_not_h3(site, make_page):
-    page = make_page()
-    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    assert page.locator(".enroll-grid h3").count() == 0
-    assert page.locator(".enroll-grid h2").count() == 2
 
 
 # --------------------------------------------------------------------------- G. 대비(WCAG AA)

@@ -33,6 +33,7 @@
   --bs-link-color: var(--accent);
   --bs-link-hover-color: var(--accent-hover);
   --bs-border-color: var(--line);
+  --bs-code-color: var(--text);
   --bs-primary: var(--accent);
   --bs-primary-rgb: 85, 91, 209;
   --selected: #ebedf7;
