@@ -9,6 +9,7 @@ import jsonschema
 import pytest
 from fastapi.testclient import TestClient
 
+from swinventory.common.models import Snapshot
 from swinventory.server.api.models import IngestSnapshot
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -34,8 +35,11 @@ def load(path):
 
 @pytest.mark.parametrize("path", [V1, V2, RESTRICTED], ids=lambda path: path.stem)
 def test_csharp_snapshot_fits_the_published_contract(path):
-    """서버는 틀린 항목만 버리고 받는다. 어긋난 값은 계약 문서와 직접 견줘야 드러난다."""
-    jsonschema.validate(load(path), load(ROOT / "contracts" / "snapshot.v1.schema.json"))
+    """서버는 틀린 항목만 버리고 모르는 칸은 무시한다. 어긋난 값은 계약 문서와, 빠지거나 이름이 다른 칸은 Python 에이전트의 모델과 견줘야 드러난다."""
+    data = load(path)
+    jsonschema.validate(data, load(ROOT / "contracts" / "snapshot.v1.schema.json"))
+    not_on_windows = {"containers": [], "k8s": None}
+    assert Snapshot.from_dict(data).to_dict() == not_on_windows | data
 
 
 def test_csharp_snapshot_validates_against_the_server_model_without_dropping_anything():
