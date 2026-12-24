@@ -71,11 +71,7 @@ public static partial class HardwareRules
 
 public static class HardwareCommands
 {
-    private static IReadOnlyList<string> Ps(string script) => new[]
-    {
-        "powershell", "-NoProfile", "-NonInteractive", "-Command",
-        $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script} | ConvertTo-Json -Compress",
-    };
+    private static IReadOnlyList<string> Ps(string script) => WindowsCommands.PowerShell($"{script} | ConvertTo-Json -Compress");
 
     // HypervisorPresent 는 Hyper-V 역할이 있는 물리 서버에서도 참이라 쓰지 않는다 — 제조사·모델 문자열로만 판정한다.
     public static readonly IReadOnlyList<string> System = Ps("Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,Domain,PartOfDomain,DNSHostName");
@@ -97,7 +93,7 @@ public sealed class WinHardware(ICommandRunner runner) : CollectorBase<(string S
             var res = runner.Run(HardwareCommands.Bios, TimeSpan.FromSeconds(60));
             bios = res.ExitCode == 0 ? res.Stdout : "";
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception) { bios = ""; }
+        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or System.ComponentModel.Win32Exception) { bios = ""; }
         return (sys.Stdout, bios);
     }
 

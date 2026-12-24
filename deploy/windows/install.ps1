@@ -1,196 +1,411 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  swinventory Windows 에이전트 설치(관리자 PowerShell). 에이전트 자체는 저권한 계정(LOCAL SERVICE)의 예약 작업으로 실행된다.
+  swinventory Windows 에이전트를 설치·갱신·제거합니다(관리자 PowerShell). 수집은 저권한 계정(LOCAL SERVICE)의 예약 작업이 합니다.
 
 .EXAMPLE
-  .\install.ps1 -ServerUrl https://inventory.example.com -TokenFile .\ingest-token -CaFile .\ca.pem -ExePath .\swinventory-agent.exe
-  .\install.ps1 -Uninstall            # 제거(설정·스풀은 남김)   .\install.ps1 -Uninstall -Purge   # 설정·스풀까지 삭제
-  # -NoTask 를 지정하면 실행 파일·설정·ACL만 준비한다.
-
+  .\install.ps1 -ServerUrl https://inventory.example.com -TokenFile .\enroll-token -ExePath .\swinventory-agent.exe -CaFile .\ca.pem
+  처음 설치합니다. 등록 토큰을 이 서버에만 쓸 수 있는 토큰으로 바꿔 저장합니다. 등록 토큰은 저장하지 않습니다.
 .EXAMPLE
-  # 서버에서 내려받아 설치(화면의 "서버 등록"이 이 명령을 만들어 준다). 토큰은 환경변수 SWINV_TOKEN 으로 전달한다.
-  $env:SWINV_TOKEN='...'; .\install.ps1 -ServerUrl https://inventory.example.com -AgentUrl https://inventory.example.com/download/swinventory-agent-win-x64.exe -Sha256 <해시>
-  .\install.ps1 -DownloadOnly -AgentUrl <URL> -Sha256 <해시> [-OutFile .\swinventory-agent.exe]   # 다운로드·해시 검증만(관리자 불필요)
+  .\install.ps1 -ExePath .\swinventory-agent.exe
+  설치된 에이전트만 바꿉니다. 지정하지 않은 설정(서버 주소·토큰·인증서·수집 주기 등)은 그대로 둡니다.
+.EXAMPLE
+  .\install.ps1 -ServerUrl https://inventory.example.com -TokenFile .\enroll-token -AgentUrl https://inventory.example.com/download/swinventory-agent-win-x64.exe -Sha256 <해시>
+  에이전트를 서버에서 내려받아 설치합니다(화면의 "서버 등록"이 이 명령을 만들어 줍니다).
+.EXAMPLE
+  .\install.ps1 -DownloadOnly -AgentUrl <URL> -Sha256 <해시> -OutFile .\swinventory-agent.exe
+  내려받아 해시만 확인합니다. 관리자 권한이 필요 없습니다.
+.EXAMPLE
+  .\install.ps1 -Uninstall -Purge
+  제거합니다. -Purge 를 빼면 설정·토큰·보관 중인 스냅샷·로그를 남깁니다.
 
 .DESCRIPTION
-  하는 일: 파일 배치(Program Files) → 데이터 폴더(ProgramData)와 ACL(토큰·설정은 SYSTEM/Administrators 쓰기, 에이전트 계정은 읽기만,
-  스풀만 쓰기) → agent.json → 예약 작업(기본 60분마다, 무작위 지연) → 첫 수집 검증. 멱등: 다시 실행하면 갱신한다.
-  종료 코드: 0 성공 · 1 설치/수집 실패 · 2 인자 오류 · 3 설치는 끝났지만 서버에 첫 전송을 확인하지 못함(스풀 보관)
+  순서: 폴더 소유자 확인 → 에이전트 검증(해시·서명) → 토큰 교환 → 파일 교체 → 예약 작업 등록 → 첫 수집 확인.
+  토큰 교환까지 실패하면 이미 설치된 에이전트와 설정은 바뀌지 않습니다.
+  토큰은 -TokenFile, -Token, 환경변수 SWINV_TOKEN 가운데 하나로 줍니다. 이미 설치된 서버에서는 생략할 수 있습니다.
+  -NoEnroll 은 받은 토큰을 바꾸지 않고 그대로 저장하고, -NoTask 는 예약 작업을 건드리지 않습니다.
+  종료 코드: 0 성공 · 1 설치·수집 실패 · 2 인자·설정 오류 · 3 서버에 전달하지 못함 · 4 서버가 거절(이미 등록된 서버 등) · 6 서버가 토큰을 거부
+  수집과 전송의 기록은 ProgramData\swinventory\logs\agent.log 에 남습니다.
 #>
 [CmdletBinding()]
 param(
-    [string]$ServerUrl, [string]$TokenFile, [string]$Token, [string]$CaFile, [string]$ClientCert, [string]$ClientKey,
-    [string]$ExePath, [int]$IntervalMinutes = 60, [switch]$AllowInsecureHttp, [switch]$NoTask,
-    [switch]$Uninstall, [switch]$Purge,
-    [string]$AgentUrl, [string]$Sha256, [switch]$DownloadOnly, [string]$OutFile,
-    [string]$SignerThumbprint, [switch]$CheckCertificateRevocation
+    [string]$ServerUrl, [string]$TokenFile, [string]$Token, [switch]$NoEnroll,
+    [string]$CaFile, [string]$ClientCert, [string]$ClientKey, [switch]$CheckCertificateRevocation, [switch]$AllowInsecureHttp,
+    [string]$ExePath, [string]$AgentUrl, [string]$Sha256, [string]$SignerThumbprint, [switch]$DownloadOnly, [string]$OutFile,
+    [int]$IntervalMinutes = 60, [switch]$NoTask,
+    [switch]$Uninstall, [switch]$Purge
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
+$ProgressPreference = 'SilentlyContinue'   # Windows PowerShell 5.1 은 진행 표시 때문에 내려받기가 몇 배 느려진다
+# 예약 작업 명령은 모듈의 함수라 위의 $ErrorActionPreference 를 보지 못하고, 실패해도 다음 줄로 넘어간다
+$PSDefaultParameterValues = $PSDefaultParameterValues + @{ '*-ScheduledTask*:ErrorAction' = 'Stop' }
+$Given = $PSBoundParameters
 
 function Fail([string]$Message, [int]$Code = 1) { [Console]::Error.WriteLine("ERROR: $Message"); exit $Code }
 function Info([string]$Message) { Write-Host "==> $Message" }
 
-# 서버에서 에이전트를 내려받아 해시를 확인한다. 해시는 관리자 화면이 만든 명령에 박혀 있다 — 다르면 설치하지 않고 파일도 남기지 않는다.
-function Get-VerifiedAgent {
-    if (-not $Sha256) { Fail '-AgentUrl 에는 -Sha256 이 필요하다(다운로드 무결성을 고정한다)' 2 }
-    if ($Sha256 -notmatch '^[0-9a-fA-F]{64}$') { Fail '-Sha256 은 16진수 64자여야 한다' 2 }
-    if ($AgentUrl -notmatch '^https?://') { Fail '-AgentUrl 은 http(s):// 형식이어야 한다' 2 }
-    if ($AgentUrl -match '^http://' -and -not $AllowInsecureHttp) { Fail '에이전트 URL 은 https 만 허용한다(실험실은 -AllowInsecureHttp)' 2 }
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('swinv-agent-' + [Guid]::NewGuid().ToString('N') + '.exe')
-    try { Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri $AgentUrl -OutFile $tmp }
-    catch { Remove-Item $tmp -Force -ErrorAction SilentlyContinue; Fail ("에이전트를 내려받지 못했다: $AgentUrl (" + $_.Exception.GetType().Name + ')') 1 }
-    $actual = (Get-FileHash -Path $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $Sha256.ToLowerInvariant()) {
-        Remove-Item $tmp -Force
-        Fail "에이전트 해시 불일치 — 설치하지 않는다 (기대 $($Sha256.ToLowerInvariant()), 실제 $actual). 서버의 파일이 바뀌었으면 화면에서 명령을 다시 만든다." 1
+# --- 에이전트 파일 --------------------------------------------------------------
+
+function Assert-AgentSource {
+    if ($Sha256 -and $Sha256 -notmatch '^[0-9a-fA-F]{64}$') { Fail '-Sha256 은 16진수 64자여야 합니다.' 2 }
+    if (-not $AgentUrl) { return }
+    if ($ExePath) { Fail '-ExePath 와 -AgentUrl 은 함께 쓸 수 없습니다.' 2 }
+    if (-not $Sha256) { Fail '-AgentUrl 에는 -Sha256 이 필요합니다. 내려받은 파일을 이 해시로 확인합니다.' 2 }
+    if ($AgentUrl -notmatch '^https://' -and -not ($AgentUrl -match '^http://' -and $AllowInsecureHttp)) {
+        Fail '-AgentUrl 은 https:// 주소여야 합니다(실험실에서만 -AllowInsecureHttp 로 http:// 를 씁니다).' 2
     }
-    return $tmp
 }
 
-if ($DownloadOnly) {   # 관리자·Windows 가 아니어도 다운로드와 해시 검증만(사전 배치·진단용)
-    if (-not $AgentUrl) { Fail '-DownloadOnly 에는 -AgentUrl 이 필요하다' 2 }
-    $downloaded = Get-VerifiedAgent
-    if ($OutFile) { Move-Item -Path $downloaded -Destination $OutFile -Force; $downloaded = $OutFile }
-    Write-Output $downloaded
+# 에이전트를 $Target 에 놓고 해시와 서명을 확인한다. 확인하지 못하면 파일을 남기지 않는다.
+function Save-Agent([string]$Target) {
+    $verified = $false
+    try {
+        if ($AgentUrl) {
+            Info "에이전트를 내려받습니다: $AgentUrl"
+            # Windows Server 2016 까지의 기본값에는 TLS 1.2 가 없다. 0 은 운영체제 설정을 따른다는 뜻이라 그대로 둔다.
+            $protocols = [Net.ServicePointManager]::SecurityProtocol
+            if ([int]$protocols) { [Net.ServicePointManager]::SecurityProtocol = $protocols -bor [Net.SecurityProtocolType]::Tls12 }
+            try { Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri $AgentUrl -OutFile $Target }
+            catch { Fail "에이전트를 내려받지 못했습니다: $AgentUrl ($($_.Exception.Message))" }
+        }
+        else { [IO.File]::WriteAllBytes($Target, (Read-Source '-ExePath' $ExePath)) }
+        if ($Sha256) {
+            $actual = (Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $Sha256) {
+                Fail "에이전트의 SHA-256 이 다릅니다(지정한 값 $($Sha256.ToLowerInvariant()), 실제 값 $actual). 서버의 파일이 바뀌었으면 화면에서 명령을 다시 만드세요."
+            }
+        }
+        if ($SignerThumbprint) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $Target
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint) {
+                Fail '에이전트의 Authenticode 서명이 올바르지 않거나 서명자가 -SignerThumbprint 와 다릅니다.'
+            }
+        }
+        $verified = $true
+    }
+    finally { if (-not $verified) { Remove-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue } }
+}
+
+function Read-Source([string]$Option, [string]$Path) {
+    try { return , [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).ProviderPath) }
+    catch { Fail "$Option 파일을 읽을 수 없습니다: $Path" 2 }
+}
+
+if ($DownloadOnly) {   # 아래의 경로와 계정은 Windows 에만 있다. 내려받기는 다른 운영체제에서도 된다.
+    if (-not $AgentUrl) { Fail '-DownloadOnly 에는 -AgentUrl 이 필요합니다.' 2 }
+    Assert-AgentSource
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ('swinv-agent-' + [Guid]::NewGuid().ToString('N') + '.exe')
+    Save-Agent $temporary
+    if ($OutFile) { Move-Item -LiteralPath $temporary -Destination $OutFile -Force; $temporary = $OutFile }
+    Write-Output $temporary
     exit 0
 }
 
-# Windows 전용 경로·계정(위의 -DownloadOnly 는 Windows 가 아니어도 동작해야 하므로 그 뒤에 둔다)
+# --- 경로와 계정 ----------------------------------------------------------------
+
 $InstallDir = Join-Path $env:ProgramFiles 'swinventory'
 $DataDir = Join-Path $env:ProgramData 'swinventory'
 $Exe = Join-Path $InstallDir 'swinventory-agent.exe'
-$TaskName = 'swinventory-agent'
-$AgentSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-19') # LOCAL SERVICE
-
-$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Fail '관리자 권한 PowerShell 로 실행해야 한다(설치만 관리자, 에이전트는 LOCAL SERVICE 로 실행된다)' 2
-}
-
-if ($Uninstall) {
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
-    if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
-    if ($Purge -and (Test-Path $DataDir)) { Remove-Item $DataDir -Recurse -Force }
-    Info ('제거 완료' + $(if ($Purge) { ' (설정·스풀 포함)' } else { ' (설정과 스풀은 남겼다: -Purge 로 삭제)' }))
-    exit 0
-}
-
-# --- 인자 검증 --------------------------------------------------------------
-if (-not $ServerUrl) { Fail '-ServerUrl 이 필요하다' 2 }
-if ($ServerUrl -notmatch '^https://') {
-    if ($ServerUrl -match '^http://' -and $AllowInsecureHttp) { Write-Warning '평문 http 는 실험실 전용이다' }
-    else { Fail 'https 만 허용한다(실험실은 -AllowInsecureHttp)' 2 }
-}
-if (-not $Token -and -not $TokenFile -and $env:SWINV_TOKEN) { $Token = $env:SWINV_TOKEN }   # 환경변수는 다른 프로세스의 명령줄에 보이지 않는다
-Remove-Item Env:SWINV_TOKEN -ErrorAction SilentlyContinue                                  # 하위 프로세스(첫 수집 검증)로 새지 않게
-if (-not $Token -and -not $TokenFile) { Fail '토큰이 필요하다: 환경변수 SWINV_TOKEN(권장)·-TokenFile·-Token' 2 }
-if ($TokenFile -and -not (Test-Path $TokenFile)) { Fail "-TokenFile 을 읽을 수 없다: $TokenFile" 2 }
-if ($ClientCert -and -not $ClientKey) { Fail '-ClientCert 는 -ClientKey 와 함께 지정한다' 2 }
-if ($IntervalMinutes -lt 5) { Fail '-IntervalMinutes 는 5 이상이어야 한다' 2 }
-$Downloaded = $null
-if ($AgentUrl) {
-    if ($ExePath) { Fail '-ExePath 와 -AgentUrl 은 함께 쓸 수 없다' 2 }
-    Info "에이전트 다운로드: $AgentUrl"
-    $Downloaded = Get-VerifiedAgent
-    $ExePath = $Downloaded
-    Info 'sha256 일치 확인'
-}
-if (-not $ExePath) { $ExePath = Join-Path $PSScriptRoot 'swinventory-agent.exe' }
-if (-not (Test-Path $ExePath)) { Fail "swinventory-agent.exe 를 찾지 못했다(-ExePath 로 지정, 빌드: windows-agent/build.sh publish): $ExePath" 2 }
-if ($SignerThumbprint) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $ExePath
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint) {
-        if ($Downloaded) { Remove-Item -LiteralPath $Downloaded -Force -ErrorAction SilentlyContinue }
-        Fail '에이전트의 Authenticode 서명 또는 지정한 서명자 지문을 확인하지 못했다.' 1
-    }
-}
-
-# --- ACL: 토큰·설정은 관리자만 쓰고 에이전트 계정은 읽기만, 스풀만 쓰기 ---------------
-function Set-PrivateAcl([string]$Path, [Security.Principal.SecurityIdentifier[]]$Modify = @(),
-    [Security.Principal.SecurityIdentifier[]]$Read = @()) {
-    $acl = Get-Acl -LiteralPath $Path
-    $acl.SetAccessRuleProtection($true, $false)                       # 상속을 끊고
-    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRule($rule) }   # 기존 규칙을 모두 지운다
-    $isDir = (Get-Item -LiteralPath $Path).PSIsContainer
-    $inherit = if ($isDir) { 'ContainerInherit,ObjectInherit' } else { 'None' }
-    function Add-Rule([Security.Principal.SecurityIdentifier]$Identity, [string]$Rights) {
-        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($Identity, $Rights, $inherit, 'None', 'Allow')))
-    }
-    foreach ($id in 'S-1-5-18', 'S-1-5-32-544') { Add-Rule ([Security.Principal.SecurityIdentifier]::new($id)) 'FullControl' }
-    foreach ($id in $Modify) { Add-Rule $id 'Modify' }
-    foreach ($id in $Read) { Add-Rule $id 'ReadAndExecute' }
-    Set-Acl -LiteralPath $Path -AclObject $acl
-}
-
-Info "에이전트 설치: $Exe"
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-Set-PrivateAcl -Path $InstallDir -Read @($AgentSid)
-Copy-Item -Path $ExePath -Destination $Exe -Force
-Set-PrivateAcl -Path $Exe -Read @($AgentSid)
-if ($Downloaded) { Remove-Item -Path $Downloaded -Force -ErrorAction SilentlyContinue }
-
-New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
-$SpoolDir = Join-Path $DataDir 'spool'
-New-Item -ItemType Directory -Force -Path $SpoolDir | Out-Null
-Set-PrivateAcl -Path $DataDir -Read @($AgentSid)
-Set-PrivateAcl -Path $SpoolDir -Modify @($AgentSid)
-
-$TokenPath = Join-Path $DataDir 'token'
-if ($TokenFile) { Copy-Item -Path $TokenFile -Destination $TokenPath -Force }
-else { [IO.File]::WriteAllText($TokenPath, $Token, (New-Object Text.UTF8Encoding $false)) }
-Set-PrivateAcl -Path $TokenPath -Read @($AgentSid)
-
-$config = [ordered]@{ server_url = $ServerUrl; token_file = $TokenPath; spool_path = $SpoolDir }
-foreach ($pair in @(@('ca_file', $CaFile, 'ca.pem'), @('client_cert', $ClientCert, 'client.pem'), @('client_key', $ClientKey, 'client.key'))) {
-    if ($pair[1]) {
-        $target = Join-Path $DataDir $pair[2]
-        Copy-Item -Path $pair[1] -Destination $target -Force
-        Set-PrivateAcl -Path $target -Read @($AgentSid)
-        $config[$pair[0]] = $target
-    }
-}
-if ($AllowInsecureHttp) { $config['allow_insecure_http'] = $true }
-if ($CheckCertificateRevocation) { $config['tls_check_revocation'] = $true }
 $ConfigPath = Join-Path $DataDir 'agent.json'
-[IO.File]::WriteAllText($ConfigPath, ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
-Set-PrivateAcl -Path $ConfigPath -Read @($AgentSid)
+$TokenPath = Join-Path $DataDir 'token'
+$SpoolDir = Join-Path $DataDir 'spool'
+$LogDir = Join-Path $DataDir 'logs'
+$LogFile = Join-Path $LogDir 'agent.log'
+$TaskName = 'swinventory-agent'
 
-if ($NoTask) {
-    Info '설치 파일·설정·ACL 준비 완료. 첫 수집은 LOCAL SERVICE 예약 작업을 등록한 뒤 확인합니다.'
-    exit 0
+$System = 'S-1-5-18'
+$Administrators = 'S-1-5-32-544'
+$LocalService = 'S-1-5-19'
+$TrustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+
+# --- Windows 보안 API(tests/test_install_ps1.py 는 이 네 함수만 바꿔 나머지를 Linux 에서 실행한다) ---
+# 같은 일을 .NET Framework(5.1)는 메서드로, PowerShell 7 의 .NET 은 확장 메서드로 한다.
+
+function Test-Administrator {
+    $identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-# --- 예약 작업 등록과 첫 수집 검증 --------------------------------------------
-Info "예약 작업 등록: $TaskName ($IntervalMinutes 분마다, 계정 LOCAL SERVICE)"
-$delay = [Math]::Min(10, [Math]::Max(1, [int]($IntervalMinutes / 6)))
-$action = New-ScheduledTaskAction -Execute $Exe -Argument ('collect --config "{0}"' -f $ConfigPath)
-$trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) `
-    -RepetitionDuration (New-TimeSpan -Days 3650) -RandomDelay (New-TimeSpan -Minutes $delay)
-$taskPrincipal = New-ScheduledTaskPrincipal -UserId 'LOCALSERVICE' -LogonType ServiceAccount -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable `
-    -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $taskPrincipal -Settings $settings `
-    -Description 'swinventory: 설치 소프트웨어·커널·IP·열린 포트 수집' -Force | Out-Null
-
-Info 'LOCAL SERVICE 예약 작업을 지금 실행해 서버 전송 확인'
-$previousRun = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
-Start-ScheduledTask -TaskName $TaskName
-$deadline = (Get-Date).AddSeconds(180)
-do {
-    Start-Sleep -Seconds 2
-    $taskInfo = Get-ScheduledTaskInfo -TaskName $TaskName
-    $inProgress = $taskInfo.LastRunTime -le $previousRun -or (Get-ScheduledTask -TaskName $TaskName).State -in @('Running', 'Queued')
-} while ($inProgress -and (Get-Date) -lt $deadline)
-if ($inProgress) { Fail '이번 예약 작업의 첫 전송을 확인하지 못했다. 작업 상태를 확인하세요.' 3 }
-$result = $taskInfo.LastTaskResult
-if ($result -ne 0) { Fail "예약 작업이 실패했다(결과 코드 $result — 1=수집/전송 실패, 2=설정 오류, 4=서버 거절). 이벤트 뷰어/설정을 확인한다." 1 }
-$pending = @(Get-ChildItem -Path $SpoolDir -Filter '*.json' -ErrorAction SilentlyContinue).Count
-if ($pending -gt 0) {
-    Fail '설치는 끝났지만 서버에 전송하지 못해 스풀에 보관됐다 — 서버 주소·토큰·방화벽·CA 를 확인한다(복구 후 자동 재전송됨).' 3
+function Get-Owner([string]$Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    [pscustomobject]@{ Sid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value; Name = $acl.Owner }
 }
-Info '설치 완료. 서버에 첫 스냅샷을 전달했다.'
+
+# 만든 뒤에 권한을 좁히면 그 사이에 다른 사용자가 폴더를 열 수 있다. 처음부터 좁은 권한으로 만든다.
+function New-PrivateDirectory([string]$Path, [string]$AgentRights) {
+    $security = New-Security (New-Object Security.AccessControl.DirectorySecurity) 'ContainerInherit,ObjectInherit' $AgentRights
+    if ($PSVersionTable.PSVersion.Major -ge 6) { [void][IO.FileSystemAclExtensions]::CreateDirectory($security, $Path) }
+    else { [void][IO.Directory]::CreateDirectory($Path, $security) }
+}
+
+function Set-PrivateAcl([string]$Path, [string]$AgentRights = 'ReadAndExecute') {
+    $item = Get-Item -LiteralPath $Path -Force
+    $security = if ($item.PSIsContainer) { New-Security (New-Object Security.AccessControl.DirectorySecurity) 'ContainerInherit,ObjectInherit' $AgentRights }
+    else { New-Security (New-Object Security.AccessControl.FileSecurity) 'None' $AgentRights }
+    if ($PSVersionTable.PSVersion.Major -ge 6) { [IO.FileSystemAclExtensions]::SetAccessControl($item, $security) }
+    else { $item.SetAccessControl($security) }
+}
+
+# 소유자는 Administrators, 권한은 SYSTEM·Administrators(전체)와 에이전트 계정(정한 만큼)뿐이다. 상속은 끊는다.
+function New-Security($Security, [string]$Inheritance, [string]$AgentRights) {
+    $Security.SetOwner((New-Object Security.Principal.SecurityIdentifier $Administrators))
+    $Security.SetAccessRuleProtection($true, $false)
+    $rights = [ordered]@{ $System = 'FullControl'; $Administrators = 'FullControl'; $LocalService = $AgentRights }
+    foreach ($sid in $rights.Keys) {
+        $account = New-Object Security.Principal.SecurityIdentifier $sid
+        $Security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $account, $rights[$sid], $Inheritance, 'None', 'Allow'))
+    }
+    $Security
+}
+
+# --- 폴더와 파일 ----------------------------------------------------------------
+
+# 다른 사용자가 먼저 만든 항목이면 멈춘다. 소유자는 우리가 정한 권한을 되돌려 토큰을 읽고 설정을 바꿀 수 있고,
+# 링크는 관리자 권한으로 하는 쓰기와 삭제를 다른 곳으로 돌린다. 링크 안으로는 들어가지 않는다.
+function Assert-Trusted([string]$Path, [string[]]$Owners = @($System, $Administrators, $TrustedInstaller)) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        Fail "$Path 은(는) 다른 위치를 가리키는 링크입니다. 다른 사용자가 만들었을 수 있어 건드리지 않고 멈췄습니다. 확인해서 지운 뒤 다시 실행하세요."
+    }
+    $owner = Get-Owner $Path
+    if ($Owners -notcontains $owner.Sid) {
+        Fail ("$Path 의 소유자가 관리자가 아닙니다($($owner.Name)). 다른 사용자가 먼저 만들었을 수 있어 건드리지 않고 멈췄습니다. " +
+            "내용을 확인해서 지우거나, 관리자가 만든 것이 확실하면 소유자를 바꾼 뒤 다시 실행하세요: icacls `"$Path`" /setowner *$Administrators /T /L")
+    }
+    if (-not $item.PSIsContainer) { return }
+    foreach ($child in [IO.Directory]::GetFileSystemEntries($Path)) {
+        # 보관함과 로그의 파일은 수집 계정이 만든다
+        Assert-Trusted $child $(if (@($SpoolDir, $LogDir) -contains $child) { $Owners + $LocalService } else { $Owners })
+    }
+}
+
+# 도는 수집이 없으면 멈추지 못했다는 오류가 날 수 있어 무시한다. 정말 멈추지 못했으면 뒤에서 파일을 바꾸거나 지울 때 드러난다.
+function Stop-Collection { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
+
+function Get-StagedPath([string]$Target) { Join-Path (Split-Path $Target) ('new-' + (Split-Path $Target -Leaf)) }
+
+# 새 파일은 권한을 정해 옆에 두었다가 모든 확인이 끝난 뒤 바꾼다. 있던 파일에 덮어쓰면 그 파일의 소유자와 이미 열린 핸들이 남는다.
+function Save-Staged([string]$Target, [byte[]]$Content) {
+    [IO.File]::WriteAllBytes((Get-StagedPath $Target), $Content)
+    Set-PrivateAcl (Get-StagedPath $Target)
+}
+
+function Publish-Staged([string]$Target) {
+    $staged = Get-StagedPath $Target
+    if (-not (Test-Path -LiteralPath $staged)) { return }
+    for ($retries = 15; ; $retries--) {   # 방금 끝난 프로세스나 백신이 파일을 잠시 잡고 있을 수 있다
+        try {
+            if (Test-Path -LiteralPath $Target) {
+                Set-PrivateAcl $Target   # Replace 는 바뀌는 파일의 권한을 새 파일에 물려준다
+                [IO.File]::Replace($staged, $Target, [NullString]::Value)
+            }
+            else { [IO.File]::Move($staged, $Target) }
+            return
+        }
+        catch {
+            if ($retries -le 0) { Fail "$Target 을(를) 바꾸지 못했습니다($($_.Exception.Message)). swinventory-agent 프로세스가 실행 중이면 끝낸 뒤 다시 실행하세요." }
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+
+# --- 제거 ----------------------------------------------------------------------
+
+# 수집이 도중에 강제로 끝나면 클라이언트 인증서의 개인키 사본이 하나 남을 수 있다. 키 이름은 파일 안에 UTF-16 으로 적혀 있다.
+function Remove-KeyCopy {
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $name = $latin1.GetString([Text.Encoding]::Unicode.GetBytes('swinventory-agent-mtls'))
+    foreach ($roaming in "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Roaming", $env:APPDATA) {
+        Get-ChildItem -LiteralPath (Join-Path $roaming 'Microsoft\Crypto\Keys') -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $latin1.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains($name) } | Remove-Item -Force
+    }
+}
+
+function Uninstall-Agent {
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-Collection
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    }
+    foreach ($folder in @($InstallDir) + @(if ($Purge) { $DataDir })) {
+        Assert-Trusted $folder
+        for ($retries = 15; Test-Path -LiteralPath $folder; $retries--) {
+            try { Remove-Item -LiteralPath $folder -Recurse -Force }
+            catch { if ($retries -le 0) { Fail "$folder 을(를) 지우지 못했습니다: $($_.Exception.Message)" }; Start-Sleep -Seconds 2 }
+        }
+    }
+    if ($Purge) { Remove-KeyCopy }
+    Info $(if ($Purge) { '제거했습니다. 설정·토큰·보관 중인 스냅샷·로그도 지웠습니다.' } else { "제거했습니다. 설정·토큰·보관 중인 스냅샷·로그는 $DataDir 에 남겼습니다(-Purge 로 지웁니다)." })
+}
+
+# --- 설정과 토큰 ----------------------------------------------------------------
+
+# 있던 agent.json 의 키와 값. 읽을 수 없는 파일은 관리자가 고칠 수 있게 그대로 두고 멈춘다.
+function Read-Config {
+    $config = [ordered]@{}
+    if (Test-Path -LiteralPath $ConfigPath) {
+        $stored = $null
+        try { $stored = ConvertFrom-Json ([IO.File]::ReadAllText($ConfigPath)) } catch { Write-Verbose $_ }
+        if ($stored -isnot [Management.Automation.PSCustomObject]) {
+            Fail "설정 파일을 JSON 으로 읽을 수 없습니다: $ConfigPath. 고치거나 지운 뒤 다시 실행하세요. 아무것도 바꾸지 않았습니다." 2
+        }
+        foreach ($setting in $stored.PSObject.Properties) { $config[$setting.Name] = $setting.Value }
+    }
+    $config
+}
+
+function Save-Config($Config) { Save-Staged $ConfigPath ((New-Object Text.UTF8Encoding $false).GetBytes((ConvertTo-Json $Config -Depth 5))) }
+
+function Read-Token([string]$Path) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Path).ProviderPath).Trim() }
+
+# 등록 토큰을 이 서버 전용 토큰으로 바꾼다. 새 에이전트가 새 설정으로 서버에 연결해 보므로, 성공하면 바꿔도 된다는 뜻이다.
+function Get-IssuedToken([string]$Received) {
+    $start = New-Object Diagnostics.ProcessStartInfo (Get-StagedPath $Exe), ('enroll --token-stdin --config "{0}"' -f (Get-StagedPath $ConfigPath))
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    # 예약 작업에는 없는 이 창의 환경변수가 설정보다 앞서지 않게 한다
+    foreach ($name in @($start.EnvironmentVariables.Keys) -like 'SWINV_*') { $start.EnvironmentVariables.Remove($name) }
+
+    $process = [Diagnostics.Process]::Start($start)
+    $errors = $process.StandardError.ReadToEndAsync()
+    $process.StandardInput.WriteLine($Received)
+    $process.StandardInput.Close()
+    $issued = $process.StandardOutput.ReadToEnd().Trim()
+    $process.WaitForExit()
+    if (Test-Path -LiteralPath $LogFile) { Set-PrivateAcl $LogFile 'Modify' }   # 방금 관리자로 남긴 기록을 다음 설치가 다른 사용자의 파일로 보지 않게 한다
+    if ($errors.Result) { [Console]::Error.Write($errors.Result) }
+    if ($process.ExitCode) {
+        Fail "이 서버를 등록하지 못해 설치된 에이전트와 설정은 바꾸지 않았습니다. 위의 이유를 해결한 뒤 다시 실행하세요. 기록: $LogFile" `
+            $(if (@(2, 3, 4, 6) -contains $process.ExitCode) { $process.ExitCode } else { 1 })
+    }
+    $issued
+}
+
+# --- 설치·갱신 ------------------------------------------------------------------
+
+function Install-Agent {
+    Assert-AgentSource
+    if (-not $AgentUrl) {
+        if (-not $ExePath) { $script:ExePath = Join-Path $PSScriptRoot 'swinventory-agent.exe' }
+        if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { Fail "에이전트 실행 파일이 없습니다: $ExePath. -ExePath 나 -AgentUrl 로 지정하세요." 2 }
+    }
+    if ($IntervalMinutes -lt 5 -or $IntervalMinutes -gt 44640) { Fail '-IntervalMinutes 는 5 이상 44640(31일) 이하여야 합니다.' 2 }
+    $certificates = @(foreach ($spec in @('CaFile', 'ca_file', 'ca.pem'), @('ClientCert', 'client_cert', 'client.pem'), @('ClientKey', 'client_key', 'client.key')) {
+            if ($Given[$spec[0]]) { @{ Key = $spec[1]; Target = Join-Path $DataDir $spec[2]; Content = Read-Source "-$($spec[0])" $Given[$spec[0]] } }
+        })
+    $received = if ($TokenFile) { try { Read-Token $TokenFile } catch { Fail "-TokenFile 을 읽을 수 없습니다: $TokenFile" 2 } } elseif ($Token) { $Token.Trim() } elseif ($env:SWINV_TOKEN) { $env:SWINV_TOKEN.Trim() }
+    Remove-Item Env:SWINV_TOKEN -ErrorAction SilentlyContinue
+
+    foreach ($folder in $InstallDir, $DataDir) { Assert-Trusted $folder }
+    $config = Read-Config
+    if ($ServerUrl) { $config['server_url'] = $ServerUrl; $config.Remove('json_dir') }
+    if ($Given.ContainsKey('AllowInsecureHttp')) { $config['allow_insecure_http'] = [bool]$AllowInsecureHttp }
+    if ($Given.ContainsKey('CheckCertificateRevocation')) { $config['tls_check_revocation'] = [bool]$CheckCertificateRevocation }
+    if (-not $config['spool_path']) { $config['spool_path'] = $SpoolDir }
+    foreach ($certificate in $certificates) { $config[$certificate.Key] = Get-StagedPath $certificate.Target }   # 등록은 아직 옮기지 않은 새 인증서로 한다
+
+    if (-not $config['server_url']) { Fail '-ServerUrl 이 필요합니다.' 2 }
+    if ($config['server_url'] -notmatch '^https://' -and -not ($config['server_url'] -match '^http://' -and $config['allow_insecure_http'])) {
+        Fail '서버 주소는 https:// 로 시작해야 합니다(실험실에서만 -AllowInsecureHttp 로 http:// 를 씁니다).' 2
+    }
+    if ([bool]$config['client_cert'] -ne [bool]$config['client_key']) { Fail '-ClientCert 와 -ClientKey 는 함께 지정하세요.' 2 }
+
+    $tokenFile = if ($config['token_file']) { $config['token_file'] } else { $TokenPath }
+    $stored = if ($config['token']) { $config['token'] } elseif (Test-Path -LiteralPath $tokenFile) { Read-Token $tokenFile }
+    if (-not $received) { $received = $stored }
+    if (-not $received) { Fail '토큰이 필요합니다. -TokenFile, -Token, 환경변수 SWINV_TOKEN 가운데 하나로 주세요.' 2 }
+    if ($received -notmatch '^[\x21-\x7E]+\z') { Fail '토큰은 공백 없는 ASCII 한 줄이어야 합니다. 토큰 파일에 여러 줄이 있으면 새 토큰 한 줄만 남기세요.' 2 }
+
+    # 여기서부터 디스크를 바꾼다
+    foreach ($folder in @($InstallDir, 'ReadAndExecute'), @($DataDir, 'ReadAndExecute'), @($SpoolDir, 'Modify'), @($LogDir, 'Modify')) {
+        if (Test-Path -LiteralPath $folder[0]) { Set-PrivateAcl @folder } else { New-PrivateDirectory @folder }
+    }
+    foreach ($folder in $InstallDir, $DataDir) { Assert-Trusted $folder }   # 확인과 생성 사이에 다른 사용자가 끼어들지 않았는지 본다
+
+    Save-Agent (Get-StagedPath $Exe)
+    Set-PrivateAcl (Get-StagedPath $Exe)
+    foreach ($certificate in $certificates) { Save-Staged $certificate.Target $certificate.Content }
+    Save-Config $config
+    $issued = if ($NoEnroll) { $received } else { Get-IssuedToken $received }
+    foreach ($certificate in $certificates) { $config[$certificate.Key] = $certificate.Target }
+    if ($issued -cne $stored) {
+        Save-Staged $TokenPath ([Text.Encoding]::ASCII.GetBytes($issued))
+        $config['token_file'] = $TokenPath
+        $config.Remove('token')
+        if (-not $NoEnroll) { Info '이 서버에만 쓸 수 있는 토큰을 받아 저장합니다. 등록 토큰은 저장하지 않으니, 파일로 전달했다면 그 파일을 지우세요.' }
+    }
+    Save-Config $config
+
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $resume = $task -and $task.State -ne 'Disabled'
+    try {
+        if ($task) {   # 실행 중인 파일은 바꿀 수 없다
+            Disable-ScheduledTask -TaskName $TaskName | Out-Null
+            Stop-Collection
+        }
+        foreach ($target in @($Exe) + @($certificates | ForEach-Object { $_.Target }) + $TokenPath + $ConfigPath) { Publish-Staged $target }
+        Info "에이전트를 설치했습니다: $Exe"
+        if ($NoTask) { return }
+        Register-Collection $task
+        $resume = $false
+    }
+    finally { if ($resume) { Enable-ScheduledTask -TaskName $TaskName | Out-Null } }
+    Confirm-FirstCollection
+}
+
+function Register-Collection($Previous) {
+    $interval = New-TimeSpan -Minutes $IntervalMinutes
+    if ($Previous -and -not $Given.ContainsKey('IntervalMinutes')) {
+        $current = @($Previous.Triggers | Where-Object { $_.Repetition } | ForEach-Object { $_.Repetition.Interval } | Where-Object { $_ })
+        if ($current) { $interval = [Xml.XmlConvert]::ToTimeSpan($current[0]) }
+    }
+    Info "예약 작업을 등록합니다: $TaskName ($($interval.TotalMinutes)분마다, 계정 LOCAL SERVICE)"
+    $delay = New-TimeSpan -Minutes ([Math]::Min(10, [Math]::Max(1, [int]($interval.TotalMinutes / 6))))
+    $action = New-ScheduledTaskAction -Execute $Exe -Argument ('collect --require-delivery --config "{0}"' -f $ConfigPath)
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval $interval -RepetitionDuration (New-TimeSpan -Days 3650) -RandomDelay $delay
+    $principal = New-ScheduledTaskPrincipal -UserId 'LOCALSERVICE' -LogonType ServiceAccount -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable `
+        -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+        -Description 'swinventory: 설치 소프트웨어·커널·IP·열린 포트 수집' -Force | Out-Null
+}
+
+# 정기 수집과 같은 작업을 지금 한 번 실행해, 저권한 계정으로 서버까지 전달되는지 종료 코드로 확인한다.
+function Confirm-FirstCollection {
+    Info '첫 수집을 실행합니다. 끝날 때까지 기다립니다(최대 10분).'
+    $previous = (Get-ScheduledTaskInfo -TaskName $TaskName).LastRunTime
+    Start-ScheduledTask -TaskName $TaskName
+    for ($checks = 300; $checks -gt 0; $checks--) {
+        Start-Sleep -Seconds 2
+        $run = Get-ScheduledTaskInfo -TaskName $TaskName
+        if ($run.LastRunTime -gt $previous -and @('Running', 'Queued') -notcontains (Get-ScheduledTask -TaskName $TaskName).State) { break }
+    }
+    if (-not $checks) { Fail "설치는 끝났지만 첫 수집이 10분 안에 끝나지 않았습니다. 기록을 확인하세요: $LogFile" }
+    if ($run.LastTaskResult -eq 0) { Info "첫 스냅샷을 서버에 전달했습니다. 수집 기록: $LogFile"; return }
+
+    Get-Content -LiteralPath $LogFile -Tail 5 -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { [Console]::Error.WriteLine($_) }
+    $message, $code = switch ($run.LastTaskResult) {
+        2 { '수집 계정이 설정을 읽지 못했습니다.', 2 }
+        4 { '서버가 스냅샷을 거절했습니다.', 4 }
+        5 { '서버에 전달하지 못해 스냅샷을 보관했습니다. 연결되면 다음 수집 때 함께 보냅니다. 서버 주소·방화벽·인증서를 확인하세요.', 3 }
+        6 { '서버가 이 서버의 토큰을 거부했습니다. 관리자가 토큰을 회수했으면 새 등록 토큰으로 다시 실행하세요.', 6 }
+        default { "수집이 실패했습니다(예약 작업 결과 $($run.LastTaskResult)).", 1 }
+    }
+    Fail "설치는 끝났지만 $message 기록: $LogFile" $code
+}
+
+if (-not (Test-Administrator)) { Fail '관리자 권한 PowerShell 에서 실행하세요. 설치에만 관리자 권한이 필요하고, 수집은 LOCAL SERVICE 계정이 합니다.' 2 }
+try {
+    if ($Uninstall) { Uninstall-Agent } else { Install-Agent }
+}
+catch { Fail "마치지 못했습니다: $($_.Exception.Message)" }
+finally {
+    foreach ($target in $Exe, $ConfigPath, $TokenPath, (Join-Path $DataDir 'ca.pem'), (Join-Path $DataDir 'client.pem'), (Join-Path $DataDir 'client.key')) {
+        Remove-Item -LiteralPath (Get-StagedPath $target) -Force -ErrorAction SilentlyContinue
+    }
+}
+exit 0

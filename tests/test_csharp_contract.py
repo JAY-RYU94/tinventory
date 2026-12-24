@@ -33,8 +33,10 @@ def load(path):
 def test_csharp_snapshot_validates_against_the_server_model_without_dropping_anything():
     data = load(V1)
     snap = IngestSnapshot.model_validate(data).to_snapshot()
-    assert snap.collected == ["os", "kernel", "software.win_registry", "software.win_hotfix", "network.interfaces", "network.ports", "hardware"]
+    assert snap.collected == ["os", "kernel", "software.win_registry", "software.win_hotfix", "network.interfaces", "network.ports", "hardware",
+                              "software.project_dependencies"]
     assert snap.errors == {}
+    assert [(p.name, p.version, p.package_type, p.dependency_scope) for p in snap.packages if p.source == "npm"] == [("lodash", "4.17.21", "library", "runtime")]
     assert snap.hardware is not None and (snap.hardware.kind, snap.hardware.virt, snap.hardware.serial) == ("virtual", "hyperv", "1234-5678-9012")
     # 서버가 '잘못된 항목은 걸러낸다'는 정책이라, C# 이 만든 값이 하나도 걸러지지 않았는지 개수로 확인한다
     assert len(snap.interfaces) == len(data["interfaces"]) == 1 and len(snap.ports) == len(data["ports"]) == 5   # tcp 135(IPv4·IPv6)·3389·5432 + udp 123
@@ -53,7 +55,7 @@ def test_csharp_snapshot_is_ingested_with_windows_semantics(client):
                              "serial": "1234-5678-9012", "fqdn": "WIN-SRV01.corp.example.com", "domain": "corp.example.com"}
     names = {(p["source"], p["name"], p["version"], p["arch"]) for p in d["packages"]}
     assert ("win_registry", "한글 프로그램", "1.2", "x64") in names and ("win_registry", "Legacy Tool", "1.0", "x86") in names
-    assert ("win_hotfix", "KB5034441", "", "") in names
+    assert ("win_hotfix", "KB5034441", "", "") in names and ("npm", "lodash", "4.17.21", "") in names
     assert [(i["name"], i["mac"], i["addresses"]) for i in d["interfaces"]] == [("Ethernet", "00:15:5d:01:02:03", ["10.1.2.3/24", "2001:db8::9/64"])]
     ports = {(p["proto"], p["port"], p["bind"], p["exposure"], p["notable"]) for p in d["ports"]}
     assert ("tcp", 3389, "0.0.0.0", "any", True) in ports and ("tcp", 5432, "127.0.0.1", "loopback", False) in ports

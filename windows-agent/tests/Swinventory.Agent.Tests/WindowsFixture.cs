@@ -32,6 +32,12 @@ internal static class WindowsFixture
         probe.Tcp.AddRange(new[] { new ProbeEndpoint("0.0.0.0", 135), new ProbeEndpoint("::", 135), new ProbeEndpoint("0.0.0.0", 3389), new ProbeEndpoint("127.0.0.1", 5432) });
         if (second) probe.Tcp.Add(new ProbeEndpoint("0.0.0.0", 8443));
         probe.Udp.Add(new ProbeEndpoint("0.0.0.0", 123));
-        return new SnapshotOrchestrator(new WindowsProfile(reg, runner, probe), () => at, () => "WIN-SRV01", "0.2.0").Collect();
+        var project = Fx.TempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(project, "package-lock.json"), "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.21\",\"dev\":false}}}");
+            return new SnapshotOrchestrator(new WindowsProfile(reg, runner, probe, new[] { project }, Array.Empty<string>()), () => at, () => "WIN-SRV01", "0.2.0").Collect();
+        }
+        finally { Fx.Remove(project); }
     }
 }

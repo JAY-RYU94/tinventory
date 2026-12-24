@@ -13,8 +13,9 @@ public interface IPlatformProfile
     IReadOnlyList<ICollector> Collectors();
 }
 
+/// <param name="projectScanRoots">관리자가 정한 프로젝트 스캔 경로. null 이면 defaultScanRoots 를 훑고, 빈 목록이면 스캔을 끈다.</param>
 public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runner, INetworkProbe probe,
-    IReadOnlyList<string>? projectScanRoots = null) : IPlatformProfile
+    IReadOnlyList<string>? projectScanRoots, IReadOnlyList<string> defaultScanRoots) : IPlatformProfile
 {
     public string HostId()
     {
@@ -31,7 +32,7 @@ public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runn
             new WinInterfaces(probe), new WinPorts(probe), new WinHardware(runner),
         };
         if (projectScanRoots is null || projectScanRoots.Count > 0)
-            collectors.Add(new ProjectDependencySoftware(projectScanRoots));
+            collectors.Add(new ProjectDependencySoftware(projectScanRoots, defaultScanRoots));
         return collectors;
     }
 }

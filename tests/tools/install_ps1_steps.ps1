@@ -1,0 +1,88 @@
+# install.ps1 을 Linux 의 pwsh 에서 여러 번 실행하고 결과를 JSON 으로 낸다(tests/test_install_ps1.py 가 컨테이너 안에서 부른다).
+# 스크립트에서 바꾸는 것은 Windows 보안 API 를 쓰는 함수 네 개뿐이고, 예약 작업 cmdlet 은 같은 이름의 함수로 흉내 낸다.
+param([string]$Script, [string]$Steps)
+$ErrorActionPreference = 'Stop'
+
+$stubs = @{
+    'Test-Administrator'   = 'function Test-Administrator { -not (Test-Path /t/not-admin) }'
+    # 0=Administrators, 1=LOCAL SERVICE, 그 밖의 uid=일반 사용자
+    'Get-Owner'            = 'function Get-Owner([string]$Path) {
+        $uid = [int](/usr/bin/stat -c %u $Path)
+        [pscustomobject]@{ Sid = switch ($uid) { 0 { "S-1-5-32-544" } 1 { "S-1-5-19" } default { "S-1-5-21-1-2-3-$uid" } }; Name = "uid-$uid" }
+    }'
+    'New-PrivateDirectory' = 'function New-PrivateDirectory([string]$Path, [string]$AgentRights) {
+        $global:Calls.Add("mkdir $Path $AgentRights"); if (Test-Path /t/race) { /bin/sh /t/race }; /bin/mkdir -p -m 700 $Path
+    }'
+    'Set-PrivateAcl'       = 'function Set-PrivateAcl([string]$Path, [string]$AgentRights = "ReadAndExecute") {
+        $global:Calls.Add("acl $Path $AgentRights"); /bin/chmod 700 $Path; /bin/chown 0 $Path
+    }'
+}
+$ast = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+$source = [IO.File]::ReadAllText($Script)
+$functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $stubs.ContainsKey($node.Name) }, $true)
+if ($functions.Count -ne $stubs.Count) { throw "install.ps1 에서 바꿔 끼울 함수를 찾지 못했습니다: $($functions.Name -join ', ')" }
+foreach ($function in $functions | Sort-Object { $_.Extent.StartOffset } -Descending) {
+    $source = $source.Remove($function.Extent.StartOffset, $function.Extent.EndOffset - $function.Extent.StartOffset).Insert($function.Extent.StartOffset, $stubs[$function.Name])
+}
+[IO.File]::WriteAllText('/t/install.ps1', $source)
+
+$global:Calls = [Collections.Generic.List[string]]::new()
+$global:Task = $null
+$global:LastRun = @{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011 }
+function global:Start-Sleep { }
+# 진짜 ScheduledTasks 모듈처럼 호출한 스크립트의 $ErrorActionPreference 를 보지 못하고, 실패는 계속 진행하는 오류로 알린다.
+# /t/deny-<이름> 이 있으면 그 명령이 실패한다.
+New-Module -Name FakeScheduledTasks {
+    function Denied([string]$Name) { if (Test-Path "/t/deny-$Name") { $true } }
+    function New-ScheduledTaskAction { [CmdletBinding()] param($Execute, $Argument) @{ Execute = $Execute; Argument = $Argument } }
+    function New-ScheduledTaskTrigger { [CmdletBinding()] param([switch]$Once, $At, $RepetitionInterval, $RepetitionDuration, $RandomDelay)
+        [pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = [Xml.XmlConvert]::ToString($RepetitionInterval) }; RandomDelay = "$RandomDelay" } }
+    function New-ScheduledTaskPrincipal { [CmdletBinding()] param($UserId, $LogonType, $RunLevel) "$UserId $LogonType $RunLevel" }
+    function New-ScheduledTaskSettingsSet { [CmdletBinding()] param($ExecutionTimeLimit, [switch]$StartWhenAvailable, $MultipleInstances, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries) "$ExecutionTimeLimit" }
+    function Register-ScheduledTask { [CmdletBinding()] param($TaskName, $Action, $Trigger, $Principal, $Settings, $Description, [switch]$Force)
+        if (Denied Register) { Write-Error '액세스가 거부되었습니다'; return }
+        $global:Calls.Add('register'); $global:Task = [pscustomobject]@{ State = 'Ready'; Execute = $Action.Execute; Argument = $Action.Argument; Triggers = @($Trigger); Principal = $Principal; Limit = $Settings } }
+    function Get-ScheduledTask { [CmdletBinding()] param($TaskName) if ($global:Task) { $global:Task } else { Write-Error '작업이 없습니다' } }
+    function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskName) [pscustomobject]$global:LastRun }
+    function Disable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('disable'); $global:Task.State = 'Disabled' }
+    function Enable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('enable'); $global:Task.State = 'Ready' }
+    function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) if (Denied Stop) { Write-Error '실행 중이 아닙니다'; return }; $global:Calls.Add('stop') }
+    function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param($TaskName)
+        if (Denied Unregister) { Write-Error '액세스가 거부되었습니다'; return }
+        $global:Calls.Add('unregister'); $global:Task = $null }
+    function Start-ScheduledTask { [CmdletBinding()] param($TaskName)
+        $global:Calls.Add('start')
+        if ($global:Task.State -ne 'Ready') { Write-Error '사용할 수 없는 작업입니다'; return }
+        & /bin/sh -c ('"{0}" {1}' -f $global:Task.Execute, $global:Task.Argument) | Out-Null
+        $global:LastRun = @{ LastRunTime = Get-Date; LastTaskResult = $LASTEXITCODE }
+    }
+    Export-ModuleMember -Function *-ScheduledTask*
+} | Import-Module -Global
+
+# 경로마다 소유자, 종류, inode, 내용(런타임이 임시 폴더에 두는 소켓은 뺀다)
+function Get-Tree {
+    $tree = [ordered]@{}
+    foreach ($line in (/usr/bin/find /t/pf /t/pd /t/tmp -mindepth 1 '(' -type f -o -type d -o -type l ')' -printf '%U %y %i %p\n' | Sort-Object { ($_ -split ' ', 4)[3] })) {
+        $uid, $type, $inode, $path = $line -split ' ', 4
+        $tree[$path] = @{ uid = [int]$uid; type = $type; inode = $inode; text = if ($type -eq 'f') { [IO.File]::ReadAllText($path) } else { $null } }
+    }
+    $tree
+}
+
+$results = foreach ($step in [IO.File]::ReadAllText($Steps) | ConvertFrom-Json -AsHashtable) {
+    if ($step.sh) { /bin/sh -ec $step.sh; if ($LASTEXITCODE) { throw "준비 명령 실패: $($step.sh)" } }
+    if ($null -eq $step.args) { continue }
+    $global:Calls.Clear()
+    [IO.File]::WriteAllText('/t/agent.calls', '')
+    foreach ($name in @(Get-ChildItem Env:SWINV_*)) { Remove-Item "Env:$($name.Name)" }
+    foreach ($name in @($step.env.Keys)) { Set-Item "Env:$name" $step.env[$name] }
+    $stderr = [IO.StringWriter]::new()
+    $console = [Console]::Error
+    [Console]::SetError($stderr)
+    $arguments = $step.args
+    $ErrorActionPreference = 'Continue'   # 새로 연 창의 기본값. 모듈의 함수는 이 값을 본다
+    try { $output = & /t/install.ps1 @arguments *>&1 | Out-String } finally { [Console]::SetError($console); $ErrorActionPreference = 'Stop' }
+    @{ code = $LASTEXITCODE; out = $output + $stderr; calls = @($global:Calls); task = $global:Task; agent = [IO.File]::ReadAllText('/t/agent.calls'); tree = Get-Tree
+       token_env = $env:SWINV_TOKEN }
+}
+'RESULTS' + (ConvertTo-Json -InputObject @($results) -Depth 8 -Compress)
