@@ -219,9 +219,12 @@
    "warning": null
   },
   {
-   "name": "requirements: CR 로만 줄을 나눈 옛 파일",
-   "files": {"requirements.txt": "django==4.2.1\rflask==2.0.0\r"},
-   "packages": [["pypi", "django", "4.2.1", "runtime"], ["pypi", "flask", "2.0.0", "runtime"]],
+   "name": "requirements: CR 로만 줄을 나눈 옛 파일과 CRLF 로 줄을 이은 파일",
+   "files": {
+    "cr/requirements.txt": "django==4.2.1\rflask==2.0.0\r",
+    "crlf/requirements.txt": "tzdata==2024.1 \\\r\n    ; sys_platform == \"win32\"\r\n"
+   },
+   "packages": [["pypi", "django", "4.2.1", "runtime"], ["pypi", "flask", "2.0.0", "runtime"], ["pypi", "tzdata", "2024.1", "unknown"]],
    "warning": null
   },
   {
