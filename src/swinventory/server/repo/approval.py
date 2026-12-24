@@ -64,6 +64,10 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
     def approval_target(self, item: Mapping[str, Any], host_id: str, at: str) -> ApprovalTarget: ...
 
     @abstractmethod
+    def lock_host(self, host_id: str) -> None:
+        """이 트랜잭션이 끝날 때까지 서버의 삭제와 수집을 막는다. 이미 진행 중이면 끝나기를 기다린다."""
+
+    @abstractmethod
     def has_open_software_request(self, item: Mapping[str, Any], host_id: str, requester_id: str) -> bool:
         """이 사람이 같은 서버의 같은 버전에 이미 낸, 아직 끝나지 않은 신청이 있는지."""
 

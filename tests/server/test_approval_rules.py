@@ -148,34 +148,67 @@ def test_an_approval_is_not_saved_when_the_server_changes_after_the_decision(sit
     assert (site.request(request["id"])["status"], site.request(request["id"])["approvals"]) == ("reviewing", [])
 
 
+# --- 서버를 지우는 요청과 겹칠 때 ---
+
+postgres_only = pytest.mark.skipif(not (TEST_DB_URL or "").startswith("postgresql"), reason="행 잠금은 PostgreSQL 에만 있다")
+
+
 def _wait_until_someone_waits_for_me(repo) -> None:
     waiting = text("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
     deadline = time.monotonic() + 20
     with repo._conn() as connection:
         while not connection.scalar(waiting):
-            assert time.monotonic() < deadline, "삭제가 승인 저장을 기다리지 않는다"
+            assert time.monotonic() < deadline, "나중에 온 요청이 먼저 온 요청을 기다리지 않는다"
             time.sleep(0.02)
 
 
-@pytest.mark.skipif(not (TEST_DB_URL or "").startswith("postgresql"), reason="행 잠금은 PostgreSQL 에만 있다")
+def _overlap(site, monkeypatch, step, first, second):
+    """first 를 저장소의 step 이 끝난 자리에 세워 두고 second 를 부른다. second 는 first 가 끝나기를 기다려야 한다."""
+    original, reached = getattr(site.repo, step), threading.Event()
+
+    def paused(*args):
+        result = original(*args)
+        reached.set()
+        _wait_until_someone_waits_for_me(site.repo)
+        return result
+
+    monkeypatch.setattr(site.repo, step, paused)
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(first)
+        assert reached.wait(30), running.result(1)
+        waiting = pool.submit(second)
+        return running.result(60), waiting.result(60)
+
+
+def _deletion(site):
+    headers = site.headers("alice")
+    return lambda: site.client.delete("/v1/hosts/app1", headers=headers).status_code
+
+
+@postgres_only
 @pytest.mark.parametrize("step", ["_check_approval", "update_software_request_batch"])
 def test_a_server_deleted_while_an_approval_is_being_saved_keeps_no_approval(site, monkeypatch, step):
     request = site.requested("kim", "app1", DESK)
     site.assign(request["id"])
-    headers, original, reached = site.headers("alice"), getattr(site.repo, step), threading.Event()
-
-    def paused(*args):
-        original(*args)
-        reached.set()
-        _wait_until_someone_waits_for_me(site.repo)
-
-    monkeypatch.setattr(site.repo, step, paused)
-    with ThreadPoolExecutor() as pool:
-        approval = pool.submit(site.approve, "alice", request["id"], 30)
-        assert reached.wait(30)
-        deletion = pool.submit(site.client.delete, "/v1/hosts/app1", headers=headers)
-        assert (approval.result(60).status_code, deletion.result(60).status_code) == (200, 200)
+    assert _overlap(site, monkeypatch, step, lambda: site.approve("alice", request["id"], 30).status_code, _deletion(site)) == (200, 200)
     assert [row["effective_state"] for row in site.request(request["id"])["approvals"]] == ["revoked"]
+
+
+@postgres_only
+def test_a_server_deleted_while_a_request_is_being_saved_closes_that_request(site, monkeypatch):
+    request = {**DESK, "host_ids": ["app1", "app2"], "purpose": PURPOSE}
+    created, deleted = _overlap(site, monkeypatch, "create_software_request_batch", lambda: site.post("bob", "/v1/software-requests", request), _deletion(site))
+    assert (created.status_code, deleted) == (201, 200)
+    closed, kept = (site.request(item["id"]) for item in created.json()["requests"])
+    assert (closed["status"], closed["history"][-1]["action"], kept["status"]) == ("withdrawn", "host_deleted", "submitted")
+
+
+@postgres_only
+def test_a_request_for_a_server_that_is_being_deleted_is_refused(site, monkeypatch):
+    site.headers("kim")
+    deleted, refused = _overlap(site, monkeypatch, "close_host_requests", _deletion(site), lambda: site.submit("kim", "app1", DESK))
+    assert (deleted, refused.status_code) == (200, 422) and "설치되어" in refused.json()["detail"]
+    assert site.get("alice", "/v1/software-requests")["total"] == 0
 
 
 # --- 본인 승인 ---

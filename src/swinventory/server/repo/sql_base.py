@@ -5,11 +5,13 @@ import threading
 from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator
+from typing import Iterable, Iterator
 
-from sqlalchemy import Connection, Engine, select, text
+from sqlalchemy import Connection, Engine, select, text, update
 
+from swinventory.server.repo import schema as S
 from swinventory.server.repo.db_errors import translated
+from swinventory.server.repo.sql_query import one_of
 
 
 class SqlMethods(ABC):
@@ -43,6 +45,17 @@ class SqlMethods(ABC):
         with translated(), (self._engine.begin() if write else self._engine.connect()) as conn:
             self._lift_time_limit(conn)
             yield conn
+
+    @staticmethod
+    def _lock_hosts(c: Connection, host_ids: Iterable[str]) -> set[str]:
+        """호스트에 딸린 것을 바꾸는 트랜잭션이 맨 먼저 부른다. 모두 같은 순서로 잠가야 서로 기다리다 교착에 빠지지 않는다.
+
+        잠근 호스트를 돌려준다. 없는 호스트와 기다리는 사이 지워진 호스트는 빠진다."""
+        h = S.hosts
+        wanted = one_of(h.c.host_id, host_ids)
+        if c.dialect.name == "sqlite":  # 행 잠금이 없다. 읽기 전에 DB 의 쓰기 잠금을 잡아 둔다
+            c.execute(update(h).where(wanted).values(last_seen=h.c.last_seen))
+        return set(c.scalars(select(h.c.host_id).where(wanted).order_by(h.c.host_id).with_for_update()))
 
     @contextmanager
     def without_time_limit(self) -> Iterator[None]:

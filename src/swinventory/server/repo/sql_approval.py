@@ -250,6 +250,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                     (~exists(mapped), "not_assessed"), (~all_not_affected, "not_affected"),
                     else_="no_observed_match")
 
+    def lock_host(self, host_id: str) -> None:
+        with self._conn(write=True) as c:
+            self._lock_hosts(c, [host_id])
+
     def has_open_software_request(self, item: Mapping[str, Any], host_id: str, requester_id: str) -> bool:
         requests, targets = S.software_requests, S.software_request_hosts
         with self._conn() as c:
@@ -471,6 +475,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             batch = c.execute(select(b.c.host_id).where(b.c.id == batch_id)).scalar_one_or_none()
             if batch is None:
                 raise KeyError("request batch not found")
+            self._lock_hosts(c, [batch])
             request_ids = [action["request_id"] for action in actions]
             memberships = c.execute(select(bi.c.request_id, t.c.revision, t.c.status, t.c.source,
                 t.c.name, t.c.arch, t.c.version).select_from(bi.join(t, t.c.id == bi.c.request_id))
@@ -627,10 +632,9 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def close_host_requests(self, host_id: str, at: str) -> None:
         t, targets, events, approvals = S.software_requests, S.software_request_hosts, S.software_request_events, S.software_approvals
         with self.transaction(), self._conn(write=True) as c:
-            # 신청을 먼저 잠근다. 저장 중인 승인이 있으면 끝날 때까지 기다렸다가 그 승인까지 취소한다
+            self._lock_hosts(c, [host_id])  # 저장 중이던 신청과 승인이 끝나기를 기다렸다가 그것까지 닫는다
             opened = c.execute(select(t.c.id, t.c.status, t.c.revision).select_from(t.join(targets, targets.c.request_id == t.c.id))
-                               .where(targets.c.host_id == host_id, t.c.status.in_(OPEN_STATUSES))
-                               .order_by(t.c.id).with_for_update(of=t)).mappings().all()
+                               .where(targets.c.host_id == host_id, t.c.status.in_(OPEN_STATUSES)).order_by(t.c.id)).mappings().all()
             c.execute(update(approvals).where(approvals.c.host_id == host_id, unexpired(at))
                       .values(state="revoked", ended_at=at, end_reason=HOST_DELETED))
             for row in opened:
