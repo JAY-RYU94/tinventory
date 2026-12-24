@@ -4,8 +4,8 @@
   0  성공. 서버에 닿지 못해 스풀에 보관한 것도 성공이다
   1  실패. 수집하지 못했거나, 보내지도 보관하지도 못했다
   2  설정 오류
-  3  지원하지 않는 플랫폼
-  4  서버가 내용을 거절함(다시 보내지 않는다)
+  3  지원하지 않는 플랫폼. enroll 에서는 서버에 연결하지 못한 것도 포함한다
+  4  서버가 내용을 거절함(다시 보내지 않는다). enroll 에서는 이미 등록된 서버
   5  보내지 못한 스냅샷이 스풀에 남음(flush, collect --require-delivery)
   6  서버가 토큰을 거부함. 등록을 다시 해야 한다
 """
@@ -15,6 +15,7 @@ import argparse
 import logging
 import os
 import platform
+import socket
 import sys
 import time
 from contextlib import suppress
@@ -22,7 +23,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 
-from swinventory.agent.config import AgentConfig, ConfigError
+from swinventory.agent.config import AgentConfig, ConfigError, parse_token
+from swinventory.agent.enroll import belongs_to, exchange
 from swinventory.agent.masking import MaskingFormatter, TokenMask
 from swinventory.agent.orchestrator import SnapshotOrchestrator
 from swinventory.agent.profiles import PlatformProfile, UnsupportedPlatformError, detect_profile
@@ -38,6 +40,7 @@ from swinventory.common.models import Snapshot
 log = logging.getLogger("swinventory.agent")
 
 EXIT_OK, EXIT_FAIL, EXIT_CONFIG, EXIT_UNSUPPORTED, EXIT_REJECTED, EXIT_UNDELIVERED, EXIT_TOKEN = range(7)
+EXIT_UNREACHABLE = 3  # enroll
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -57,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", parents=[common], help="주기적으로 수집·전송")
     run.add_argument("--interval", type=float, default=3600.0, help="초 단위 주기(기본 3600)")
     run.add_argument("--max-runs", type=int, default=None, help="이 횟수만 실행하고 종료")
+    enroll = sub.add_parser("enroll", parents=[common], help="등록 토큰을 이 서버에만 쓰는 수집 토큰으로 바꿔 stdout 에 출력")
+    enroll.add_argument("--token-stdin", action="store_true", required=True, help="등록 토큰을 표준 입력에서 읽는다(명령줄은 다른 사용자에게 보인다)")
     return p
 
 
@@ -78,7 +83,7 @@ class _Agent:
     clock: Callable[[], datetime]
     mask: TokenMask
 
-    def print(self) -> int:
+    def show(self) -> int:
         print(to_json(self._snapshot().to_dict(), indent=2))
         return EXIT_OK
 
@@ -114,6 +119,39 @@ class _Agent:
                     return code  # 처음부터 틀린 설정은 바로 알린다
                 worst, runs = max(worst, code), runs + 1
         return worst
+
+    def enroll(self) -> int:
+        """표준 출력에는 쓸 토큰만 낸다. 저장은 부른 쪽(설치 스크립트)이 한다."""
+        self.cfg.validate(need_server=True)
+        received = parse_token(sys.stdin.read(), "표준 입력")
+        host_id = self.profile().host_id()
+        try:
+            token = self._stored_token(host_id) or exchange(received, host_id, socket.gethostname(), self._connect(received))
+        except TokenRejectedError as exc:
+            log.error("서버가 등록 토큰을 거부했습니다. 만료되거나 회수된 토큰이면 서버 등록 화면에서 새 등록 토큰을 받아 다시 실행하세요. 이유: %s", exc)
+            return EXIT_TOKEN
+        except PermanentTransportError as exc:
+            log.error("등록하지 못했습니다. %s", exc)
+            return EXIT_REJECTED
+        except TransportError as exc:
+            log.error("등록하지 못했습니다. 서버 주소와 네트워크를 확인하고 다시 실행하세요. 이유: %s", exc)
+            return EXIT_UNREACHABLE
+        print(token, flush=True)
+        return EXIT_OK
+
+    def _stored_token(self, host_id: str) -> str | None:
+        """설정에 이미 있는 토큰이 이 서버용으로 유효하면 그 토큰."""
+        if not self.cfg.token and not os.path.exists(self.cfg.token_file or ""):
+            return None
+        try:
+            token = self.cfg.read_token()
+        except ConfigError as exc:
+            log.warning("저장된 토큰을 쓸 수 없어 새로 등록합니다. %s", exc)
+            return None
+        if belongs_to(host_id, self._connect(token)):
+            return token
+        log.warning("저장된 토큰은 이 서버에 쓸 수 없어 새로 등록합니다.")
+        return None
 
     def _snapshot(self) -> Snapshot:
         snapshot = SnapshotOrchestrator(self.profile(), clock=self.clock).collect()
@@ -188,7 +226,7 @@ def main(
             return agent.collect(args.require_delivery)
         if args.command == "run":
             return agent.run(args.interval, args.max_runs, sleep)
-        return {"print": agent.print, "flush": agent.flush}[args.command]()
+        return {"print": agent.show, "flush": agent.flush, "enroll": agent.enroll}[args.command]()
 
     return _exit_code(execute)
 
