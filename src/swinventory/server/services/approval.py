@@ -92,13 +92,16 @@ def renewal_open(approved_until: str, now: str) -> bool:
 
 
 class SoftwareApprovalService:
-    def __init__(self, repo: SoftwareApprovalRepository):
+    def __init__(self, repo: SoftwareApprovalRepository, *, allow_self_approval: bool):
         self._repo = repo
+        self._allow_self_approval = allow_self_approval
 
     def submit(self, host_id: str, products: Sequence[Mapping[str, str]], purpose: str, requester_id: str, now: str, record: Recorder) -> int:
         """서버 한 대의 신청 묶음을 접수하고 묶음 번호를 돌려준다. 신청할 수 없는 제품이 있으면 아무것도 접수하지 않는다."""
+        if refusal := self._scope_refusal(host_id, requester_id):
+            raise type(refusal)(f"{host_id}: {refusal}")
         for product in products:
-            refusal = self._refusal(self._repo.approval_target(product, host_id, now), host_id, requester_id, now)
+            refusal = self._product_refusal(self._repo.approval_target(product, host_id, now), now)
             if refusal is None and self._repo.has_open_software_request(product, host_id, requester_id):
                 refusal = DecisionConflict("이미 진행 중인 신청이 있습니다. 결과를 기다리거나 그 신청을 철회한 뒤 다시 신청하세요.")
             if refusal:
@@ -107,18 +110,21 @@ class SoftwareApprovalService:
         record("request.create", "software_request_batch", batch_id, after={"host_id": host_id, "purpose": purpose, "items": list(products)})
         return batch_id
 
-    def _refusal(self, target: ApprovalTarget, host_id: str, requester_id: str, now: str) -> ApprovalError | None:
-        """새 신청과 재제출이 함께 지키는 조건."""
+    def _scope_refusal(self, host_id: str, requester_id: str) -> ApprovalError | None:
         requester = self._repo.get_user(requester_id)
         if requester["role"] == "request" and host_id not in self._repo.get_software_request_scope(requester_id):
             return OutOfScope("요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
+        return None
+
+    @classmethod
+    def _product_refusal(cls, target: ApprovalTarget, now: str) -> ApprovalError | None:
         if not target.installed:
             return InvalidRequest("등록된 서버에 이 버전이 설치되어 있어야 합니다. 설치 목록을 새로고침한 뒤 다시 선택하세요.")
         if target.category not in REQUESTABLE_CATEGORIES:
             return InvalidRequest("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
         if target.centrally_allowed:
             return DecisionConflict("중앙에서 사전 허용한 소프트웨어입니다. 신청하지 않아도 사용할 수 있습니다.")
-        if early := self._too_early(target, now):
+        if early := cls._too_early(target, now):
             return DecisionConflict(early)
         return None
 
@@ -128,9 +134,11 @@ class SoftwareApprovalService:
             return f"유효한 승인이 이미 있습니다. 만료 {RENEWAL_WINDOW.days}일 전부터 갱신할 수 있습니다."
         return None
 
-    def _blocker(self, action: str, item: dict, target: ApprovalTarget, now: str) -> str | None:
+    def _blocker(self, action: str, item: dict, target: ApprovalTarget, actor_id: str | None, now: str) -> str | None:
         """상태는 맞지만 지금 이 동작을 할 수 없는 이유."""
         if action == "approve":
+            if item["requester_id"] == actor_id and not self._allow_self_approval:
+                return "본인이 신청한 요청은 승인할 수 없습니다. 다른 관리자에게 승인을 요청하세요."
             if target.category != "business_app":
                 return "승인하려면 제품을 업무용 앱으로 분류하세요."
             if not target.installed:
@@ -140,8 +148,9 @@ class SoftwareApprovalService:
             _approval_state(approval, now) in ("active", "scheduled") for approval in item["approvals"]
         ):
             return "현재 유효한 승인이 없습니다."
-        if action == "resubmit" and (refusal := self._refusal(target, _host_id(item), item["requester_id"], now)):
-            return str(refusal)
+        if action == "resubmit":  # 기다리는 동안 상황이 바뀌었을 수 있어 새 신청과 같은 조건을 다시 본다
+            refusal = self._scope_refusal(_host_id(item), item["requester_id"]) or self._product_refusal(target, now)
+            return str(refusal) if refusal else None
         return None
 
     def host_summary(self, host_id: str, now: str, *, requester_id: str | None, include_request_state: bool) -> list[dict]:
@@ -161,7 +170,7 @@ class SoftwareApprovalService:
                           else access.user_id == item["requester_id"])
             if not authorized or item["status"] not in states:
                 continue
-            reason = self._blocker(action, item, target, now)
+            reason = self._blocker(action, item, target, access.user_id, now)
             if reason:
                 blocked[action] = reason
             else:
@@ -183,7 +192,7 @@ class SoftwareApprovalService:
         if item["status"] not in _ACTION_STATES[action]:
             raise DecisionConflict("현재 요청 상태에서 해당 작업을 할 수 없습니다.")
         target = self._repo.approval_target(item, _host_id(item), now)
-        if blocked := self._blocker(action, item, target, now):
+        if blocked := self._blocker(action, item, target, actor_id, now):
             raise DecisionConflict(blocked)
 
         values: dict = {}
@@ -223,6 +232,8 @@ class SoftwareApprovalService:
                                 version=item["version"], host_id=_host_id(item), state="active", valid_from=starts,
                                 valid_until=until, decided_by=actor_id, reason=reason, ended_at=None, end_reason="")
                 detail.update(approval_from=starts, approval_until=until, host_ids=[_host_id(item)])
+                if item["requester_id"] == actor_id:
+                    detail["self_approved"] = True
             elif action == "request_changes":
                 values["status"] = "needs_changes"
             elif action == "reject":

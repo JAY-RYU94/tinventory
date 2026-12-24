@@ -142,3 +142,30 @@ def test_an_approval_is_not_saved_when_the_server_changes_after_the_decision(sit
     monkeypatch.setattr(site.repo, "update_software_request_batch", interrupted)
     assert site.approve("alice", request["id"], days=30).status_code == 409
     assert (site.request(request["id"])["status"], site.request(request["id"])["approvals"]) == ("reviewing", [])
+
+
+# --- 본인 승인 ---
+
+def test_requesters_can_not_approve_their_own_request_when_duties_are_separated(repo, clock):
+    site = office(repo, clock, allow_self_approval=False)
+    request = site.requested("alice", "app1", DESK)
+    site.assign(request["id"])
+    refused = site.approve("alice", request["id"], days=30)
+    assert refused.status_code == 409 and "본인" in refused.json()["detail"]
+    assert "본인" in site.request(request["id"])["blocked_actions"]["approve"]
+    batch = f"/v1/software-request-batches/{request['batch_id']}"
+    revision = site.request(request["id"])["revision"]
+    assert site.post("alice", f"{batch}/actions", {"action": "approve", "reason": "확인했습니다.", "approval_until": site.after(days=30),
+                                                   "items": [{"request_id": request["id"], "expected_revision": revision}]}).status_code == 409
+    assert "approve" in site.request(request["id"], who="bob")["allowed_actions"]
+    approved = site.approve("bob", request["id"], days=30)
+    assert approved.status_code == 200 and "self_approved" not in approved.json()["history"][-1]["detail"]
+
+
+def test_self_approval_is_marked_in_the_history_and_the_audit_log(site):
+    mine = site.approved("alice", "app1", DESK, days=30)
+    assert mine["history"][-1]["detail"]["self_approved"] is True
+    entry = site.get("alice", "/v1/audit", action="request.approve")["items"][0]
+    assert entry["detail"]["after"]["self_approved"] is True
+    other = site.approved("kim", "app2", DESK, days=30)
+    assert "self_approved" not in other["history"][-1]["detail"]

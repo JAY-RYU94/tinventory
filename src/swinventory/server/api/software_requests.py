@@ -244,10 +244,10 @@ def _conflict_message(error: ConflictError) -> str:
 
 
 def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_service: AssetService,
-                 access: Access, clock: Callable[[], datetime]) -> APIRouter:
+                 access: Access, clock: Callable[[], datetime], *, allow_self_approval: bool) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read, admin = [Depends(access.read)], [Depends(access.admin)]
-    service = SoftwareApprovalService(repo)
+    service = SoftwareApprovalService(repo, allow_self_approval=allow_self_approval)
 
     def approval_access(authorization: str | None) -> ApprovalAccess:
         token = _bearer(authorization)
