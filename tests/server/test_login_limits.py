@@ -146,7 +146,7 @@ def test_refusal_tells_when_to_try_again(app, clock, pauses):
     clock.advance(minutes=10, seconds=30)
     refused = login(client)
     assert refused.status_code == 429 and refused.headers["retry-after"] == "270"
-    assert "5분 뒤" in refused.json()["detail"]
+    assert "5분 뒤" in refused.json()["detail"] and pauses == [], "막힌 주소의 요청을 붙잡아 두지 않는다"
     clock.advance(seconds=270)
     assert login(client).status_code == 200
 
