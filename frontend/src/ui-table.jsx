@@ -32,7 +32,7 @@ function HeaderCell({ column, index, active, direction, toggle }) {
 export const expandCell = (label, className) => (row, { expanded, toggle }) => <button type="button"
   className={classes("row-expand-toggle", className)} aria-expanded={expanded} onClick={toggle}>{label(row)}</button>;
 
-export function DataTable({ columns, rows, options, sortIndex, direction, toggle }) {
+function DataTable({ columns, rows, options, sortIndex, direction, toggle }) {
   const [expandedRows, setExpandedRows] = useState(() => new Set());
   const expandable = typeof options.renderExpanded === "function";
   return <table className={classes("data-grid", options.fixed && "grid-fixed", options.pinFirst && "grid-pin-first", options.tableClass)}
@@ -80,7 +80,7 @@ export function orderedRows(rows, column, direction) {
 }
 
 
-export function GridToolbar({ children }) {
+function GridToolbar({ children }) {
   return <div className="grid-filters" role="group" aria-label="표 검색 및 정렬">{children}</div>;
 }
 
@@ -96,7 +96,7 @@ export function GridFrame({ title, icon, count, countUnit = "개", actions, tool
   </section>;
 }
 
-export function GridFilter({ label, active, children }) {
+function GridFilter({ label, active, children }) {
   return <span className={`grid-filter${active ? " is-active" : ""}`}>
     <span className="grid-filter-label">{label}</span>{children}
   </span>;
