@@ -13,7 +13,6 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.exceptions import ExceptionMiddleware
@@ -188,11 +187,11 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         return JSONResponse(status_code=503, content={"detail": "서버가 암호화 키를 쓸 수 없어 요청을 처리하지 못했습니다. 서버 관리자에게 로그를 확인해 달라고 요청하세요."})
 
     app.add_exception_handler(CodedError, coded_error_handler)
-    # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 응답으로 바꾼다. 그 바깥에서 던지면 모두 500 이 된다.
+    # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 라우트에서 난 것과 똑같이 답한다. 그 바깥에서 던지면 모두 500 이 된다.
     app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes), senders=SenderLimits(clock))
     app.add_middleware(RejectNulMiddleware)
-    app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, CodedError: coded_error_handler, RepositoryError: repository_error})
-    app.add_middleware(TrustedProxyMiddleware, trusted_hosts=list(settings.trusted_proxies))
+    app.add_middleware(ExceptionMiddleware, handlers=app.exception_handlers)
+    app.add_middleware(TrustedProxyMiddleware, trusted=settings.trusted_proxies)
     app.add_middleware(UnexpectedErrorMiddleware)
 
     @app.get("/healthz", tags=["ops"])
