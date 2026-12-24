@@ -1,6 +1,6 @@
 import { createRef, useState } from "react";
 import { softwareAccess } from "./approval-actions";
-import { assetCols, assetLink, assetOwnerDetails, eventColumns, hostColumn, hostLink, link, tagsView } from "./cells";
+import { assetCols, assetLink, assetOwnerDetails, eventColumns, hostColumn, hostLink, imageLink, link, tagsView } from "./cells";
 import { AdminNote } from "./form-controls";
 import { HostSoftware } from "./host-software";
 import { InventoryList } from "./inventory-list";
@@ -240,7 +240,7 @@ function containerPanel(data) {
     { title: "파드", mono: true, sort: (row) => row.pod ? `${row.namespace}/${row.pod}` : null,
       render: (row) => row.pod ? `${row.namespace}/${row.pod}` : "-" },
     { title: "이미지", mono: true, sort: (row) => row.image,
-      render: (row) => link(row.image, `#/containers/images/${enc(row.image.split("@")[0].replace(/:[^:/]*$/, ""))}`) },
+      render: (row) => imageLink(row.image, row.image.split("@")[0].replace(/:[^:/]*$/, ""), { all: row.state === "exited" ? "1" : "" }) },
     { title: "상태", sort: (row) => containerStateLabel(row.state), render: (row) => containerStateBadge(row.state) },
     { title: "런타임", sort: (row) => row.runtime, render: (row) => row.runtime },
   ];
