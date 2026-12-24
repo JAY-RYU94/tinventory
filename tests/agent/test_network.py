@@ -163,14 +163,14 @@ def test_malformed_proc_line_is_a_failure_not_silently_skipped():
 # --- Windows (Fake 로만 검증) -----------------------------------------------
 
 def test_windows_interfaces_merge_adapters_and_addresses():
-    adapters = json.dumps([{"Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"},
-                           {"Name": "Ethernet 2", "MacAddress": "00-15-5D-0A-0B-0C", "Status": "Disconnected"}])
+    adapters = json.dumps([{"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"},
+                           {"InterfaceIndex": 7, "Name": "Ethernet 2", "MacAddress": "00-15-5D-0A-0B-0C", "Status": "Disconnected"}])
     addrs = json.dumps([
-        {"InterfaceAlias": "Ethernet", "IPAddress": "10.1.2.3", "PrefixLength": 24},
-        {"InterfaceAlias": "Ethernet", "IPAddress": "fe80::1%12", "PrefixLength": 64},
-        {"InterfaceAlias": "Ethernet", "IPAddress": "2001:db8::9", "PrefixLength": 64},
-        {"InterfaceAlias": "Loopback Pseudo-Interface 1", "IPAddress": "127.0.0.1", "PrefixLength": 8},
-        {"InterfaceAlias": "Ethernet 2", "IPAddress": "169.254.1.1", "PrefixLength": 16}])
+        {"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24},
+        {"InterfaceIndex": 12, "IPAddress": "fe80::1%12", "PrefixLength": 64},
+        {"InterfaceIndex": 12, "IPAddress": "2001:db8::9", "PrefixLength": 64},
+        {"InterfaceIndex": 1, "IPAddress": "127.0.0.1", "PrefixLength": 8},
+        {"InterfaceIndex": 7, "IPAddress": "169.254.1.1", "PrefixLength": 16}])
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
     assert res.ok
     assert res.value == [NetworkInterface("Ethernet", "00:15:5d:01:02:03", "up", ("10.1.2.3/24", "2001:db8::9/64")),
@@ -179,14 +179,26 @@ def test_windows_interfaces_merge_adapters_and_addresses():
 
 def test_shared_windows_interface_names():
     names = INTERFACES["windows"]["collected"]
-    adapters = json.dumps([{"Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"} for n in [*names, *INTERFACES["windows"]["skipped"]]])
+    adapters = json.dumps([{"InterfaceIndex": i, "Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"}
+                           for i, n in enumerate([*names, *INTERFACES["windows"]["skipped"]])])
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, "")})).collect()
     assert [i.name for i in res.value] == sorted(names)
 
 
+def test_long_windows_interface_names_are_shortened_but_stay_distinct():
+    """서버는 64자를 넘는 이름의 인터페이스를 주소째 버린다."""
+    first, second, longest = (f"vEthernet ({'x' * 60} - {n})" for n in ("A", "B", "C"))
+    adapters = json.dumps([{"InterfaceIndex": i, "Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"} for i, n in enumerate((first, second, longest[:64]))])
+    addrs = json.dumps({"InterfaceIndex": 0, "IPAddress": "10.1.2.3", "PrefixLength": 24})
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
+    names = [i.name for i in res.value]
+    assert len(set(names)) == 3 and [len(n) for n in names] == [64, 64, 64] and longest[:64] in names
+    assert [i.addresses for i in res.value if i.name != longest[:64] and i.addresses] == [("10.1.2.3/24",)]
+
+
 def test_windows_single_object_json_is_normalized():
-    adapters = json.dumps({"Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
-    addrs = json.dumps({"InterfaceAlias": "Ethernet", "IPAddress": "10.1.2.3", "PrefixLength": 24})
+    adapters = json.dumps({"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
+    addrs = json.dumps({"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24})
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
     assert res.ok and res.value[0].addresses == ("10.1.2.3/24",)
 

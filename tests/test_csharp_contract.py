@@ -91,6 +91,18 @@ def test_csharp_second_snapshot_produces_exactly_the_expected_events(client):
     ])
 
 
+def test_what_csharp_could_not_collect_reaches_the_host_view(client):
+    """읽지 못한 설치 항목, 판정하지 못한 재부팅 여부, 꺼 둔 프로젝트 스캔. 프로젝트 스캔을 끄면 옛 의존성은 비워진다."""
+    for path in (V1, RESTRICTED):
+        assert client.post("/v1/ingest", json=load(path), headers=ING).status_code == 200
+    d = client.get(f"/v1/hosts/{HOST}", headers=RD).json()
+    assert d["kernel"]["reboot_required"] is None
+    assert (d["host"]["last_errors"], d["host"]["warnings"]) == ({}, {"software.win_registry": "읽지 못한 설치 항목 1개"})
+    assert "npm" not in {p["source"] for p in d["packages"]}
+    events = client.get("/v1/events", params={"host": HOST}, headers=RD).json()
+    assert ("collector_disabled", "software.project_dependencies") in {(e["event_type"], e["subject_key"]) for e in events}
+
+
 def test_csharp_snapshot_resent_unchanged_is_duplicate_and_kernel_policy_applies_to_windows(client):
     client.post("/v1/ingest", json=load(V1), headers=ING)
     assert client.post("/v1/ingest", json=load(V1), headers=ING).json()["status"] == "duplicate"

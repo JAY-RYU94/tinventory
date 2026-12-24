@@ -1,12 +1,12 @@
 {
  "_comment": [
-  "프로젝트 잠금 파일 해석의 공유 벡터. Python(agent/collectors/lockfiles.py)과 C#(Collectors.cs)이 각자 실행한다. 한쪽만 규칙을 바꾸면 이 파일로 드러난다.",
+  "프로젝트 잠금 파일 해석의 공유 벡터. Python(agent/collectors/lockfiles.py)과 C#(Collectors/Lockfiles.cs)이 각자 실행한다. 한쪽만 규칙을 바꾸면 이 파일로 드러난다.",
   "files: 스캔 경로 아래의 상대 경로 → 내용. 내용은 문자열(그대로, UTF-8), 줄 목록(줄마다 \\n 을 붙인다), {\"json\": 값}(그 값의 JSON 텍스트), {\"base64\": 바이트} 중 하나다.",
   "packages: [source, name, version, dependency_scope] 를 정렬한 목록. warning: 부분 수집 사유(전부 읽었으면 null). 두 에이전트가 같은 문구를 보낸다.",
   "folders: 훑지 않는 폴더 이름과 훑는 폴더 이름."
  ],
  "folders": {
-  "skipped": ["node_modules", "Node_Modules", "vendor", "site-packages", "dist-packages", "venv", "env", "dist", "build", "target", "bin", "obj", "__pycache__", "lost+found", "containerd", "AppData", "Program Files (x86)", ".git", ".venv", ".cargo", ".vscode-server"],
+  "skipped": ["node_modules", "Node_Modules", "vendor", "site-packages", "dist-packages", "venv", "env", "dist", "build", "target", "bin", "obj", "__pycache__", "lost+found", "containerd", "AppData", "Program Files (x86)", "$RECYCLE.BIN", "System Volume Information", ".git", ".venv", ".cargo", ".vscode-server"],
   "scanned": ["src", "my-app", "releases", "2026-12", "한글 폴더", "environment", "builder"]
  },
  "cases": [

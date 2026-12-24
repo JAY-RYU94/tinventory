@@ -90,18 +90,27 @@ def _norm(hive: str, path: str, view: int) -> tuple[str, str, int]:
 
 
 class FakeRegistry(RegistryReader):
-    """keys: {(hive, path, view): {값 이름: 값}}. 하위 키는 경로 접두로 추론한다."""
+    """keys: {(hive, path, view): {값 이름: 값}}. 하위 키는 경로 접두로 추론한다. denied 의 키는 목록에는 보이지만 열면 실패한다."""
 
-    def __init__(self, keys: dict[tuple[str, str, int], dict[str, Any]] | None = None):
+    def __init__(self, keys: dict[tuple[str, str, int], dict[str, Any]] | None = None, denied: Iterable[tuple[str, str, int]] = ()):
+        denied = tuple(denied)
+        self._denied = {_norm(*key) for key in denied}
+        keys = {**(keys or {}), **{key: {} for key in denied}}
         self._keys: dict[tuple[str, str, int], tuple[str, dict[str, Any]]] = {}
-        for (hive, path, view), values in (keys or {}).items():
+        for (hive, path, view), values in keys.items():
             self._keys[_norm(hive, path, view)] = (path.strip("\\"), dict(values))
 
+    def _check(self, hive: str, path: str, view: int) -> None:
+        if _norm(hive, path, view) in self._denied:
+            raise PermissionError(5, "Access is denied")
+
     def values(self, hive: str, path: str, view: int = 64) -> dict[str, Any] | None:
+        self._check(hive, path, view)
         entry = self._keys.get(_norm(hive, path, view))
         return dict(entry[1]) if entry else None
 
     def subkeys(self, hive: str, path: str, view: int = 64) -> list[str]:
+        self._check(hive, path, view)
         parent = _norm(hive, path, view)
         out: list[str] = []
         for (h, p, v), (orig, _) in self._keys.items():
@@ -113,6 +122,7 @@ class FakeRegistry(RegistryReader):
         return out
 
     def key_exists(self, hive: str, path: str, view: int = 64) -> bool:
+        self._check(hive, path, view)
         return _norm(hive, path, view) in self._keys
 
 

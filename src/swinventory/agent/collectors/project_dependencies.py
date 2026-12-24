@@ -39,7 +39,7 @@ _AREA_SECONDS = 10
 _SKIP_DIRS = frozenset({
     "node_modules", "vendor", "site-packages", "dist-packages", "venv", "env", "__pycache__",
     "dist", "build", "target", "bin", "obj", "lost+found", "containerd",
-    "appdata", "windows", "program files", "program files (x86)",
+    "appdata", "windows", "program files", "program files (x86)", "$recycle.bin", "system volume information",
 })
 
 MISSING_ROOT = "찾지 못한 경로"
