@@ -91,9 +91,14 @@ class Rules:
         by_feed = {cve_id for product, (findings, _) in self.lookups.items() if product[1:3] == (source, name) for cve_id in findings}
         return by_feed | {cve_id for cve_id, *product in self.people if product == [source, name, arch]}
 
+    def unasked(self, place, source, name):
+        """조회하지 않은 버전의 답. 피드가 답한 적이 있는 제품이라야 다음 조회를 기다린다."""
+        answered = any(product[1:3] == (source, name) and (findings or otherwise != "not_assessed") for product, (findings, otherwise) in self.lookups.items())
+        return "pending" if place and answered else "not_assessed"
+
     def one(self, cve_id, place, source, name, arch, version):
         """제품 버전 하나와 취약점 하나."""
-        findings, otherwise = self.lookups.get((place, source, name, version), ({}, "pending" if place else "not_assessed"))
+        findings, otherwise = self.lookups.get((place, source, name, version), ({}, self.unasked(place, source, name)))
         feed = findings.get(cve_id, otherwise)
         status, versions = self.people.get((cve_id, source, name, arch), (None, {}))
         if status in ("not_affected", "needs_review"):
@@ -109,8 +114,8 @@ class Rules:
         candidates = set(found)
         if asked and (asked[1] == "pending" or not found):
             candidates.add(asked[1])
-        if not asked and place and found:
-            candidates.add("pending")
+        if not asked and found:
+            candidates.add(self.unasked(place, source, name))
         status = first(candidates)
         return status, 0 if status in ("no_observed_match", "not_assessed") else found[status]
 
@@ -125,8 +130,8 @@ class Rules:
 
     def waiting(self):
         return {host_id for host_id, place, *product in self.installed
-                if self.product(place, *product)[0] == "pending" or (place and (place, *product[:2], product[3]) not in self.lookups and self.linked(*product[:3]))
-                or self.lookups.get((place, *product[:2], product[3]), ("", ""))[1] == "pending"
+                if self.product(place, *product)[0] == "pending" or self.lookups.get((place, *product[:2], product[3]), ("", ""))[1] == "pending"
+                or ((place, *product[:2], product[3]) not in self.lookups and self.unasked(place, *product[:2]) == "pending" and self.linked(*product[:3]))
                 or any(self.one(cve_id, place, *product) == "pending" for cve_id in self.linked(*product[:3]))}
 
 
@@ -156,7 +161,7 @@ def random_site(seed):
     """작은 자료를 무작위로 만든다. 지금 설치되지 않은 버전의 답과, 사람의 판정이 섞여 있다."""
     rng = random.Random(seed)
     names, versions, cves = ("openssl", "curl", "perl"), ("1", "2", "3"), [f"CVE-2026-{1000 + n}" for n in range(6)]
-    density = (0.02, 0.05, 0.15)[seed % 3]
+    density, asked = (0.02, 0.05, 0.15)[seed % 3], (0.6, 0.6, 0.1)[seed // 3 % 3]  # 취약점이 걸리는 비율과, 조회한 버전의 비율
     hosts = {}
     for n in range(6):
         system = rng.choice(("Debian:12", "Debian:11", "Rocky Linux:9", "RHEL", "Amazon", "Unknown"))
@@ -167,7 +172,7 @@ def random_site(seed):
     lookups = {(place, source, name, version): (
                    {cve_id: rng.choice(("confirmed", "needs_review")) for cve_id in cves if rng.random() < density},
                    rng.choice(("no_observed_match", "no_observed_match", "no_observed_match", "pending", "not_assessed")))
-               for place, source in places for name in names for version in versions if rng.random() < 0.6}
+               for place, source in places for name in names for version in versions if rng.random() < asked}
     people = {(cve_id, source, name, arch): rng.choice((("not_affected", {}), ("needs_review", {}), ("affected_confirmed", {"1": "affected_confirmed", "2": "not_affected"})))
               for cve_id in cves for source, name, arch in sorted({package[:3] for _, packages in hosts.values() for package in packages}) if rng.random() < 0.08}
     return cves, hosts, lookups, people
@@ -285,6 +290,23 @@ def test_one_server_is_counted_once_for_each_vulnerability(client, install, know
     row = listed(client)["CVE-2026-1000"]
     assert (row["impact_status"], row["host_count"]) == ("needs_review", 1)
     assert {status: row[f"{status}_host_count"] for status in IMPACTS} == {**dict.fromkeys(IMPACTS, 0), "needs_review": 1}
+
+
+@pytest.mark.parametrize("answered, shown", [
+    (None, ("not_affected", 1)),                 # 조회를 껐거나 아직 동기화하지 않았다. 기다려도 답이 오지 않는다
+    ("not_assessed", ("not_affected", 1)),       # 조회에서 제외한 제품
+    ("no_observed_match", ("pending", 0)),
+])
+def test_a_judged_product_waits_only_when_an_answer_will_come(client, admin, install, known, answers, answered, shown):
+    install("h1", "Debian:12", dpkg("corp-tool", "2"))
+    known("CVE-2026-1000")
+    if answered:
+        answers({("Debian:12", "dpkg", "corp-tool", "1"): ({}, answered)})
+    judgement = {"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "corp-tool", "arch": "amd64", "status": "not_affected", "evidence": "쓰지 않는 기능입니다."}
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json=judgement).status_code == 200
+    assert summary(client, "h1") == {("dpkg", "corp-tool", "amd64", "2"): shown}
+    assert overview(client)["pending_host_count"] == (shown[0] == "pending")
+    assert listed(client, impact="all")["CVE-2026-1000"]["impact_status"] == "not_affected"
 
 
 def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
