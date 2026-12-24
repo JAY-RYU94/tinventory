@@ -11,7 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from swinventory.agent.transport.base import PermanentTransportError, SendOutcome, TransportError
-from swinventory.agent.transport.http import HttpsTransport, UrllibPoster
+from swinventory.agent.transport.http import UrllibClient
+from swinventory.agent.transport.server import HttpsTransport
 from swinventory.common.models import Snapshot
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl 필요")
@@ -51,6 +52,11 @@ def pki(tmp_path_factory):
 
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
+        if self.path == "/refuse":  # 본문을 읽지 않고 거절하고 끊는다
+            self.send_response(413)
+            self.end_headers()
+            self.close_connection = True
+            return
         self.rfile.read(int(self.headers["Content-Length"]))
         self.send_response(200)
         self.end_headers()
@@ -68,7 +74,7 @@ def serve(pki, require_client_cert):
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.load_verify_locations(pki / "ca.pem")
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     return srv
 
 
@@ -88,8 +94,8 @@ def mtls_server(pki):
     srv.server_close()
 
 
-def transport(url, **poster_kw):
-    return HttpsTransport(url, "secret-token", UrllibPoster(**poster_kw), timeout=5)
+def transport(url, **tls):
+    return HttpsTransport(url, "secret-token", UrllibClient(**tls), timeout=5)
 
 
 def test_private_ca_is_trusted_via_ca_file(tls_server, pki):
@@ -124,4 +130,9 @@ def test_mtls_without_client_cert_is_rejected(mtls_server, pki):
 def test_bad_client_cert_path_fails_at_construction(pki):
     """설정 오류는 CLI 가 exit 2 로 보고할 수 있게 생성 시점에 드러나야 한다."""
     with pytest.raises(OSError):
-        UrllibPoster(ca_file=str(pki / "ca.pem"), client_cert="/nonexistent/c.pem", client_key="/nonexistent/c.key")
+        UrllibClient(ca_file=str(pki / "ca.pem"), client_cert="/nonexistent/c.pem", client_key="/nonexistent/c.key")
+
+
+def test_status_is_seen_when_the_server_refuses_before_reading_the_body(tls_server, pki):
+    client = UrllibClient(ca_file=str(pki / "ca.pem"))
+    assert client.request("POST", tls_server + "/refuse", {}, b"x" * 8 * 1024 * 1024, 5).status == 413

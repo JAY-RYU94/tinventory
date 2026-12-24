@@ -1,16 +1,22 @@
+import http.client
 import json
+import socket
 import threading
+import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from swinventory.agent.transport.base import PermanentTransportError, SendOutcome, TransportError
-from swinventory.agent.transport.http import HttpPoster, HttpResponse, HttpsTransport, UrllibPoster
+from swinventory.agent.transport.http import MAX_RESPONSE_BYTES, HttpResponse, UrllibClient
 from swinventory.agent.transport.jsonfile import JsonFileTransport
+from swinventory.agent.transport.server import HttpsTransport
 from swinventory.agent.transport.spool import SqliteSpool
 from swinventory.agent.transport.spooling import SpoolingTransport
 from swinventory.agent.transport.base import BaseTransport
 from swinventory.common.models import Snapshot
+from tests.fakes import FakeHttpClient
 
 
 def snap(n: int) -> Snapshot:
@@ -18,39 +24,22 @@ def snap(n: int) -> Snapshot:
                     agent_version="0.1.0", collected=["os"])
 
 
-class FakePoster(HttpPoster):
-    def __init__(self, *responses):
-        self.responses = list(responses)
-        self.requests = []
-
-    def post(self, url, body, headers, timeout):
-        self.requests.append((url, body, headers, timeout))
-        r = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
-        if isinstance(r, Exception):
-            raise r
-        return r
-
-
-def ok():
-    return HttpResponse(200, b'{"status":"applied"}')
-
-
 # --- HttpsTransport -------------------------------------------------------
 
 def test_https_posts_json_with_bearer_token():
-    poster = FakePoster(ok())
-    t = HttpsTransport("https://inv.example.com:8443/", "secret-token", poster, timeout=7)
+    http = FakeHttpClient(200)
+    t = HttpsTransport("https://inv.example.com:8443/", "secret-token", http, timeout=7)
     assert t.send(snap(1)) is SendOutcome.SENT
-    url, body, headers, timeout = poster.requests[0]
-    assert url == "https://inv.example.com:8443/v1/ingest"
-    assert headers["Authorization"] == "Bearer secret-token"
-    assert headers["Content-Type"] == "application/json"
-    assert json.loads(body) == snap(1).to_dict() and timeout == 7
+    (sent,) = http.requests
+    assert (sent.method, sent.url) == ("POST", "https://inv.example.com:8443/v1/ingest")
+    assert sent.headers["Authorization"] == "Bearer secret-token"
+    assert sent.headers["Content-Type"] == "application/json"
+    assert sent.json() == snap(1).to_dict() and sent.timeout == 7
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 408, 429, 500, 502, 503])
 def test_retryable_statuses(status):
-    t = HttpsTransport("https://x", "tok", FakePoster(HttpResponse(status, b"nope")))
+    t = HttpsTransport("https://x", "tok", FakeHttpClient(HttpResponse(status, b"nope")))
     with pytest.raises(TransportError) as ei:
         t.send(snap(1))
     assert not isinstance(ei.value, PermanentTransportError)
@@ -58,36 +47,36 @@ def test_retryable_statuses(status):
 
 @pytest.mark.parametrize("status", [400, 413, 422])
 def test_permanent_statuses(status):
-    t = HttpsTransport("https://x", "tok", FakePoster(HttpResponse(status, b"bad")))
+    t = HttpsTransport("https://x", "tok", FakeHttpClient(HttpResponse(status, b"bad")))
     with pytest.raises(PermanentTransportError):
         t.send(snap(1))
 
 
 def test_network_error_is_retryable_and_never_leaks_token():
-    t = HttpsTransport("https://x", "super-secret", FakePoster(ConnectionRefusedError("refused")))
+    t = HttpsTransport("https://x", "super-secret", FakeHttpClient(ConnectionRefusedError("refused")))
     with pytest.raises(TransportError) as ei:
         t.send(snap(1))
     assert "super-secret" not in str(ei.value) and not isinstance(ei.value, PermanentTransportError)
 
 
 def test_error_message_truncates_body():
-    t = HttpsTransport("https://x", "tok", FakePoster(HttpResponse(500, b"x" * 5000)))
+    t = HttpsTransport("https://x", "tok", FakeHttpClient(HttpResponse(500, b"x" * 5000)))
     with pytest.raises(TransportError) as ei:
         t.send(snap(1))
     assert len(str(ei.value)) < 400
 
 
-# --- UrllibPoster(실제 로컬 HTTP 서버) -------------------------------------
+# --- UrllibClient(실제 로컬 HTTP 서버) -------------------------------------
 
 class _Handler(BaseHTTPRequestHandler):
     seen = []
 
     def do_POST(self):  # noqa: N802
-        body = self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         _Handler.seen.append((self.path, self.headers.get("Authorization"), body))
-        if self.path == "/redirect":
-            self.send_response(302)
-            self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+        if self.path.startswith("/redirect/"):
+            self.send_response(int(self.path.rsplit("/", 1)[1]))
+            self.send_header("Location", "/elsewhere")
             self.end_headers()
         elif self.path == "/bad":
             self.send_response(422)
@@ -98,37 +87,144 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"ok")
 
+    do_GET = do_POST  # noqa: N815
+
     def log_message(self, *a):
         pass
+
+
+@contextmanager
+def raw_server(answer, *, read_body=True, seen=None):
+    """요청을 받은 뒤 answer(연결)를 부르는 서버. HTTP 규칙을 어기는 응답을 흉내 낸다. 받은 머리글은 seen 에 남긴다."""
+    def handle(conn):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += conn.recv(65536)
+        head, _, body = head.partition(b"\r\n\r\n")
+        if seen is not None:
+            seen.append(head.decode())
+        length = next((int(line.split(b":")[1]) for line in head.splitlines() if line.lower().startswith(b"content-length")), 0)
+        while read_body and len(body) < length:
+            body += conn.recv(65536)
+        answer(conn)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    handle(conn)
+                except OSError:
+                    pass  # 클라이언트가 먼저 끊었다
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=serve, daemon=True).start()
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+def says(data: bytes):
+    return lambda conn: conn.sendall(data)
 
 
 @pytest.fixture
 def local_server():
     _Handler.seen = []
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_port}"
     srv.shutdown()
     srv.server_close()
 
 
-def test_urllib_poster_roundtrip_and_status_passthrough(local_server):
-    p = UrllibPoster()
-    r = p.post(local_server + "/v1/ingest", b'{"a":1}', {"Authorization": "Bearer t"}, 5)
+def test_urllib_client_roundtrip_and_status_passthrough(local_server):
+    http = UrllibClient()
+    r = http.request("POST", local_server + "/v1/ingest", {"Authorization": "Bearer t"}, b'{"a":1}', 5)
     assert (r.status, r.body) == (200, b"ok")
     assert _Handler.seen[0] == ("/v1/ingest", "Bearer t", b'{"a":1}')
-    assert p.post(local_server + "/bad", b"{}", {}, 5).status == 422  # 4xx 도 예외가 아니라 응답
+    assert http.request("POST", local_server + "/bad", {}, b"{}", 5).status == 422  # 4xx 도 예외가 아니라 응답
 
 
-def test_urllib_poster_does_not_follow_redirects(local_server):
-    r = UrllibPoster().post(local_server + "/redirect", b"{}", {"Authorization": "Bearer t"}, 5)
-    assert r.status == 302
+def test_urllib_client_sends_get_without_a_body(local_server):
+    assert UrllibClient().request("GET", local_server + "/v1/x", {"Authorization": "Bearer t"}).body == b"ok"
+    assert _Handler.seen == [("/v1/x", "Bearer t", b"")]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(("method", "body"), [("GET", None), ("POST", b"{}")])
+def test_urllib_client_does_not_follow_redirects(local_server, method, body, status):
+    r = UrllibClient().request(method, f"{local_server}/redirect/{status}", {"Authorization": "Bearer t"}, body, 5)
+    assert r.status == status
     assert len(_Handler.seen) == 1  # Location 으로 토큰을 들고 따라가지 않았다
 
 
-def test_urllib_poster_unreachable_raises_oserror():
+@pytest.mark.parametrize("head", [b"HTTP/1.1 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 900000000\r\n\r\n",
+                                  b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffff\r\n",
+                                  b"HTTP/1.1 500 X\r\nContent-Length: 900000000\r\n\r\n"], ids=["until-close", "length", "chunked", "error"])
+def test_a_server_that_never_stops_sending_cannot_fill_memory(head):
+    def flood(conn):
+        conn.sendall(head)
+        for _ in range(64):
+            conn.sendall(b"x" * 1024 * 1024)
+
+    with raw_server(flood) as url:
+        assert len(UrllibClient().request("GET", url, {}, timeout=5).body) == MAX_RESPONSE_BYTES
+
+
+def test_a_response_that_trickles_in_does_not_hold_the_agent():
+    def trickle(conn):
+        conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        for _ in range(40):
+            conn.sendall(b"x")
+            time.sleep(0.05)
+
+    started = time.monotonic()
+    with raw_server(trickle) as url, pytest.raises(TimeoutError):
+        UrllibClient().request("GET", url, {}, timeout=0.3)
+    assert time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize("status", [401, 413])
+def test_status_is_seen_when_the_server_refuses_before_reading_the_body(status):
+    """본문을 다 받지 않고 거절하면 보내던 쪽은 연결 오류를 본다. 그래도 먼저 도착한 응답은 남아 있다."""
+    refusal = b"HTTP/1.1 %d X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}" % status
+    with raw_server(says(refusal), read_body=False) as url:
+        assert UrllibClient().request("POST", url, {}, b"x" * 8 * 1024 * 1024, 5) == HttpResponse(status, b"{}")
+
+
+def test_a_connection_dropped_while_sending_is_still_a_network_error():
+    with raw_server(lambda conn: None, read_body=False) as url, pytest.raises(OSError):
+        UrllibClient().request("POST", url, {}, b"x" * 8 * 1024 * 1024, 5)
+
+
+def test_a_cut_off_success_is_not_trusted_but_a_cut_off_refusal_keeps_its_status():
+    with raw_server(says(b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"status":"app')) as url:
+        with pytest.raises(http.client.IncompleteRead):
+            UrllibClient().request("POST", url, {}, b"{}", 5)
+    with raw_server(says(b"HTTP/1.1 422 X\r\nContent-Length: 500\r\n\r\nbad")) as url:
+        assert UrllibClient().request("POST", url, {}, b"{}", 5) == HttpResponse(422, b"bad")
+    with raw_server(says(b"HTTP/1.1 502 X\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nbad\r\nzz")) as url:
+        assert UrllibClient().request("POST", url, {}, b"{}", 5) == HttpResponse(502, b"bad")
+
+
+def test_urllib_client_uses_the_proxy_from_the_environment(monkeypatch):
+    seen = []
+    with raw_server(says(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"), seen=seen) as proxy:
+        for name, value in (("http_proxy", proxy), ("https_proxy", proxy), ("no_proxy", "")):
+            monkeypatch.setenv(name, value)
+        client = UrllibClient()
+        assert client.request("GET", "http://127.0.0.1:1/v1/x", {}, timeout=5).status == 403
+        with pytest.raises(OSError, match="403"):  # https 는 프록시에 터널을 요청한다
+            client.request("GET", "https://127.0.0.1:1/v1/x", {"Authorization": "Bearer t"}, timeout=5)
+    assert seen[0].startswith("GET http://127.0.0.1:1/v1/x HTTP/1.1")
+    assert seen[1].startswith("CONNECT 127.0.0.1:1 HTTP/1.") and "Bearer" not in seen[1]
+
+
+def test_urllib_client_unreachable_raises_oserror():
     with pytest.raises(OSError):
-        UrllibPoster().post("http://127.0.0.1:1/x", b"{}", {}, 2)
+        UrllibClient().request("POST", "http://127.0.0.1:1/x", {}, b"{}", 2)
 
 
 # --- JsonFileTransport ----------------------------------------------------

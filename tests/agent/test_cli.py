@@ -6,9 +6,8 @@ from swinventory.agent.cli import main
 from swinventory.agent.collectors.debian import DPKG_KERNEL_CMD, DPKG_LIST_CMD
 from swinventory.agent.config import AgentConfig, ConfigError
 from swinventory.agent.runtime.command import CommandResult
-from swinventory.agent.transport.http import HttpPoster, HttpResponse
 from swinventory.agent.collectors.linux_network import IP_ADDR_CMD
-from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeFileReader
+from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeFileReader, FakeHttpClient
 
 
 def debian_env():
@@ -23,15 +22,6 @@ def debian_env():
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })
     return dict(fs=fs, runner=runner, system="Linux", env={"SWINV_PROJECT_SCAN_ROOTS": "[]"})
-
-
-class RecordingPoster(HttpPoster):
-    def __init__(self, status=200):
-        self.status, self.requests = status, []
-
-    def post(self, url, body, headers, timeout):
-        self.requests.append((url, json.loads(body), headers))
-        return HttpResponse(self.status, b"{}")
 
 
 def write_config(tmp_path, **kw):
@@ -61,34 +51,34 @@ def test_collect_over_https_with_token_file_and_spool(tmp_path):
     tok.write_text("tok-123\n")
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file=str(tok),
                        spool_path=str(tmp_path / "spool.db"))
-    poster = RecordingPoster()
-    assert main(["collect", "--config", cfg], poster=poster, **debian_env()) == 0
-    url, body, headers = poster.requests[0]
-    assert url == "https://inv.example.com/v1/ingest"
-    assert headers["Authorization"] == "Bearer tok-123"
-    assert body["host_id"] == "mid-1"
+    http = FakeHttpClient(200)
+    assert main(["collect", "--config", cfg], http=http, **debian_env()) == 0
+    (sent,) = http.requests
+    assert (sent.method, sent.url) == ("POST", "https://inv.example.com/v1/ingest")
+    assert sent.headers["Authorization"] == "Bearer tok-123"
+    assert sent.json()["host_id"] == "mid-1"
 
 
 def test_server_down_spools_and_exits_zero_then_flush_delivers(tmp_path):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))
-    assert main(["collect", "--config", cfg], poster=RecordingPoster(503), **debian_env()) == 0
-    good = RecordingPoster(200)
-    assert main(["flush", "--config", cfg], poster=good, **debian_env()) == 0
+    assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 0
+    good = FakeHttpClient(200)
+    assert main(["flush", "--config", cfg], http=good, **debian_env()) == 0
     assert len(good.requests) == 1
 
 
 def test_flush_exit_code_when_still_failing(tmp_path):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))
-    main(["collect", "--config", cfg], poster=RecordingPoster(503), **debian_env())
-    assert main(["flush", "--config", cfg], poster=RecordingPoster(503), **debian_env()) == 5
+    main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env())
+    assert main(["flush", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 5
 
 
 def test_permanent_rejection_exits_4(tmp_path):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))
-    assert main(["collect", "--config", cfg], poster=RecordingPoster(422), **debian_env()) == 4
+    assert main(["collect", "--config", cfg], http=FakeHttpClient(422), **debian_env()) == 4
 
 
 def test_config_errors_exit_2(tmp_path, capsys):

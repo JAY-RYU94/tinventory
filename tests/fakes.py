@@ -1,11 +1,14 @@
-"""테스트 대역(Fake). 외부 접근 추상화(명령·파일·레지스트리)의 인메모리 구현."""
+"""테스트 대역(Fake). 외부 접근 추상화(명령·파일·레지스트리·HTTP)의 인메모리 구현."""
 from __future__ import annotations
 
-from typing import Any, Sequence
+import json
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
 
 from swinventory.agent.runtime.command import CommandResult, CommandRunner
 from swinventory.agent.runtime.fs import FileReader
 from swinventory.agent.runtime.registry import RegistryReader
+from swinventory.agent.transport.http import HttpClient, HttpResponse
 
 
 class FakeCommandRunner(CommandRunner):
@@ -65,6 +68,34 @@ class FakeRegistry(RegistryReader):
 
     def key_exists(self, hive: str, path: str, view: int = 64) -> bool:
         return _norm(hive, path, view) in self._keys
+
+
+@dataclass(frozen=True)
+class SentRequest:
+    method: str
+    url: str
+    headers: Mapping[str, str]
+    body: bytes | None
+    timeout: float
+
+    def json(self) -> Any:
+        return json.loads(self.body)
+
+
+class FakeHttpClient(HttpClient):
+    """준비한 답을 차례로 준다. 상태 코드만 적어도 되고, 예외는 던지며, 마지막 답은 되풀이한다."""
+
+    def __init__(self, *answers: int | HttpResponse | Exception):
+        self.answers = list(answers)
+        self.requests: list[SentRequest] = []
+
+    def request(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None,
+                timeout: float = 30.0) -> HttpResponse:
+        self.requests.append(SentRequest(method, url, headers, body, timeout))
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return HttpResponse(answer, b"{}") if isinstance(answer, int) else answer
 
 
 # --- 네트워크 수집용 공통 fixture (에이전트 CLI·프로필 테스트가 공유) -------------------

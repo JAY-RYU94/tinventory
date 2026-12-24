@@ -21,8 +21,8 @@ from swinventory.agent.runtime.command import CommandRunner, SubprocessRunner
 from swinventory.agent.runtime.fs import FileReader, LocalFileReader
 from swinventory.agent.runtime.registry import RegistryReader
 from swinventory.agent.transport import (
-    BaseTransport, HttpPoster, HttpsTransport, JsonFileTransport, PermanentTransportError,
-    SendOutcome, SpoolingTransport, SqliteSpool, TransportError, UrllibPoster,
+    BaseTransport, HttpClient, HttpsTransport, JsonFileTransport, PermanentTransportError,
+    SendOutcome, SpoolingTransport, SqliteSpool, TransportError, UrllibClient,
 )
 
 log = logging.getLogger("swinventory.agent")
@@ -49,12 +49,12 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _build_transport(cfg: AgentConfig, poster: HttpPoster | None) -> BaseTransport:
+def _build_transport(cfg: AgentConfig, http: HttpClient | None) -> BaseTransport:
     if not cfg.server_url:
         return JsonFileTransport(cfg.json_dir)  # validate() 가 json_dir 존재를 보장
-    if poster is None:
-        poster = UrllibPoster(cfg.ca_file, cfg.client_cert, cfg.client_key)
-    https = HttpsTransport(cfg.server_url, cfg.token or "", poster, cfg.timeout)
+    if http is None:
+        http = UrllibClient(cfg.ca_file, cfg.client_cert, cfg.client_key)
+    https = HttpsTransport(cfg.server_url, cfg.token or "", http, cfg.timeout)
     return SpoolingTransport(https, SqliteSpool(cfg.spool_path, cfg.spool_max_items))
 
 
@@ -62,7 +62,7 @@ def main(
     argv: Sequence[str] | None = None, *,
     fs: FileReader | None = None, runner: CommandRunner | None = None,
     registry: RegistryReader | None = None, system: str | None = None,
-    poster: HttpPoster | None = None, sleep: Callable[[float], None] = time.sleep,
+    http: HttpClient | None = None, sleep: Callable[[float], None] = time.sleep,
     env: Mapping[str, str] | None = None,
 ) -> int:
     """모든 외부 접근(파일·명령·레지스트리·HTTP·시계)을 주입할 수 있다(테스트용)."""
@@ -85,7 +85,7 @@ def main(
             "server_url": args.server_url, "json_dir": args.json_dir, "spool_path": args.spool_path})
         if args.command != "print":
             cfg.validate(need_server=args.command == "flush")
-        transport = _build_transport(cfg, poster) if args.command != "print" else None
+        transport = _build_transport(cfg, http) if args.command != "print" else None
     except (ConfigError, OSError) as exc:  # ssl.SSLError·인증서 파일 오류 포함
         log.error("설정 오류: %s", exc)
         return EXIT_CONFIG
