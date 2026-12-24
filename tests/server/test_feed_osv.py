@@ -223,7 +223,7 @@ def test_a_score_shared_by_several_flaws_is_the_last_resort(repo, osv, install, 
 
 def test_a_borrowed_score_gives_way_to_nvd(repo, osv, install, sync, clock):
     install("h1", "Debian:12", npm("left-pad", "1.0.0"))
-    osv.put("GHSA-1", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-1000"], severity=[{"type": "CVSS_V3", "score": V3}])
+    osv.put("GHSA-1", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-1000", "MAL-2026-1"], severity=[{"type": "CVSS_V3", "score": V3}])
     nvd = {"cve_id": "CVE-2026-1000", "description": "NVD", "published_at": None, "modified_at": None, "cvss_metrics": {}, "nvd_status": "Received",
            "references": [], "configurations": []}
     sync()
@@ -231,8 +231,10 @@ def test_a_borrowed_score_gives_way_to_nvd(repo, osv, install, sync, clock):
     assert score(repo, "CVE-2026-1000") == ("9.1", "CRITICAL", "GHSA-1"), "NVD 가 아직 점수를 매기지 않았다"
     repo.upsert_nvd_vulnerabilities([{**nvd, "cvss_score": "5.3", "cvss_severity": "MEDIUM"}], clock().isoformat())
     assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd")
+    assert repo.vulnerability_detail("CVE-2026-1000")["malicious"], "악성 패키지라는 것은 공지만 안다"
     sync()
-    assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd") and repo.vulnerability_detail("CVE-2026-1000")["description"] == "NVD"
+    detail = repo.vulnerability_detail("CVE-2026-1000")
+    assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd") and detail["description"] == "NVD"
 
 
 # ---- 공지를 받아 두고 바뀐 것만 다시 받는다

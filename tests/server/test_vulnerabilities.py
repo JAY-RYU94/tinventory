@@ -10,7 +10,7 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.feeds.osv import OsvFeed
 from swinventory.server.feeds.sync import FeedSyncJob
 from tests.server.conftest import make_snapshot
-from tests.server.feed_fakes import FakeTimer, FakeWeb, cpe_match, unavailable
+from tests.server.feed_fakes import FakeTimer, FakeWeb, cpe_match, kev_row, unavailable
 from tests.server.test_api import AD, ING, RD
 from tests.server.test_v4_read_projections import _nvd
 
@@ -103,9 +103,7 @@ def listing(repo, clock, install):
     install("h1", "Debian:12", _npm("a", "1"), _npm("d", "1"), _npm("e", "1"))
     install("h2", "Debian:12", _npm("a", "1"))
     install("h3", "Debian:12", PackageRecord("pypi", "b", "1"))
-    kev = [{"cve_id": cve_id, "vendor": "V", "product": "P", "vulnerability_name": "", "date_added": date_added, "due_date": "", "ransomware_use": "",
-            "required_action": "", "notes": "", "description": "", "references": []} for cve_id, date_added in (("CVE-2024-1000", "2026-10-01"), ("CVE-2024-2000", "2026-11-01"))]
-    repo.replace_cisa_kev(kev, "1", clock().isoformat())
+    repo.replace_cisa_kev([kev_row("CVE-2024-1000", "2026-10-01"), kev_row("CVE-2024-2000", "2026-11-01")], "1", clock().isoformat())
     repo.upsert_nvd_vulnerabilities([{**_nvd(cve_id, score), "modified_at": modified} for cve_id, score, modified in (
         ("CVE-2024-999", "5.0", "2026-01-03T00:00:00.000000Z"), ("CVE-2024-1000", "10.0", "2026-01-01T00:00:00.000000Z"),
         ("CVE-2024-2000", "9.8", "2026-01-02T00:00:00.000000Z"), ("CVE-2023-5000", None, None))], clock().isoformat())

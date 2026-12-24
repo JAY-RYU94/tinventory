@@ -15,6 +15,8 @@ from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
 from swinventory.server.repo import schema as S
 from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import SYSTEMS, dpkg
+from tests.server.feed_fakes import kev_row
+from tests.server.test_v4_read_projections import _nvd
 
 AT = "2026-11-05T00:00:00.000000Z"
 READ = bearer(STATIC["read"])
@@ -35,10 +37,7 @@ def admin(client):
 @pytest.fixture
 def known(repo):
     """취약점 번호를 등록한다."""
-    def run(*cve_ids, **fields):
-        repo.upsert_nvd_vulnerabilities([{"cve_id": cve_id, "description": "", "published_at": None, "modified_at": None, "cvss_score": "7.5", "cvss_severity": "HIGH",
-            "cvss_metrics": {}, "nvd_status": "Analyzed", "references": [], "configurations": [], **fields} for cve_id in cve_ids], AT)
-    return run
+    return lambda *cve_ids: repo.upsert_nvd_vulnerabilities([_nvd(cve_id) for cve_id in cve_ids], AT)
 
 
 @pytest.fixture
@@ -331,11 +330,56 @@ def test_a_request_outlives_its_server(client, admin, install, known, answers):
     assert shown() == {"openssl": ("not_assessed", 0), "left-pad": ("confirmed", 1)}
 
 
+def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, install, known, answers):
+    """재판정을 기다리는 제품에는 수천 건이 걸리기도 한다. 신청 상세에는 급한 것부터 100건까지만 싣고, 건수는 모두 센다."""
+    install("h1", "Debian:12", dpkg("openssl", "2"))
+    cves = [f"CVE-2026-{1000 + n}" for n in range(130)]
+    known(*cves)
+    repo.replace_cisa_kev([kev_row(cves[129]), kev_row(cves[50])], "1", AT)
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({cve_id: "confirmed" if n >= 10 else "needs_review" for n, cve_id in enumerate(cves)}, "no_observed_match")})
+    created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
+        "items": [{"source": "dpkg", "name": "openssl", "arch": "amd64", "version": "2"}]})
+    [item] = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
+    assert item["security_impact"] == {"status": "confirmed", "cve_count": 120}
+    shown = [(row["cve_id"], row["is_kev"], row["impact_status"]) for row in item["impact_cves"]]
+    assert len(shown) == 100
+    assert shown[:4] == [(cves[50], True, "confirmed"), (cves[129], True, "confirmed"), (cves[10], False, "confirmed"), (cves[11], False, "confirmed")]
+
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({cves[0]: "needs_review", cves[1]: "confirmed", cves[50]: "needs_review"}, "no_observed_match")})
+    [item] = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
+    assert [row["cve_id"] for row in item["impact_cves"]] == [cves[1], cves[50], cves[0]]
+
+
+def test_a_system_with_a_judged_package_is_assessed(client, install, known, answers):
+    """소스 패키지를 몰라 '일치 없음'이라고 답하지 못하는 버전이라도, 걸린 것이 있으면 조회하는 배포판이다."""
+    install("h1", "Ubuntu:22.04:LTS", dpkg("linux-image", "5"))
+    install("h2", "Debian:12", dpkg("linux-image", "5"))
+    known("CVE-2026-1000")
+    answers({("Ubuntu:22.04:LTS", "dpkg", "linux-image", "5"): ({"CVE-2026-1000": "needs_review"}, "not_assessed"),
+             ("Debian:12", "dpkg", "linux-image", "5"): ({}, "not_assessed")})
+    totals = overview(client)
+    assert totals["unassessed_host_count"] == 1
+    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:12"].name, "os_version": "12", "host_count": 1}]
+
+
+def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, repo, install, known, answers):
+    install("h1", "Debian:12", dpkg("openssl", "2"))
+    known("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000")
+    repo.replace_cisa_kev([kev_row("CVE-2026-1000"), kev_row("CVE-2026-2000")], "1", AT)
+    answers({("Debian:12", "dpkg", "openssl", "2"): (
+        {"CVE-2026-1000": "confirmed", "CVE-2026-2000": "needs_review", "CVE-2026-3000": "confirmed"}, "no_observed_match")})
+    totals = overview(client)
+    assert (totals["confirmed_cve_count"], totals["needs_review_cve_count"], totals["confirmed_kev_cve_count"]) == (2, 1, 1)
+    assert {row["severity"]: row["cve_count"] for row in totals["severity_distribution"]} == {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "UNSCORED": 0}
+
+
 def test_a_requester_learns_nothing_about_other_servers(client, admin, install, known, answers):
     install("mine", "Debian:12", dpkg("openssl", "3"))
-    install("other", "Debian:12", dpkg("openssl", "2"))
+    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
     known("CVE-2026-1000")
     answers({("Debian:12", "dpkg", "openssl", "3"): ({}, "no_observed_match"), ("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "curl", "arch": "amd64",
+        "status": "needs_review", "evidence": "다른 서버의 제품에 남긴 메모"}).status_code == 200
     user = create_user(client, "asker", "request")
     assert client.put(f"/v1/software-request-scopes/{user['id']}", headers=admin, json={"host_ids": ["mine"]}).status_code == 200
     asker = session(client, "asker")
@@ -344,8 +388,8 @@ def test_a_requester_learns_nothing_about_other_servers(client, admin, install, 
     [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
     assert (match["status"], match["impact_status"], match["affected_versions"], match["evidence"]) == (None, "no_observed_match", [], "")
     assert {row["host_id"] for row in match["observed_installations"]} == {"mine"}
-    [everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
-    assert (everyone["impact_status"], everyone["affected_versions"]) == ("confirmed", ["2"])
+    [_, everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
+    assert (everyone["name"], everyone["impact_status"], everyone["affected_versions"]) == ("openssl", "confirmed", ["2"])
 
 
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):

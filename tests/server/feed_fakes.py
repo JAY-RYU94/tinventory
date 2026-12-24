@@ -49,6 +49,12 @@ def nvd_item(cve_id: str, *, modified: datetime, published: datetime, score: flo
         "configurations": cpe_match() if configurations is None else configurations}}
 
 
+def kev_row(cve_id: str, date_added: str = "2026-10-01") -> dict[str, Any]:
+    """저장소에 넣는 KEV 항목."""
+    return {"cve_id": cve_id, "vendor": "V", "product": "P", "vulnerability_name": "", "date_added": date_added, "due_date": "", "ransomware_use": "",
+            "required_action": "", "notes": "", "description": "", "references": []}
+
+
 class FakeNvd:
     """CVE API 2.0. 게시일 순서로 늘어놓고, 수정 시각이 구간 안에 있는 CVE 만 쪽으로 나눠 준다."""
 
