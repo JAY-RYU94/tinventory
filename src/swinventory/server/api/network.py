@@ -11,6 +11,8 @@ from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.params import FORMAT, parse_tags
 from swinventory.server.netview import annotate_port, ip_conflicts, matches_exposure
 from swinventory.server.assets import AssetService
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.ip_ranges import SETTING_KEY, IpRangeSettings, IpRangeUpdate, annotate_ip_regions, normalize_rules
 from swinventory.server.timeutil import normalize_ts
@@ -21,9 +23,8 @@ _PROTO = Query(None, pattern="^(tcp|udp)$")
 _IP_SEARCH = ("ip", "mac", "hostname", "interface", "asset_no", "region")  # 지역명은 대역 설정으로 annotate 된다
 
 
-def build_router(repo: InventoryRepository, require_read: Callable[..., None], assets: AssetService,
-                 require_admin: Callable[..., None], clock: Callable[[], datetime]) -> APIRouter:
-    router = APIRouter(prefix="/v1/network", dependencies=[Depends(require_read)])
+def build_router(repo: InventoryRepository, access: Access, assets: AssetService, clock: Callable[[], datetime]) -> APIRouter:
+    router = APIRouter(prefix="/v1/network", dependencies=[Depends(access.read)])
 
     @router.get("/ips", response_model=None)
     def ips(q: str | None = Query(None, max_length=200), tag: list[str] = Query(default=[]),
@@ -53,8 +54,8 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None], a
         """IPv4 대역과 표시할 지역명, 저장 충돌 확인용 버전."""
         return IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY))
 
-    @router.put("/ip-ranges", dependencies=[Depends(require_admin)])
-    def put_ip_ranges(body: IpRangeUpdate) -> IpRangeSettings:
+    @router.put("/ip-ranges", dependencies=[Depends(access.admin)])
+    def put_ip_ranges(body: IpRangeUpdate, record: Recorder = Depends(access.audited)) -> IpRangeSettings:
         conflict = "다른 IP 대역 변경이 저장되었습니다. 최신 목록을 불러온 뒤 다시 편집하세요."
         raw = repo.get_setting(SETTING_KEY)
         current = IpRangeSettings.from_setting(raw)
@@ -65,8 +66,10 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None], a
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         updated = IpRangeSettings(rules=rules, revision=current.revision + 1)
-        if not repo.replace_setting(SETTING_KEY, raw, updated.model_dump_json(), normalize_ts(clock())):
-            raise HTTPException(409, conflict)
+        with repo.transaction():
+            if not repo.replace_setting(SETTING_KEY, raw, updated.model_dump_json(), normalize_ts(clock())):
+                raise HTTPException(409, conflict)
+            record("settings.ip_ranges", "setting", "ip_ranges", before=current.model_dump(), after=updated.model_dump())
         return updated
 
     @router.get("/ip-conflicts")

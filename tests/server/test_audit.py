@@ -1,0 +1,275 @@
+"""감사 기록: 관리자가 무엇을 바꿨는지 변경과 같은 트랜잭션에 남긴다. 고치거나 지우는 길은 두지 않는다."""
+from __future__ import annotations
+
+import csv
+import inspect
+import io
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from swinventory.server.ai.llm import LlmClient, LlmResult
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.repo.audit import AuditRepository
+from tests.server.access import PASSWORD, STATIC, Call, api_routes, bearer, create_user, session
+from tests.server.conftest import ctr, dpkg, k8s, make_snapshot
+
+AT = "2026-11-05T00:00:00.000000Z"
+AI_KEY = "sk-audit-must-not-store-this"
+AI_SETTINGS = {"base_url": "https://api.openai.com/v1", "model": "gpt", "trust_zone": "external", "api_key": AI_KEY,
+               "extra_headers": [{"name": "X-Team", "value": "header-secret-value"}]}
+# 사용자가 바꾸는 것이 없는 변경 메서드. 이유를 함께 적는다.
+EXEMPT = {
+    ("POST", "/v1/ingest"): "에이전트 수집. 보낸 토큰과 주소는 스냅샷에 남는다",
+    ("POST", "/v1/auth/login"): "로그인 자체는 관리 변경이 아니다",
+    ("POST", "/v1/auth/logout"): "자기 세션 종료",
+    ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",
+    ("POST", "/v1/reports"): "LLM 호출이 필요해 아래에서 따로 확인한다",
+    ("POST", "/v1/vulnerabilities/sync"): "외부 통신이 필요해 아래에서 따로 확인한다",
+}
+
+
+class FakeLlm(LlmClient):
+    def complete(self, system: str, user: str) -> LlmResult:
+        return LlmResult(text="## 요약", model="gpt")
+
+
+@pytest.fixture
+def app(repo, clock):
+    settings = ApiSettings(ingest_tokens=(STATIC["ingest"],), read_tokens=(STATIC["read"],), admin_tokens=(STATIC["admin"],))
+    return create_app(repo, settings, clock=clock, llm_factory=lambda config: FakeLlm(), env={"SWINV_JWT_SECRET": "k" * 40, "SWINV_SECRET_KEY": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
+
+
+@pytest.fixture
+def client(app):
+    return TestClient(app, client=("192.0.2.10", 50000))
+
+
+@pytest.fixture
+def world(client, repo, service):
+    """변경 라우트마다 성공하는 요청 하나를 만들 수 있는 상태."""
+    from tests.server.test_v4_read_projections import _nvd
+
+    service.ingest(make_snapshot(packages=[dpkg("corp-app", "1.0"), dpkg("bash", "5.2")], containers=[ctr()], k8s=k8s()))
+    service.ingest(make_snapshot(host_id="h2", hostname="db01"))
+    repo.upsert_nvd_vulnerabilities([_nvd("CVE-2026-0001")], AT)
+    people = {name: create_user(client, name, role) for name, role in (("admin-a", "admin"), ("admin-b", "admin"), ("asker", "request"), ("viewer", "read"))}
+    admin = session(client, "admin-a")
+    token = client.post("/v1/tokens", headers=admin, json={"name": "old", "role": "read", "user_id": people["viewer"]["id"]}).json()
+    asset = client.post("/v1/assets", headers=admin, json={"asset_no": "P-1", "kind": "physical"}).json()
+    spare = client.post("/v1/assets", headers=admin, json={"asset_no": "P-2", "kind": "physical"}).json()
+    rule = client.post("/v1/software-preapprovals", headers=admin, json={"source": "dpkg", "name": "old-app", "arch": "amd64", "version": "1"}).json()
+    single = client.post("/v1/software-requests", headers=admin, json={"source": "dpkg", "name": "corp-app", "arch": "amd64", "version": "1.0",
+        "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
+    assert single.status_code == 201, single.text
+    report = repo.add_report(AT, "m", "본문", {}, None, None)
+    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report}
+
+
+def _scenarios(w) -> dict[tuple[str, str], Call]:
+    ids = {name: user["id"] for name, user in w["people"].items()}
+    app_item = {"source": "dpkg", "name": "bash", "arch": "amd64", "version": "5.2"}
+    return {
+        ("POST", "/v1/auth/password"): Call("/v1/auth/password", {"current_password": PASSWORD, "new_password": "another-long-password"}, "user.password_change", ids["admin-a"]),
+        ("POST", "/v1/users"): Call("/v1/users", {"username": "new-user", "password": PASSWORD, "role": "read"}, "user.create"),
+        ("PATCH", "/v1/users/{user_id}"): Call(f"/v1/users/{ids['viewer']}", {"role": "admin", "password": "replaced-long-password"}, "user.update", ids["viewer"]),
+        ("POST", "/v1/tokens"): Call("/v1/tokens", {"name": "agent", "role": "ingest", "host_id": "h1"}, "token.create"),
+        ("DELETE", "/v1/tokens/{token_id}"): Call(f"/v1/tokens/{w['token']['id']}", None, "token.revoke", w["token"]["id"]),
+        ("PUT", "/v1/hosts/{host_id}/tags"): Call("/v1/hosts/h1/tags", {"team": "ops"}, "host.tags", "h1"),
+        ("DELETE", "/v1/hosts/{host_id}"): Call("/v1/hosts/h2", None, "host.delete", "h2"),
+        ("PUT", "/v1/settings/kernel-policy"): Call("/v1/settings/kernel-policy", {"rules": [{"os_family": "debian", "min_kernel": "5.15"}]}, "settings.kernel_policy", "kernel_policy"),
+        ("PUT", "/v1/settings/ai"): Call("/v1/settings/ai", AI_SETTINGS, "settings.ai", "ai"),
+        ("PUT", "/v1/network/ip-ranges"): Call("/v1/network/ip-ranges", {"rules": [{"cidr": "10.0.0.0/8", "label": "본사"}], "expected_revision": 0}, "settings.ip_ranges", "ip_ranges"),
+        ("PUT", "/v1/k8s/clusters/{cluster_id}/name"): Call(f"/v1/k8s/clusters/{'a' * 64}/name", {"name": "운영"}, "cluster.rename", "a" * 64),
+        ("POST", "/v1/assets"): Call("/v1/assets", {"asset_no": "P-9", "kind": "physical"}, "asset.create"),
+        ("PUT", "/v1/assets/{asset_id}"): Call(f"/v1/assets/{w['asset']['id']}", {"asset_no": "P-1", "kind": "physical", "note": "이전 설치", "expected_revision": w["asset"]["revision"]}, "asset.update", str(w["asset"]["id"])),
+        ("DELETE", "/v1/assets/{asset_id}"): Call(f"/v1/assets/{w['spare']['id']}", None, "asset.delete", str(w["spare"]["id"])),
+        ("POST", "/v1/assets/import"): Call("/v1/assets/import", {"mode": "upsert", "rows": [{"asset_no": "P-10", "kind": "physical"}]}, "asset.create"),
+        ("DELETE", "/v1/reports/{report_id}"): Call(f"/v1/reports/{w['report']}", None, "report.delete", str(w["report"])),
+        ("POST", "/v1/software-preapprovals"): Call("/v1/software-preapprovals", {**app_item, "name": "new-app"}, "preapproval.create"),
+        ("DELETE", "/v1/software-preapprovals/{rule_id}"): Call(f"/v1/software-preapprovals/{w['rule']['id']}", None, "preapproval.revoke", str(w["rule"]["id"])),
+        ("PUT", "/v1/software-products/classification"): Call("/v1/software-products/classification", {**{k: v for k, v in app_item.items() if k != "version"}, "category": "business_app",
+            "product_name": "Bash", "publisher": "GNU", "evidence": "업무용으로 확인", "expected_revision": None}, "software.classify", "dpkg/bash/amd64"),
+        ("PUT", "/v1/software-request-scopes/{user_id}"): Call(f"/v1/software-request-scopes/{ids['asker']}", {"host_ids": ["h1"]}, "request_scope.update", ids["asker"]),
+        ("POST", "/v1/software-requests"): Call("/v1/software-requests", {**app_item, "purpose": "업무에 필요합니다", "host_ids": ["h1"]}, "request.create"),
+        ("POST", "/v1/software-requests/{request_id}/actions"): Call(f"/v1/software-requests/{w['single']['id']}/actions",
+            {"action": "withdraw", "expected_revision": w["single"]["revision"]}, "request.withdraw", str(w["single"]["id"])),
+        ("POST", "/v1/software-request-batches"): Call("/v1/software-request-batches", {"host_id": "h1", "purpose": "업무에 필요합니다", "items": [app_item]}, "request.create"),
+        ("POST", "/v1/software-request-batches/{batch_id}/actions"): Call("", None, "request.withdraw"),
+        ("PUT", "/v1/vulnerabilities/matches"): Call("/v1/vulnerabilities/matches", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "bash", "arch": "amd64", "status": "needs_review",
+            "evidence": "공지를 확인하는 중", "conditions": "", "affected_versions": [], "expected_revision": None}, "vulnerability.match", "CVE-2026-0001 dpkg/bash/amd64"),
+    }
+
+
+def _entries(client, **params):
+    response = client.get("/v1/audit", headers=bearer(STATIC["admin"]), params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_every_changing_route_is_covered_by_a_scenario_or_an_exemption(app, world):
+    changing = {(m, p) for m, p in api_routes(app) if m in ("POST", "PUT", "PATCH", "DELETE")}
+    assert changing == set(_scenarios(world)) | set(EXEMPT)
+
+
+@pytest.mark.parametrize("route", sorted(set(_scenarios({"people": {n: {"id": n} for n in ("admin-a", "admin-b", "asker", "viewer")}, "token": {"id": "t"},
+    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1}))), ids=lambda r: f"{r[0]} {r[1]}")
+def test_change_records_who_what_and_where(client, world, route):
+    call = _scenarios(world)[route]
+    if route == ("POST", "/v1/software-request-batches/{batch_id}/actions"):
+        batch = client.post("/v1/software-request-batches", headers=world["admin"], json={"host_id": "h1", "purpose": "업무에 필요합니다",
+            "items": [{"source": "dpkg", "name": "bash", "arch": "amd64", "version": "5.2"}]}).json()
+        item = batch["items"][0]
+        call = Call(f"/v1/software-request-batches/{batch['id']}/actions", {"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]},
+                    call.action, str(item["id"]))
+    before = _entries(client)["total"]
+    response = client.request(route[0], call.path, headers=world["admin"], json=call.body)
+    assert response.status_code in (200, 201), response.text
+    page = _entries(client)
+    assert page["total"] == before + 1
+    entry = page["items"][0]
+    assert (entry["actor_name"], entry["actor_kind"], entry["actor_id"]) == ("admin-a", "session", world["people"]["admin-a"]["id"])
+    assert entry["address"] == "192.0.2.10" and entry["occurred_at"] == AT and entry["action"] == call.action
+    if call.target:
+        assert entry["target_id"] == call.target
+    assert entry["detail"], "무엇이 바뀌었는지 남아야 한다"
+    raw = json.dumps(entry, ensure_ascii=False)
+    assert not [s for s in (PASSWORD, "another-long-password", "replaced-long-password", AI_KEY, "header-secret-value") if s in raw]
+
+
+def test_update_keeps_only_the_values_that_changed(client, world):
+    client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops", "env": "prod"})
+    client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "db", "env": "prod"})
+    assert _entries(client)["items"][0]["detail"] == {"before": {"team": "ops"}, "after": {"team": "db"}}
+
+
+def test_password_reset_and_new_secrets_are_recorded_as_facts_only(client, world):
+    client.patch(f"/v1/users/{world['people']['viewer']['id']}", headers=world["admin"], json={"password": "replaced-long-password"})
+    assert _entries(client)["items"][0]["detail"]["after"] == {"password": "초기화"}
+    client.put("/v1/settings/ai", headers=world["admin"], json=AI_SETTINGS)
+    after = _entries(client)["items"][0]["detail"]["after"]
+    assert (after["api_key"], after["header_values"], after["has_api_key"]) == ("새 값 입력", ["X-Team"], True)
+    client.put("/v1/settings/ai", headers=world["admin"], json=AI_SETTINGS)
+    again = _entries(client)["items"][0]["detail"]
+    assert again == {"before": {}, "after": {"api_key": "새 값 입력", "header_values": ["X-Team"]}}, "같은 설정이라도 키를 바꾼 사실은 남는다"
+
+
+def test_saving_without_a_change_is_not_a_change(client, world):
+    client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"})
+    before = _entries(client)["total"]
+    client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"})
+    assert _entries(client)["total"] == before
+
+
+def test_import_records_every_changed_asset(client, world):
+    before = _entries(client)["total"]
+    rows = [{"asset_no": "P-1", "note": "옮김"}, {"asset_no": "P-2"}, {"asset_no": "P-20", "kind": "physical"}]
+    assert client.post("/v1/assets/import", headers=world["admin"], json={"mode": "upsert", "rows": rows}).status_code == 200
+    page = _entries(client)
+    assert page["total"] == before + 2, "값이 그대로인 P-2 는 남기지 않는다"
+    assert {(e["action"], e["target_id"]) for e in page["items"][:2]} >= {("asset.update", str(world["asset"]["id"]))}
+    updated = next(e for e in page["items"][:2] if e["action"] == "asset.update")
+    assert updated["detail"] == {"before": {"note": ""}, "after": {"note": "옮김"}}
+
+
+def test_generated_report_and_feed_sync_name_the_person(app, client, world, monkeypatch):
+    from swinventory.server import vulnerabilities as V
+
+    monkeypatch.setattr(V.VulnerabilityFeedService, "sync", lambda self: {"feeds": []})
+    assert client.post("/v1/vulnerabilities/sync", headers=world["admin"]).status_code == 200
+    assert (_entries(client)["items"][0]["action"], _entries(client)["items"][0]["actor_name"]) == ("vulnerability.sync", "admin-a")
+    client.put("/v1/settings/ai", headers=world["admin"], json=AI_SETTINGS)
+    created = client.post("/v1/reports", headers=world["admin"])
+    assert created.status_code == 200, created.text
+    entry = _entries(client)["items"][0]
+    assert (entry["action"], entry["target_id"], entry["actor_name"]) == ("report.create", str(created.json()["id"]), "admin-a")
+
+
+def test_viewing_the_shared_collection_token_is_recorded(client, world):
+    client.get("/v1/enrollment?base_url=https://inv.example.com&include_token=true", headers=world["admin"])
+    entry = _entries(client)["items"][0]
+    assert entry["action"] == "enrollment.token_view" and STATIC["ingest"] not in json.dumps(entry["detail"])
+
+
+def test_refused_change_leaves_no_record(client, world):
+    before = _entries(client)["total"]
+    assert client.post("/v1/users", headers=world["admin"], json={"username": "admin-b", "password": PASSWORD, "role": "read"}).status_code == 409
+    assert client.delete("/v1/hosts/none", headers=world["admin"]).status_code == 404
+    assert client.put("/v1/hosts/h1/tags", headers=bearer(STATIC["read"]), json={"a": "b"}).status_code == 403
+    assert _entries(client)["total"] == before
+
+
+def test_change_is_rolled_back_when_the_record_cannot_be_written(app, client, repo, world, monkeypatch):
+    def broken(values):
+        raise RuntimeError("감사 기록 실패")
+
+    monkeypatch.setattr(repo, "add_audit", broken)
+    quiet = TestClient(app, raise_server_exceptions=False)
+    for route in (("PUT", "/v1/hosts/{host_id}/tags"), ("DELETE", "/v1/hosts/{host_id}"), ("POST", "/v1/users"), ("PUT", "/v1/settings/kernel-policy"),
+                  ("DELETE", "/v1/assets/{asset_id}"), ("POST", "/v1/tokens")):
+        call = _scenarios(world)[route]
+        assert quiet.request(route[0], call.path, headers=world["admin"], json=call.body).status_code == 500
+    monkeypatch.undo()
+    assert client.get("/v1/hosts/h1", headers=world["admin"]).json()["tags"] == {}
+    assert client.get("/v1/hosts/h2", headers=world["admin"]).status_code == 200
+    assert "new-user" not in client.get("/v1/users", headers=world["admin"]).text
+    assert client.get("/v1/settings/kernel-policy", headers=world["admin"]).json()["rules"] == []
+    assert client.get(f"/v1/assets/{world['spare']['id']}", headers=world["admin"]).status_code == 200
+    assert "agent" not in [t["name"] for t in client.get("/v1/tokens", headers=world["admin"]).json()]
+
+
+def test_static_and_api_tokens_are_named(client, world):
+    client.put("/v1/hosts/h1/tags", headers=bearer(STATIC["admin"]), json={"a": "1"})
+    assert (_entries(client)["items"][0]["actor_kind"], _entries(client)["items"][0]["actor_name"]) == ("static", "환경변수 토큰")
+    issued = client.post("/v1/tokens", headers=world["admin"], json={"name": "deploy", "role": "admin", "user_id": world["people"]["admin-b"]["id"]}).json()
+    client.put("/v1/hosts/h1/tags", headers=bearer(issued["access_token"]), json={"a": "2"})
+    entry = _entries(client)["items"][0]
+    assert (entry["actor_kind"], entry["actor_name"]) == ("api", "admin-b (deploy)")
+
+
+def test_history_can_be_filtered_paged_and_exported(client, world):
+    for value in "123":
+        client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"a": value})
+    client.put("/v1/hosts/h2/tags", headers=bearer(STATIC["admin"]), json={"a": "9"})
+    assert _entries(client, action="host.", target_type="host", target_id="h1")["total"] == 3
+    assert _entries(client, actor="ADMIN-A", action="host.tags")["total"] == 3
+    assert _entries(client, since="2026-11-05T00:00:01Z")["total"] == 0 and _entries(client, until="2026-11-05T00:00:00Z")["total"] == 0
+    page = _entries(client, action="host.tags", page=2, page_size=3)
+    assert (page["total"], page["page"], len(page["items"])) == (4, 2, 1)
+    assert client.get("/v1/audit?since=yesterday", headers=world["admin"]).status_code == 422
+    assert _entries(client, actor="%")["total"] == 0, "LIKE 기호를 글자 그대로 찾는다"
+    exported = client.get("/v1/audit?format=csv&action=host.tags", headers=world["admin"])
+    rows = list(csv.DictReader(io.StringIO(exported.text.lstrip("\ufeff"))))
+    assert len(rows) == 4 and rows[0]["target_id"] == "h2" and rows[1]["actor_name"] == "admin-a"
+
+
+def test_records_survive_the_deletion_of_their_target(client, world):
+    client.put("/v1/hosts/h2/tags", headers=world["admin"], json={"a": "1"})
+    client.delete("/v1/hosts/h2", headers=world["admin"])
+    assert [e["action"] for e in _entries(client, target_id="h2")["items"]] == ["host.delete", "host.tags"]
+
+
+def test_long_values_are_cut_and_control_characters_removed(repo, clock):
+    from swinventory.server.audit import Actor, AuditTrail
+
+    trail = AuditTrail(repo, clock)
+    trail.write(Actor("session", "u", "a" * 300, "b" * 90), "x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\nb"})
+    total, (entry,) = repo.list_audit()
+    assert total == 1 and len(entry["target_id"]) == 512 and len(entry["address"]) == 64
+    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "ab"
+
+
+def test_repository_offers_no_way_to_change_or_delete_records():
+    assert {n for n, _ in inspect.getmembers(AuditRepository, inspect.isfunction)} == {"add_audit", "list_audit"}
+
+
+def test_pruning_and_deleting_everything_keeps_the_history(client, repo, world):
+    before = _entries(client)["total"]
+    late = "2099-01-01T00:00:00.000000Z"
+    with repo._engine.begin() as c:
+        for table in ("software_request_host_scopes", "software_approvals", "software_request_hosts"):
+            c.execute(text(f"DELETE FROM {table}"))
+    repo.prune(snapshots_before=late, events_before=late, hosts_before=late)
+    assert repo.list_hosts() == [] and _entries(client)["total"] == before

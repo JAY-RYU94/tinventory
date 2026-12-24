@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Collection
 
 
 class HostRepository(ABC):
     @abstractmethod
-    def set_tags(self, host_id: str, tags: dict[str, str]) -> bool:
-        """호스트가 없으면 False. 태그는 전체 교체."""
+    def set_tags(self, host_id: str, tags: dict[str, str]) -> dict[str, str] | None:
+        """태그를 전부 바꾸고 이전 태그를 돌려준다. 호스트가 없으면 None."""
 
     @abstractmethod
     def delete_host(self, host_id: str) -> bool:
@@ -37,11 +37,13 @@ class HostRepository(ABC):
 
     @abstractmethod
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
-                    since: str | None = None, limit: int | None = 100, offset: int = 0) -> list[dict[str, Any]]: ...
+                    since: str | None = None, limit: int | None = 100, offset: int = 0, *,
+                    host_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
+        """host_ids 를 주면 그 호스트의 이력만 본다(빈 목록이면 결과도 없다)."""
 
     @abstractmethod
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
-                     since: str | None = None) -> int: ...
+                     since: str | None = None, *, host_ids: Collection[str] | None = None) -> int: ...
 
     @abstractmethod
     def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:

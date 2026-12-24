@@ -1,8 +1,6 @@
 """제품 목록, 버전 집계 및 설치 호스트의 조회 API."""
 from __future__ import annotations
 
-from typing import Callable
-
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 
@@ -11,6 +9,7 @@ from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.params import FORMAT
 from swinventory.server.assets import AssetService
 from swinventory.server.assetview import AssetBook
+from swinventory.server.auth import Access
 from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, SoftwareInventoryRepository
 
 
@@ -48,9 +47,9 @@ class InstallationPage(Page[InstallationItem]):
     host_count: int
 
 
-def build_router(repo: SoftwareInventoryRepository, require_read: Callable[..., None], assets: AssetService) -> APIRouter:
+def build_router(repo: SoftwareInventoryRepository, access: Access, assets: AssetService) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    read = [Depends(require_read)]
+    read = [Depends(access.read)]
 
     def annotate_hosts(rows: list[dict], book: AssetBook | None = None) -> None:
         if not rows:

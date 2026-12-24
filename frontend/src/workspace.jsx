@@ -2,23 +2,31 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
+// 세 번째 값은 누가 여는지다: 없음=조회 역할 이상, "all"=로그인한 모두, "request"=요청자와 관리자, "admin"=관리자.
+// 요청자는 지정된 호스트만 볼 수 있어, 서버가 범위를 적용하는 화면만 보인다.
 const menus = [
   ["현황", [["overview", "개요"]]],
   ["인벤토리", [
-    ["hosts", "호스트"], ["assets", "자산"], ["software", "소프트웨어"], ["kernels", "커널"],
+    ["hosts", "호스트", "all"], ["assets", "자산"], ["software", "소프트웨어"], ["kernels", "커널"],
     ["containers", "컨테이너"], ["network", "네트워크"],
   ]],
   ["보안·승인", [["business-apps", "업무용 앱"], ["sw-requests", "SW 사용 승인", "request"], ["cves", "취약점"]]],
-  ["운영", [["events", "변경 이력"], ["reports", "AI 리포트"], ["enroll", "서버 등록"]]],
+  ["운영", [["events", "변경 이력", "all"], ["reports", "AI 리포트"], ["enroll", "서버 등록"]]],
   ["관리", [["users", "사용자 관리", "admin"], ["tokens", "API 토큰", "admin"], ["settings", "설정"]]],
-  ["계정", [["accounts", "내 계정"]]],
+  ["계정", [["accounts", "내 계정", "all"]]],
 ];
+
+function canOpen(access, role, authKind) {
+  if (role === "admin" || access === "all") return true;
+  if (access === "request") return role === "request" && authKind === "session";
+  return !access && role === "read";
+}
 
 export const screenNames = Object.fromEntries(menus.flatMap(([, links]) => links.map(([route, label]) => [route, label])));
 
 const roleLabels = {
   admin: ["관리자", "ok", "관리자 권한으로 로그인했습니다"],
-  request: ["요청자", "warn", "요청 범위에서 업무용 SW 사용 승인을 요청할 수 있습니다"],
+  request: ["요청자", "warn", "지정된 호스트를 보고 업무용 SW 사용 승인을 요청할 수 있습니다"],
   read: ["조회 전용", "neutral", "조회 권한으로 접속했습니다."],
 };
 
@@ -99,8 +107,8 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
   const pickerInput = useRef(null);
   const firstResult = useRef(null);
   const main = useRef(null);
-  const groups = menus.map(([group, links]) => [group, links.filter(([, , access]) => !access || role === "admin"
-    || (access === "request" && role === "request" && authKind === "session"))]);
+  const groups = menus.map(([group, links]) => [group, links.filter(([, , access]) => canOpen(access, role, authKind))])
+    .filter(([, links]) => links.length);
   const groupName = groups.find(([, links]) => links.some(([id]) => id === route))?.[0] || "현황";
   const term = query.trim().toLowerCase();
   const results = groups.flatMap(([group, links]) => links

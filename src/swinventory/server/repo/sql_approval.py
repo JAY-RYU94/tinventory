@@ -42,11 +42,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             result = c.execute(insert(S.software_preapprovals).values(**item, registered_by=actor_id, registered_at=at))
             return int(result.inserted_primary_key[0])
 
-    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> bool:
+    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> dict[str, Any] | None:
         rules = S.software_preapprovals
-        with self._conn(write=True) as c:
-            return c.execute(update(rules).where(rules.c.id == rule_id, rules.c.revoked_at.is_(None)).values(
-                revoked_by=actor_id, revoked_at=at)).rowcount == 1
+        with self.transaction(), self._conn(write=True) as c:
+            if c.execute(update(rules).where(rules.c.id == rule_id, rules.c.revoked_at.is_(None)).values(
+                    revoked_by=actor_id, revoked_at=at)).rowcount != 1:
+                return None
+            return dict(c.execute(select(rules.c.source, rules.c.name, rules.c.arch, rules.c.version)
+                                  .where(rules.c.id == rule_id)).mappings().one())
 
     @staticmethod
     def _software_key(source: str, name: str, arch: str) -> Any:

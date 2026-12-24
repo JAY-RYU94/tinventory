@@ -27,7 +27,8 @@ class AccountRepository(AccountLookup, ABC):
     def list_tokens(self) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def revoke_token(self, token_id: str) -> bool: ...
+    def revoke_token(self, token_id: str) -> dict[str, Any] | None:
+        """회수한 토큰의 정보(해시 제외). 없으면 None."""
 
     @abstractmethod
     def login_attempt(self, key: str, now: int) -> int: ...

@@ -28,6 +28,7 @@ from swinventory.server.services.ingest import IngestService  # noqa: E402
 from swinventory.server.vulnerabilities import VulnerabilityFeedService  # noqa: E402
 
 ADMIN_TOKEN = "security-ui-admin-token"
+READ_TOKEN = "security-ui-read-token"
 ADMIN_PASSWORD = "Security-UI-Admin!234"
 REQUEST_PASSWORD = "Security-UI-Request!234"
 HOST_ID = "ab" * 16
@@ -54,7 +55,7 @@ def app_site(tmp_path_factory):
         containers=[], k8s=None, collected=["os", "kernel", "software.dpkg"], errors={})
     IngestService(repo, clock=lambda: now).ingest(snapshot)
     feed_env = {"SWINV_JWT_SECRET": "security-ui-test-key-" + "x" * 40}
-    settings = ApiSettings(admin_tokens=(ADMIN_TOKEN,))
+    settings = ApiSettings(admin_tokens=(ADMIN_TOKEN,), read_tokens=(READ_TOKEN,))
     setup_app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root)
     with TestClient(setup_app) as client:
         headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
@@ -180,7 +181,7 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
         settings_url = f"{app_site['base']}/#/settings"
-        for token in (app_site["request_token"], ADMIN_TOKEN, app_site["admin_token"]):
+        for token in (READ_TOKEN, ADMIN_TOKEN, app_site["admin_token"]):
             context = browser.new_context()
             context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
             page = context.new_page()
@@ -306,29 +307,56 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         context.close(); browser.close()
 
 
+def test_requester_sees_only_the_screens_limited_to_assigned_hosts(app_site):
+    IngestService(app_site["repo"], clock=lambda: app_site["now"]).ingest(Snapshot(host_id="cd" * 16, hostname="other.corp.example",
+        collected_at=app_site["now"].isoformat(), agent_version="test", os=OsInfo("debian", "Debian 12", "12"), kernel=None, packages=[],
+        interfaces=[], ports=[], hardware=None, containers=[], k8s=None, collected=["os"], errors={}))
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
+        page = context.new_page()
+        refused = []
+        page.on("response", lambda response: refused.append(response.url) if response.status == 403 else None)
+        page.goto(app_site["base"])
+        expect(page).to_have_url(re.compile(r"#/hosts$"))
+        expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
+        expect(page.get_by_text("other.corp.example")).to_have_count(0)
+        menu = page.get_by_role("navigation", name="주 메뉴")
+        assert menu.get_by_role("link").all_inner_texts() == ["호스트", "SW 사용 승인", "변경 이력"]
+        for name, heading in (("변경 이력", "변경 이력"), ("SW 사용 승인", "호스트별 승인 요청")):
+            menu.get_by_role("link", name=name, exact=True).click()
+            expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+        page.get_by_role("link", name="내 계정", exact=True).click()
+        expect(page.get_by_role("heading", name="내 계정", exact=True)).to_be_visible()
+        page.goto(f"{app_site['base']}/#/sw-requests/new")
+        page.get_by_role("link", name="ui01.corp.example", exact=True).click()
+        expect(page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
+        page.goto(f"{app_site['base']}/#/business-apps/allowlist")
+        expect(page.get_by_role("link", name="← SW 사용 승인")).to_be_visible()
+        assert refused == [], "메뉴에 보이는 화면이 권한 없는 API 를 부르지 않는다"
+        for hidden in ("assets", "settings", "business-apps", "users"):
+            page.goto(f"{app_site['base']}/#/{hidden}")
+            expect(page.get_by_role("alert")).to_contain_text("요청자 계정으로 볼 수 없는 화면입니다")
+        context.close()
+        browser.close()
+
+
 def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
     """분류·CVE 화면과 자산 권한·충돌 처리를 실제 세션으로 확인한다."""
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(f"{app_site['base']}/#/business-apps")
         expect(page.get_by_role("heading", name="업무용 앱")).to_be_visible()
         expect(page.get_by_role("link", name="Corp Tool")).to_be_visible()
-        expect(page.get_by_role("link", name="호스트에서 신청")).to_be_visible()
+        expect(page.get_by_role("link", name="호스트에서 신청")).to_have_count(0)
         page.screenshot(path=str(ARTIFACT_DIR / "business-apps-live-desktop.png"), full_page=True)
-
-        # 제품의 요청 진입점은 요청 가능 호스트를 보여 주고, 선택 후 호스트 설치표로 이동한다.
-        page.get_by_role("button", name="사용 승인 요청", exact=True).click()
-        chooser = page.get_by_role("dialog", name="호스트별 사용 승인 요청")
-        expect(chooser).to_be_visible()
-        chooser.get_by_role("link", name="ui01.corp.example", exact=True).click()
-        expect(page).to_have_url(re.compile(r"#/hosts/" + re.escape(HOST_ID) + r"\?section=software"))
-        expect(page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
         page.goto(f"{app_site['base']}/#/cves")
         expect(page.get_by_role("heading", name="취약점 영향 조회")).to_be_visible()
         page.get_by_role("button", name=CVE_ID, exact=True).click()
@@ -342,6 +370,14 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         admin_context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
         admin_context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
         admin_page = admin_context.new_page()
+        admin_page.goto(f"{app_site['base']}/#/business-apps")
+        # 제품의 요청 진입점은 요청 가능 호스트를 보여 주고, 선택 후 호스트 설치표로 이동한다.
+        admin_page.get_by_role("button", name="사용 승인 요청", exact=True).click()
+        chooser = admin_page.get_by_role("dialog", name="호스트별 사용 승인 요청")
+        expect(chooser).to_be_visible()
+        chooser.get_by_role("link", name="ui01.corp.example", exact=True).click()
+        expect(admin_page).to_have_url(re.compile(r"#/hosts/" + re.escape(HOST_ID) + r"\?section=software"))
+        expect(admin_page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
         admin_page.goto(f"{app_site['base']}/#/business-apps")
         admin_page.get_by_role("link", name="호스트에서 신청").click()
         expect(admin_page.get_by_role("heading", name="신청할 호스트 선택")).to_be_visible()

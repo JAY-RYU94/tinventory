@@ -131,6 +131,7 @@ export function startApp(workspace) {
   // ---------- 권한 ----------
   const isAdmin = () => role === "admin";
   const isAdminSession = () => role === "admin" && authKind === "session";
+  const REQUESTER_VIEWS = new Set(["hosts", "events", "cves", "sw-requests", "accounts"]); // 서버가 지정된 호스트로 거르는 화면
   const canSubmitSoftware = () => role === "admin" || (role === "request" && authKind === "session");
   // 조회 전용 토큰이면 관리자 전용 컨트롤을 끈다 — 폼을 채우고 눌러 본 뒤에야 403 을 만나지 않게 이유를 툴팁으로 남긴다.
   const adminNote = () => isAdmin() ? null : <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {ADMIN_ONLY}.</p>;
@@ -231,6 +232,10 @@ export function startApp(workspace) {
       if (!role && !(await loadRole())) return;
       if (mine !== generation) return;
       workspace.update({ role, authKind });
+      if (role === "request" && !REQUESTER_VIEWS.has(name) && path !== "business-apps/allowlist") {
+        if (name === "overview") { location.replace("#/hosts"); return; }
+        throw new Error("요청자 계정으로 볼 수 없는 화면입니다. 메뉴에서 다른 화면을 여세요.");
+      }
       const node = await VIEWS[name](segments.slice(1), query, () => mine === generation);
       if (mine === generation && node) {
         workspace.update({ view: { element: node } });

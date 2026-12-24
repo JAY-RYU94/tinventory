@@ -11,6 +11,7 @@ from typing import Callable, Mapping
 import jwt
 from fastapi import HTTPException
 
+from swinventory.server.audit import Recorder
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, InventoryRepository
 from swinventory.server.secrets import SecretBox
 from swinventory.server.timeutil import normalize_ts
@@ -195,15 +196,16 @@ class Accounts:
         except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
             return None
 
-    def roles(self, token: str) -> set[str]:
-        principal = self.principal(token)
-        if not principal:
-            return set()
+    @staticmethod
+    def roles_of(principal: dict) -> set[str]:
+        """요청자에게는 조회 역할이 없다. 지정된 호스트로 응답을 거르는 라우트만 요청자를 받는다(auth.HostScope)."""
         if principal["role"] == "admin":
             return {"admin", "request", "read"} if principal["kind"] == "session" else {"admin", "read"}
-        if principal["role"] == "request":
-            return {"request", "read"}
         return {principal["role"]}
+
+    def roles(self, token: str) -> set[str]:
+        principal = self.principal(token)
+        return self.roles_of(principal) if principal else set()
 
     @contextmanager
     def admin(self, token: str):
@@ -222,7 +224,7 @@ class Accounts:
             raise HTTPException(422, "수집 토큰은 사용자 없이 발급하세요.")
         return self._issue(user, role, "api", name, hours, host_id)
 
-    def change_password(self, token: str, current: str, new: str) -> None:
+    def change_password(self, token: str, current: str, new: str, record: Recorder) -> None:
         check_password(new)
         error = None
         with self.repo.auth_lock():
@@ -239,5 +241,6 @@ class Accounts:
                 error = HTTPException(400, "현재 비밀번호가 올바르지 않습니다.")
             else:
                 self.update_user(user["id"], {"password": new})
+                record("user.password_change", "user", user["id"], after={"username": user["username"], "password": "변경"})
         if error:
             raise error

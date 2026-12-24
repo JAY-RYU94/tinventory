@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from swinventory.server.audit import Recorder
 from swinventory.server.repo.approval import SoftwareApprovalRepository
 from swinventory.server.timeutil import normalize_ts
 
@@ -167,7 +168,15 @@ class SoftwareApprovalService:
                 "action": action, "reason": reason, "detail": detail, "approvals": approvals,
                 "revoke_approvals": revoke}
 
-    def decide_request(self, request_id: int, command: Action, expected_revision: int, actor_id: str, now: str) -> None:
+    @staticmethod
+    def _record(record: Recorder, item: dict, plan: dict) -> None:
+        """신청 하나의 처리 결과. 부르는 쪽이 연 트랜잭션 안에서 남긴다."""
+        product = {k: item[k] for k in ("source", "name", "arch", "version")}
+        reason = {"reason": plan["reason"]} if plan["reason"] else {}
+        record(f"request.{plan['action']}", "software_request", item["id"], before={**product, "status": item["status"]},
+               after={**product, "status": plan["values"].get("status", item["status"]), **plan["detail"], **reason})
+
+    def decide_request(self, request_id: int, command: Action, expected_revision: int, actor_id: str, now: str, record: Recorder) -> None:
         item = self._repo.get_software_request(request_id)
         if item is None:
             raise RequestNotFound("요청을 찾을 수 없습니다.")
@@ -178,8 +187,9 @@ class SoftwareApprovalService:
             self._repo.update_software_request(request_id, expected_revision, plan["values"], actor_id,
                 plan["action"], plan["reason"], plan["detail"], now, approvals=plan["approvals"],
                 revoke_approvals=plan["revoke_approvals"])
+        self._record(record, item, plan)
 
-    def decide_batch(self, batch_id: int, command: Action, revisions: dict[int, int], actor_id: str, now: str) -> None:
+    def decide_batch(self, batch_id: int, command: Action, revisions: dict[int, int], actor_id: str, now: str, record: Recorder) -> None:
         batch = self._repo.get_software_request_batch(batch_id, now)
         if batch is None or (command.action not in ADMIN_ACTIONS and batch["requester_id"] != actor_id):
             raise RequestNotFound("승인 요청을 찾을 수 없습니다.")
@@ -190,3 +200,5 @@ class SoftwareApprovalService:
                 raise RequestNotFound("승인 요청에 포함된 항목을 찾을 수 없습니다.")
             plans.append(self._plan(children[request_id], command, revision, actor_id, now))
         self._repo.update_software_request_batch(batch_id, plans, actor_id, now)
+        for plan in plans:
+            self._record(record, children[plan["request_id"]], plan)

@@ -54,15 +54,21 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
                 .where(t.c.token_hash == digest)).mappings().first()
             return dict(row) if row else None
 
+    @staticmethod
+    def _token_columns() -> list[Any]:
+        return [column for column in S.access_tokens.c if column.name != "token_hash"]
+
     def list_tokens(self) -> list[dict[str, Any]]:
         with self._conn() as c:
-            cols = [v for v in S.access_tokens.c if v.name != "token_hash"]
-            return [dict(row) for row in c.execute(select(*cols).where(S.access_tokens.c.kind == "api")
+            return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.kind == "api")
                 .order_by(S.access_tokens.c.created_at.desc())).mappings()]
 
-    def revoke_token(self, token_id: str) -> bool:
-        with self._conn(write=True) as c:
-            return c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(revoked=True)).rowcount > 0
+    def revoke_token(self, token_id: str) -> dict[str, Any] | None:
+        token = S.access_tokens.c.id == token_id
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(update(S.access_tokens).where(token).values(revoked=True))
+            row = c.execute(select(*self._token_columns()).where(token)).mappings().first()
+            return dict(row) if row else None
 
     def login_attempt(self, key: str, now: int) -> int:
         """해시된 IP/사용자 키의 15분 창을 센다. 만료 행은 같이 정리한다."""

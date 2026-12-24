@@ -14,6 +14,8 @@ from swinventory.server.api.models import strip_controls
 from swinventory.server.api.params import FORMAT
 from swinventory.server.assetview import canonical_ip
 from swinventory.server.assets import AssetService
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
@@ -115,10 +117,16 @@ def _matches(row: dict[str, Any], needle: str) -> bool:
     return any(needle in h.lower() for h in hay)
 
 
-def build_router(repo: InventoryRepository, service: AssetService, require_read: Callable[..., None],
-                 require_admin: Callable[..., None], clock: Callable[[], datetime]) -> APIRouter:
+_AUDITED = ("asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_id", "host_id", "note", "primary_owner", "secondary_owner")
+
+
+def _audited(asset: dict[str, Any] | None) -> dict[str, Any]:
+    return {key: asset[key] for key in _AUDITED} if asset else {}
+
+
+def build_router(repo: InventoryRepository, service: AssetService, access: Access, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1/assets")
-    read, admin = [Depends(require_read)], [Depends(require_admin)]
+    read, admin = [Depends(access.read)], [Depends(access.admin)]
 
     def now() -> str:
         return normalize_ts(clock())
@@ -166,7 +174,7 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
         return service.book().summary()
 
     @router.post("/import", dependencies=admin)
-    def import_csv(body: AssetCsvImportIn) -> dict[str, Any]:
+    def import_csv(body: AssetCsvImportIn, record: Recorder = Depends(access.audited)) -> dict[str, Any]:
         assets_by_no = {asset["asset_no"].casefold(): asset for asset in repo.list_assets()}
         normalized_rows: list[dict[str, Any]] = []
         seen: dict[str, int] = {}
@@ -263,6 +271,10 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
                     saved = repo.get_asset(asset_id)
                     if saved is not None:
                         assets_by_no[saved["asset_no"].casefold()] = saved
+                    if existing is None:
+                        record("asset.create", "asset", asset_id, after=_audited(saved))
+                    else:
+                        record("asset.update", "asset", asset_id, before=_audited(existing), after=_audited(saved))
                     imported.append({"line": line, "asset_no": asset_no, "action": action})
         except HTTPException:
             raise
@@ -284,16 +296,19 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
         return row
 
     @router.post("", dependencies=admin, status_code=201)
-    def create(body: AssetIn) -> dict:
+    def create(body: AssetIn, record: Recorder = Depends(access.audited)) -> dict:
         values = validate(body, None)
         try:
-            asset_id = repo.create_asset(values, now())
+            with repo.transaction():
+                asset_id = repo.create_asset(values, now())
+                saved = repo.get_asset(asset_id)
+                record("asset.create", "asset", asset_id, after=_audited(saved))
         except ConflictError:
             raise HTTPException(409, "자산번호 또는 호스트 연결이 이미 사용 중이다") from None
-        return repo.get_asset(asset_id) or {}
+        return saved or {}
 
     @router.put("/{asset_id}", dependencies=admin)
-    def update(asset_id: int, body: AssetIn) -> dict:
+    def update(asset_id: int, body: AssetIn, record: Recorder = Depends(access.audited)) -> dict:
         current = repo.get_asset(asset_id)
         if current is None:
             raise HTTPException(404, "asset not found")
@@ -301,21 +316,27 @@ def build_router(repo: InventoryRepository, service: AssetService, require_read:
         # 유지하지만 revision 을 전진시켜 다른 열린 폼이 그 변경을 덮어쓰지 못하게 한다.
         values = validate(body, asset_id)
         try:
-            if not repo.update_asset(asset_id, values, now(), body.expected_revision):
-                raise HTTPException(404, "asset not found")
+            with repo.transaction():
+                if not repo.update_asset(asset_id, values, now(), body.expected_revision):
+                    raise HTTPException(404, "asset not found")
+                saved = repo.get_asset(asset_id)
+                record("asset.update", "asset", asset_id, before=_audited(current), after=_audited(saved))
         except ConflictError as exc:
             message = ("자산이 다른 사용자에 의해 변경되었습니다. 최신 값을 다시 불러오세요."
                        if "revision changed" in str(exc) else "자산번호 또는 호스트 연결이 이미 사용 중이다")
             raise HTTPException(409, message) from None
-        return repo.get_asset(asset_id) or {}
+        return saved or {}
 
     @router.delete("/{asset_id}", dependencies=admin)
-    def delete(asset_id: int) -> dict:
+    def delete(asset_id: int, record: Recorder = Depends(access.audited)) -> dict:
         children = [a["asset_no"] for a in repo.list_assets() if a["parent_asset_id"] == asset_id]
         if children:
             raise HTTPException(409, f"이 장비 위에 VM 이 있어 삭제할 수 없다: {', '.join(children[:10])}")
-        if not repo.delete_asset(asset_id):
-            raise HTTPException(404, "asset not found")
+        with repo.transaction():
+            asset = repo.get_asset(asset_id)
+            if asset is None or not repo.delete_asset(asset_id):
+                raise HTTPException(404, "asset not found")
+            record("asset.delete", "asset", asset_id, before=_audited(asset))
         return {"deleted": asset_id}
 
     return router

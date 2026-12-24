@@ -557,12 +557,10 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             expect(page.locator("#host-software")).to_have_attribute("open", "")
             expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(0)
 
-            # 범위 밖 호스트는 요청할 수 없지만, 자산 미등록이어도 허용 범위면 선택할 수 있다.
+            # 범위 밖 호스트는 존재 여부도 알리지 않는다. 자산 미등록이어도 허용 범위면 선택할 수 있다.
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['outside_host_id']}?section=software")
-            expect(page.get_by_role("heading", name="batch-ui-02.corp.example")).to_be_visible()
-            expect(page.get_by_text("이 호스트는 요청 권한 범위에 없습니다.", exact=False)).to_be_visible()
-            expect(page.locator(".batch-selection-checkbox")).to_have_count(0)
-            expect(page.get_by_role("button", name="선택 항목 승인 요청", exact=True)).to_be_disabled()
+            expect(page.get_by_role("alert")).to_contain_text("host not found")
+            expect(page.get_by_text("batch-ui-02.corp.example")).to_have_count(0)
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}?section=software")
             expect(page.get_by_role("heading", name="batch-ui-unregistered.corp.example")).to_be_visible()
             expect(page.locator(".batch-selection-checkbox:enabled")).to_have_count(2)

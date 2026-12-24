@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from swinventory.server.api.models import IngestSnapshot
+from swinventory.server.auth import Access
 from swinventory.server.services.ingest import FutureSnapshotError, IngestService
 
 
-def build_router(service: IngestService, ingest_credential: Callable[..., str | None]) -> APIRouter:
+def build_router(service: IngestService, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
     @router.post("/ingest")
-    def ingest(body: IngestSnapshot, allowed_host: str | None = Depends(ingest_credential)) -> dict:
+    def ingest(body: IngestSnapshot, allowed_host: str | None = Depends(access.ingest)) -> dict:
         if allowed_host is not None and allowed_host != body.host_id:
             raise HTTPException(403, "이 호스트에 대한 수집 권한이 없습니다.")
         try:

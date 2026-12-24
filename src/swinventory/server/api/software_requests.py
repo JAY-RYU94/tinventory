@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access, HostScope
 from swinventory.server.repo.approval import SoftwareApprovalRepository
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, DecisionConflict,
@@ -241,9 +243,9 @@ def _conflict_message(error: ConflictError) -> str:
 
 
 def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_service: AssetService,
-                 require_read: Callable[..., None], require_admin: Callable[..., None],
-                 caller_role: Callable[..., str], clock: Callable[[], datetime]) -> APIRouter:
+                 access: Access, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1")
+    read, admin = [Depends(access.read)], [Depends(access.admin)]
     service = SoftwareApprovalService(repo)
 
     def approval_access(authorization: str | None) -> ApprovalAccess:
@@ -288,18 +290,19 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return batch
 
     def describe_batch(batch: dict, authorization: str | None, now: str) -> dict:
-        access = approval_access(authorization)
-        batch["items"] = [service.describe(item, access, now) for item in batch["items"]]
+        viewer = approval_access(authorization)
+        batch["items"] = [service.describe(item, viewer, now) for item in batch["items"]]
         return enrich_batch(batch)
 
-    def approval_role(role: str = Depends(caller_role)) -> str:
+    def approval_role(role: str = Depends(access.caller_role)) -> str:
         if role not in {"admin", "request"}:
             raise HTTPException(403, "요청 권한 또는 관리자 권한이 필요합니다.")
         return role
 
     approval_role.required_role = "request"  # 관리자는 상위 권한으로 허용되며 조회 역할은 차단된다.
+    approver = [Depends(approval_role)]
 
-    @router.get("/software-products", dependencies=[Depends(require_read)])
+    @router.get("/software-products", dependencies=read)
     def products(q: str = Query("", max_length=200), category: str | None = Query(None),
                  page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)):
         if category is not None and category not in _CATEGORIES:
@@ -307,10 +310,10 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         total, items = repo.list_software_products(q.strip(), category, (page - 1) * page_size, page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    @router.get("/hosts/{host_id}/software-summary", dependencies=[Depends(require_read)])
-    def host_software_summary(host_id: str, role: str = Depends(caller_role),
+    @router.get("/hosts/{host_id}/software-summary")
+    def host_software_summary(host_id: str, role: str = Depends(access.caller_role), scope: HostScope = Depends(access.host_scope),
                               authorization: str | None = Header(None)):
-        host = repo.get_host(host_id)
+        host = repo.get_host(host_id) if scope.allows(host_id) else None
         if host is None:
             raise HTTPException(404, "호스트를 찾을 수 없습니다.")
         include_request_state = role in {"admin", "request"}
@@ -321,37 +324,40 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                                            include_request_state=include_request_state)
         return {"host_id": host_id, "last_seen": host.last_seen, "items": items}
 
-    @router.get("/software-classification-history", dependencies=[Depends(require_read)])
+    @router.get("/software-classification-history", dependencies=read)
     def classification_history(source: str = Query(min_length=1, max_length=64),
                                name: str = Query(min_length=1, max_length=512), arch: str = Query("", max_length=32)):
         return repo.software_classification_history(source, name, arch)
 
-    @router.get("/software-preapprovals", dependencies=[Depends(require_read)])
+    @router.get("/software-preapprovals", dependencies=[Depends(access.signed_in)])
     def preapprovals(q: str = Query("", max_length=200), page: int = Query(1, ge=1),
                      page_size: int = Query(50, ge=1, le=200)):
         total, items = repo.list_software_preapprovals(q.strip(), (page - 1) * page_size, page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    @router.post("/software-preapprovals", status_code=201, dependencies=[Depends(require_admin)])
-    def register_preapproval(body: BatchItem, authorization: str | None = Header(None)):
+    @router.post("/software-preapprovals", status_code=201, dependencies=admin)
+    def register_preapproval(body: BatchItem, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         try:
             with accounts.admin(_bearer(authorization)):
                 actor = _actor(accounts, authorization, "admin")
                 rule_id = repo.register_software_preapproval(body.model_dump(), actor["user_id"], normalize_ts(clock()))
+                record("preapproval.create", "preapproval", rule_id, after=body.model_dump())
             return {"id": rule_id}
         except ConflictError:
             raise HTTPException(409, "이미 중앙 허용 목록에 등록된 소프트웨어입니다.") from None
 
-    @router.delete("/software-preapprovals/{rule_id}", dependencies=[Depends(require_admin)])
-    def revoke_preapproval(rule_id: int, authorization: str | None = Header(None)):
+    @router.delete("/software-preapprovals/{rule_id}", dependencies=admin)
+    def revoke_preapproval(rule_id: int, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         with accounts.admin(_bearer(authorization)):
             actor = _actor(accounts, authorization, "admin")
-            if not repo.revoke_software_preapproval(rule_id, actor["user_id"], normalize_ts(clock())):
+            rule = repo.revoke_software_preapproval(rule_id, actor["user_id"], normalize_ts(clock()))
+            if rule is None:
                 raise HTTPException(404, "유효한 중앙 허용 항목을 찾을 수 없습니다.")
+            record("preapproval.revoke", "preapproval", rule_id, before=rule)
         return {"id": rule_id}
 
-    @router.put("/software-products/classification", dependencies=[Depends(require_admin)])
-    def classify(body: Classification, authorization: str | None = Header(None)):
+    @router.put("/software-products/classification", dependencies=admin)
+    def classify(body: Classification, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if body.category not in _CATEGORIES:
             raise HTTPException(422, "분류값을 확인하세요.")
         if not body.evidence:
@@ -360,29 +366,32 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         try:
             with accounts.admin(_bearer(authorization)):
                 actor = _actor(accounts, authorization, "admin")
-                return repo.set_software_classification(body.source, body.name, body.arch, values,
+                previous = repo.get_software_classification(body.source, body.name, body.arch)
+                saved = repo.set_software_classification(body.source, body.name, body.arch, values,
                     actor["user_id"], normalize_ts(clock()), body.expected_revision)
+                record("software.classify", "software", f"{body.source}/{body.name}/{body.arch}", before={k: previous[k] for k in values} if previous else {}, after=values)
+                return saved
         except KeyError:
             raise HTTPException(404, "설치 인벤토리에서 소프트웨어를 찾을 수 없습니다.") from None
         except ConflictError:
             raise HTTPException(409, "분류가 다른 관리자로부터 변경되었습니다. 최신 값을 다시 불러오세요.") from None
 
-    @router.get("/software-request-scopes/me", dependencies=[Depends(approval_role)])
+    @router.get("/software-request-scopes/me", dependencies=approver)
     def my_scope(authorization: str | None = Header(None)):
         actor = _request_actor(accounts, authorization)
         if actor["user_role"] == "admin":
             return {"user_id": actor["user_id"], "all_hosts": True, "host_ids": []}
         return {"user_id": actor["user_id"], "host_ids": repo.get_software_request_scope(actor["user_id"])}
 
-    @router.get("/software-request-scopes/{user_id}", dependencies=[Depends(require_admin)])
+    @router.get("/software-request-scopes/{user_id}", dependencies=admin)
     def get_scope(user_id: str):
         user = repo.get_user(user_id)
         if not user or user["role"] != "request":
             raise HTTPException(404, "요청 권한이 있는 사용자를 찾을 수 없습니다.")
         return {"user_id": user_id, "host_ids": repo.get_software_request_scope(user_id)}
 
-    @router.put("/software-request-scopes/{user_id}", dependencies=[Depends(require_admin)])
-    def set_scope(user_id: str, body: dict, authorization: str | None = Header(None)):
+    @router.put("/software-request-scopes/{user_id}", dependencies=admin)
+    def set_scope(user_id: str, body: dict, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if set(body) != {"host_ids"} or not isinstance(body.get("host_ids"), list) or len(body["host_ids"]) > 1000:
             raise HTTPException(422, "host_ids 배열을 입력하세요.")
         host_ids = body["host_ids"]
@@ -396,10 +405,12 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                 raise HTTPException(422, f"등록된 호스트가 아닙니다: {host_id}")
         with accounts.admin(_bearer(authorization)):
             actor = _actor(accounts, authorization, "admin")
+            previous = repo.get_software_request_scope(user_id)
             repo.replace_software_request_scope(user_id, host_ids, actor["user_id"], normalize_ts(clock()))
+            record("request_scope.update", "user", user_id, before={"host_ids": sorted(previous)}, after={"host_ids": sorted(host_ids)})
         return {"user_id": user_id, "host_ids": sorted(host_ids)}
 
-    @router.get("/software-request-scopes/{user_id}/history", dependencies=[Depends(require_admin)])
+    @router.get("/software-request-scopes/{user_id}/history", dependencies=admin)
     def scope_history(user_id: str):
         user = repo.get_user(user_id)
         if not user or user["role"] != "request":
@@ -410,8 +421,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         if actor["user_role"] == "request" and not set(host_ids).issubset(repo.get_software_request_scope(actor["user_id"])):
             raise HTTPException(403, "요청 권한 범위에 포함된 호스트만 선택할 수 있습니다.")
 
-    @router.post("/software-requests", status_code=201, dependencies=[Depends(approval_role)])
-    def create_request(body: NewRequest, authorization: str | None = Header(None)):
+    @router.post("/software-requests", status_code=201, dependencies=approver)
+    def create_request(body: NewRequest, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         at = normalize_ts(clock())
         try:
             with repo.auth_lock():
@@ -427,6 +438,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                     "version": body.version, "purpose": body.purpose, "assignee_id": None,
                     "due_at": None, "approval_until": None, "decision_reason": "",
                 }, body.host_ids, actor["user_id"], at)
+                record("request.create", "software_request", request_id, after=body.model_dump())
                 return service.describe(repo.get_software_request(request_id), approval_access(authorization), at)
         except ConflictError as exc:
             kind = str(exc)
@@ -440,8 +452,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
-    @router.post("/software-request-batches", status_code=201, dependencies=[Depends(approval_role)])
-    def create_request_batch(body: NewBatch, authorization: str | None = Header(None)):
+    @router.post("/software-request-batches", status_code=201, dependencies=approver)
+    def create_request_batch(body: NewBatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         at = normalize_ts(clock())
         try:
             with repo.auth_lock():
@@ -460,9 +472,11 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                     for selected, item in zip(body.items, items):
                         individual = {**batch, "purpose": selected.purpose or body.purpose}
                         batch_id = repo.create_software_request_batch(individual, [item], actor["user_id"], at)
+                        record("request.create", "software_request_batch", batch_id, after={**individual, "items": [item]})
                         receipts.append({**item, "id": batch_id, "batch_no": f"SWB-{batch_id:06d}"})
                     return {"host_id": body.host_id, "batches": receipts}
                 batch_id = repo.create_software_request_batch(batch, items, actor["user_id"], at)
+                record("request.create", "software_request_batch", batch_id, after={**batch, "items": items})
             batch = repo.get_software_request_batch(batch_id, at)
             if batch is None:
                 raise HTTPException(500, "승인 요청을 만들지 못했습니다.")
@@ -478,7 +492,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
-    @router.get("/software-request-batches", dependencies=[Depends(require_read)])
+    @router.get("/software-request-batches")
     def request_batches(role: str = Depends(approval_role), authorization: str | None = Header(None),
                         q: str = Query("", max_length=200), scope: str = Query("all"),
                         status: str | None = Query(None), host: str | None = Query(None, max_length=128),
@@ -514,7 +528,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             enrich_batch(item, asset_book)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    @router.get("/software-request-batches/{batch_id}", dependencies=[Depends(require_read)])
+    @router.get("/software-request-batches/{batch_id}")
     def request_batch_detail(batch_id: int, role: str = Depends(approval_role),
                              authorization: str | None = Header(None)):
         now = normalize_ts(clock())
@@ -527,16 +541,16 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                 raise HTTPException(404, "승인 요청을 찾을 수 없습니다.")
         return describe_batch(batch, authorization, now)
 
-    @router.post("/software-request-batches/{batch_id}/actions", dependencies=[Depends(require_read)])
+    @router.post("/software-request-batches/{batch_id}/actions")
     def request_batch_action(batch_id: int, body: BatchAction, role: str = Depends(approval_role),
-                             authorization: str | None = Header(None)):
+                             authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         now = normalize_ts(clock())
         with decision_errors(), decision_actor(authorization, role, body.action) as actor_id:
             revisions = {item.request_id: item.expected_revision for item in body.items}
-            service.decide_batch(batch_id, body, revisions, actor_id, now)
+            service.decide_batch(batch_id, body, revisions, actor_id, now, record)
             return describe_batch(repo.get_software_request_batch(batch_id, now), authorization, now)
 
-    @router.get("/software-requests", dependencies=[Depends(require_read)])
+    @router.get("/software-requests")
     def requests(role: str = Depends(approval_role), authorization: str | None = Header(None),
                  status: str | None = Query(None), q: str = Query("", max_length=200),
                  scope: str | None = Query(None), pending: bool = False, mine: bool = False,
@@ -577,7 +591,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             security_impact=security_impact)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    @router.get("/software-requests/{request_id}", dependencies=[Depends(require_read)])
+    @router.get("/software-requests/{request_id}")
     def request_detail(request_id: int, role: str = Depends(approval_role), authorization: str | None = Header(None)):
         item = repo.get_software_request(request_id)
         if item is None:
@@ -588,12 +602,12 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                 raise HTTPException(404, "요청을 찾을 수 없습니다.")
         return service.describe(item, approval_access(authorization), normalize_ts(clock()))
 
-    @router.post("/software-requests/{request_id}/actions", dependencies=[Depends(require_read)])
+    @router.post("/software-requests/{request_id}/actions")
     def request_action(request_id: int, body: RequestAction, role: str = Depends(approval_role),
-                       authorization: str | None = Header(None)):
+                       authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         now = normalize_ts(clock())
         with decision_errors(), decision_actor(authorization, role, body.action) as actor_id:
-            service.decide_request(request_id, body, body.expected_revision, actor_id, now)
+            service.decide_request(request_id, body, body.expected_revision, actor_id, now, record)
             return service.describe(repo.get_software_request(request_id), approval_access(authorization), now)
 
     return router

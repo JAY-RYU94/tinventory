@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access, Caller
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
 
 
@@ -48,8 +50,9 @@ def bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def build_router(accounts: Accounts, require_read, require_admin, require_scoped_ingest: bool = False) -> APIRouter:
+def build_router(accounts: Accounts, access: Access, require_scoped_ingest: bool = False) -> APIRouter:
     router = APIRouter(prefix="/v1")
+    admin = [Depends(access.admin)]
 
     @router.post("/auth/login")
     async def login(request: Request, response: Response):
@@ -63,49 +66,52 @@ def build_router(accounts: Accounts, require_read, require_admin, require_scoped
         password = body.password.get_secret_value()
         return accounts.login(body.username, password, ip, ip_attempt_recorded=True)
 
-    @router.get("/auth/me", dependencies=[Depends(require_read)])
-    def me(authorization: str | None = Header(None)):
-        token = bearer(authorization)
-        if "admin" in accounts.legacy_roles(token):
-            return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID}
-        p = accounts.principal(token)
+    @router.get("/auth/me")
+    def me(caller: Caller = Depends(access.signed_in)):
+        p = caller.principal
         if p:
             return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"]}
-        return {"username": None, "kind": "legacy", "user_id": None}
+        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None}
 
-    @router.post("/auth/logout", dependencies=[Depends(require_read)])
-    def logout(authorization: str | None = Header(None)):
-        with accounts.repo.auth_lock():
-            p = accounts.principal(bearer(authorization))
-            if p:
-                accounts.repo.revoke_token(p["id"])
+    @router.post("/auth/logout")
+    def logout(caller: Caller = Depends(access.signed_in)):
+        if caller.principal:
+            with accounts.repo.auth_lock():
+                accounts.repo.revoke_token(caller.principal["id"])
         return {"ok": True}
 
-    @router.post("/auth/password", dependencies=[Depends(require_read)])
-    def password(body: Password, authorization: str | None = Header(None)):
-        accounts.change_password(bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value())
+    @router.post("/auth/password", dependencies=[Depends(access.signed_in)])
+    def password(body: Password, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        accounts.change_password(bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), record)
         return {"ok": True}
 
-    @router.get("/users", dependencies=[Depends(require_admin)])
+    @router.get("/users", dependencies=admin)
     def users():
         return accounts.repo.list_users()
 
-    @router.post("/users", status_code=201, dependencies=[Depends(require_admin)])
-    def new_user(body: NewUser, authorization: str | None = Header(None)):
+    @router.post("/users", status_code=201, dependencies=admin)
+    def new_user(body: NewUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         with accounts.admin(bearer(authorization)):
-            return accounts.create_user(body.username, body.password.get_secret_value(), body.role)
+            user = accounts.create_user(body.username, body.password.get_secret_value(), body.role)
+            record("user.create", "user", user["id"], after={k: user[k] for k in ("username", "role", "active")})
+            return user
 
-    @router.patch("/users/{user_id}", dependencies=[Depends(require_admin)])
-    def change_user(user_id: str, body: ChangeUser, authorization: str | None = Header(None)):
+    @router.patch("/users/{user_id}", dependencies=admin)
+    def change_user(user_id: str, body: ChangeUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         values = body.model_dump(exclude_unset=True)
         if any(v is None for v in values.values()):
             raise HTTPException(422, "값을 비워서 변경할 수 없습니다.")
         if body.password is not None:
             values["password"] = body.password.get_secret_value()
         with accounts.admin(bearer(authorization)):
-            return accounts.update_user(user_id, values)
+            before = accounts.repo.get_user(user_id) or {}
+            user = accounts.update_user(user_id, dict(values))
+            shown = ("username", "role", "active")
+            record("user.update", "user", user_id, before={k: before[k] for k in shown},
+                   after={**{k: user[k] for k in shown}, **({"password": "초기화"} if "password" in values else {})})
+            return user
 
-    @router.get("/tokens", dependencies=[Depends(require_admin)])
+    @router.get("/tokens", dependencies=admin)
     def tokens():
         users = {u["id"]: u for u in accounts.repo.list_users()}
         now = int(accounts.clock().timestamp())
@@ -117,8 +123,8 @@ def build_router(accounts: Accounts, require_read, require_admin, require_scoped
                 else "유효")
         return rows
 
-    @router.post("/tokens", status_code=201, dependencies=[Depends(require_admin)])
-    def new_token(body: NewToken, response: Response, authorization: str | None = Header(None)):
+    @router.post("/tokens", status_code=201, dependencies=admin)
+    def new_token(body: NewToken, response: Response, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if not body.name.strip() or any(ord(c) < 32 for c in body.name):
             raise HTTPException(422, "토큰 이름에 제어문자를 넣을 수 없습니다.")
         if body.host_id is not None and (body.role != "ingest" or body.host_id != body.host_id.strip() or has_control(body.host_id)):
@@ -127,13 +133,18 @@ def build_router(accounts: Accounts, require_read, require_admin, require_scoped
             raise HTTPException(422, "호스트 ID를 지정해야 수집 토큰을 발급할 수 있습니다.")
         response.headers["Cache-Control"] = "no-store"
         with accounts.admin(bearer(authorization)):
-            return accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)
+            token = accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)
+            record("token.create", "token", token["id"], after={"name": body.name.strip(), "role": body.role, "user_id": body.user_id,
+                                                               "host_id": body.host_id, "expires_at": token["expires_at"]})
+            return token
 
-    @router.delete("/tokens/{token_id}", dependencies=[Depends(require_admin)])
-    def revoke(token_id: str, authorization: str | None = Header(None)):
+    @router.delete("/tokens/{token_id}", dependencies=admin)
+    def revoke(token_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         with accounts.admin(bearer(authorization)):
-            if not accounts.repo.revoke_token(token_id):
+            token = accounts.repo.revoke_token(token_id)
+            if token is None:
                 raise HTTPException(404, "토큰을 찾을 수 없습니다.")
+            record("token.revoke", "token", token_id, before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
         return {"ok": True}
 
     return router

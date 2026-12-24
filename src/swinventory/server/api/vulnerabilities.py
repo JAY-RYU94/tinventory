@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access, HostScope
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
@@ -56,29 +58,29 @@ def _bearer(authorization: str | None) -> str:
 
 
 def build_router(repo: InventoryRepository, accounts: Accounts, feeds: VulnerabilityFeedService,
-                 require_read: Callable[..., None], require_admin: Callable[..., None],
-                 clock: Callable) -> APIRouter:
+                 access: Access, clock: Callable) -> APIRouter:
     router = APIRouter(prefix="/v1")
+    read, admin = [Depends(access.read)], [Depends(access.admin)]
 
-    @router.get("/vulnerability-feeds", dependencies=[Depends(require_read)])
+    @router.get("/vulnerability-feeds", dependencies=read)
     def feeds_status():
         return repo.vulnerability_feed_status()
 
-    @router.get("/vulnerability-products", dependencies=[Depends(require_read)])
+    @router.get("/vulnerability-products", dependencies=read)
     def vulnerability_products(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200)):
         return {"items": repo.vulnerability_product_search(q.strip(), limit)}
 
-    @router.post("/vulnerabilities/sync", dependencies=[Depends(require_admin)])
-    def sync(authorization: str | None = Header(None)):
+    @router.post("/vulnerabilities/sync", dependencies=admin)
+    def sync(authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         # 개인 관리자 세션만 호출 가능하다. 환경 API 키/토큰은 URL·응답·감사 기록에 넣지 않는다.
         principal = accounts.principal(_bearer(authorization))
         if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
             raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
         with accounts.admin(_bearer(authorization)):
-            pass
+            record("vulnerability.sync", "vulnerability_feed", "all")
         return feeds.sync()
 
-    @router.get("/vulnerabilities", dependencies=[Depends(require_read)])
+    @router.get("/vulnerabilities")
     def vulnerabilities(q: str = Query("", max_length=200), kev: bool = False,
                         impact: str | None = Query(None), host: str | None = Query(None, max_length=128),
                         product_source: str | None = Query(None, min_length=1, max_length=64),
@@ -86,7 +88,10 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
                         page: int = Query(1, ge=1),
-                        page_size: int = Query(50, ge=1, le=200)):
+                        page_size: int = Query(50, ge=1, le=200), scope: HostScope = Depends(access.host_scope)):
+        """요청자는 지정된 호스트 하나를 host 로 골라야 한다(전체 집계에는 다른 호스트의 수가 섞인다)."""
+        if scope.host_ids is not None and (host is None or not scope.allows(host)):
+            raise HTTPException(403, "요청 권한 범위에 포함된 호스트를 host 로 지정하세요.")
         if impact is not None and impact not in _IMPACT:
             raise HTTPException(422, "영향 상태를 확인하세요.")
         total, items = repo.list_vulnerabilities(q=q.strip(), kev_only=kev, impact_status=impact,
@@ -96,13 +101,18 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
         return {"items": items, "total": total, "page": page, "page_size": page_size,
                 "feeds": repo.vulnerability_feed_status()}
 
-    @router.get("/vulnerabilities/{cve_id}", dependencies=[Depends(require_read)])
-    def vulnerability(cve_id: str):
+    @router.get("/vulnerabilities/{cve_id}")
+    def vulnerability(cve_id: str, scope: HostScope = Depends(access.host_scope)):
         if not _CVE.fullmatch(cve_id):
             raise HTTPException(422, "CVE ID 형식을 확인하세요.")
         row = repo.vulnerability_detail(cve_id)
         if row is None:
             raise HTTPException(404, "CVE를 찾을 수 없습니다.")
+        if scope.host_ids is not None:  # 요청자에게는 지정된 호스트에 설치된 제품만 보인다
+            for match in row["matches"]:
+                for field in ("installations", "observed_installations"):
+                    match[field] = scope.filter(match[field])
+            row["matches"] = [match for match in row["matches"] if match["observed_installations"]]
         book = AssetService(repo).book()
         for match in row["matches"]:
             for field in ("installations", "observed_installations"):
@@ -112,8 +122,8 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
                         ("asset_id", "asset_no", "primary_owner", "secondary_owner")})
         return row
 
-    @router.put("/vulnerabilities/matches", dependencies=[Depends(require_admin)])
-    def set_match(body: ProductMatch, authorization: str | None = Header(None)):
+    @router.put("/vulnerabilities/matches", dependencies=admin)
+    def set_match(body: ProductMatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if body.status == "affected_confirmed" and not body.affected_versions:
             raise HTTPException(422, "영향을 확인한 정확한 설치 버전을 한 개 이상 입력하세요.")
         if body.status != "affected_confirmed" and body.affected_versions:
@@ -124,8 +134,12 @@ def build_router(repo: InventoryRepository, accounts: Accounts, feeds: Vulnerabi
         values = {k: getattr(body, k) for k in ("status", "evidence", "conditions", "affected_versions")}
         try:
             with accounts.admin(_bearer(authorization)):
-                return repo.update_vulnerability_match(body.cve_id, body.source, body.name, body.arch, values,
+                previous = repo.get_vulnerability_match(body.cve_id, body.source, body.name, body.arch)
+                saved = repo.update_vulnerability_match(body.cve_id, body.source, body.name, body.arch, values,
                     principal["user_id"], normalize_ts(clock()), body.expected_revision)
+                record("vulnerability.match", "vulnerability", f"{body.cve_id} {body.source}/{body.name}/{body.arch}",
+                       before={k: previous[k] for k in values} if previous else {}, after=values)
+                return saved
         except KeyError as exc:
             if str(exc) == "'CVE not found'":
                 raise HTTPException(404, "CVE를 찾을 수 없습니다.") from None

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from typing import Any
+from typing import Any, Collection
 
 from sqlalchemy import Connection, and_, delete, distinct, exists, func, insert, select, update
 
@@ -15,15 +15,16 @@ from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key
 
 
 class SqlHostMethods(SqlMethods, HostRepository):
-    def set_tags(self, host_id: str, tags: dict[str, str]) -> bool:
-        with self._conn(write=True) as c:
+    def set_tags(self, host_id: str, tags: dict[str, str]) -> dict[str, str] | None:
+        with self.transaction(), self._conn(write=True) as c:
             if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id)).first() is None:
-                return False
+                return None
+            previous = self._tags_for(c, [host_id]).get(host_id, {})
             c.execute(delete(S.host_tags).where(S.host_tags.c.host_id == host_id))
             if tags:
                 c.execute(insert(S.host_tags), [{"host_id": host_id, "key": k, "value": v}
                                                 for k, v in tags.items()])
-        return True
+        return previous
 
     def delete_host(self, host_id: str) -> bool:
         with self.transaction(), self._conn(write=True) as c:
@@ -176,39 +177,32 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return [{**dict(r), "reboot_required": bool(r["reboot_required"]),
                  "tags": host_tags.get(r["host_id"], {})} for r in rows]
 
-    def list_events(self, host_id: str | None = None, event_type: str | None = None,
-                    since: str | None = None, limit: int | None = 100, offset: int = 0) -> list[dict[str, Any]]:
-        e, h = S.change_events, S.hosts
-        q = select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id)).order_by(e.c.id.desc())
+    @staticmethod
+    def _event_filters(host_id: str | None, event_type: str | None, since: str | None, host_ids: Collection[str] | None) -> list[Any]:
+        e = S.change_events
+        where = []
         if host_id:
-            q = q.where(e.c.host_id == host_id)
+            where.append(e.c.host_id == host_id)
         if event_type:
-            q = q.where(e.c.event_type == event_type)
+            where.append(e.c.event_type == event_type)
         if since:
-            q = q.where(e.c.occurred_at >= since)
-        if limit is not None:
-            q = q.limit(limit)
-        if offset:
-            q = q.offset(offset)
+            where.append(e.c.occurred_at >= since)
+        if host_ids is not None:
+            where.append(e.c.host_id.in_(sorted(host_ids)))
+        return where
+
+    def list_events(self, host_id: str | None = None, event_type: str | None = None,
+                    since: str | None = None, limit: int | None = 100, offset: int = 0, *,
+                    host_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
+        e, h = S.change_events, S.hosts
+        q = (select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id))
+             .where(*self._event_filters(host_id, event_type, since, host_ids)).order_by(e.c.id.desc()).limit(limit).offset(offset))
         with self._conn() as c:
-            rows = c.execute(q).mappings().all()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["detail"] = json.loads(d["detail"])
-            out.append(d)
-        return out
+            return [{**row, "detail": json.loads(row["detail"])} for row in c.execute(q).mappings()]
 
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
-                     since: str | None = None) -> int:
-        e = S.change_events
-        stmt = select(func.count()).select_from(e)
-        if host_id:
-            stmt = stmt.where(e.c.host_id == host_id)
-        if event_type:
-            stmt = stmt.where(e.c.event_type == event_type)
-        if since:
-            stmt = stmt.where(e.c.occurred_at >= since)
+                     since: str | None = None, *, host_ids: Collection[str] | None = None) -> int:
+        stmt = select(func.count()).select_from(S.change_events).where(*self._event_filters(host_id, event_type, since, host_ids))
         with self._conn() as c:
             return int(c.execute(stmt).scalar_one())
 

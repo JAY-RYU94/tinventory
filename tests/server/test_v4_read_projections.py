@@ -173,6 +173,8 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     assert own_exact["request_status"] == "approved" and own_exact["request_no"] == exact["request_no"]
     other = _user(client, "summary-other", "request")
     other_headers = _login(client, "summary-other")
+    assert client.get("/v1/hosts/host-a/software-summary", headers=other_headers).status_code == 404, "지정되지 않은 호스트는 보이지 않는다"
+    assert client.put(f"/v1/software-request-scopes/{other['id']}", headers=admin, json={"host_ids": ["host-a"]}).status_code == 200
     other_view = client.get("/v1/hosts/host-a/software-summary", headers=other_headers).json()
     other_exact = next(row for row in other_view["items"] if row["source"] == "dpkg" and row["version"] == "1.2.3")
     assert other_exact["request_status"] is None and other_exact["request_no"] is None

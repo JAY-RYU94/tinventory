@@ -13,6 +13,8 @@ from swinventory.server import containerview
 from swinventory.server.assets import AssetService
 from swinventory.server.api.params import FORMAT as _FORMAT
 from swinventory.server.api.params import parse_tags as _parse_tags
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access, HostScope
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
@@ -32,11 +34,10 @@ def _host_matches(host: dict[str, Any], needle: str) -> bool:
     return _has_text(host, _HOST_SEARCH, needle) or any(needle in ip.lower() for ip in host["ips"])
 
 
-def build_router(repo: InventoryRepository, require_read: Callable[..., None],
-                 require_admin: Callable[..., None], clock: Callable[[], datetime],
+def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], datetime],
                  stale_after_hours: float, load_policy: Callable[[], KernelPolicy], assets: AssetService) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    read = [Depends(require_read)]
+    read, admin = [Depends(access.read)], [Depends(access.admin)]
 
     def stale_before() -> str:
         return normalize_ts(clock() - timedelta(hours=stale_after_hours))
@@ -69,14 +70,14 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
             1 for h in repo.list_hosts() if policy.evaluate(h["os_family"], h["running"])[1] is False) if policy.active else 0
         return data
 
-    @router.get("/hosts", dependencies=read, response_model=None)
+    @router.get("/hosts", response_model=None)
     def hosts(tag: list[str] = Query(default=[]), ip: str | None = Query(None, max_length=64, description="이 IP 를 가진 호스트(정확히 일치)"),
               q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·OS 이름·자산번호·도메인·IP 부분 일치(대소문자 무시)"),
               status: str | None = Query(None, pattern="^(ok|error|stale)$", description="ok=정상, error=마지막 수집에 실패한 수집기가 있음, stale=수집이 끊김"),
-              fmt: str = _FORMAT) -> Response | list[dict]:
+              fmt: str = _FORMAT, scope: HostScope = Depends(access.host_scope)) -> Response | list[dict]:
         cutoff, policy = stale_before(), load_policy()
         out = []
-        for h in repo.list_hosts(_parse_tags(tag)):
+        for h in scope.filter(repo.list_hosts(_parse_tags(tag))):
             if ip is not None and ip not in h["ips"]:
                 continue
             with_status(h, cutoff)
@@ -89,9 +90,9 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
             return csv_response([{**h, "ips": ";".join(h["ips"])} for h in out], _HOST_CSV, "hosts.csv")   # CSV 에서만 ips 를 ';' 로 잇는다
         return out
 
-    @router.get("/hosts/{host_id}", dependencies=read)
-    def host(host_id: str) -> dict:
-        detail = repo.host_detail(host_id)
+    @router.get("/hosts/{host_id}")
+    def host(host_id: str, scope: HostScope = Depends(access.host_scope)) -> dict:
+        detail = repo.host_detail(host_id) if scope.allows(host_id) else None
         if detail is None:
             raise HTTPException(404, "host not found")
         with_status(detail["host"], stale_before())
@@ -102,21 +103,28 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
             detail["kernel"].update(min_kernel=minimum, compliant=compliant)
         return detail
 
-    @router.put("/hosts/{host_id}/tags", dependencies=[Depends(require_admin)])
-    def put_tags(host_id: str, tags: dict[str, str]) -> dict:
+    @router.put("/hosts/{host_id}/tags", dependencies=admin)
+    def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):
             raise HTTPException(422, "tag key 1~64자(':' 불가), value 255자 이하")
         if any(has_control(k) or has_control(v) for k, v in tags.items()):
             raise HTTPException(422, "tag 에 제어문자를 넣을 수 없다")
-        if not repo.set_tags(host_id, tags):
-            raise HTTPException(404, "host not found")
+        with repo.transaction():
+            previous = repo.set_tags(host_id, tags)
+            if previous is None:
+                raise HTTPException(404, "host not found")
+            record("host.tags", "host", host_id, before=previous, after=tags)
         return {"tags": tags}
 
-    @router.delete("/hosts/{host_id}", dependencies=[Depends(require_admin)])
-    def delete_host(host_id: str) -> dict:
+    @router.delete("/hosts/{host_id}", dependencies=admin)
+    def delete_host(host_id: str, record: Recorder = Depends(access.audited)) -> dict:
         """폐기된 서버 정리. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""
-        if not repo.delete_host(host_id):
-            raise HTTPException(404, "host not found")
+        with repo.transaction():
+            host = repo.get_host(host_id)
+            if host is None or not repo.delete_host(host_id):
+                raise HTTPException(404, "host not found")
+            record("host.delete", "host", host_id, before={"hostname": host.hostname, "os_name": host.os_name, "first_seen": host.first_seen,
+                                                           "last_seen": host.last_seen})
         return {"deleted": host_id}
 
     @router.get("/kernels", dependencies=read)
@@ -152,28 +160,29 @@ def build_router(repo: InventoryRepository, require_read: Callable[..., None],
                                        "latest_installed", "reboot_required", "asset_no", "kind", "domain", "tags"], "kernels-hosts.csv")
         return rows
 
-    @router.get("/events", dependencies=read, response_model=None)
+    @router.get("/events", response_model=None)
     def events(host: str | None = None, type: str | None = None, since: str | None = None,
                limit: int = Query(100, ge=1, le=1000), page: int | None = Query(None, ge=1),
-               page_size: int | None = Query(None, ge=1, le=500), fmt: str = _FORMAT) -> Response | list[dict] | dict:
+               page_size: int | None = Query(None, ge=1, le=500), fmt: str = _FORMAT,
+               scope: HostScope = Depends(access.host_scope)) -> Response | list[dict] | dict:
         try:
             since_ts = normalize_ts(since) if since else None
         except ValueError:
             raise HTTPException(422, "since 는 ISO-8601 형식이어야 한다") from None
+        where = {"host_id": host, "event_type": type, "since": since_ts, "host_ids": scope.host_ids}
         if fmt == "csv":
-            rows = assets.annotate(repo.list_events(host_id=host, event_type=type, since=since_ts, limit=None))
+            rows = assets.annotate(repo.list_events(**where, limit=None))
             response = csv_response(rows, ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
                                            "subject_key", "old_value", "new_value"], "events.csv")
             response.headers["X-Total-Count"] = str(len(rows))
             return response
-        total = repo.count_events(host_id=host, event_type=type, since=since_ts)
+        total = repo.count_events(**where)
         if page is not None or page_size is not None:
             requested_page = page or 1
             requested_size = page_size or min(limit, 200)
-            rows = assets.annotate(repo.list_events(host_id=host, event_type=type, since=since_ts,
-                limit=requested_size, offset=(requested_page - 1) * requested_size))
+            rows = assets.annotate(repo.list_events(**where, limit=requested_size, offset=(requested_page - 1) * requested_size))
             return {"items": rows, "total": total, "page": requested_page, "page_size": requested_size}
-        rows = assets.annotate(repo.list_events(host_id=host, event_type=type, since=since_ts, limit=limit))
+        rows = assets.annotate(repo.list_events(**where, limit=limit))
         return JSONResponse(content=rows, headers={"X-Total-Count": str(total),
             "X-Result-Truncated": str(total > limit).lower()})
 

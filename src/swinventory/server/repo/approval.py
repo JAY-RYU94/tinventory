@@ -25,7 +25,8 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
     def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int: ...
 
     @abstractmethod
-    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> bool: ...
+    def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> dict[str, Any] | None:
+        """해제한 규칙의 제품 정보. 유효한 규칙이 없으면 None."""
 
     @abstractmethod
     def list_software_products(self, q: str, category: str | None, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...

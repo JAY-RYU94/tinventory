@@ -420,3 +420,19 @@ vulnerability_match_versions = Table("vulnerability_match_versions", metadata,
     Column("version", String(256), nullable=False), Column("status", String(24), nullable=False, default="affected_confirmed"),
     PrimaryKeyConstraint("cve_id", "source", "name", "arch", "version"),
 )
+
+# 관리 변경의 감사 기록. 다른 테이블을 참조하지 않는다(사용자·호스트를 지워도 남아야 한다).
+audit_log = Table(
+    "audit_log", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("occurred_at", _TS, nullable=False),
+    Column("actor_kind", String(16), nullable=False),
+    Column("actor_id", String(64), nullable=True),
+    Column("actor_name", String(200), nullable=False),
+    Column("address", String(64), nullable=False),
+    Column("action", String(64), nullable=False),
+    Column("target_type", String(32), nullable=False),
+    Column("target_id", String(512), nullable=False),
+    Column("detail", Text, nullable=False),
+)
+Index("ix_audit_log_target", audit_log.c.target_type, audit_log.c.target_id)

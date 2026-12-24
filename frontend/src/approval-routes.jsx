@@ -129,7 +129,8 @@ export function createApprovalRoutes({
         resetSearch();
       })}>사전 허용 등록</button>;
     return <CollectionGrid frame={{ title: "중앙 허용 목록", icon: "business-apps", actions, countUnit: "건" }}
-      documentTitle="중앙 허용 목록" before={<a className="back-link" href="#/business-apps">← 업무용 앱</a>}
+      documentTitle="중앙 허용 목록" before={getIdentity().role === "request"
+        ? <a className="back-link" href="#/sw-requests">← SW 사용 승인</a> : <a className="back-link" href="#/business-apps">← 업무용 앱</a>}
       initial={initial} initialResult={initialResult} pageSize={pageSize} columns={columns}
       load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
       search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색", maxLength: 200 }}

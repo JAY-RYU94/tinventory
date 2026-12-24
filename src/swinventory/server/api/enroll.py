@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import re
 import shlex
-from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from swinventory.server.agents import DOWNLOADS, INSTALLERS, AgentCatalog
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access, Caller
 
 # 에이전트는 Bearer 토큰을 이 주소로 보내므로 등록·설치 경로는 HTTPS만 허용한다.
 _BASE_URL = re.compile(r"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~-]+)*$")
@@ -55,8 +56,7 @@ def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
             " } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }")
 
 
-def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_url: str | None,
-                 require_read: Callable[..., None], require_admin: Callable[..., None]) -> APIRouter:
+def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_url: str | None, access: Access) -> APIRouter:
     router = APIRouter()
 
     @router.get("/install/{name}", include_in_schema=False)
@@ -75,15 +75,17 @@ def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_u
             raise HTTPException(404, "not found")
         return FileResponse(path, media_type="application/octet-stream", filename=path.name, headers={"Cache-Control": "no-cache"})
 
-    @router.get("/v1/enrollment", dependencies=[Depends(require_read)])
+    @router.get("/v1/enrollment")
     def enrollment(request: Request, base_url: str | None = Query(None, max_length=200), ca: bool = False,
-                   include_token: bool = False) -> dict:
+                   include_token: bool = False, caller: Caller = Depends(access.read), record: Recorder = Depends(access.audited)) -> dict:
         """대상 서버에서 실행할 설치 명령. 관리자는 이전 방식의 공용 토큰을 별도 필드로 조회할 수 있다."""
-        if include_token:
-            require_admin(request.headers.get("authorization"))
+        if include_token and "admin" not in caller.roles:
+            raise HTTPException(403, "insufficient role")
         base = validate_base_url(base_url or public_url or str(request.base_url))
         insecure = False
         token = ingest_tokens[0] if include_token and ingest_tokens else None
+        if token:  # 바꾸는 것은 없지만 비밀값이 나가므로 남긴다
+            record("enrollment.token_view", "token", "SWINV_INGEST_TOKENS")
         agents = {p: catalog.info(p, base) for p in ("linux", "windows")}
         notes = []
         if re.match(r"^https?://(localhost|127\.|\[?::1)", base):

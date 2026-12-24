@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import hmac
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer
+
+from swinventory.server.audit import Actor, AuditTrail, Recorder
+from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
+
+if TYPE_CHECKING:
+    from swinventory.server.accounts import Accounts
 
 
 class _BearerHeader(HTTPBearer):
@@ -32,6 +38,10 @@ class ApiSettings:
     ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 공식 OpenAI API 외의 AI 대상은 허용하지 않는다
     require_scoped_ingest: bool = False
     max_future_seconds: int | None = None
+    trusted_proxies: tuple[str, ...] = ()  # 이 주소에서 온 요청만 X-Forwarded-* 를 믿는다
+    osv_enabled: bool = True               # 끄면 설치된 패키지 이름·버전을 외부(api.osv.dev)로 보내지 않는다
+    osv_exclude: tuple[str, ...] = ()      # 외부 조회에서 뺄 패키지 이름 패턴(fnmatch)
+    allow_self_approval: bool = True       # 끄면 자기 신청을 스스로 승인할 수 없다
 
     def __post_init__(self) -> None:
         if self.max_future_seconds is not None and not 0 <= self.max_future_seconds <= 86400:
@@ -41,8 +51,50 @@ class ApiSettings:
                 raise ValueError("빈 토큰은 허용하지 않는다")
 
 
+@dataclass(frozen=True)
+class HostScope:
+    """호출자가 볼 수 있는 호스트. host_ids 가 None 이면 제한이 없다."""
+
+    host_ids: frozenset[str] | None = None
+
+    def allows(self, host_id: str) -> bool:
+        return self.host_ids is None or host_id in self.host_ids
+
+    def filter(self, rows: Iterable[dict[str, Any]], key: str = "host_id") -> list[dict[str, Any]]:
+        return [row for row in rows if self.allows(row[key])]
+
+
+@dataclass(frozen=True)
+class Caller:
+    """요청 하나의 호출자. principal 은 DB 에 있는 토큰의 주인이고, 환경변수 토큰이면 None 이다."""
+
+    roles: frozenset[str]
+    principal: dict[str, Any] | None = None
+
+    @property
+    def top_role(self) -> str:
+        return next((role for role in ("admin", "request", "read") if role in self.roles), "ingest")
+
+
+@dataclass(frozen=True)
+class Access:
+    """라우터가 받는 인증 의존성 묶음. 라우트는 이 중 하나로 권한을 선언한다."""
+
+    read: Callable[..., Caller]            # 조회 역할. 요청자는 막힌다(호스트 범위를 적용하지 않는 조회이므로)
+    admin: Callable[..., Caller]
+    signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
+    caller_role: Callable[..., str]        # "admin" | "request" | "read"
+    host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
+    ingest: Callable[..., "str | None"]    # 수집 토큰. 묶인 호스트 ID 를 돌려준다
+    audited: Callable[..., Recorder]       # 변경 라우트가 감사 기록을 남길 때 쓴다
+
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"})
+
+
 class Authenticator:
-    def __init__(self, settings: ApiSettings, accounts=None):
+    def __init__(self, settings: ApiSettings, accounts: Accounts):
         self.accounts = accounts
         self.require_scoped_ingest = settings.require_scoped_ingest
         self._groups = (("ingest", settings.ingest_tokens), ("read", settings.read_tokens),
@@ -60,62 +112,82 @@ class Authenticator:
             roles.add("read")
         return roles
 
-    def roles_of(self, token: str) -> set[str]:
-        static = self.static_roles_of(token)
-        return static if static else self.accounts.roles(token) if self.accounts else set()
+    def identify(self, authorization: str | None) -> Caller:
+        """Authorization 헤더의 주인. 토큰이 없거나 틀리면 401."""
+        scheme, _, token = (authorization or "").partition(" ")
+        token = token.strip()
+        if scheme.lower() != "bearer" or not token:
+            raise _unauthorized("missing bearer token")
+        if static := self.static_roles_of(token):
+            return Caller(frozenset(static))
+        principal = self.accounts.principal(token)
+        if principal is None:
+            raise _unauthorized("invalid token")
+        return Caller(frozenset(self.accounts.roles_of(principal)), principal)
+
+    def check(self, authorization: str | None, *roles: str) -> Caller:
+        """REST와 MCP가 공유하는 요청별 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
+        return self._allow(self.identify(authorization), roles)
 
     @staticmethod
-    def _token(authorization: str | None) -> str:
-        scheme, _, token = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not token.strip():
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing bearer token",
-                                headers={"WWW-Authenticate": "Bearer"})
-        return token.strip()
-
-    def _caller_roles(self, authorization: str | None) -> set[str]:
-        roles = self.roles_of(self._token(authorization))
-        if not roles:
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid token",
-                                headers={"WWW-Authenticate": "Bearer"})
-        return roles
-
-    def check(self, authorization: str | None, role: str) -> None:
-        """REST와 MCP가 공유하는 요청별 권한 판정."""
-        if role not in self._caller_roles(authorization):
+    def _allow(caller: Caller, roles: Iterable[str]) -> Caller:
+        if caller.roles.isdisjoint(roles):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role")
+        return caller
 
-    def require(self, role: str) -> Callable[..., None]:
-        def dependency(authorization: str | None = Depends(bearer_header)) -> None:
-            self.check(authorization, role)
+    def _caller(self, authorization: str | None = Depends(bearer_header)) -> Caller:
+        """요청마다 한 번만 확인한다(FastAPI 가 같은 요청의 의존성 결과를 재사용한다)."""
+        return self.identify(authorization)
 
-        dependency.required_role = role
-        return dependency
+    def access(self, trail: AuditTrail) -> Access:
+        return Access(read=self.require("read"), admin=self.require("admin"), signed_in=self.require("read", "request"),
+                      caller_role=self.caller_role(), host_scope=self.host_scope(), ingest=self.ingest_credential(),
+                      audited=self.recorder(trail))
 
-    def ingest_credential(self) -> Callable[..., str | None]:
-        def dependency(authorization: str | None = Depends(bearer_header)) -> str | None:
-            token = self._token(authorization)
-            roles = self.static_roles_of(token)
-            principal = self.accounts.principal(token) if not roles and self.accounts else None
-            if not roles and principal is None:
-                raise HTTPException(401, "invalid token", headers={"WWW-Authenticate": "Bearer"})
-            if "ingest" not in roles and (principal is None or principal["role"] != "ingest" or principal["kind"] != "api"):
-                raise HTTPException(403, "insufficient role")
-            host_id = principal["host_id"] if principal else None
-            if self.require_scoped_ingest and host_id is None:
-                raise HTTPException(403, "호스트별 수집 토큰이 필요합니다.")
-            return host_id
+    def require(self, *roles: str) -> Callable[..., Caller]:
+        def dependency(caller: Caller = Depends(self._caller)) -> Caller:
+            return self._allow(caller, roles)
 
-        dependency.required_role = "ingest"
+        dependency.required_role = roles[0]
         return dependency
 
     def caller_role(self) -> Callable[..., str]:
-        """조회 권한 이상인 호출자의 가장 높은 역할("admin" 또는 "read")을 돌려주는 의존성. 수집 전용 토큰은 403.
-        화면이 관리자 전용 버튼을 보일지 정하는 안내일 뿐이다 — 실제 차단은 각 라우트의 require 가 따로 한다."""
-        def dependency(authorization: str | None = Depends(bearer_header)) -> str:
-            roles = self._caller_roles(authorization)
-            if "read" not in roles:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role")
-            return "admin" if "admin" in roles else "request" if "request" in roles else "read"
+        """호출자의 가장 높은 역할. 화면이 관리자 전용 버튼을 보일지 정하는 안내일 뿐이다(차단은 각 라우트의 require 가 한다)."""
+        def dependency(caller: Caller = Depends(self._caller)) -> str:
+            return self._allow(caller, ("read", "request")).top_role
 
         dependency.required_role = "read"
+        return dependency
+
+    def host_scope(self) -> Callable[..., HostScope]:
+        def dependency(caller: Caller = Depends(self._caller)) -> HostScope:
+            if "read" in self._allow(caller, ("read", "request")).roles:
+                return HostScope()
+            return HostScope(frozenset(self.accounts.repo.get_software_request_scope(caller.principal["user_id"])))
+
+        dependency.required_role = "read"
+        return dependency
+
+    def recorder(self, trail: AuditTrail) -> Callable[..., Recorder]:
+        """변경한 사람을 감사 기록에 묶는다. 권한 판정은 하지 않는다(라우트의 다른 의존성이 한다)."""
+        def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Recorder:
+            address, principal = request.client.host if request.client else "", caller.principal
+            if principal is None:
+                return Recorder(trail, Actor("static", ADMIN_TOKEN_ACTOR_ID, "환경변수 토큰", address))
+            name = principal["username"] or principal["name"]
+            if principal["kind"] == "api" and principal["username"]:
+                name = f"{principal['username']} ({principal['name']})"  # 같은 사람의 토큰이 여럿일 수 있다
+            return Recorder(trail, Actor(principal["kind"], principal["user_id"] or principal["id"], name, address))
+
+        return dependency
+
+    def ingest_credential(self) -> Callable[..., str | None]:
+        def dependency(caller: Caller = Depends(self._caller)) -> str | None:
+            self._allow(caller, ("ingest",))
+            host_id = caller.principal["host_id"] if caller.principal else None
+            if self.require_scoped_ingest and host_id is None:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다.")
+            return host_id
+
+        dependency.required_role = "ingest"
         return dependency

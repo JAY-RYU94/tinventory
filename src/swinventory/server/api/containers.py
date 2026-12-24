@@ -14,6 +14,8 @@ from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import strip_controls
 from swinventory.server.api.params import FORMAT
 from swinventory.server.assets import AssetService
+from swinventory.server.audit import Recorder
+from swinventory.server.auth import Access
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
@@ -30,10 +32,9 @@ class ClusterNameIn(BaseModel):
         return clean_text(strip_controls(v)) if isinstance(v, str) else v
 
 
-def build_router(repo: InventoryRepository, assets: AssetService, require_read: Callable[..., None],
-                 require_admin: Callable[..., None], clock: Callable[[], datetime]) -> APIRouter:
+def build_router(repo: InventoryRepository, assets: AssetService, access: Access, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    read = [Depends(require_read)]
+    read = [Depends(access.read)]
 
     def names() -> dict[str, str]:
         raw = repo.get_setting(NAMES_KEY)
@@ -104,17 +105,18 @@ def build_router(repo: InventoryRepository, assets: AssetService, require_read: 
         assets.annotate(found["nodes"])
         return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine)}
 
-    @router.put("/k8s/clusters/{cluster_id}/name", dependencies=[Depends(require_admin)])
-    def set_cluster_name(cluster_id: str, body: ClusterNameIn) -> dict:
+    @router.put("/k8s/clusters/{cluster_id}/name", dependencies=[Depends(access.admin)])
+    def set_cluster_name(cluster_id: str, body: ClusterNameIn, record: Recorder = Depends(access.audited)) -> dict:
         cid = cluster_key(cluster_id)
         if not any(n["cluster_id"] == cid for n in repo.list_k8s_nodes()):
             raise HTTPException(404, "cluster not found")
-        current = names()
-        if body.name:
-            current[cid] = body.name
-        else:
-            current.pop(cid, None)
-        repo.set_setting(NAMES_KEY, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock()))
+        with repo.transaction():
+            current = names()
+            previous = current.pop(cid, "")
+            if body.name:
+                current[cid] = body.name
+            repo.set_setting(NAMES_KEY, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock()))
+            record("cluster.rename", "cluster", cid, before={"name": previous}, after={"name": body.name})
         return {"cluster_id": cid, "name": body.name}
 
     return router
