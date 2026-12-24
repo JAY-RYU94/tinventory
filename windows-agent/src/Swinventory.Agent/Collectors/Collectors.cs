@@ -112,11 +112,12 @@ internal sealed class Skipped(params string[] reasons)
 
 internal static class Values
 {
-    /// <summary>값이 없으면 빈 문자열, 글자나 정수가 아니면(REG_BINARY·REG_MULTI_SZ) null.</summary>
+    /// <summary>값이 없으면 빈 문자열, 글자나 정수가 아니면(REG_BINARY·REG_MULTI_SZ) null.
+    /// 글자는 레지스트리 편집기처럼 첫 NUL 까지만 본다. .NET 은 설치 프로그램이 그 뒤에 남긴 쓰레기까지 돌려준다.</summary>
     public static string? Str(IReadOnlyDictionary<string, object?> v, string key) => v.GetValueOrDefault(key) switch
     {
         null => "",
-        string text => text.Trim(),
+        string text => text.Split('\0')[0].Trim(),
         int or long => Convert.ToString(v[key], CultureInfo.InvariantCulture),
         _ => null,
     };

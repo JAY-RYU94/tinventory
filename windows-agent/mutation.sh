@@ -208,6 +208,8 @@ mutate "레지스트리: 읽지 못한 항목 하나가 전체를 막음" $COLLE
 mutate "레지스트리: 읽지 못한 항목을 알리지 않음" $COLLECTORS 'skipped.Add(Unreadable, raw.Unreadable);' ''
 mutate "레지스트리: 서버가 받지 않는 긴 이름을 보냄" $COLLECTORS 'name is { Length: <= MaxName }' 'name is not null'
 mutate "레지스트리: 서버가 받지 않는 긴 버전을 보냄" $COLLECTORS 'version is { Length: <= MaxVersion }' 'version is not null'
+mutate "레지스트리: NUL 뒤에 남은 쓰레기까지 보냄" $COLLECTORS 'text.Split('\''\0'\'')[0].Trim()' 'text.Trim()'
+mutate "레지스트리: 앞뒤 공백을 그대로 보냄" $COLLECTORS 'text.Split('\''\0'\'')[0].Trim()' 'text.Split('\''\0'\'')[0]'
 mutate "레지스트리: 글자가 아닌 이름을 말없이 버림" $COLLECTORS 'int or long => Convert.ToString(v[key], CultureInfo.InvariantCulture),
         _ => null,' 'int or long => Convert.ToString(v[key], CultureInfo.InvariantCulture),
         _ => "",'
