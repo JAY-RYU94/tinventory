@@ -142,6 +142,24 @@ def test_short_and_full_names_belong_to_one_host(client, report):
     assert {kind for kind, *_ in events(client)} == {"hostname_changed"}
 
 
+def test_a_rename_is_not_a_conflict_because_an_unapplied_snapshot_had_the_new_name(client, clock, report):
+    """시계가 틀린 동안 모아 둔 스냅샷은 보관만 한다. 거기에 적힌 새 이름은 원래 이름으로 되돌아왔다는 근거가 아니다."""
+    report("web01", "1")
+    kept = make_snapshot(at=clock() - timedelta(hours=5), hostname="web02").to_dict()
+    assert client.post("/v1/ingest", json=kept, headers=bearer(STATIC["ingest"])).json()["status"] == "stale"
+    assert report("web02", "2") == 2 and conflict_of(client) is None
+    assert events(client) == [("hostname_changed", "web01", "web02"), ("package_version_changed", "1", "2")]
+
+
+def test_a_domain_added_while_marked_is_not_another_host(client, report):
+    for name in ("web01", "db01", "web01"):
+        report(name, "1")
+    marked = conflict_of(client)
+    assert report("web01.corp.example", "2") == 2 and conflict_of(client) == marked, "다른 서버가 보고한 것이 아니므로 표시가 길어지지 않는다"
+    assert events(client)[-2:] == [("hostname_changed", "web01", "web01.corp.example"), ("package_version_changed", "1", "2")]
+    assert report("db01", "2") == 0 and conflict_of(client)["last_detected_at"] > marked["last_detected_at"]
+
+
 def test_the_number_of_names_kept_is_limited(client, report):
     for name in ("web01", "db01", "web01", *(f"app{n:03}" for n in range(30))):
         report(name)

@@ -64,11 +64,12 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 collected=json.dumps(snap.collected), errors=json.dumps(snap.errors, sort_keys=True)))
             return int(res.inserted_primary_key[0])
 
-    def earlier_hostnames(self, snapshot_id: int, since: str) -> set[str]:
+    def earlier_hostnames(self, snapshot_id: int, since: str) -> dict[str, tuple[int, int]]:
         this, t = S.snapshots.alias("this"), S.snapshots
         with self._conn() as c:
-            return set(c.execute(select(t.c.hostname).distinct().select_from(t.join(this, t.c.host_id == this.c.host_id))
-                                 .where(this.c.id == snapshot_id, t.c.id < snapshot_id, t.c.received_at >= since)).scalars())
+            rows = c.execute(select(t.c.hostname, func.min(t.c.id), func.max(t.c.id)).select_from(t.join(this, t.c.host_id == this.c.host_id))
+                             .where(this.c.id == snapshot_id, t.c.id < snapshot_id, t.c.received_at >= since).group_by(t.c.hostname))
+            return {hostname: (first, last) for hostname, first, last in rows}
 
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
         t = S.host_source_freshness
