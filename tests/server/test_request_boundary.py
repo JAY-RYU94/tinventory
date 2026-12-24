@@ -58,14 +58,19 @@ class Reply:
         return json.loads(self.body)["detail"]
 
 
-def send(app, path: str, headers: dict[str, str], chunks, method: str = "POST") -> Reply:
-    """본문을 조각으로 건네는 ASGI 서버를 흉내 낸다. TestClient 는 서버가 본문을 어디까지 받았는지 알려 주지 않는다."""
-    pending, reply, received = iter(chunks), Reply(), 0
+def send(app, path: str, headers: dict[str, str], chunks, method: str = "POST", disconnect: bool = False) -> Reply:
+    """본문을 조각으로 건네는 ASGI 서버를 흉내 낸다. TestClient 는 서버가 본문을 어디까지 받았는지 알려 주지 않는다.
+    disconnect 면 조각을 다 보낸 뒤 본문을 끝맺지 않고 연결을 끊는다."""
+    pending, reply, received, finished = iter(chunks), Reply(), 0, False
 
     async def receive():
-        nonlocal received
+        nonlocal received, finished
+        if finished:
+            await asyncio.Event().wait()  # 본문 뒤에는 연결이 끊길 때까지 기다린다
         chunk = next(pending, None)
-        received += len(chunk or b"")
+        received, finished = received + len(chunk or b""), chunk is None
+        if finished and disconnect:
+            return {"type": "http.disconnect"}
         return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
 
     async def respond(message):
@@ -103,6 +108,13 @@ def test_reading_stops_at_the_limit_whatever_length_was_declared(app, declared):
 
 def test_unreadable_length_is_a_client_error(app):
     assert send(app, "/v1/ingest", {**ING, "content-length": "many"}, [b"{}"]).status == 400
+
+
+def test_body_cut_off_by_the_client_is_not_processed(app, repo):
+    """받은 데까지를 전체로 보면 끊긴 자산 CSV 가 앞부분만 저장된다."""
+    reply = send(app, "/v1/ingest", {**ING, "content-type": "application/json", "transfer-encoding": "chunked"},
+                 [json.dumps(make_snapshot().to_dict()).encode()], disconnect=True)
+    assert reply.status == 0 and repo.host_detail("h1") is None
 
 
 def test_real_server_refuses_a_chunked_body_behind_a_small_content_length(app):
