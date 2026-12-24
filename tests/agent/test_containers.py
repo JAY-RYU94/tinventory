@@ -216,6 +216,25 @@ def test_one_failing_runtime_does_not_hide_the_other():
     assert "docker" in res.warning and "crictl" not in res.warning
 
 
+def test_a_node_that_runs_pods_through_docker_reports_each_container_once():
+    """cri-dockerd 노드에서는 kubelet 이 만든 컨테이너가 crictl 과 docker 에 모두 나온다. 파드마다 하나씩 있는 자리 잡기용(pause)은 docker 에만 나온다."""
+    ids = {name: f"{n:064x}" for n, name in enumerate(["app", "pause", "tool"], start=0xABCDEF012345)}
+    ids = {name: value[::-1] for name, value in ids.items()}                 # 앞 12자가 서로 다르게
+    ps = json.dumps({"containers": [{"id": ids["app"], "image": {"image": "nginx:1.27"}, "state": "CONTAINER_RUNNING", "createdAt": "1700000000000000000",
+                                     "metadata": {"name": "app"}, "labels": {"io.kubernetes.pod.name": "web-0", "io.kubernetes.pod.namespace": "shop"}}]})
+    docker = "\n".join(json.dumps({"id": ids[key], "name": name, "image": image, "image_id": "", "state": "running", "created": ""}) for key, name, image in (
+        ("app", "/k8s_app_web-0_shop_0d1e_0", "nginx:1.27"), ("pause", "/k8s_POD_web-0_shop_0d1e_0", "registry.k8s.io/pause:3.10"), ("tool", "/backup", "restic:0.17")))
+
+    def names(version: str, crictl_state: str = "ok"):
+        res = collect(published(f"crictl={crictl_state} docker=ok", crictl_ps__json=ps, crictl_images__json=NO_IMAGES, crictl_version__txt=version,
+                                docker_ps__jsonl=docker, docker_images__jsonl=""))
+        assert res.ok
+        return sorted((c.name, c.pod) for c in res.value[0])
+
+    assert names("RuntimeName:  docker\n") == [("app", "web-0"), ("backup", "")]
+    assert ("k8s_POD_web-0_shop_0d1e_0", "") in names(CRI_VERSION), "쿠버네티스가 쓰지 않는 docker 의 컨테이너는 이름이 어떻든 보낸다"
+
+
 @pytest.mark.parametrize("lost", ["docker_ps.jsonl", "docker_images.jsonl", "crictl_version.txt"])
 def test_an_incomplete_last_result_of_a_failing_runtime_is_ignored(lost):
     """게시하다 끊긴 다음 회차에 그 런타임이 실패하면 지난 결과의 일부만 남아 있다."""
