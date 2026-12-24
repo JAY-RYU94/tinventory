@@ -6,7 +6,7 @@ import { HostSoftware } from "./host-software";
 import {
   assetStatusBadge, assetStatusLabel, eventBadge, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
-import { enc, hashOf, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
+import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { api, errMsg, isAdmin } from "./session";
 import { timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
@@ -15,14 +15,33 @@ import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
   ["network", "네트워크"], ["history", "변경 이력"]];
 
-// 탭을 오가도 각 탭의 검색 조건이 남도록 모든 탭의 조건을 주소에 함께 싣는다.
-const tabParams = (tab, { back, software, cves }) => ({
+// 탭을 오가도 각 탭의 검색 조건과 쪽이 남도록 모든 탭의 조건을 주소에 함께 싣는다.
+const tabParams = (tab, { back, software, cves, history }) => ({
   return: back, tab, software_q: software.q, software_category: software.category,
   software_approval: software.approval, software_impact: software.impact,
-  asset_cve_q: cves.q, asset_cve_impact: cves.impact, page: cves.page === 1 ? "" : cves.page,
+  asset_cve_q: cves.q, asset_cve_impact: cves.impact, asset_cve_page: cves.page > 1 ? cves.page : "",
+  history_page: history.page > 1 ? history.page : "",
 });
 
 export async function viewAssetDetail(id, q) {
+  const tab = q.get("tab") || "overview";
+  const base = `#/assets/${enc(id)}`;
+  const back = returnHash(q) || "#/assets";
+  // 탭 안에서 바꾼 조건은 여기에 적는다. 탭과 편집 링크는 다시 그려지지 않으므로 누르는 순간에 주소를 새로 만든다.
+  const state = {
+    back,
+    software: {
+      q: q.get("software_q") || "", category: q.get("software_category") || "",
+      approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
+    },
+    cves: { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page: pageNumber(q, "asset_cve_page") },
+    history: { page: pageNumber(q, "history_page") },
+  };
+  const tabHref = (key) => hashOf(base, tabParams(key, state));
+  const linkTo = (href) => ({ href: href(), onClick: (event) => { event.currentTarget.href = href(); } });
+  const saved = q.get("saved") === "1";
+  if (saved) replaceQuery(base, tabParams(tab, state));
+
   const detail = await api(`/v1/assets/${enc(id)}`);
   const asset = detail.asset;
   let hostDetail = null, hostError = null;
@@ -30,36 +49,18 @@ export async function viewAssetDetail(id, q) {
     try { hostDetail = await api(`/v1/hosts/${enc(detail.host_id)}`); }
     catch (err) { hostError = err; }
   }
-  const tab = q.get("tab") || "overview";
-  const base = `#/assets/${enc(id)}`;
-  const back = returnHash(q) || "#/assets";
-  const page = Math.max(1, Number(q.get("page") || 1)); // 취약점 탭과 변경 이력 탭이 같은 이름을 쓴다
-  // 탭 안에서 검색 조건을 바꾸면 여기에 적어 두고, 탭 링크는 누르는 순간의 값을 읽는다.
-  const state = {
-    back,
-    software: {
-      q: q.get("software_q") || "", category: q.get("software_category") || "",
-      approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
-    },
-    cves: { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page },
-  };
-  const saved = q.get("saved") === "1";
-  if (saved) replaceQuery(base, { ...Object.fromEntries(q), return: back, tab });
-  const retry = () => setQuery(base, { return: back, tab, retry: Date.now() });
-
   let content;
-  if (tab === "overview") content = overviewTab(detail, hostDetail, hostError, retry);
+  if (tab === "overview") content = overviewTab(detail, hostDetail, hostError);
   else if (!detail.host_id) {
     content = <div className="notice">수집 호스트가 연결되지 않아 설치 소프트웨어·취약점·네트워크·수집 이력을 조회할 수 없습니다. 자산 대장 정보는 계속 확인할 수 있습니다.</div>;
   } else if (hostError) {
     content = <div className="error" role="alert">연결된 호스트 {detail.hostname} 정보를 불러오지 못했습니다: {hostError.message}{" "}
-      <button type="button" onClick={retry}>다시 시도</button></div>;
+      <button type="button" onClick={reloadScreen}>다시 시도</button></div>;
   } else if (tab === "software") content = await softwareTab(asset.asset_no, hostDetail, base, state);
   else if (tab === "cves") content = await cvesTab(detail.host_id, base, state);
   else if (tab === "network") content = networkTab(hostDetail);
-  else if (tab === "history") {
-    content = await historyTab(detail.host_id, page, (criteria) => setQuery(base, { return: back, tab, ...criteria }));
-  } else content = <div className="empty">알 수 없는 자산 상세 탭입니다.</div>;
+  else if (tab === "history") content = await historyTab(detail.host_id, base, state);
+  else content = <div className="empty">알 수 없는 자산 상세 탭입니다.</div>;
 
   const osName = hostDetail?.host?.os_name ? `${hostDetail.host.os_name}${hostDetail.host.os_version ? ` ${hostDetail.host.os_version}` : ""}` : "OS 미기록";
   const title = `자산 ${asset.asset_no}`;
@@ -68,7 +69,7 @@ export async function viewAssetDetail(id, q) {
     <div className="page-heading"><div><h1>{title}</h1><p className="muted">
       {asset.hostname || detail.hostname || "호스트 미연결"} · {kindLabel(asset.kind)}
     </p></div><div className="page-actions"><a href={back}>← 이전 화면</a>
-      {isAdmin() && <a className="button-link" href={hashOf(`${base}/edit`, { return: back, success: location.hash })}>자산 정보 편집</a>}</div></div>
+      {isAdmin() && <a className="button-link" {...linkTo(() => hashOf(`${base}/edit`, { return: back, success: tabHref(tab) }))}>자산 정보 편집</a>}</div></div>
     <div className="asset-context-strip" aria-label="자산 요약 정보">
       <span><b>호스트</b>{detail.hostname || asset.hostname || "호스트 미연결"}</span>
       <span><b>관리 IP</b>{asset.ip || "미기록"}</span>
@@ -78,17 +79,14 @@ export async function viewAssetDetail(id, q) {
       <span><b>마지막 수집</b>{hostDetail ? timeEl(hostDetail.host.last_seen) : <span className="muted">미수집</span>}</span>
     </div>
     <nav className="view-tabs" aria-label="자산 상세 보기">
-      {tabs.map(([key, label]) => <a href={hashOf(base, tabParams(key, state))} key={key} className={tab === key ? "active" : undefined}
-        aria-current={tab === key ? "page" : undefined} onClick={(event) => {
-          event.preventDefault();
-          setQuery(base, tabParams(key, state));
-        }}>{label}</a>)}
+      {tabs.map(([key, label]) => <a key={key} {...linkTo(() => tabHref(key))} className={tab === key ? "active" : undefined}
+        aria-current={tab === key ? "page" : undefined}>{label}</a>)}
     </nav>
     {content}
   </div>;
 }
 
-function overviewTab(detail, hostDetail, hostError, retry) {
+function overviewTab(detail, hostDetail, hostError) {
   const asset = detail.asset;
   const errors = Object.entries(hostDetail?.host.last_errors || {});
   return <section className="panel">
@@ -109,7 +107,7 @@ function overviewTab(detail, hostDetail, hostError, retry) {
       <dt>마지막 수집</dt><dd>{hostDetail ? timeEl(hostDetail.host.last_seen) : "-"}</dd>
     </dl>
     {hostError ? <><div className="error" role="alert">호스트 세부 정보를 불러오지 못했습니다. 대장 정보는 표시했으며 호스트 조회 오류: {hostError.message}</div>
-      <button type="button" onClick={retry}>호스트 정보 다시 시도</button>
+      <button type="button" onClick={reloadScreen}>호스트 정보 다시 시도</button>
     </> : errors.length > 0 && <div className="notice"><strong>마지막 수집의 항목 오류</strong>
       {errors.map(([source, error]) => <div key={source}>{source}: {error}</div>)}</div>}
   </section>;
@@ -121,7 +119,7 @@ async function softwareTab(assetNo, hostDetail, base, state) {
   try { summary = (await api(`/v1/hosts/${enc(host.host_id)}/software-summary`)).items; }
   catch (err) { return <div className="error" role="alert">설치 소프트웨어 요약을 불러오지 못했습니다: {errMsg(err)}</div>; }
   const access = await softwareAccess(host.host_id, summary);
-  const changed = (term, facets) => ({ ...state, software: { ...facets, q: term }, cves: { ...state.cves, page: 1 } });
+  const changed = (term, facets) => ({ ...state, software: { ...facets, q: term } });
   const collectorColumns = [
     { title: "수집기", render: (row) => row.source },
     { title: "상태", render: (row) => <span className={`badge ${row.state === "ok" ? "ok" : "err"}`}>{row.state === "ok" ? "성공" : "실패"}</span> },
@@ -150,9 +148,8 @@ async function softwareTab(assetNo, hostDetail, base, state) {
 async function cvesTab(hostId, base, state) {
   const searchRef = createRef();
   const load = async ({ q, impact, page }) => {
-    const params = new URLSearchParams({ host: hostId, page: String(page), page_size: "50" });
+    const params = new URLSearchParams({ host: hostId, impact: impact || "all", page: String(page), page_size: "50" });
     if (q.trim()) params.set("q", q.trim());
-    if (impact) params.set("impact", impact);
     const result = await api(`/v1/vulnerabilities?${params}`);
     return { rows: result.items, total: result.total };
   };
@@ -197,7 +194,8 @@ function networkTab({ host, interfaces, ports }) {
   </div>;
 }
 
-async function historyTab(hostId, page, navigate) {
+async function historyTab(hostId, base, state) {
+  const { page } = state.history;
   let result;
   try { result = await api(`/v1/events?host=${enc(hostId)}&page=${page}&page_size=100`); }
   catch (err) { return <div className="error" role="alert">이력 조회 실패: {err.message}</div>; }
@@ -208,5 +206,5 @@ async function historyTab(hostId, page, navigate) {
   ];
   return <CollectionGrid frame={{ title: "호스트 변경 이력", icon: "events", as: "h2", countUnit: "건" }}
     initial={{ page }} initialResult={{ rows: result.items, total: result.total }} pageSize={100} columns={columns}
-    navigate={navigate} emptyMessage="이 호스트의 변경 이력이 없습니다." />;
+    navigate={(history) => setQuery(base, tabParams("history", { ...state, history }))} emptyMessage="이 호스트의 변경 이력이 없습니다." />;
 }

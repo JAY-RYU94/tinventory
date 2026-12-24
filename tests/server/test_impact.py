@@ -3,18 +3,18 @@ from __future__ import annotations
 
 import random
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, insert
 
-from swinventory.common.models import PackageRecord
+from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
 from swinventory.server.repo import schema as S
 from tests.server.access import STATIC, bearer, create_user, session
-from tests.server.conftest import SYSTEMS, dpkg
+from tests.server.conftest import SYSTEMS, dpkg, make_snapshot
 from tests.server.feed_fakes import kev_row
 from tests.server.test_v4_read_projections import _nvd
 
@@ -323,6 +323,29 @@ def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
     assert listed(client).keys() == {"CVE-2026-1000", "CVE-2026-3000"}
 
 
+@pytest.mark.parametrize("narrowed, counted", [
+    ({}, {"confirmed": 2, "not_assessed": 1}), ({"product_arch": ""}, {"confirmed": 1}), ({"product_version": ""}, {"not_assessed": 1}),
+])
+def test_an_empty_architecture_or_version_is_a_value_too(client, install, known, answers, narrowed, counted):
+    """gpg-pubkey 에는 arch 가 없고, 버전을 적지 않은 제품도 있다."""
+    for host_id, version, arch in (("h1", "1", ""), ("h2", "1", "x86_64"), ("h3", "", "x86_64")):
+        install(host_id, "Rocky Linux:9", PackageRecord("rpm", "gpg-pubkey", version, arch))
+    known("CVE-2026-1000")
+    answers({("Rocky Linux:9", "rpm", "gpg-pubkey", "1"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Rocky Linux:9", "rpm", "gpg-pubkey", ""): ({}, "not_assessed")})
+    row = listed(client, impact="all", product_source="rpm", product_name="gpg-pubkey", **narrowed)["CVE-2026-1000"]
+    assert {status: row[f"{status}_host_count"] for status in IMPACTS if row[f"{status}_host_count"]} == counted
+
+
+def test_installations_are_listed_by_server_name_and_version(client, service, known, answers):
+    for host_id, hostname in (("1", "web"), ("2", "app")):
+        service.ingest(make_snapshot(host_id=host_id, hostname=hostname, packages=[dpkg("openssl", "3"), dpkg("openssl", "2")]))
+    known("CVE-2026-1000")
+    answers({("Ubuntu:22.04", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
+    assert [(row["hostname"], row["version"]) for row in match["observed_installations"]] == [("app", "2"), ("app", "3"), ("web", "2"), ("web", "3")]
+
+
 def test_a_removed_product_leaves_no_work_behind(client, install, known, answers):
     install("h1", "Debian:12", dpkg("openssl", "3"))
     known("CVE-2026-1000")
@@ -382,6 +405,15 @@ def test_a_system_with_a_judged_package_is_assessed(client, install, known, answ
     totals = overview(client)
     assert totals["unassessed_host_count"] == 1
     assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:12"].name, "os_version": "12", "host_count": 1}]
+
+
+def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, service):
+    """줄은 스무 개까지 보이고, 서버 수는 모두 센다."""
+    for n in range(27):
+        service.ingest(replace(make_snapshot(host_id=f"h{n}"), os=OsInfo("linux", f"Corp Linux {min(n, 24):02}", "1")))
+    totals = overview(client)
+    assert (totals["unassessed_host_count"], len(totals["unassessed_systems"])) == (27, 20)
+    assert [(row["os_name"], row["host_count"]) for row in totals["unassessed_systems"][:2]] == [("Corp Linux 24", 3), ("Corp Linux 00", 1)]
 
 
 def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, repo, install, known, answers):

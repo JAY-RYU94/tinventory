@@ -24,6 +24,7 @@ _RUNTIME_FILES = {"crictl": ("crictl_ps.json", "crictl_images.json", "crictl_ver
                   "docker": ("docker_ps.jsonl", "docker_images.jsonl")}
 _K8S_FILES = ("k8s_ca_sha256.txt", "k8s_server.txt", "k8s_version.txt")
 _RUNTIME_STATE = re.compile(r"\b(crictl|docker)=(ok|failed)\b")
+_POD_SANDBOX = "k8s_POD_"       # cri-dockerd 가 파드마다 하나씩 만드는 자리 잡기용 컨테이너. crictl 은 컨테이너로 보여 주지 않는다
 _CHECK_HELPER = "이 서버에서 journalctl -u swinventory-containers 로 이유를 확인하세요."
 
 _CRI_STATE = {"CONTAINER_RUNNING": "running", "CONTAINER_EXITED": "exited", "CONTAINER_CREATED": "created"}
@@ -198,7 +199,9 @@ class HelperContainers(ContainerCollector):
             runtime = cri_runtime(files["crictl_version.txt"])
             containers += parse_crictl(files["crictl_ps.json"], files["crictl_images.json"], runtime)
         if files.keys() >= {*_RUNTIME_FILES["docker"]}:
-            containers += parse_docker(files["docker_ps.jsonl"], files["docker_images.jsonl"])
+            in_pods = {c.container_id for c in containers}
+            containers += [c for c in parse_docker(files["docker_ps.jsonl"], files["docker_images.jsonl"])
+                           if c.container_id not in in_pods and not (runtime == "docker" and c.name.startswith(_POD_SANDBOX))]
         containers.sort(key=lambda c: (c.namespace, c.pod, c.name, c.container_id))
         k8s = parse_k8s(*(files.get(name, "") for name in _K8S_FILES), runtime, any(c.pod for c in containers))
         reasons = []

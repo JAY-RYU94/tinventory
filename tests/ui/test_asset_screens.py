@@ -76,6 +76,19 @@ def test_reloading_does_not_ask_when_nothing_would_be_lost(site, make_page, ledg
     assert asked == []
 
 
+def test_the_saved_notice_is_shown_once(site, make_page, ledger):
+    page = make_page()
+    open_route(page, site.base, f"#/assets/{ledger[0]}")
+    page.get_by_role("link", name="자산 정보 편집").click()
+    page.get_by_label("비고").fill("부산 전산실 1층")
+    page.get_by_role("button", name="저장", exact=True).click()
+    saved = page.get_by_role("status").filter(has_text="자산 정보를 저장했습니다.")
+    expect(saved).to_be_visible()
+    page.reload()
+    settle(page)
+    expect(saved).to_have_count(0)
+
+
 def test_an_expired_login_keeps_what_was_typed_until_the_same_person_returns(site, make_page, ledger):
     asset_id, username, token = ledger
     page = make_page(token=token)

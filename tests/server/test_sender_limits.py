@@ -146,9 +146,8 @@ def test_a_body_that_would_fill_the_memory_is_refused(app, monkeypatch):
         return asyncio.run(scenario())
 
     monkeypatch.setattr(sender_limits, "MOST_VALUES", 1000)
-    for item in ("{}", "[]", "1", '{"a":1}', '""'):
-        assert refusal(",".join([item] * 1000)) == 413, item
-    assert refusal(",".join(["{}"] * 300)) == 200
+    for item, most in (("1", 900), ('""', 900), ("{}", 450), ("[]", 450), ('{"a":1}', 450)):  # 목록과 객체는 그 자체로 하나를 더 센다
+        assert (refusal(",".join([item] * most)), refusal(",".join([item] * (most + 150)))) == (200, 413), item
 
 
 def test_the_fullest_snapshot_the_contract_allows_is_accepted():
@@ -163,8 +162,8 @@ def test_history_beyond_a_day_of_changes_is_counted_not_stored(repo, clock, monk
     monkeypatch.setattr(ingest_service, "_EVENTS_PER_DAY", 5)
     service = IngestService(repo, clock)
 
-    def report_versions(version: str, host_id: str = "h1"):
-        result = service.ingest(make_snapshot(host_id=host_id, at=clock(), packages=[dpkg(name, version) for name in "abc"]))
+    def report_versions(version: str, host_id: str = "h1", names: str = "abc"):
+        result = service.ingest(make_snapshot(host_id=host_id, at=clock(), packages=[dpkg(name, version) for name in names]))
         clock.advance(minutes=1)
         return result.event_count
 
@@ -179,6 +178,7 @@ def test_history_beyond_a_day_of_changes_is_counted_not_stored(repo, clock, monk
     assert report_versions("3") == 1 and history()[6:] == [("events_omitted", "3")]
     assert {package["version"] for package in repo.host_detail("h1")["packages"]} == {"3"}
     assert report_versions("1", "h2") == 3, "다른 서버의 몫은 따로다"
+    assert report_versions("1", "h2", "a") == 2 and ("events_omitted", "0") not in history("h2"), "몫을 꼭 채운 것은 빠진 것이 아니다"
     assert report_versions("3") == 0, "바뀐 것이 없으면 빠진 것도 없다"
 
     clock.advance(hours=23, minutes=57)

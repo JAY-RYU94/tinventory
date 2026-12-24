@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.server import refusals
+from swinventory.server import refusals, sender_limits
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.access import STATIC, bearer, create_user, listed_tokens
 from tests.server.conftest import make_snapshot
@@ -108,6 +108,13 @@ def test_reports_the_server_can_never_store_are_shown_too(app, office, clock):
     assert [(row["host_id"], row["status"], row["reason"]) for row in refused(office)] == [("web-1", 413, "상한보다 큰 본문")]
     assert web.post("/v1/ingest", headers=headers, json={"host_id": "web-1"}).status_code == 422
     assert [(row["status"], row["reason"], row["count"]) for row in refused(office)] == [(422, "읽을 수 없는 본문", 2)]
+
+
+def test_a_server_over_its_limit_is_not_called_a_guesser(app, office, clock, monkeypatch):
+    monkeypatch.setattr(sender_limits, "PER_HOUR", 1)
+    headers = token_for(office, "web-1")
+    assert [report(at(app, WEB), headers, clock).status_code for _ in range(2)] == [200, 429]
+    assert [(row["host_id"], row["status"], row["reason"]) for row in refused(office)] == [("web-1", 429, "너무 자주 보내는 서버")]
 
 
 def test_addresses_blocked_for_guessing_are_shown(app, office, clock):

@@ -65,7 +65,7 @@ def test_an_image_without_running_containers_says_so_and_can_show_the_stopped_on
     open_route(page, site.base, "#/containers/images/alpine")
     expect(page.get_by_role("heading", level=1)).to_have_text("alpine")
     expect(page.locator(".empty")).to_have_text("이 이미지를 쓰는 컨테이너가 없습니다(종료된 컨테이너 제외).")
-    page.get_by_label("종료된 컨테이너 포함").check()
+    page.get_by_label("종료된 컨테이너 포함").click()       # 표시는 새 목록이 오면 바뀐다. check() 는 누른 즉시 바뀌기를 기대한다
     settle(page)
     assert hash_query(page) == {"all": ["1"]}
     expect(page.get_by_label("종료된 컨테이너 포함")).to_be_focused()
@@ -77,7 +77,7 @@ def test_the_cluster_scope_and_the_stopped_scope_combine(site, make_page, stoppe
     open_route(page, site.base, f"#/containers/images/team%2Fmigrate?cluster={CLUSTER_A}")
     expect(page.locator(".empty")).to_have_text(
         "이 클러스터에는 이 이미지를 쓰는 컨테이너가 없습니다(종료된 컨테이너 제외). 클러스터 범위를 해제하면 전체를 볼 수 있습니다.")
-    page.get_by_label("종료된 컨테이너 포함").check()
+    page.get_by_label("종료된 컨테이너 포함").click()       # 표시는 새 목록이 오면 바뀐다. check() 는 누른 즉시 바뀌기를 기대한다
     settle(page)
     assert hash_query(page) == {"cluster": [CLUSTER_A], "all": ["1"]}
     assert listed_images(page) == {"team/migrate:0.9"}
