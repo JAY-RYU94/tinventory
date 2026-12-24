@@ -9,12 +9,13 @@ from typing import Any, Mapping
 from sqlalchemy import Connection, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, update
 
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.approval import ApprovalTarget
-from swinventory.server.repo.base import ConflictError
+from swinventory.server.repo.approval import ApprovalTarget, SoftwareApprovalRepository
+from swinventory.server.repo.errors import ConflictError
+from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import escape_like
 
 
-class SqlApprovalMethods:
+class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     """인벤토리 저장소의 기존 트랜잭션 안에서 조회하고 쓴다."""
     @staticmethod
     def _central_permission(source, name, arch, version):

@@ -10,7 +10,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset
+from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, SoftwareInventoryRepository
+from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import escape_like
 
 
@@ -27,7 +28,7 @@ def _linked_asset_rows(assets: list[LinkedAsset], dialect: str):
                     for field in fields)).subquery("linked_assets")
 
 
-class SqlSoftwareMethods:
+class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
     @staticmethod
     def _catalog(q: str, host_id: str | None):
         p = S.installed_packages

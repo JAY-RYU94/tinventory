@@ -1,0 +1,59 @@
+"""호스트·커널·이벤트·네트워크 조회와 삭제·정리 계약."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any
+
+
+class HostRepository(ABC):
+    @abstractmethod
+    def set_tags(self, host_id: str, tags: dict[str, str]) -> bool:
+        """호스트가 없으면 False. 태그는 전체 교체."""
+
+    @abstractmethod
+    def delete_host(self, host_id: str) -> bool:
+        """폐기된 호스트와 그 이력을 모두 지운다. 없으면 False."""
+
+    @abstractmethod
+    def prune(self, *, snapshots_before: str | None = None, events_before: str | None = None,
+              hosts_before: str | None = None) -> dict[str, int]:
+        """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다."""
+
+    @abstractmethod
+    def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def host_detail(self, host_id: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def overview(self, stale_before: str) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def kernel_distribution(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def kernel_hosts(self, reboot_required: bool | None = None, running: str | None = None,
+                     tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def list_events(self, host_id: str | None = None, event_type: str | None = None,
+                    since: str | None = None, limit: int | None = 100, offset: int = 0) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def count_events(self, host_id: str | None = None, event_type: str | None = None,
+                     since: str | None = None) -> int: ...
+
+    @abstractmethod
+    def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:
+        """버전이 min_versions 개 이상으로 갈라진 패키지(파편화). 많이 갈라진 순."""
+
+    @abstractmethod
+    def count_events_by_type(self, since: str) -> dict[str, int]: ...
+
+    @abstractmethod
+    def list_ips(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        """호스트×주소 행: host_id, hostname, interface, mac, state, address(CIDR), ip, family."""
+
+    @abstractmethod
+    def list_ports(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        """호스트×리슨 포트 행: host_id, hostname, proto, port, bind."""

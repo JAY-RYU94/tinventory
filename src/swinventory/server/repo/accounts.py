@@ -1,0 +1,36 @@
+"""사용자·토큰·로그인 시도 저장소 계약. 상태 변경은 auth_lock 안에서 직렬화한다."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any
+
+from swinventory.server.repo.lookups import AccountLookup
+
+
+class AccountRepository(AccountLookup, ABC):
+    @abstractmethod
+    def list_users(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def create_user(self, values: dict[str, Any]) -> None: ...
+
+    @abstractmethod
+    def update_user(self, user_id: str, values: dict[str, Any]) -> None: ...
+
+    @abstractmethod
+    def add_token(self, values: dict[str, Any]) -> None: ...
+
+    @abstractmethod
+    def find_token(self, digest: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def list_tokens(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def revoke_token(self, token_id: str) -> bool: ...
+
+    @abstractmethod
+    def login_attempt(self, key: str, now: int) -> int: ...
+
+    @abstractmethod
+    def clear_login_attempt(self, key: str) -> None: ...

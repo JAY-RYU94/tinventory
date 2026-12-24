@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, ContextManager, Mapping
+from typing import Any, Mapping
 
-from swinventory.server.domain import HostRecord
+from swinventory.server.repo.lookups import AccountLookup, HostLookup
 
 
 @dataclass(frozen=True)
@@ -15,15 +15,8 @@ class ApprovalTarget:
     already_approved: bool
 
 
-class SoftwareApprovalRepository(ABC):
-    @abstractmethod
-    def get_host(self, host_id: str) -> HostRecord | None: ...
-
-    @abstractmethod
-    def auth_lock(self) -> ContextManager[None]: ...
-
-    @abstractmethod
-    def get_user(self, key: str, *, by_name: bool = False) -> dict[str, Any] | None: ...
+class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
+    """승인 규칙은 호스트와 사용자를 함께 확인하므로 두 영역의 조회 계약을 좁혀서 가져온다."""
 
     @abstractmethod
     def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
