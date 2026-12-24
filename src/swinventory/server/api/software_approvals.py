@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 
 from swinventory.server.api.csvutil import csv_response
-from swinventory.server.api.params import FORMAT
+from swinventory.server.api.params import FORMAT, SOURCE
 from swinventory.server.api.software_inventory import InstallationItem, Page, annotate_hosts
 from swinventory.server.assets import AssetService
 from swinventory.server.auth import Access, Caller, HostScope
@@ -73,7 +73,7 @@ def build_router(repo: ApprovalStatusRepository, access: Access, assets: AssetSe
     read = [Depends(access.read)]
 
     @router.get("/unapproved", dependencies=read, response_model=Page[UnapprovedSoftware])
-    def unapproved(category: RequestableCategory | None = _CATEGORY, source: str | None = Query(None, max_length=64),
+    def unapproved(category: RequestableCategory | None = _CATEGORY, source: str | None = SOURCE,
                    host: str | None = Query(None, max_length=128), q: str = Query("", max_length=200), sort: UnapprovedSort = "name",
                    direction: Direction = "asc", listing: Listing = Depends()) -> Response | dict:
         """유효한 승인도 사전 허용도 없이 설치된 소프트웨어와 설치된 서버 수."""
@@ -82,7 +82,7 @@ def build_router(repo: ApprovalStatusRepository, access: Access, assets: AssetSe
         return listing.respond(total, rows, (*_SOFTWARE, "host_count"), "unapproved-software.csv")
 
     @router.get("/unapproved/hosts", dependencies=read, response_model=Page[UnapprovedInstallation])
-    def unapproved_hosts(source: str | None = Query(None, max_length=64), name: str | None = Query(None, max_length=512),
+    def unapproved_hosts(source: str | None = SOURCE, name: str | None = Query(None, max_length=512),
                          arch: str | None = Query(None, max_length=32), version: str | None = Query(None, max_length=256),
                          category: RequestableCategory | None = _CATEGORY, host: str | None = Query(None, max_length=128),
                          q: str = Query("", max_length=200), sort: UnapprovedHostSort = "hostname", direction: Direction = "asc",

@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import HTTPException, Query
 
 FORMAT = Query("json", alias="format", pattern="^(json|csv)$", description="json(기본) 또는 csv")
+SOURCE = Query(None, max_length=64, description="패키지 출처(dpkg·rpm·registry·npm 등)")
 
 
 def parse_tags(tag: list[str]) -> dict[str, str]:
