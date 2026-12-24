@@ -28,14 +28,19 @@ def app(file_repo, clock):
 
 @pytest.fixture
 def token_of(app):
-    """서버 하나에 고정된 수집 토큰."""
-    def issue(host_id: str) -> dict[str, str]:
+    """서버 하나에 고정된 수집 토큰. 서버를 정하지 않으면 여러 서버가 함께 쓰는 토큰이다."""
+    def issue(host_id: str | None) -> dict[str, str]:
         issued = TestClient(app).post("/v1/tokens", headers=bearer(STATIC["admin"]),
-                                      json={"name": host_id, "role": "ingest", "host_id": host_id, "expires_hours": 24})
+                                      json={"name": "수집", "role": "ingest", "host_id": host_id, "expires_hours": 24})
         assert issued.status_code == 201, issued.text
         return bearer(issued.json()["access_token"])
 
     return issue
+
+
+@pytest.fixture(params=["environment", "issued"])
+def shared(request, token_of):
+    return bearer(STATIC["ingest"]) if request.param == "environment" else token_of(None)
 
 
 class Upload:
@@ -102,9 +107,7 @@ def test_the_place_comes_back_when_a_request_fails(app, file_repo, token_of, mon
     asyncio.run(scenario())
 
 
-def test_the_shared_token_takes_turns_by_address(app):
-    shared = bearer(STATIC["ingest"])
-
+def test_the_shared_token_takes_turns_by_address(app, shared):
     async def scenario():
         held = [Upload(app, shared, report(f"h{n}")) for n in range(sender_limits.AT_ONCE)]
         for upload in held:
@@ -117,9 +120,9 @@ def test_the_shared_token_takes_turns_by_address(app):
     asyncio.run(scenario())
 
 
-def test_a_token_sends_only_so_many_reports_in_an_hour(app, clock, token_of, monkeypatch):
+def test_a_token_sends_only_so_many_reports_in_an_hour(app, clock, token_of, shared, monkeypatch):
     monkeypatch.setattr(sender_limits, "PER_HOUR", 3)
-    token, other, shared = token_of("h1"), token_of("h2"), bearer(STATIC["ingest"])
+    token, other = token_of("h1"), token_of("h2")
 
     async def scenario():
         def sent(headers, host_id="h1"):

@@ -147,6 +147,13 @@ def test_large_limits_are_only_for_the_role_that_needs_them(app, path, other_rol
         assert (reply.status, reply.read, reply.detail) == (403, 0, "insufficient role")
 
 
+def test_line_break_in_the_path_is_refused(app):
+    """지원하는 Starlette 가운데에는 끝의 줄바꿈을 빼고 경로를 견주는 것이 있다. 관문은 글자 그대로 견주므로 수집을 다른 규칙으로 받게 된다."""
+    reply = send(app, "/v1/ingest\n", {**ING, "content-length": "64000"}, chunks_of(64_000))
+    assert (reply.status, reply.read) == (400, 0) and "%0A" in reply.detail
+    assert TestClient(app).get("/v1/software?q=bash%0A", headers=RD).status_code == 200
+
+
 def test_token_that_only_enrolls_is_refused_before_a_snapshot_is_read(make_app):
     """등록 토큰은 새 서버마다 나눠 준다. 저장하지도 않을 본문을 이 토큰으로 상한까지 읽게 할 수 있으면 안 된다."""
     app = make_app(require_scoped_ingest=True)

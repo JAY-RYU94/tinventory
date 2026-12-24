@@ -47,6 +47,7 @@ def test_shared_token_cannot_report_unless_the_operator_allows_it():
     ("SWINV_PORT", "70000"), ("SWINV_SECRET_KEY", "not-a-fernet-key"), ("SWINV_SECRET_KEY_PREVIOUS", "not-a-fernet-key"),
     ("SWINV_JWT_SECRET", "short"), ("SWINV_JWT_SECRET_PREVIOUS", "short"), ("SWINV_TRUSTED_PROXIES", "proxy.corp"), ("SWINV_TRUSTED_PROXIES", "10.0.0.1/8"),
     ("SWINV_TRUSTED_PROXIES", "0.0.0.0/0"), ("SWINV_TRUSTED_PROXIES", "10.0.0.1,::/0"),
+    ("SWINV_TRUSTED_PROXIES", "::ffff:10.0.0.2"), ("SWINV_TRUSTED_PROXIES", "10.0.0.1,::ffff:0:0/96"),
     ("SWINV_PUBLIC_URL", "http://inventory.corp.example"), ("SWINV_PUBLIC_URL", "https://u:p@inventory.corp.example"),
     ("SWINV_ADMIN_TOKENS", "짧지않은-한글-토큰-값입니다-스무자"), ("SWINV_READ_TOKENS", "short"), ("SWINV_INGEST_TOKENS", "has space inside token"),
     ("SWINV_AI_ENDPOINT_ALLOWLIST", "https://llm.corp.example/v1"), ("SWINV_DB_URL", "no-scheme"), ("SWINV_OSV_EXCLUDE", "a" * 300),

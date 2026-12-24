@@ -206,7 +206,7 @@ class TrustedProxyMiddleware(HttpMiddleware):
         elif forwarded and not self._unlisted_seen:
             self._unlisted_seen = True
             log.warning("%s 에서 X-Forwarded-For 머리글이 왔습니다. 이 주소가 프록시라면 SWINV_TRUSTED_PROXIES 에 적으세요. 적지 않으면 모든 사용자가 "
-                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", peer)
+                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", address or peer)
         if address is not None:
             scope["client"] = (str(address), 0)
         await self.app(scope, receive, send)
@@ -220,6 +220,8 @@ class RejectNulMiddleware(HttpMiddleware):
         target = request.scope.get("raw_path", b"") + b"?" + request.scope.get("query_string", b"")
         if b"\x00" in target or b"%00" in target:
             raise HTTPException(400, "주소에 NUL 문자(%00)를 넣을 수 없습니다. 주소를 확인하세요.")
+        if "\n" in request.scope["path"]:  # 옛 Starlette 의 라우터는 끝의 줄바꿈을 빼고 견준다. 경로로 찾는 본문 규칙과 어긋난다
+            raise HTTPException(400, "경로에 줄바꿈(%0A)을 넣을 수 없습니다. 주소를 확인하세요.")
         await self.app(request.scope, receive, send)
 
 
@@ -272,7 +274,7 @@ class BodyGateMiddleware(HttpMiddleware):
         caller = await run_in_threadpool(self._auth.may_send_body, request, rule.roles, reporting=rule.from_agent) if rule.roles else None
         if declared > rule.limit:
             raise rule.too_large()
-        with self._senders.turn(request.state.sender.token_id, client_address(request)) if rule.from_agent else nullcontext():
+        with self._senders.turn(request.state.sender, client_address(request)) if rule.from_agent else nullcontext():
             started = time.monotonic()
             body = await self._read(receive, rule)
             if body is None:
