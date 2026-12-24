@@ -9,6 +9,7 @@ import { compactKstTime, timeEl } from "./time";
 import { expandCell, SortableGrid } from "./ui-table";
 import { feedTone } from "./vulnerability-feeds";
 
+export const PRODUCT_LIMIT = 100; // 판정할 제품을 검색할 때 한 번에 받는 후보 수
 export const vulnerabilityOptions = {
   fixed: true, pinFirst: true, wrapClass: "vulnerability-grid", tableClass: "vulnerability-table",
   ariaLabel: "CVE 영향 현황", caption: "CVE 영향 현황",
@@ -62,45 +63,49 @@ export function vulnerabilityColumns(detailHref, expandable = false) {
 }
 
 const productKey = (product) => [product.source, product.name, product.arch || ""].join("\u001f");
+const productText = (product) => `${product.product_name || product.name} · ${product.source} · ${product.arch || "-"}`;
 // 판정 기록의 상태 → 설치 행의 영향 판정
 const fallbackStatus = { needs_review: "needs_review", affected_confirmed: "confirmed", not_affected: "not_affected" };
 
-const matchError = (failure) => failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure);
+// 판정할 제품은 사람이 고른다. 후보는 일부만 오므로 첫 후보를 대신 고르면 엉뚱한 제품에 저장된다.
+function ProductPicker({ search, selected, onSelect }) {
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState({ rows: [], loading: true });
+  useEffect(() => {
+    let ignore = false;
+    setResult((current) => ({ ...current, loading: true }));
+    const timer = setTimeout(() => {
+      search(query.trim()).then((rows) => { if (!ignore) setResult({ rows }); })
+        .catch((failure) => { if (!ignore) setResult({ rows: [], error: errMsg(failure) }); });
+    }, 250);
+    return () => { ignore = true; clearTimeout(timer); };
+  }, [query, search]);
+  const value = selected ? productKey(selected) : "";
+  const options = selected && !result.rows.some((row) => productKey(row) === value) ? [selected, ...result.rows] : result.rows;
+  const placeholder = result.loading ? "제품을 불러오는 중…" : options.length ? "제품을 선택하세요" : "조건에 맞는 제품이 없습니다.";
+  return <>
+    <FormField label="제품 검색"><input type="search" placeholder="패키지명 검색" value={query} onChange={(event) => setQuery(event.target.value)} /></FormField>
+    <FormField label="설치 제품" error={result.error}
+      hint={result.rows.length >= PRODUCT_LIMIT && `처음 ${PRODUCT_LIMIT}개만 표시합니다. 이름을 더 입력해 좁히세요.`}>
+      <select required value={value} onChange={(event) => onSelect(options.find((row) => productKey(row) === event.target.value))}>
+        <option value="">{placeholder}</option>
+        {options.map((row) => <option key={productKey(row)} value={productKey(row)}>{productText(row)}</option>)}
+      </select></FormField>
+  </>;
+}
 
 function MatchEditor({ match, opener, onClose, searchProducts, save }) {
-  const [query, setQuery] = useState(match?.name || "");
-  const [products, setProducts] = useState([]);
-  const [product, setProduct] = useState(match ? productKey(match) : "");
+  const [product, setProduct] = useState(match);
   const [state, setState] = useState(match?.status || "needs_review");
   const [versions, setVersions] = useState(() => (match?.affected_versions || []).join(", "));
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState({});
-  useEffect(() => {
-    let ignore = false;
-    setLoading(true);
-    const timer = setTimeout(() => {
-      searchProducts(query.trim()).then((rows) => {
-        if (ignore) return;
-        setProducts(rows);
-        setProduct((value) => rows.some((row) => productKey(row) === value) ? value : rows.length ? productKey(rows[0]) : "");
-        setLoading(false);
-        setMessage({});
-      }).catch((failure) => {
-        if (ignore) return;
-        setProducts([]);
-        setLoading(false);
-        setMessage({ error: matchError(failure) });
-      });
-    }, 250);
-    return () => { ignore = true; clearTimeout(timer); };
-  }, [query, searchProducts]);
   return <EditorDialog title={match ? "CVE 제품 영향 판정 편집" : "CVE 제품 영향 판정 추가"} opener={opener} busy={busy} onClose={onClose}>
     {(close) => <form className="form" onSubmit={async (event) => {
       event.preventDefault();
-      if (loading || busy || !product) return;
+      if (busy) return;
       const data = new FormData(event.currentTarget);
-      const [source, name, arch] = product.split("\u001f");
+      const { source, name, arch = "" } = product;
       const affectedVersions = state === "affected_confirmed"
         ? [...new Set(versions.split(",").map((value) => value.trim()).filter(Boolean))] : [];
       setBusy(true);
@@ -109,15 +114,12 @@ function MatchEditor({ match, opener, onClose, searchProducts, save }) {
         await save({ source, name, arch, status: state, evidence: data.get("evidence").trim(), conditions: data.get("conditions").trim(),
           affected_versions: affectedVersions, expected_revision: match?.revision ?? null });
         close("saved");
-      } catch (failure) { setMessage({ error: matchError(failure) }); }
-      finally { setBusy(false); }
+      } catch (failure) {
+        setMessage({ error: failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure) });
+      } finally { setBusy(false); }
     }}>
-      <FormField label="제품 검색"><input type="search" aria-label="영향 제품 검색" placeholder="패키지명 검색"
-        value={query} onChange={(event) => setQuery(event.target.value)} /></FormField>
-      <FormField label="설치 제품"><select required aria-label="영향 제품" value={product} onChange={(event) => setProduct(event.target.value)}>
-        {!products.length && <option value="">{loading ? "제품을 불러오는 중…" : "조건에 맞는 제품이 없습니다."}</option>}
-        {products.map((row) => <option key={productKey(row)} value={productKey(row)}>{row.product_name || row.name} · {row.source} · {row.arch || "-"}</option>)}
-      </select></FormField>
+      {match ? <FormField label="설치 제품"><output className="read-value">{productText(match)}</output></FormField>
+        : <ProductPicker search={searchProducts} selected={product} onSelect={setProduct} />}
       <FormField label="판정"><select value={state} onChange={(event) => setState(event.target.value)}>
         {Object.entries(fallbackStatus).map(([value, impact]) => <option key={value} value={value}>{impactLabel(impact)}</option>)}
       </select></FormField>
@@ -131,7 +133,7 @@ function MatchEditor({ match, opener, onClose, searchProducts, save }) {
       <div className="full"><FormMessage message={message} /></div>
       <div className="dialog-actions full">
         <button type="button" disabled={busy} onClick={() => close()}>취소</button>
-        <button type="submit" className="primary" disabled={loading || busy}>판정 저장</button>
+        <button type="submit" className="primary" disabled={busy}>판정 저장</button>
       </div>
     </form>}
   </EditorDialog>;
