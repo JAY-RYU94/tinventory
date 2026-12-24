@@ -213,3 +213,16 @@ internal sealed class KernelComparer : IEqualityComparer<KernelInfo?>
         a is not null && b is not null && a.Running == b.Running && a.RebootRequired == b.RebootRequired && a.Installed.SequenceEqual(b.Installed);
     public int GetHashCode(KernelInfo? k) => k?.Running.GetHashCode() ?? 0;
 }
+
+public class PowerShellTests
+{
+    [Fact]
+    public void PowerShell_always_runs_from_the_system_folder()
+    {
+        foreach (var command in new[] { WindowsCommands.Hotfix, HardwareCommands.System, HardwareCommands.Bios })
+        {
+            Assert.Equal(Environment.SystemDirectory + @"\WindowsPowerShell\v1.0\powershell.exe", command[0]);
+            if (OperatingSystem.IsWindows()) Assert.True(File.Exists(command[0]));
+        }
+    }
+}

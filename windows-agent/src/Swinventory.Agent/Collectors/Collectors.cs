@@ -21,11 +21,16 @@ public static class WindowsKeys
 
 public static class WindowsCommands
 {
+    // 이름만으로 실행하면 현재 폴더에 놓인 powershell.exe 가 먼저 실행될 수 있다
+    private static readonly string PowerShellPath = Environment.SystemDirectory + @"\WindowsPowerShell\v1.0\powershell.exe";
+
     // Win32_Product(WMI)는 느리고 MSI 복구를 유발하므로 쓰지 않는다.
-    public static readonly IReadOnlyList<string> Hotfix = new[]
+    public static readonly IReadOnlyList<string> Hotfix =
+        PowerShell("$ErrorActionPreference='Stop'; ConvertTo-Json -InputObject @(Get-HotFix | Select-Object HotFixID) -Compress");
+
+    public static IReadOnlyList<string> PowerShell(string script) => new[]
     {
-        "powershell", "-NoProfile", "-NonInteractive", "-Command",
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; ConvertTo-Json -InputObject @(Get-HotFix | Select-Object HotFixID) -Compress",
+        PowerShellPath, "-NoProfile", "-NonInteractive", "-Command", $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}",
     };
 }
 

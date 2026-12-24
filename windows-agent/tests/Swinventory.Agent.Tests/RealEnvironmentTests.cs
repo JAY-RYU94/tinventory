@@ -49,10 +49,12 @@ public class RealEnvironmentTests
     {
         if (OperatingSystem.IsWindows()) return;
         var r = new ProcessCommandRunner();
-        var ok = r.Run(new[] { "echo", "a b", "c\"d" }, TimeSpan.FromSeconds(5));
+        var ok = r.Run(new[] { "/bin/echo", "a b", "c\"d" }, TimeSpan.FromSeconds(5));
         Assert.Equal((0, "a b c\"d"), (ok.ExitCode, ok.Stdout.Trim()));
-        Assert.NotEqual(0, r.Run(new[] { "false" }, TimeSpan.FromSeconds(5)).ExitCode);
-        Assert.Throws<FileNotFoundException>(() => r.Run(new[] { "definitely-not-a-command-xyz" }, TimeSpan.FromSeconds(5)));
+        Assert.NotEqual(0, r.Run(new[] { "/bin/false" }, TimeSpan.FromSeconds(5)).ExitCode);
+        Assert.Throws<FileNotFoundException>(() => r.Run(new[] { "/bin/definitely-not-a-command-xyz" }, TimeSpan.FromSeconds(5)));
+        foreach (var name in new[] { "echo", "bin/echo", "./echo" })          // 현재 폴더나 PATH 에 놓인 다른 파일이 실행될 수 있다
+            Assert.Throws<ArgumentException>(() => r.Run(new[] { name }, TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -60,7 +62,7 @@ public class RealEnvironmentTests
     {
         if (OperatingSystem.IsWindows()) return;
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Throws<TimeoutException>(() => new ProcessCommandRunner().Run(new[] { "sleep", "30" }, TimeSpan.FromMilliseconds(500)));
+        Assert.Throws<TimeoutException>(() => new ProcessCommandRunner().Run(new[] { "/bin/sleep", "30" }, TimeSpan.FromMilliseconds(500)));
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10));
     }
 

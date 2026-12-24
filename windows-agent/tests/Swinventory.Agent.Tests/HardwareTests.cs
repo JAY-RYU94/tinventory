@@ -104,6 +104,16 @@ public class HardwareTests
     }
 
     [Fact]
+    public void A_slow_bios_query_only_loses_the_serial_number()
+    {
+        var runner = new FakeCommandRunner().Fail(HardwareCommands.Bios, new TimeoutException("command timed out")).Add(HardwareCommands.System, 0,
+            "{\"Manufacturer\":\"Dell Inc.\",\"Model\":\"PowerEdge R640\",\"Domain\":\"corp.example.com\",\"PartOfDomain\":true,\"DNSHostName\":\"WIN1\"}");
+        var (res, b) = Run(new WinHardware(runner));
+        Assert.True(res.Ok, res.Error);
+        Assert.Equal(new HardwareInfo("physical", "", "Dell Inc.", "PowerEdge R640", "", "WIN1.corp.example.com", "corp.example.com"), b.Hardware);
+    }
+
+    [Fact]
     public void System_failure_fails_the_collector_without_a_partial_result()
     {
         var (res, b) = Run(new WinHardware(Runner("", "{}", systemExit: 1)));

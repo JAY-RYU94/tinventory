@@ -21,6 +21,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
 {
     public CommandResult Run(IReadOnlyList<string> args, TimeSpan timeout)
     {
+        // 이름만 주면 Windows 는 시스템 폴더보다 현재 폴더를 먼저 찾는다
+        if (!Path.IsPathFullyQualified(args[0])) throw new ArgumentException($"실행 파일은 절대 경로로 지정해야 합니다: {args[0]}");
         var psi = new ProcessStartInfo(args[0])
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,

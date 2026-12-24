@@ -8,21 +8,27 @@ namespace Swinventory.Agent.Tests;
 /// <summary>등록되지 않은 명령은 실제 환경처럼 FileNotFoundException.</summary>
 internal sealed class FakeCommandRunner : ICommandRunner
 {
-    private readonly Dictionary<string, CommandResult> _responses = new();
+    private readonly Dictionary<string, Func<CommandResult>> _responses = new();
     public List<string> Calls { get; } = new();
 
     public static string Key(IEnumerable<string> args) => string.Join('\u001f', args);
 
     public FakeCommandRunner Add(IReadOnlyList<string> args, int exit, string stdout = "", string stderr = "")
     {
-        _responses[Key(args)] = new CommandResult(exit, stdout, stderr);
+        _responses[Key(args)] = () => new CommandResult(exit, stdout, stderr);
+        return this;
+    }
+
+    public FakeCommandRunner Fail(IReadOnlyList<string> args, Exception error)
+    {
+        _responses[Key(args)] = () => throw error;
         return this;
     }
 
     public CommandResult Run(IReadOnlyList<string> args, TimeSpan timeout)
     {
         Calls.Add(Key(args));
-        return _responses.TryGetValue(Key(args), out var r) ? r : throw new FileNotFoundException(args[0]);
+        return _responses.TryGetValue(Key(args), out var r) ? r() : throw new FileNotFoundException(args[0]);
     }
 }
 
