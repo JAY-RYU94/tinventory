@@ -1,15 +1,16 @@
-"""로그인 실패 제한. 횟수는 DB 에 두어 프로세스가 여럿이어도 함께 센다.
-
-막는 단위는 (사용자, 접속 주소)와 접속 주소다. 사용자 단위로 막으면 ID 만 아는 사람이 남의 로그인을 계속 막을 수 있으므로,
-사용자 전체의 횟수는 시도를 늦추는 데만 쓴다. 키는 해시로 저장한다. ID 칸에 비밀번호를 잘못 넣는 사람이 있다.
-"""
+"""비밀번호와 환경변수 토큰을 맞혀 보는 시도의 제한."""
 from __future__ import annotations
 
 import hashlib
 import ipaddress
 import json
+import logging
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Callable
 
 from fastapi import HTTPException
 
@@ -21,6 +22,10 @@ MAX_PER_USER_AND_ADDRESS = 5
 MAX_PER_CONFIRMATION = 5
 FREE_FAILURES = 5        # 사용자 전체의 실패가 이만큼 쌓이면 기다리게 한다
 MAX_DELAY_SECONDS = 8.0
+MAX_TOKEN_GUESSES = 100  # 한 주소가 틀린 토큰을 보낼 수 있는 횟수
+MAX_PLACES = 10_000      # 틀린 토큰을 세는 주소의 수. 넘치면 가장 먼저 세기 시작한 것부터 잊는다
+
+log = logging.getLogger("swinventory.server")
 
 
 @dataclass(frozen=True)
@@ -47,8 +52,17 @@ def place_of(address: str) -> str:
     return str(ip.ipv4_mapped or ipaddress.ip_network((ip, 64), strict=False))
 
 
+def too_many(reason: str, wait: int) -> HTTPException:
+    return HTTPException(429, f"{reason} {math.ceil(wait / 60)}분 뒤 다시 시도하세요.", headers={"Retry-After": str(wait)})
+
+
 class LoginLimits(AccountPart):
-    """refusal 은 이미 막힌 시도의 응답, failed 는 실패 기록이다. 기록은 던지는 예외와 함께 취소되지 않게 잠금을 나온 뒤에 던진다."""
+    """로그인 실패의 횟수. DB 에 두어 프로세스가 여럿이어도 함께 센다.
+
+    막는 단위는 (사용자, 접속 주소)와 접속 주소다. 사용자 단위로 막으면 ID 만 아는 사람이 남의 로그인을 계속 막을 수 있으므로,
+    사용자 전체의 횟수는 시도를 늦추는 데만 쓴다. 키는 해시로 저장한다. ID 칸에 비밀번호를 잘못 넣는 사람이 있다.
+
+    refusal 은 던지지 않고 돌려준다. 실패를 기록한 트랜잭션 안에서 던지면 그 기록도 취소된다."""
 
     @staticmethod
     def _by_address(address: str) -> Counter:
@@ -79,9 +93,7 @@ class LoginLimits(AccountPart):
         now = self.now()
         found = self.repo.login_failures([counter.key for counter in counters], now - WINDOW_SECONDS)
         left = [found[c.key][0] + WINDOW_SECONDS - now for c in counters if c.key in found and found[c.key][1] >= c.limit]
-        if not left:
-            return None
-        return HTTPException(429, f"비밀번호 확인에 여러 번 실패했습니다. {math.ceil(max(left) / 60)}분 뒤 다시 시도하세요.", headers={"Retry-After": str(max(left))})
+        return too_many("비밀번호 확인에 여러 번 실패했습니다.", max(left)) if left else None
 
     def delay(self, username: str) -> float:
         """이 ID 의 비밀번호를 보기 전에 기다릴 시간. 모든 주소의 실패를 합해 늘린다."""
@@ -110,3 +122,36 @@ class LoginLimits(AccountPart):
     def forget(self, username: str) -> None:
         """비밀번호가 바뀌면 옛 비밀번호로 틀린 횟수는 뜻이 없다. 모든 주소에서 다시 시도할 수 있다."""
         self.repo.clear_user_login_failures(_digest("user", username))
+
+
+class TokenGuesses:
+    """틀린 토큰을 보낸 주소와 횟수. 요청마다 DB 에 쓰면 토큰 없이도 DB 를 바쁘게 할 수 있어 프로세스 메모리에서 센다."""
+
+    def __init__(self, clock: Callable[[], datetime]):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._places: OrderedDict[str, tuple[int, int]] = OrderedDict()  # 주소 → (세기 시작한 시각, 횟수). 시작한 순서로 놓인다
+
+    def __len__(self) -> int:
+        return len(self._places)
+
+    def _now(self) -> int:
+        return int(self._clock().timestamp())
+
+    def wait(self, address: str) -> int:
+        """막힌 주소가 기다릴 시간(초). 막히지 않았으면 0."""
+        with self._lock:
+            started, count = self._places.get(place_of(address), (0, 0))
+        return max(0, started + WINDOW_SECONDS - self._now()) if count >= MAX_TOKEN_GUESSES else 0
+
+    def record(self, address: str) -> None:
+        place, now = place_of(address), self._now()
+        with self._lock:
+            while self._places and next(iter(self._places.values()))[0] <= now - WINDOW_SECONDS:
+                self._places.popitem(last=False)
+            started, count = self._places.get(place, (now, 0))
+            self._places[place] = (started, count + 1)
+            if len(self._places) > MAX_PLACES:
+                self._places.popitem(last=False)
+        if count + 1 == MAX_TOKEN_GUESSES:
+            log.warning("%s 에서 틀린 토큰이 %d번 들어왔다. %d분 동안 이 주소의 환경변수 토큰을 받지 않는다", place, MAX_TOKEN_GUESSES, WINDOW_SECONDS // 60)

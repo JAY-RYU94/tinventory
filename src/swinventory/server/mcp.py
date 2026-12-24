@@ -115,8 +115,8 @@ def install_mcp(app, auth, public_url: str | None) -> None:
             request = server.request_context.request
             headers = {'Authorization':request.headers.get('authorization', '')}
             # 재검증은 내부 REST 호출에서도 수행된다. 예외는 비밀을 포함할 수 있어 반사하지 않는다.
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-                                         base_url='http://inventory.internal', follow_redirects=False) as client:
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False, client=request.client or ('', 0))
+            async with httpx.AsyncClient(transport=transport, base_url='http://inventory.internal', follow_redirects=False) as client:
                 response = await client.get(path, params=params, headers=headers)
             if response.status_code != 200:
                 return _error(f'조회에 실패했습니다(HTTP {response.status_code}).')

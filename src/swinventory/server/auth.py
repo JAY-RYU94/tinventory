@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer
 
-from swinventory.server.accounts.tokens import roles_of
+from swinventory.server.accounts.limits import TokenGuesses, too_many
+from swinventory.server.accounts.tokens import roles_of, was_issued
 from swinventory.server.audit import Actor, AuditTrail, Recorder
 from swinventory.server.errors import CodedError
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
@@ -124,6 +125,7 @@ class Authenticator:
     def __init__(self, settings: ApiSettings, accounts: Accounts):
         self.accounts = accounts
         self.require_scoped_ingest = settings.require_scoped_ingest
+        self._guesses = TokenGuesses(accounts.clock)
         self._groups = (("ingest", settings.ingest_tokens), ("read", settings.read_tokens),
                         ("admin", settings.admin_tokens))
 
@@ -139,16 +141,23 @@ class Authenticator:
             roles.add("read")
         return roles
 
-    def identify(self, authorization: str | None) -> Caller:
-        """Authorization 헤더의 주인. 토큰이 없거나 틀리면 401."""
+    def identify(self, authorization: str | None, address: str) -> Caller:
+        """Authorization 헤더의 주인. 토큰이 없거나 틀리면 401, 틀린 토큰을 계속 보낸 주소이면 429.
+
+        막힌 주소에서도 발급한 토큰은 받는다. 난수라 맞힐 수 없고, 같은 주소를 여러 에이전트와 사람이 함께 쓴다."""
         scheme, _, token = (authorization or "").partition(" ")
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
             raise _unauthorized("missing bearer token")
-        if static := self.static_roles_of(token):
+        wait = self._guesses.wait(address)
+        if not wait and (static := self.static_roles_of(token)):
             return Caller(frozenset(static))
         principal = self.accounts.principal(token)
         if principal is None:
+            if not was_issued(token):  # 만료되거나 회수된 토큰은 추측이 아니다
+                if wait:
+                    raise too_many("이 주소에서 틀린 토큰이 여러 번 들어와 토큰 확인을 멈췄습니다.", wait)
+                self._guesses.record(address)
             raise _unauthorized("invalid token")
         self.accounts.tokens.note_use(principal)
         return Caller(frozenset(roles_of(principal)), principal)
@@ -165,7 +174,7 @@ class Authenticator:
 
     def _caller(self, request: Request, authorization: str | None = Depends(bearer_header)) -> Caller:
         """요청마다 한 번만 확인한다. 본문이 있으면 BodyGateMiddleware 가 이미 확인했고, FastAPI 는 같은 요청의 의존성 결과를 재사용한다."""
-        return getattr(request.state, "caller", None) or self.identify(authorization)
+        return getattr(request.state, "caller", None) or self.identify(authorization, client_address(request))
 
     def access(self, trail: AuditTrail) -> Access:
         return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),

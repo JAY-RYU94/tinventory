@@ -41,6 +41,14 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def was_issued(token: str) -> bool:
+    """이 서버가 발급한 토큰의 모양인가. 서명을 확인하지 않으므로 권한을 주는 근거로 쓸 수 없다."""
+    try:
+        return jwt.decode(token, options={"verify_signature": False}).get("iss") == ISSUER
+    except jwt.InvalidTokenError:
+        return False
+
+
 class TokenRegistry(AccountPart):
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], signing_key: Callable[[], bytes]):
         super().__init__(repo, clock)

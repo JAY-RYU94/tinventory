@@ -98,7 +98,8 @@ def test_every_route_is_listed_with_its_role(site):
 def test_missing_and_unknown_tokens_are_refused(site, method, template):
     client, _ = site
     assert _call(client, method, template).status_code == 401
-    assert _call(client, method, template, bearer("wrong")).status_code == 401
+    stranger = TestClient(client.app, client=(f"{method} {template}", 1))  # 한 주소가 틀린 토큰을 계속 보내면 막힌다
+    assert _call(stranger, method, template, bearer("wrong")).status_code == 401
 
 
 @pytest.mark.parametrize("method, template", sorted(ADMIN))
