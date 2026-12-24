@@ -4,7 +4,7 @@ import { CollectionGrid } from "./collection-grid";
 import { hostOptions } from "./host-groups";
 import { EVENT_LABELS, labelOptions } from "./labels";
 import { DateFilter } from "./list-controls";
-import { setQuery, withFormat } from "./navigation";
+import { pageNumber, setQuery, withFormat } from "./navigation";
 import { api, download } from "./session";
 import { localMidnightUtc } from "./time";
 import { GridSelect } from "./ui-table";
@@ -43,7 +43,7 @@ function EventHostFilter({ hosts, selected, apply }) {
 export async function viewEvents(_, q) {
   const base = "#/events";
   const state = { type: q.get("type") || "", host: q.get("host") || "", since: q.get("since") || "",
-    page: Math.max(1, Number(q.get("page") || 1)), page_size: q.get("page_size") || q.get("limit") || "200" };
+    page: pageNumber(q), page_size: q.get("page_size") || q.get("limit") || "200" };
   const sizes = ["50", "100", "200"];
   if (!sizes.includes(state.page_size)) state.page_size = "200";
   const filters = new URLSearchParams();

@@ -206,9 +206,16 @@ class Authenticator:
         """라우트 의존성을 거치지 않는 곳(MCP)의 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
         return self._allow(self._caller(request, request.headers.get("authorization")), roles)
 
-    def may_send_body(self, request: Request, roles: Iterable[str]) -> Caller:
-        """본문을 읽기 전의 판정. 역할만 본다. 먼저 끝낼 일이 남은 로그인도 그 일에는 본문을 보내야 하고, 나머지는 라우트가 막는다."""
-        return self._allow(self._caller(request, request.headers.get("authorization")), roles, tolerates=PENDING)
+    def may_send_body(self, request: Request, roles: Iterable[str], *, reporting: bool = False) -> Caller:
+        """본문을 읽기 전의 판정. 먼저 끝낼 일이 남은 로그인도 그 일에는 본문을 보내야 하고, 나머지는 라우트가 막는다."""
+        caller = self._allow(self._caller(request, request.headers.get("authorization")), roles, tolerates=PENDING)
+        if reporting:
+            self._refuse_enrollment_token(caller)
+        return caller
+
+    def _refuse_enrollment_token(self, caller: Caller) -> None:
+        if self.require_scoped_ingest and (caller.principal or {}).get("host_id") is None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다. 에이전트의 enroll 명령으로 이 서버를 등록하세요.")
 
     @staticmethod
     def _allow(caller: Caller, roles: Iterable[str], tolerates: Collection[str] = ()) -> Caller:
@@ -229,7 +236,7 @@ class Authenticator:
                       personal=self.personal(), changing_password=self.personal(tolerates=(CHANGE_PASSWORD,)),
                       setting_up_mfa=self.personal(tolerates=(SET_UP_MFA,)),
                       caller_role=self.caller_role(), host_scope=self.host_scope(),
-                      ingest=self.collector(scoped=self.require_scoped_ingest), enrollment=self.collector(scoped=False),
+                      ingest=self.collector(reporting=True), enrollment=self.collector(reporting=False),
                       audited=self.recorder(trail))
 
     def require(self, *roles: str, tolerates: Collection[str] = ()) -> Callable[..., Caller]:
@@ -283,12 +290,12 @@ class Authenticator:
 
         return dependency
 
-    def collector(self, *, scoped: bool) -> Callable[..., Collector]:
-        """수집 토큰의 주인. scoped 이면 호스트에 고정된 토큰만 받는다."""
+    def collector(self, *, reporting: bool) -> Callable[..., Collector]:
+        """수집 토큰의 주인. reporting 이면 수집을 보낼 수 있는 토큰만 받는다."""
         def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Collector:
             token = self._allow(caller, ("ingest",)).principal or {}
-            if scoped and token.get("host_id") is None:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다. 에이전트의 enroll 명령으로 이 서버를 등록하세요.")
+            if reporting:
+                self._refuse_enrollment_token(caller)
             return Collector(token.get("host_id"), token.get("id", ""), client_address(request), token.get("expires_at"))
 
         dependency.required_role = "ingest"

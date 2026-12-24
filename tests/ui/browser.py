@@ -2,6 +2,7 @@
 import itertools
 import re
 import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -61,6 +62,13 @@ def open_route(page, base: str, route: str, *, expand_inventory: bool = True) ->
     settle(page)
     if expand_inventory:
         expand_groups(page)
+
+
+def open_and_stop_timers(page, base: str, route: str) -> None:
+    """화면을 연 뒤 타이머를 멈춘다. 그 뒤로는 page.clock.run_for 로만 시간이 흐른다(이어서 흐르게 하려면 page.clock.resume)."""
+    page.clock.install()
+    open_route(page, base, route, expand_inventory=False)
+    page.clock.pause_at(datetime.now() + timedelta(minutes=1))
 
 
 EXPAND_JS = """(loading) => new Promise((done, fail) => {

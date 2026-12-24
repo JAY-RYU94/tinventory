@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFeedback } from "./form-controls";
 import { HostGroups, orderGroups } from "./host-groups";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
@@ -23,15 +23,18 @@ function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emp
   </GridFrame>;
 }
 
-function Pagination({ page, size, total, navigate }) {
+export function Pagination({ page, size, total, navigate }) {
+  const last = Math.max(1, Math.ceil(total / size));
   return <div className="pagination" role="group" aria-label="페이지 이동">
     <span className="muted" role="status">
-      전체 {total}건{total > 0 && <> · {Math.min(total, (page - 1) * size + 1)}–{Math.min(total, page * size)}건 · {page}페이지</>}
+      전체 {total}건{page <= last && total > 0 && ` · ${(page - 1) * size + 1}–${Math.min(total, page * size)}건`}{total > 0 && ` · ${page}페이지`}
     </span>
-    <button type="button" disabled={page <= 1} onClick={() => navigate({ page: page - 1 })}>이전</button>
-    <button type="button" disabled={page * size >= total} onClick={() => navigate({ page: page + 1 })}>다음</button>
+    <button type="button" disabled={page <= 1} onClick={() => navigate({ page: Math.min(page - 1, last) })}>이전</button>
+    <button type="button" disabled={page >= last} onClick={() => navigate({ page: page + 1 })}>다음</button>
   </div>;
 }
+// 처리하거나 삭제한 사이 목록이 짧아져 없어진 쪽을 열었을 때. '없습니다'라고만 하면 남은 항목이 없는 줄 안다.
+export const emptyPageMessage = (total, emptyMessage) => total > 0 ? "이 페이지에는 표시할 항목이 없습니다. 이전 페이지로 이동하세요." : emptyMessage;
 
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
@@ -45,30 +48,26 @@ export function CollectionGrid({
   const [revision, setRevision] = useState(0);
   const [notify, feedback] = useFeedback();
   const lastLoaded = useRef({ criteria, revision: 0 });
-  const trimmed = query.trim();
 
   function apply(patch) {
-    const next = { ...criteria, ...(search ? { q: trimmed } : {}), ...patch };
+    const next = { ...criteria, ...patch };
     setCriteria(next);
     replace?.(next);
   }
-  const go = (patch) => navigate ? navigate({ ...criteria, ...(search ? { q: trimmed } : {}), ...patch }) : apply(patch);
+  const go = (patch) => navigate ? navigate({ ...criteria, ...patch }) : apply(patch);
   const refresh = () => setRevision((value) => value + 1);
-  const resetSearch = (patch = {}) => {
+  const searchFor = (q, patch) => apply({ q, ...(pageSize ? { page: 1 } : {}), ...patch });
+  const resetSearch = (patch) => {
     setQuery("");
-    apply({ q: "", ...(pageSize ? { page: 1 } : {}), ...patch });
+    searchFor("", patch);
   };
-  const applySearch = useEffectEvent(() => apply({ q: trimmed, ...(pageSize ? { page: 1 } : {}) }));
-  useEffect(() => {
-    if (!search || trimmed === (criteria.q || "").trim()) return;
-    const timer = setTimeout(applySearch, 250);
-    return () => clearTimeout(timer);
-  }, [criteria, search, trimmed]);
 
   useEffect(() => {
-    if (lastLoaded.current.criteria === criteria && lastLoaded.current.revision === revision) return;
+    const loaded = lastLoaded.current;
+    if (loaded.criteria === criteria && loaded.revision === revision) return;
     let ignore = false;
-    load(criteria).then((next) => {
+    // 친 글자는 곧바로 조건과 주소에 남고, 서버에는 입력이 멎은 뒤에 묻는다. 그 사이 화면을 옮겨도 검색어를 잃지 않는다.
+    const timer = setTimeout(() => load(criteria).then((next) => {
       if (ignore) return;
       const normalized = next.page == null || next.page === criteria.page ? criteria : { ...criteria, page: next.page };
       lastLoaded.current = { criteria: normalized, revision };
@@ -80,19 +79,22 @@ export function CollectionGrid({
       }
     }).catch((failure) => {
       if (!ignore) setError(failure.message);
-    });
-    return () => { ignore = true; };
+    }), criteria.q === loaded.criteria.q ? 0 : 250);
+    return () => { ignore = true; clearTimeout(timer); };
   }, [criteria, load, replace, revision]);
 
   async function exportCsv() {
     setExporting(true);
-    try { await download({ ...criteria, ...(search ? { q: trimmed } : {}) }); }
+    try { await download(criteria); }
     catch (failure) { alert(`내보내기 실패: ${failure.message}`); }
     finally { setExporting(false); }
   }
 
   const tools = <>
-    {search && <GridSearch {...search} value={query} onChange={setQuery} />}
+    {search && <GridSearch {...search} value={query} onChange={(value) => {
+      setQuery(value);
+      if (value.trim() !== criteria.q.trim()) searchFor(value.trim());
+    }} />}
     {filters?.(criteria, go, apply, result, resetSearch)}
   </>;
   const actions = typeof frame.actions === "function" ? frame.actions({ refresh, resetSearch, notify }) : frame.actions;
@@ -113,7 +115,7 @@ export function CollectionGrid({
       notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
-        emptyMessage={emptyMessage} footer={pager} pageKey={criteria.q} status={errorView} />}
+        emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}
     {feedback}
     {typeof after === "function" ? after(result) : after}
   </div>;

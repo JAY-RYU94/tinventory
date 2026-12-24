@@ -77,7 +77,3 @@ class SqlMethods(ABC):
     def _lift_time_limit(self, conn: Connection) -> None:
         if self._unlimited.get() and conn.dialect.name == "postgresql":
             conn.execute(text("SET LOCAL statement_timeout = 0"))  # 이 트랜잭션에만 적용된다
-
-    def ping(self) -> None:
-        with self._conn() as c:
-            c.execute(select(1))

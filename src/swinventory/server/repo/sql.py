@@ -4,9 +4,10 @@
 """
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import StaticPool
 
@@ -40,6 +41,17 @@ class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods
         # 인증 상태를 직렬화하는 잠금 행. 여러 프로세스가 동시에 만들어도 하나만 남는다(auth_lock 의 UPDATE 대상).
         with engine.begin() as c:
             c.execute(upsert(c, S.auth_guard).values(id=1, revision=0).on_conflict_do_nothing())
+
+    @cached_property
+    def _probe(self) -> Engine:
+        """상태 점검만 쓰는 연결. 요청과 나눠 쓰면 요청이 몰린 동안 점검이 멈춰, 바쁜 서버가 죽은 서버로 보인다."""
+        if isinstance(self._engine.pool, StaticPool):
+            return self._engine
+        return create_engine(self._engine.url, hide_parameters=True, pool_size=1, max_overflow=0, pool_timeout=2, pool_pre_ping=True)
+
+    def ping(self) -> None:
+        with self._probe.connect() as c:
+            c.execute(select(1))
 
     @classmethod
     def from_url(cls, url: str, *, statement_timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS) -> "SqlInventoryRepository":
