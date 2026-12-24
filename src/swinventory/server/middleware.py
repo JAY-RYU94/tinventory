@@ -272,7 +272,7 @@ class BodyGateMiddleware(HttpMiddleware):
         caller = await run_in_threadpool(self._auth.may_send_body, request, rule.roles, reporting=rule.from_agent) if rule.roles else None
         if declared > rule.limit:
             raise rule.too_large()
-        with self._senders.turn(request.state.sender.token_id, client_address(request)) if rule.from_agent else nullcontext():
+        with self._senders.turn(request.state.sender, client_address(request)) if rule.from_agent else nullcontext():
             started = time.monotonic()
             body = await self._read(receive, rule)
             if body is None:
