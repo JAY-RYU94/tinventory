@@ -94,7 +94,9 @@ def test_jwt_expiration_tampering_scope_and_revocation(client, clock):
     assert client.delete('/v1/tokens/'+d['id'],headers=AD).status_code == 200
     assert client.get('/v1/hosts',headers=h).status_code == 401
     session=bearer(login(client).json()['access_token'])
-    clock.advance(hours=9)
+    clock.advance(hours=8,seconds=-1)
+    assert client.get('/v1/hosts',headers=session).status_code == 200
+    clock.advance(seconds=1)
     assert client.get('/v1/hosts',headers=session).status_code == 401
     ingest=client.post('/v1/tokens',headers=AD,json={'name':'수집기','role':'ingest','expires_hours':1}).json()
     assert client.get('/v1/hosts',headers=bearer(ingest['access_token'])).status_code == 403

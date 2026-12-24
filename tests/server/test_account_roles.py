@@ -1,6 +1,8 @@
 """역할 변경과 토큰 발급 권한: 계정과 다른 권한의 토큰은 사람만 만들고, 역할이 바뀌면 그 역할에 딸린 권한도 끝난다."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -43,6 +45,12 @@ def test_role_can_be_changed_to_any_role_and_back(client, people, before, after)
     for role in (after, before):
         assert change(client, user["id"], role=role).json()["role"] == role
         assert client.get("/v1/whoami", headers=session(client, "mover")).json() == {"role": role}
+
+
+@pytest.mark.parametrize("values", [{}, {"role": None}, {"active": None}, {"password": None}, {"role": "admin", "active": None}])
+def test_a_change_without_a_value_is_refused(client, people, values):
+    assert change(client, people["viewer"], **values).status_code == 422
+    assert client.get("/v1/whoami", headers=session(client, "viewer")).json() == {"role": "read"}
 
 
 @pytest.fixture
@@ -117,6 +125,26 @@ def test_open_requests_survive_a_role_change(client, people, pending_request):
     back, (item,) = session(client, "asker"), pending_request["items"]
     withdrawn = client.post(f"{path}/actions", headers=back, json={"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]})
     assert withdrawn.status_code == 200 and withdrawn.json()["items"][0]["status"] == "withdrawn"
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("POST", "/v1/users", {"username": "colleague", "password": PASSWORD, "role": "admin"}), ("PATCH", "/v1/users/{viewer}", {"role": "admin"}),
+    ("DELETE", "/v1/users/{viewer}/sessions", None), ("DELETE", "/v1/users/{viewer}/mfa", None), ("POST", "/v1/tokens", {"name": "수집", "role": "ingest"}),
+    ("DELETE", "/v1/tokens/any", None), ("PUT", "/v1/software-request-scopes/{asker}", {"host_ids": []}),
+])
+def test_an_admin_blocked_while_the_request_waits_changes_nothing(client, repo, people, monkeypatch, method, path, body):
+    """라우트의 권한 확인은 계정 잠금을 기다리기 전이다. 기다리는 동안 막힌 관리자는 잠금 안에서 거절한다."""
+    admin, lock = session(client, "admin-a"), repo.auth_lock
+
+    @contextmanager
+    def blocked_while_waiting():
+        with lock():
+            repo.update_user(people["admin-a"], {"active": False})
+            yield
+
+    monkeypatch.setattr(repo, "auth_lock", blocked_while_waiting)
+    late = client.request(method, path.format(**people), headers=admin, json=body)
+    assert (late.status_code, late.json()["detail"]) == (403, "관리자 권한이 필요합니다.")
 
 
 # --- API 토큰의 한계 ---------------------------------------------------------
