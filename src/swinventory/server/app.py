@@ -44,6 +44,7 @@ from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
 from swinventory.server.secrets import SecretBox
+from swinventory.server.services.assets import AssetLedgerService
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
 
@@ -142,7 +143,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_inventory_api.build_router(repo, access, asset_service))
     include_router(containers_api.build_router(repo, asset_service, access, clock))
-    include_router(assets_api.build_router(repo, asset_service, access, clock))
+    include_router(assets_api.build_router(repo, asset_service, AssetLedgerService(repo, clock), access))
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
     enroll_tokens = () if settings.require_scoped_ingest else settings.ingest_tokens
     include_router(enroll_api.build_router(catalog, enroll_tokens, settings.public_url, access))

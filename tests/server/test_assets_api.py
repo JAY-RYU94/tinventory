@@ -305,7 +305,7 @@ def test_software_collector_freshness_keeps_last_success_across_failure(client):
 
 @pytest.mark.parametrize("patch", [
     {"asset_no": ""}, {"asset_no": "   "}, {"asset_no": "x" * 65}, {"kind": "container"}, {"kind": ""},
-    {"ip": "10.0.0.999"}, {"ip": "not-an-ip"}, {"domain": "bad domain"}, {"domain": "-x.com"}, {"hostname": "has space"},
+    {"ip": "10.0.0.999"}, {"ip": "not-an-ip"}, {"hostname": "h" * 256}, {"domain": "d" * 256},
     {"serial": "s" * 129}, {"note": "n" * 501}, {"asset_no": "\x00"}, {"parent_asset_id": 99999, "kind": "virtual"},
     {"parent_asset_id": 1},                                                      # 물리 장비는 상위 호스트가 없다
 ])

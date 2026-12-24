@@ -31,7 +31,7 @@ SYSTEM = Actor("system", None, "서버 명령")
 def _bounded(value: Any) -> Any:
     """기록 하나가 무한히 커지지 않게 자른다. 자른 사실은 값에 남긴다."""
     if isinstance(value, str):
-        text = "".join(ch for ch in value if ch >= " " and ch != "\x7f")
+        text = "".join(ch for ch in value if ch == "\n" or (ch >= " " and ch != "\x7f"))
         return text if len(text) <= _MAX_TEXT else f"{text[:_MAX_TEXT]}…({len(text)}자)"
     if isinstance(value, Mapping):
         kept = {str(k): _bounded(v) for k, v in list(value.items())[:_MAX_ITEMS]}

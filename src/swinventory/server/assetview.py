@@ -114,7 +114,8 @@ def _index[Id](keys_of: Mapping[Id, Iterable[Hashable]]) -> dict[Hashable, list[
 
 class AssetBook:
     def __init__(self, assets: Iterable[dict[str, Any]], hosts: Iterable[dict[str, Any]],
-                 hardware: dict[str, HardwareInfo], ips: dict[str, set[str]]):
+                 hardware: dict[str, HardwareInfo], ips: dict[str, set[str]], deleted_hostnames: Mapping[str, str] | None = None):
+        self._deleted_hostnames = deleted_hostnames or {}
         self._assets = sorted((dict(a) for a in assets), key=lambda a: a["id"])
         self._asset_by_id = {a["id"]: a for a in self._assets}
         self._entries = {a["id"]: _Entry.of(a) for a in self._assets}
@@ -212,6 +213,13 @@ class AssetBook:
             "flags": self._flags(asset, host) if asset and host else [],
         }
 
+    def _missing_host(self, asset: dict[str, Any]) -> dict[str, str] | None:
+        """관리자가 지정했지만 지금은 없는 호스트. 다시 수집되면 그대로 이어지므로 지정을 지우지 않고 알려 준다."""
+        host_id = asset.get("host_id")
+        if not host_id or host_id in self._hosts:
+            return None
+        return {"host_id": host_id, "hostname": self._deleted_hostnames.get(host_id, "")}
+
     def linked_assets(self) -> Iterable[tuple[str, dict[str, Any]]]:
         for host_id, asset_id in self._of_host.items():
             yield host_id, self._asset_by_id[asset_id]
@@ -235,7 +243,7 @@ class AssetBook:
                 "kind": a["kind"], "kind_source": "asset", "virt": hw.virt if hw else "",
                 "domain": a.get("domain") or (hw.domain if hw else ""), "serial": a.get("serial") or (hw.serial if hw else ""),
                 "ip": a.get("ip") or (sorted(host.ips)[0] if host and host.ips else ""), "ips": sorted(host.ips) if host else [],
-                "match_by": link[1] if link else None, "flags": view["flags"] if view else [],
+                "match_by": link[1] if link else None, "missing_host": self._missing_host(a), "flags": view["flags"] if view else [],
                 "parent_asset_id": pid, "parent_asset_no": pno, "parent_hostname": plabel, "vm_count": vm_count.get(a["id"], 0),
             })
         for host in self._hosts.values():
@@ -246,7 +254,7 @@ class AssetBook:
                 "status": "unregistered", "asset": None, "host_id": host.host_id, "hostname": host.hostname,
                 "kind": view["kind"], "kind_source": "detected", "virt": view["virt"], "domain": view["domain"],
                 "serial": view["serial"], "ip": sorted(host.ips)[0] if host.ips else "", "ips": sorted(host.ips),
-                "match_by": None, "flags": [], "parent_asset_id": None, "parent_asset_no": None, "parent_hostname": None, "vm_count": 0,
+                "match_by": None, "missing_host": None, "flags": [], "parent_asset_id": None, "parent_asset_no": None, "parent_hostname": None, "vm_count": 0,
             })
         return out
 

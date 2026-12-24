@@ -254,10 +254,10 @@ def test_long_values_are_cut_and_control_characters_removed(repo, clock):
     from swinventory.server.audit import Actor, AuditTrail
 
     trail = AuditTrail(repo, clock)
-    trail.write(Actor("session", "u", "a" * 300, "b" * 90), "x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\nb"})
+    trail.write(Actor("session", "u", "a" * 300, "b" * 90), "x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\x1b\nb"})
     total, (entry,) = repo.list_audit()
     assert total == 1 and len(entry["target_id"]) == 512 and len(entry["address"]) == 64
-    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "ab"
+    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "a\nb"
 
 
 def test_repository_offers_no_way_to_change_or_delete_records():

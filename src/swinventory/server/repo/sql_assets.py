@@ -1,13 +1,12 @@
 """자산 대장 SQL."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Collection
 
 from sqlalchemy import and_, delete, insert, select, update
 
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.errors import ConflictError
-from swinventory.server.repo.assets import AssetRepository
+from swinventory.server.repo.assets import AssetRepository, StaleAssetError
 from swinventory.server.repo.sql_base import SqlMethods
 
 
@@ -48,9 +47,18 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
             res = c.execute(update(S.assets).where(where).values(**update_values))
             if res.rowcount == 0 and expected_revision is not None:
                 if c.execute(select(S.assets.c.id).where(S.assets.c.id == asset_id)).first():
-                    raise ConflictError("asset revision changed")
+                    raise StaleAssetError("다른 요청이 먼저 바꾼 자산입니다")
             return res.rowcount > 0
 
     def delete_asset(self, asset_id: int) -> bool:
         with self.transaction(), self._conn(write=True) as c:
             return c.execute(delete(S.assets).where(S.assets.c.id == asset_id)).rowcount > 0
+
+    def existing_hosts(self, host_ids: Collection[str]) -> set[str]:
+        with self._conn() as c:
+            return set(c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id.in_(sorted(host_ids)))).scalars())
+
+    def deleted_hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
+        gone = S.deleted_hosts
+        with self._conn() as c:
+            return {r.host_id: r.hostname for r in c.execute(select(gone).where(gone.c.host_id.in_(sorted(host_ids))))}
