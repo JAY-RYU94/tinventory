@@ -749,7 +749,15 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             admin_page.get_by_role("button", name="Inventory Agent 반려", exact=True).click()
             reject_dialog = admin_page.locator("dialog.batch-action-dialog")
-            reject_dialog.get_by_label("반려 사유", exact=True).fill("이번 배포에서는 대체 도구를 사용합니다.")
+            reject_reason = reject_dialog.get_by_label("반려 사유", exact=True)
+            reject_reason.fill("이번 배포에서는 대체 도구를 사용합니다.")
+            for leave in (lambda: reject_reason.press("Escape"),
+                          reject_dialog.get_by_role("button", name="취소", exact=True).click):
+                confirmations.clear()
+                admin_page.once("dialog", keep_draft)
+                leave()
+                assert confirmations == ["작성한 사유를 지우고 닫을까요?"]
+                expect(reject_reason).to_have_value("이번 배포에서는 대체 도구를 사용합니다.")
             with admin_page.expect_response(lambda response: response.request.method == "POST"
                     and response.url.endswith(f"/v1/software-request-batches/{batch_id}/actions")) as reject_response:
                 reject_dialog.get_by_role("button", name="반려", exact=True).click()

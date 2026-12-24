@@ -1634,6 +1634,18 @@ def test_asset_detail_tabs_keep_each_others_search_conditions(site, make_page):
     assert page.problems == []
 
 
+def test_a_product_without_an_architecture_stays_exact_after_searching_and_reloading(site, make_page):
+    """아키텍처가 빈 제품(pip·npm 등)은 '모든 아키텍처'와 다르다. 검색어를 바꾸고 새로 고쳐도 빈 값을 조건으로 보낸다."""
+    page = make_page()
+    open_route(page, site.base, "#/cves?product_source=pip&product_name=requests&product_arch=&product_version=2.32.0")
+    page.get_by_label("CVE·제품 검색", exact=True).fill("CVE-2026")
+    expect(page).to_have_url(re.compile("q=CVE-2026"))
+    with page.expect_request(lambda r: urlparse(r.url).path == "/v1/vulnerabilities") as info:
+        page.reload()
+    sent = parse_qs(urlparse(info.value.url).query, keep_blank_values=True)
+    assert (sent["product_name"], sent["product_arch"], sent["q"]) == (["requests"], [""], ["CVE-2026"])
+
+
 def test_asset_edit_returns_to_the_list_it_came_from(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/assets?status=mismatch")
@@ -2379,6 +2391,16 @@ def test_console_overview_prioritizes_actions_over_distribution(site,make_page):
     version = bar.locator(".name").inner_text()
     bar.click()
     expect(grid_trigger(page, "실행 중 커널")).to_contain_text(version)
+
+
+def test_overview_collection_counts_match_the_host_lists_they_open(site, make_page):
+    page = make_page()
+    overview = call(site.base, "/v1/overview")
+    assert len({overview["healthy_count"], overview["error_count"], overview["stale_count"]}) == 3, "수가 같으면 서로 바뀌어도 알 수 없다"
+    for label, count in (("정상", overview["healthy_count"]), ("수집 오류", overview["error_count"]), ("수집 끊김", overview["stale_count"])):
+        open_route(page, site.base, "#/overview", expand_inventory=False)
+        page.locator(".health-legend").get_by_role("link", name=re.compile(rf"^{label}\s*{count}대$")).click()
+        expect(page.get_by_role("heading", name=f"호스트 ({count})", exact=True)).to_be_visible()
 
 
 def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):

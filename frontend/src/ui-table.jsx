@@ -79,7 +79,6 @@ export function orderedRows(rows, column, direction) {
   return [...present, ...keyed.filter((item) => blank(item.key))].map((item) => item.row);
 }
 
-
 function GridToolbar({ children }) {
   return <div className="grid-filters" role="group" aria-label="표 검색 및 정렬">{children}</div>;
 }
