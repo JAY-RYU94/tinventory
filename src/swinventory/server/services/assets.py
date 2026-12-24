@@ -9,7 +9,7 @@ from swinventory.server.assetcsv import Change, Mode, plan_import
 from swinventory.server.assetledger import FIELDS, AssetConflict, AssetIn, AssetNotFound, Ledger, listed
 from swinventory.server.audit import AuditedChange, Recorder
 from swinventory.server.repo.assets import StaleAssetError
-from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 _NEW = 0    # 저장하기 전의 새 자산. DB 가 주는 번호는 1 부터다
@@ -59,8 +59,11 @@ class AssetLedgerService:
         """고친 행만 저장한다. 한 행이라도 문제가 있으면 전부 취소한다. 검증을 끝낸 뒤에 트랜잭션을 연다."""
         plan = plan_import(rows, mode, self._ledger())
         if plan.changes:
-            with self._saving() as at:
-                self._apply(plan.changes, at, record)
+            try:
+                with self._repo.transaction():
+                    self._apply(plan.changes, normalize_ts(self._clock()), record)
+            except ConflictError:
+                raise AssetConflict("파일을 확인하는 동안 다른 사용자가 대장을 바꿔 아무것도 저장하지 않았습니다. 파일을 다시 올려 주세요.") from None
         done = [{"line": change.row.line, "asset_no": change.values["asset_no"], "action": "updated" if change.before else "inserted"}
                 for change in plan.changes]
         inserted = sum(row["action"] == "inserted" for row in done)

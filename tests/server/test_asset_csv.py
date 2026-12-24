@@ -210,10 +210,12 @@ def test_change_made_while_importing_cancels_everything(client, repo, monkeypatc
         monkeypatch.setattr(repo, "list_assets", patched)
 
     someone_saves_after_the_ledger_was_read(lambda: client.put("/v1/assets/2", headers=ADMIN, json={"asset_no": "P-2", "kind": "physical", "note": "동료"}))
-    message = upload(client, [{"asset_no": "P-1", "note": "내 메모"}, {"asset_no": "P-2", "note": "내 메모"}, {"asset_no": "P-9", "kind": "physical"}], status=409)
-    assert "다른 사용자" in message
+    rows = [{"asset_no": "P-1", "note": "내 메모"}, {"asset_no": "P-2", "note": "내 메모", "revision": "1"}, {"asset_no": "P-9", "kind": "physical"}]
+    edited = upload(client, rows, status=409)
+    assert "3행 P-2" in upload(client, rows, status=409), "다시 올리면 그 사이 바뀐 행을 알려 준다"
     someone_saves_after_the_ledger_was_read(lambda: client.post("/v1/assets", headers=ADMIN, json={"asset_no": "p-3", "kind": "physical"}))
-    upload(client, [{"asset_no": "P-1", "note": "내 메모"}, {"asset_no": "P-3", "kind": "physical"}], status=409)
+    taken = upload(client, [{"asset_no": "P-1", "note": "내 메모"}, {"asset_no": "P-3", "kind": "physical"}], status=409)
+    assert edited == taken and "다른 사용자" in taken and "다시 올려" in taken
     assert [(a["asset_no"], a["note"]) for a in repo.list_assets()] == [("P-1", ""), ("P-2", "동료"), ("p-3", "")]
     assert repo.list_audit()[0] == 4, "취소한 가져오기는 기록에도 없다"
 
