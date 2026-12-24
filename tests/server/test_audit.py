@@ -186,7 +186,7 @@ def test_password_reset_and_new_secrets_are_recorded_as_facts_only(client, world
 def test_saving_without_a_change_is_not_a_change(client, world):
     client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"})
     before = _entries(client)["total"]
-    client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"})
+    assert client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"team": "ops"}).status_code == 200
     assert _entries(client)["total"] == before
 
 
@@ -279,13 +279,13 @@ def test_records_survive_the_deletion_of_their_target(client, world):
 
 
 def test_long_values_are_cut_and_control_characters_removed(repo, clock):
-    from swinventory.server.audit import Actor, AuditTrail
+    from swinventory.server.audit import Actor, AuditedChange, AuditTrail
 
     trail = AuditTrail(repo, clock)
-    trail.write(Actor("session", "u", "a" * 300, "b" * 90), "x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\nb"})
+    trail.write(Actor("session", "u", "a" * 300, "b" * 90), AuditedChange("x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\x1b\nb"}))
     total, (entry,) = repo.list_audit()
     assert total == 1 and len(entry["target_id"]) == 512 and len(entry["address"]) == 64
-    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "ab"
+    assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "a\nb"
 
 
 def test_repository_offers_no_way_to_change_or_delete_records():
