@@ -112,12 +112,13 @@ def _unapproved(at: str) -> Select:
 def _expiring(at: str, until: str) -> Select:
     p, a = S.installed_packages, S.software_approvals
     end = func.max(a.c.valid_until)  # 갱신을 승인했으면 그 갱신이 끝나는 시각이다
-    ends = (select(a.c.host_id, *_versions(a), end.label("approval_until")).where(unexpired(at))
-            .group_by(a.c.host_id, *_versions(a)).having(end <= until).subquery("ends"))
-    return (select(p.c.host_id, S.hosts.c.hostname, *_versions(p), *_described(p), ends.c.approval_until)
-            .select_from(with_classification(p).join(ends, and_(ends.c.host_id == p.c.host_id, matches(ends, p.c)))
-                         .join(S.hosts, S.hosts.c.host_id == p.c.host_id))
-            .where(_needs_approval(p)))
+    # 설치된 제품을 조인하지 않고 하나씩 찾는다. 조인하면 PostgreSQL 이 한 행만 남는 것으로 어림해 행마다 서버 표를 끝까지 훑는다.
+    installed = select(p.c.package_type).where(p.c.host_id == a.c.host_id, matches(p, a.c)).scalar_subquery()
+    ending = (select(a.c.host_id, *_versions(a), installed.label("package_type"), end.label("approval_until")).where(unexpired(at))
+              .group_by(a.c.host_id, *_versions(a)).having(end <= until).subquery("ending"))
+    return (select(ending.c.host_id, S.hosts.c.hostname, *_versions(ending), *_described(ending), ending.c.approval_until)
+            .select_from(with_classification(ending).join(S.hosts, S.hosts.c.host_id == ending.c.host_id))
+            .where(ending.c.package_type.is_not(None), _needs_approval(ending)))
 
 
 def _contains(q: str, *fields: Any) -> Any:
