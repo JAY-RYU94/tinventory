@@ -30,6 +30,15 @@ def report(client, clock):
     return run
 
 
+@pytest.fixture
+def keep(client, clock):
+    """현재 상태보다 먼저 모은 스냅샷. 적용하지 않고 보관만 한다."""
+    def run(hostname, hours_ago=5):
+        body = make_snapshot(at=clock() - timedelta(hours=hours_ago), hostname=hostname).to_dict()
+        assert client.post("/v1/ingest", json=body, headers=bearer(STATIC["ingest"])).json()["status"] == "stale"
+    return run
+
+
 def get(client, path, headers=READ):
     response = client.get(path, headers=headers)
     assert response.status_code == 200, response.text
@@ -63,10 +72,9 @@ def test_every_snapshot_keeps_who_sent_it(client, clock, report):
     assert (newest["hostname"], newest["token_id"], newest["token_name"], newest["errors"]) == ("db01", None, None, {"software.rpm": "잠김"})
 
 
-def test_snapshots_kept_without_applying_have_an_origin_too(client, clock, report):
+def test_snapshots_kept_without_applying_have_an_origin_too(client, report, keep):
     report("web01")
-    late = make_snapshot(at=clock() - timedelta(hours=5), hostname="forged").to_dict()
-    assert client.post("/v1/ingest", json=late, headers=bearer(STATIC["ingest"])).json()["status"] == "stale"
+    keep("forged")
     assert [(s["hostname"], s["address"]) for s in get(client, "/v1/hosts/h1/snapshots", ADMIN)] == [("forged", "192.0.2.10"), ("web01", "192.0.2.10")]
 
 
@@ -142,11 +150,20 @@ def test_short_and_full_names_belong_to_one_host(client, report):
     assert {kind for kind, *_ in events(client)} == {"hostname_changed"}
 
 
-def test_a_rename_is_not_a_conflict_because_an_unapplied_snapshot_had_the_new_name(client, clock, report):
+@pytest.mark.parametrize("names", ["db01 web01 db01.corp.example", "db01 web01 ~db01 db01", "web01 ~db01 web01 db01"])
+def test_a_host_that_comes_back_is_noticed(client, report, keep, names):
+    """~ 는 보관만 한 스냅샷이다."""
+    for name in names.split():
+        keep(name[1:]) if name.startswith("~") else report(name)
+    assert conflict_of(client) is not None
+
+
+@pytest.mark.parametrize("silent_hours", [0, 49])
+def test_a_rename_is_not_a_conflict_because_an_unapplied_snapshot_had_the_new_name(client, clock, report, keep, silent_hours):
     """시계가 틀린 동안 모아 둔 스냅샷은 보관만 한다. 거기에 적힌 새 이름은 원래 이름으로 되돌아왔다는 근거가 아니다."""
     report("web01", "1")
-    kept = make_snapshot(at=clock() - timedelta(hours=5), hostname="web02").to_dict()
-    assert client.post("/v1/ingest", json=kept, headers=bearer(STATIC["ingest"])).json()["status"] == "stale"
+    clock.advance(hours=silent_hours)
+    keep("web02", hours_ago=silent_hours + 5)
     assert report("web02", "2") == 2 and conflict_of(client) is None
     assert events(client) == [("hostname_changed", "web01", "web02"), ("package_version_changed", "1", "2")]
 

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 
+from swinventory.server.api.ingest import HostTurns
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.db_errors import translate
 from swinventory.server.repo.errors import DeadlockError, RepositoryBusyError
@@ -259,6 +260,13 @@ def test_one_host_cannot_take_every_db_connection(repo, client, monkeypatch):
     assert [report("h1", 4).status_code for _ in range(4)] == [503] * 4
     monkeypatch.undo()
     assert report("h1", 5).status_code == 200, "끝났거나 실패한 요청의 자리는 돌아온다"
+
+
+def test_a_host_that_has_finished_leaves_nothing_behind():
+    turns = HostTurns()
+    with pytest.raises(ValueError), turns.take("h1"):
+        raise ValueError
+    assert not turns._running
 
 
 # --- 그래도 난 교착 ---
