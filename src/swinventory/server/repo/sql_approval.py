@@ -12,17 +12,25 @@ from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import OPEN_STATUSES, ApprovalTarget, SoftwareApprovalRepository
 from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KEY, approved, approved_until, centrally_allowed,
-                                                         effective_category, matches, reported_category, unexpired, with_classification)
+                                                         effective_category, matches, reported_category, request_no, shown_requests,
+                                                         unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import escape_like
 
 HOST_DELETED = "대상 서버가 삭제되었습니다."
 SERVER_ACTOR = "서버"  # 사람이 아니라 서버가 바꾼 이력의 행위자 이름
+_MAX_ID = 2**31 - 1
 
 
 def _hostname(host: Any) -> Any:
     """현재 이름, 지운 호스트면 지울 때의 이름. 쿼리에 S.deleted_hosts 를 외부 조인해 둔다."""
     return func.coalesce(host.c.hostname, S.deleted_hosts.c.hostname, "")
+
+
+def _numbered(needle: str, prefix: str) -> int:
+    """SW-000123 처럼 화면에 보이는 번호가 가리키는 행. 번호가 아니거나 있을 수 없는 번호면 어느 행도 아니다."""
+    number = re.fullmatch(rf"{prefix}-([0-9]{{1,20}})", needle)
+    return int(number[1]) if number and int(number[1]) <= _MAX_ID else -1
 
 
 class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
@@ -134,22 +142,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                   approved_until(p.c, at).label("approval_until"), impact, impact_count]
         from_clause = with_classification(p)
         if include_request_state:
-            request, target = S.software_requests, S.software_request_hosts
-            request_scope = request.join(target, target.c.request_id == request.c.id)
-            request_predicates = [target.c.host_id == p.c.host_id, request.c.source == p.c.source,
-                request.c.name == p.c.name, request.c.arch == p.c.arch, request.c.version == p.c.version]
-            if requester_id is not None:
-                request_predicates.append(request.c.requester_id == requester_id)
-            latest_status = (select(request.c.status).select_from(request_scope).where(and_(*request_predicates))
-                             .order_by(request.c.created_at.desc(), request.c.id.desc()).limit(1)
-                             .correlate(p).scalar_subquery().label("request_status"))
-            latest_id = (select(request.c.id).select_from(request_scope).where(and_(*request_predicates))
-                         .order_by(request.c.created_at.desc(), request.c.id.desc()).limit(1)
-                         .correlate(p).scalar_subquery().label("request_id"))
-            batch_item = S.software_request_batch_items
-            latest_batch_id = (select(batch_item.c.batch_id).where(batch_item.c.request_id == latest_id)
-                              .limit(1).correlate(p).scalar_subquery().label("batch_id"))
-            values.extend([latest_status, latest_id, latest_batch_id])
+            visible = [] if requester_id is None else [S.software_requests.c.requester_id == requester_id]
+            request = shown_requests(S.software_request_hosts.c.host_id == host_id, *visible)
+            from_clause = from_clause.outerjoin(request, matches(request, p.c))
+            values.extend([request.c.request_status, request.c.request_id, request.c.batch_id])
         stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id)
         with self._conn() as conn:
             rows = [dict(row) for row in conn.execute(stmt).mappings()]
@@ -157,7 +153,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             if row["centrally_allowed"]:
                 row["approval_status"] = "active"
             if "request_id" in row:
-                row["request_no"] = f"SW-{row['request_id']:06d}" if row["request_id"] is not None else None
+                row["request_no"] = request_no(row["request_id"]) if row["request_id"] is not None else None
         rows.sort(key=lambda row: (row["name"].casefold(), row["source"], row["arch"], row["version"]))
         return rows
 
@@ -306,6 +302,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if host_id:
             stmt = stmt.where(b.c.host_id == host_id)
         child_filters = []
+        if assignee_id:
+            child_filters.append(r.c.assignee_id == assignee_id)
         if status:
             child_filters.append(r.c.status == status)
         if security_impact:
@@ -313,7 +311,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if scope == "pending":
             child_filters.append(r.c.status.in_(("submitted", "reviewing")))
         elif scope == "assigned":
-            child_filters.append(r.c.assignee_id == assignee_id if assignee_id else r.c.assignee_id.is_not(None))
+            child_filters.append(r.c.assignee_id.is_not(None))
         elif scope == "overdue" and overdue_before:
             child_filters.extend((r.c.due_at.is_not(None), r.c.due_at < overdue_before,
                 r.c.status.in_(("submitted", "reviewing", "needs_changes"))))
@@ -321,16 +319,11 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             stmt = stmt.where(child_for_batch(and_(*child_filters)))
         needle = q.strip().casefold()
         if needle:
-            batch_number = re.fullmatch(r"swb-([0-9]{1,20})", needle)
-            if batch_number:
-                number = int(batch_number.group(1))
-                stmt = stmt.where(b.c.id == number if number <= 2_147_483_647 else b.c.id == -1)
-            else:
-                pattern = f"%{escape_like(needle)}%"
-                stmt = stmt.where(or_(func.lower(hostname).like(pattern, escape="\\"),
-                    func.lower(requester.c.username).like(pattern, escape="\\"),
-                    child_for_batch(and_(*(child_filters + [or_(func.lower(r.c.name).like(pattern, escape="\\"),
-                        func.lower(r.c.product_name).like(pattern, escape="\\"))])))))
+            pattern = f"%{escape_like(needle)}%"
+            stmt = stmt.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
+                func.lower(requester.c.username).like(pattern, escape="\\"),
+                child_for_batch(and_(*child_filters, or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"),
+                    func.lower(r.c.product_name).like(pattern, escape="\\"))))))
 
         # Correlated status/security counts provide sortable aggregate columns before LIMIT/OFFSET.
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
@@ -564,17 +557,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                               t.c.status.in_(("submitted", "reviewing", "needs_changes")))
         needle = q.strip().casefold()
         if needle:
-            request_no = re.fullmatch(r"sw-([0-9]{1,20})", needle)
-            if request_no:
-                request_number = int(request_no.group(1))
-                request_id_match = t.c.id == request_number if request_number <= 2_147_483_647 else t.c.id == -1
-            else:
-                request_id_match = cast(t.c.id, String).like(
-                    f"%{escape_like(needle.removeprefix('sw-'))}%", escape="\\")
-            stmt = stmt.where(or_(func.lower(t.c.name).like(f"%{escape_like(needle)}%", escape="\\"),
-                                  func.lower(t.c.product_name).like(f"%{escape_like(needle)}%", escape="\\"),
-                                  func.lower(u.c.username).like(f"%{escape_like(needle)}%", escape="\\"),
-                                  request_id_match))
+            pattern = f"%{escape_like(needle)}%"
+            stmt = stmt.where(or_(func.lower(t.c.name).like(pattern, escape="\\"), func.lower(t.c.product_name).like(pattern, escape="\\"),
+                                  func.lower(u.c.username).like(pattern, escape="\\"), t.c.id == _numbered(needle, "sw"),
+                                  cast(t.c.id, String).like(pattern, escape="\\")))
         subquery = stmt.with_only_columns(t.c.id).order_by(None).subquery()
         pending_order = case((t.c.status.in_(("submitted", "reviewing")), 0), else_=1)
         if sort is None:
@@ -599,7 +585,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             result = []
             for row in rows:
                 data = dict(row)
-                data["request_no"] = f"SW-{data['id']:06d}"
+                data["request_no"] = request_no(data["id"])
                 result.append(data)
             return total, result
 
@@ -613,7 +599,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             if row is None:
                 return None
             data = dict(row)
-            data["request_no"] = f"SW-{data['id']:06d}"
+            data["request_no"] = request_no(data["id"])
             batch_id = c.execute(select(S.software_request_batch_items.c.batch_id).where(
                 S.software_request_batch_items.c.request_id == request_id)).scalar_one_or_none()
             data["batch_id"] = batch_id

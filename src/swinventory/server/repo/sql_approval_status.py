@@ -6,11 +6,16 @@ from typing import Any, Mapping, Sequence
 from sqlalchemy import and_, case, exists, func, select
 
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.approval import OPEN_STATUSES
 
 PRODUCT_KEY = ("source", "name", "arch")
 VERSION_KEY = (*PRODUCT_KEY, "version")
 UNCLASSIFIED = "needs_review"
 _REPORTED_CATEGORIES = {"os": "os_package", "library": "development_dependency"}
+
+
+def request_no(request_id: int) -> str:
+    return f"SW-{request_id:06d}"
 
 
 def matches(table: Any, target: Mapping[str, Any], keys: Sequence[str] = VERSION_KEY) -> Any:
@@ -58,3 +63,15 @@ def approved_until(target: Mapping[str, Any], at: str) -> Any:
     approvals = S.software_approvals
     return select(func.max(approvals.c.valid_until)).where(approvals.c.host_id == target["host_id"], matches(approvals, target),
                                                            unexpired(at)).scalar_subquery()
+
+
+def shown_requests(*conditions: Any) -> Any:
+    """서버의 제품 버전마다 보여 줄 신청 하나. 진행 중인 신청이 있으면 그것을, 없으면 가장 최근에 낸 신청을 고른다."""
+    requests, targets, items = S.software_requests, S.software_request_hosts, S.software_request_batch_items
+    version = [targets.c.host_id, *(requests.c[key] for key in VERSION_KEY)]
+    rank = func.row_number().over(partition_by=version, order_by=[case((requests.c.status.in_(OPEN_STATUSES), 0), else_=1),
+                                                                 requests.c.created_at.desc(), requests.c.id.desc()])
+    ranked = (select(*version, requests.c.id.label("request_id"), requests.c.status.label("request_status"), items.c.batch_id, rank.label("rank"))
+              .select_from(requests.join(targets, targets.c.request_id == requests.c.id).join(items, items.c.request_id == requests.c.id))
+              .where(*conditions).subquery())
+    return select(ranked).where(ranked.c.rank == 1).subquery("shown_requests")

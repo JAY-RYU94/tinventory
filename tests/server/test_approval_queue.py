@@ -12,7 +12,7 @@ from tests.server.approvals import office, product
 from tests.server.conftest import dpkg
 
 QUEUE = "/v1/software-request-batches"
-DESK = product("CorpDesk")
+DESK, NOTES = product("CorpDesk"), product("CorpNotes", "2.0")
 
 
 @pytest.fixture
@@ -60,6 +60,54 @@ def test_nothing_is_accepted_when_one_of_the_servers_is_not_eligible(site, hosts
     refused = single(site, "alice", *hosts)
     assert refused.status_code == status and hosts[1] in refused.json()["detail"], "어느 서버가 문제인지 알려 준다"
     assert queued(site) == [] and site.get("alice", "/v1/software-requests")["total"] == 0
+
+
+# --- 찾기와 거르기 ---
+
+@pytest.mark.parametrize("scope", ["all", "pending", "assigned", "overdue"])
+def test_my_assignments_are_filtered_in_every_scope(site, scope):
+    for host_id, assignee in (("app1", "alice"), ("app2", "bob")):
+        site.assign(site.requested("kim", host_id, DESK)["id"], to=assignee, days=1)
+    site.clock.advance(days=2)
+    assert len(queued(site, scope=scope)) == 2
+    assert queued(site, scope=scope, assigned_to_me=True) == [("app1", 1, "reviewing")]
+
+
+def test_the_number_given_to_the_requester_finds_the_request(site):
+    site.requested("lee", "app1", NOTES)
+    batch = site.submit("kim", "app1", DESK, NOTES).json()
+    desk, notes = batch["items"]
+    for term in (notes["request_no"], notes["request_no"].lower(), f" {batch['batch_no']} "):
+        assert [row["id"] for row in site.get("alice", QUEUE, q=term)["items"]] == [batch["id"]], term
+    assert site.get("alice", QUEUE, q="SW-99999999999999999999")["total"] == site.get("alice", QUEUE, q="SWB-99999999999999999999")["total"] == 0
+
+    assert site.act("kim", desk["id"], "withdraw").status_code == 200
+    assert site.get("alice", QUEUE, q=desk["request_no"], status="submitted")["total"] == 0, "번호와 상태는 같은 신청에서 본다"
+    assert site.get("alice", QUEUE, q=notes["request_no"], status="submitted")["total"] == 1
+
+
+def test_a_server_whose_name_looks_like_a_request_number_is_found_too(site):
+    site.install("sw-000099", dpkg("CorpDesk", "1.0"))
+    site.requested("alice", "sw-000099", DESK)
+    assert queued(site, q="sw-000099") == [("sw-000099", 1, "submitted")]
+
+
+def test_a_request_in_progress_is_shown_before_a_newer_finished_one(site):
+    def shown(who):
+        [row] = [row for row in site.get(who, "/v1/hosts/app1/software-summary")["items"] if row["name"] == "CorpDesk"]
+        return row["request_id"], row["request_no"], row["request_status"], row["batch_id"]
+
+    def expected(request, status):
+        return request["id"], request["request_no"], status, request["batch_id"]
+
+    first = site.requested("kim", "app1", DESK)
+    site.clock.advance(minutes=1)
+    second = site.requested("lee", "app1", DESK)
+    assert site.act("lee", second["id"], "withdraw").status_code == 200
+    assert shown("alice") == shown("kim") == expected(first, "submitted")
+    assert shown("lee") == expected(second, "withdrawn"), "요청자에게는 본인 신청만 보인다"
+    assert site.act("kim", first["id"], "withdraw").status_code == 200
+    assert shown("alice") == expected(second, "withdrawn"), "모두 끝났으면 가장 최근 신청이다"
 
 
 # --- 묶음이 없던 때에 저장한 신청 ---
