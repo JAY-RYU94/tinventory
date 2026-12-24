@@ -77,8 +77,8 @@ def load(*rows):
 
 @pytest.fixture
 def rack(servers):
-    """VM 이 없는 물리 장비 P-1."""
-    return create("P-1")(servers[0]).json()["id"]
+    """VM 이 없는 물리 장비 P-1. id 는 1 이다."""
+    return create("P-1")(servers[0]).json()
 
 
 # --- 한 번에 하나만 ---
@@ -124,11 +124,11 @@ def test_a_vm_never_ends_up_on_something_that_is_not_a_physical_asset(repos, rac
 
 # --- 같은 자산 ---
 def test_only_one_of_two_edits_of_the_same_version_is_saved(repos, rack, overlap):
-    mine, theirs = (change(rack, "P-1", note=note, expected_revision=1) for note in ("내 값", "동료의 값"))
+    mine, theirs = (change(1, "P-1", note=note, expected_revision=rack["revision"]) for note in ("내 값", "동료의 값"))
     saved, refused = overlap(mine, theirs)
     assert (saved.status_code, refused.status_code) == (200, 409) and "다른 사용자" in refused.json()["detail"]
-    assert [(a["note"], a["revision"]) for a in repos[0].list_assets()] == [("내 값", 2)]
-    gone, late = overlap(remove(rack), change(rack, "P-1", expected_revision=2))
+    assert [(a["note"], a["revision"]) for a in repos[0].list_assets()] == [("내 값", rack["revision"] + 1)]
+    gone, late = overlap(remove(1), change(1, "P-1", expected_revision=rack["revision"] + 1))
     assert (gone.status_code, late.status_code) == (200, 404) and late.json()["detail"].endswith("요.")
     assert [entry["action"] for entry in repos[0].list_audit()[1]] == ["asset.delete", "asset.update", "asset.create"], "거절된 변경은 기록에도 없다"
 
@@ -141,9 +141,8 @@ def test_the_same_number_is_registered_once(repos, overlap):
 
 # --- 가져오기 ---
 def test_a_file_is_checked_again_when_the_ledger_changed_while_it_was_being_checked(repos, servers, overlap):
-    for asset_no in ("P-1", "P-2", "P-3"):
-        create(asset_no)(servers[0])
-    rows = [{"asset_no": "P-1", "note": "내 메모", "revision": "1"}, {"asset_no": "P-2", "note": "내 메모", "revision": "1"}, {"asset_no": "P-9", "kind": "physical"}]
+    first, second, _ = (str(create(asset_no)(servers[0]).json()["revision"]) for asset_no in ("P-1", "P-2", "P-3"))
+    rows = [{"asset_no": "P-1", "note": "내 메모", "revision": first}, {"asset_no": "P-2", "note": "내 메모", "revision": second}, {"asset_no": "P-9", "kind": "physical"}]
     refused, _ = overlap(load(*rows), change(2, "P-2", note="동료"), locked=False)
     assert refused.status_code == 409 and refused.json()["detail"].startswith("3행 P-2: 파일을 내려받은 뒤에"), "그 사이 바뀐 행을 바로 알려 준다"
     assert [(a["asset_no"], a["note"]) for a in repos[0].list_assets()] == [("P-1", ""), ("P-2", "동료"), ("P-3", "")]

@@ -192,6 +192,16 @@ def test_a_file_older_than_the_ledger_does_not_overwrite_someone_elses_change(cl
     assert counts(upload(client, same))["unchanged"] == 3, "지금 값과 같은 행은 바꿀 것이 없으니 revision 을 보지 않는다"
 
 
+def test_an_old_file_does_not_overwrite_an_asset_registered_again_under_the_same_number(client, repo, clock):
+    add(client, "P-1", serial="옛 장비")
+    rows = export(client)
+    clock.advance(hours=1)
+    assert client.delete("/v1/assets/1", headers=ADMIN).status_code == 200
+    add(client, "P-1", serial="새 장비")
+    assert "내려받은 뒤" in upload(client, rows, status=409)
+    assert [asset["serial"] for asset in repo.list_assets()] == ["새 장비"]
+
+
 def test_revision_can_be_left_out_but_not_made_up(client, repo):
     add(client, "P-1")
     assert counts(upload(client, [{"asset_no": "P-1", "revision": "", "note": "직접 만든 파일"}]))["updated"] == 1

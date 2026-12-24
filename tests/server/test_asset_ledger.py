@@ -133,3 +133,15 @@ def test_rule_errors_name_the_asset_in_the_way(client, service):
     for response, status, words in cases:
         assert (response.status_code, words in response.json()["detail"]) == (status, True), response.text
         assert response.json()["detail"].endswith("요."), "무엇을 하면 되는지까지 말한다"
+
+
+# --- 지운 자산 ---
+def test_an_open_editor_does_not_save_over_another_asset(client, repo, clock):
+    """SQLite 는 마지막 자산을 지우면 그 id 를 다음 자산에 다시 준다."""
+    deleted = add(client, asset_no="P-1").json()
+    assert client.delete(f"/v1/assets/{deleted['id']}", headers=ADMIN).status_code == 200
+    clock.advance(hours=1)
+    other = add(client, asset_no="P-2").json()
+    body = {"asset_no": "P-1", "kind": "physical", "expected_revision": deleted["revision"]}
+    assert client.put(f"/v1/assets/{deleted['id']}", headers=ADMIN, json=body).status_code in (404, 409)
+    assert repo.list_assets() == [other]

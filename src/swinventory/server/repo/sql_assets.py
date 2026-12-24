@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+from datetime import datetime
 from typing import Any, Collection, Iterator, Sequence
 
 from sqlalchemy import bindparam, delete, false, insert, select, text, update
@@ -9,6 +10,11 @@ from sqlalchemy import bindparam, delete, false, insert, select, text, update
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.assets import AssetRepository
 from swinventory.server.repo.sql_base import SqlMethods
+
+
+def _first_revision(at: str) -> int:
+    """등록한 시각(분)에서 시작한다. 모두 1 에서 시작하면, 지우고 같은 번호로 다시 등록한 자산을 예전 파일이 같은 자산으로 알고 덮는다."""
+    return int(datetime.fromisoformat(at).timestamp()) // 60
 
 
 class SqlAssetMethods(SqlMethods, AssetRepository):
@@ -46,7 +52,7 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
     def create_assets(self, rows: Sequence[dict[str, Any]], at: str) -> list[int]:
         if not rows:
             return []
-        values = [{**self._asset_values(row), "created_at": at, "updated_at": at} for row in rows]
+        values = [{**self._asset_values(row), "created_at": at, "updated_at": at, "revision": _first_revision(at)} for row in rows]
         with self.transaction(), self._conn(write=True) as c:    # 돌아오는 순서는 정해져 있지 않으므로 유일한 자산번호로 맞춘다
             ids = {r.asset_no_key: r.id for r in c.execute(insert(S.assets).returning(S.assets.c.asset_no_key, S.assets.c.id), values)}
         return [ids[row["asset_no_key"]] for row in values]

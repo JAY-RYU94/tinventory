@@ -172,15 +172,14 @@ def test_asset_owner_search_and_csv_export(client):
 
 def test_asset_revision_rejects_a_stale_full_form_update(client):
     created = add(client, asset_no="REV-1", note="기존 값").json()
-    assert created["revision"] == 1
     current = client.put(f"/v1/assets/{created['id']}", headers=AD, json={
-        "asset_no": "REV-1", "kind": "physical", "note": "다른 담당자가 바꿈", "expected_revision": 1})
-    assert current.status_code == 200 and current.json()["revision"] == 2
+        "asset_no": "REV-1", "kind": "physical", "note": "다른 담당자가 바꿈", "expected_revision": created["revision"]})
+    assert current.status_code == 200 and current.json()["revision"] == created["revision"] + 1
     stale = client.put(f"/v1/assets/{created['id']}", headers=AD, json={
-        "asset_no": "REV-1", "kind": "physical", "note": "오래된 폼 값", "expected_revision": 1})
+        "asset_no": "REV-1", "kind": "physical", "note": "오래된 폼 값", "expected_revision": created["revision"]})
     assert stale.status_code == 409
     latest = client.get(f"/v1/assets/{created['id']}", headers=RD).json()
-    assert latest["asset"]["note"] == "다른 담당자가 바꿈" and latest["asset"]["revision"] == 2
+    assert latest["asset"] == current.json()
 
 
 def test_registered_asset_card_scope_matches_its_summary_count(client):
