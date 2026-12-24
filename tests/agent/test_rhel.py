@@ -62,6 +62,20 @@ def test_rpm_source_version_keeps_the_epoch():
     }
 
 
+@pytest.mark.parametrize("installed, version", [
+    pytest.param([("mod_ssl", "1:2.4.53-7.el9"), ("httpd-core", "2.4.53-7.el9"), ("httpd", "2.4.53-7.el9")], "2.4.53-7.el9",
+                 id="하위 패키지에만 epoch 이 있다"),
+    pytest.param([("httpd-core", "2.4.53-7.el9"), ("httpd", "1:2.4.53-7.el9")], "1:2.4.53-7.el9", id="소스와 이름이 같은 패키지에 있다"),
+    pytest.param([("httpd-libs", "1:2.4.53-7.el9"), ("httpd-doc", "2.4.53-7.el9")], "1:2.4.53-7.el9", id="이름이 같은 패키지가 없다"),
+])
+def test_rpm_source_epoch_follows_the_package_named_like_the_source(installed, version):
+    """mod_ssl 의 epoch 을 소스의 것으로 보면 httpd 공지의 어떤 수정 버전보다도 새 버전이 되어 취약점이 모두 빠진다."""
+    source_rpm = "httpd-2.4.53-7.el9.src.rpm"
+    for order in (installed, installed[::-1]):  # rpm -qa 의 순서는 서버마다 다르다
+        found = packages(*((name, evr, "x86_64", source_rpm) for name, evr in order))
+        assert {(p.source_name, p.source_version) for p in found} == {("httpd", version)}
+
+
 def test_rpm_output_in_another_shape_is_a_failure():
     result = RpmSoftware(FakeCommandRunner({RPM_LIST_CMD: CommandResult(0, "bash\t5.1.8-6.el9_1\tx86_64\n")})).collect()
     assert not result.ok and "bash" in result.error

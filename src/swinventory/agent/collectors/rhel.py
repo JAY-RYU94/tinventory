@@ -31,8 +31,10 @@ class RpmSoftware(SoftwareCollector):
     def _parse(self, raw: Any) -> list[PackageRecord]:
         rows = [(name, version.removeprefix("0:"), arch, *_source(source_rpm))
                 for name, version, arch, source_rpm in tabbed_rows(raw, 4) if name != "gpg-pubkey"]
-        # 소스 rpm 의 파일 이름에는 epoch 이 없다. 같은 소스에서 나온 패키지 가운데 버전이 소스와 같은 것에서 얻는다.
-        with_epoch = {(source_name, version.partition(":")[2]): version for _, version, _, source_name, _ in rows if ":" in version}
+        # 소스 rpm 의 파일 이름에는 epoch 이 없어 버전이 소스와 같은 패키지에서 얻는다. 하위 패키지는 epoch 을 따로 갖기도 하므로
+        # (httpd 는 없고 mod_ssl 은 1) 소스와 이름이 같은 패키지를 먼저, 그것이 없으면 epoch 이 있는 쪽을 따른다.
+        by_trust = sorted(rows, key=lambda row: (row[0] == row[3], ":" in row[1]))
+        with_epoch = {(source_name, version.rpartition(":")[2]): version for _, version, _, source_name, _ in by_trust}
         # 같은 (name, arch) 의 다중 버전(kernel-core 등)을 합치지 않고 그대로 보존한다.
         return [PackageRecord(self.source, name, version, arch, source_name, with_epoch.get((source_name, source_version), source_version),
                               package_type="os", dependency_scope="unknown")
