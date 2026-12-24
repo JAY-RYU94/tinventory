@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, AsyncContextManager, AsyncIterator, Callable, Mapping, Sequence
 
 import logging
 import os
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.exceptions import ExceptionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -44,6 +46,7 @@ from swinventory.server.audit import AuditTrail
 from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.enrollment import HostEnrollment
 from swinventory.server.errors import CodedError, coded_error_handler
+from swinventory.server.jobs import JobRunner
 from swinventory.server.mcp import install_mcp
 from swinventory.server.observe import ObserverMiddleware, RequestObserver
 from swinventory.server.openapi import configure_openapi
@@ -55,6 +58,7 @@ from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.refusals import RefusedReports
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
+from swinventory.server.scheduler import Schedule, Scheduler
 from swinventory.server.secrets import SecretBox
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
@@ -91,13 +95,27 @@ def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
     return get
 
 
+def _running(scheduler: Scheduler) -> Callable[[FastAPI], AsyncContextManager[None]]:
+    """서버가 요청을 받는 동안에만 예약 실행을 돌린다. 앱을 만들기만 하는 시험과 도구에서는 돌지 않는다."""
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        scheduler.start()
+        try:
+            yield
+        finally:
+            await run_in_threadpool(scheduler.stop)
+
+    return lifespan
+
+
 def create_app(repo: InventoryRepository, settings: ApiSettings,
                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
                secret_box: SecretBox | None = None, llm_factory: LlmFactory = default_llm_factory,
                env: Mapping[str, str] | None = None, agent_dir: Path | str | None = None,
-               api_docs_enabled: bool = True) -> FastAPI:
-    """모든 의존성(저장소·설정·시계·비밀 키·LLM)을 주입받는 앱 팩토리."""
+               api_docs_enabled: bool = True, jobs: JobRunner | None = None, schedules: Sequence[Schedule] = ()) -> FastAPI:
+    """모든 의존성(저장소·설정·시계·비밀 키·LLM·백그라운드 작업)을 주입받는 앱 팩토리."""
     env = os.environ if env is None else env
+    jobs = jobs or JobRunner(repo, clock)
     box = (lambda: secret_box) if secret_box is not None else _lazy_secret_box(env)
     policy_store = KernelPolicyStore(repo, clock)
     ai_store = AiConfigStore(repo, box, env, settings.ai_endpoint_allowlist, clock)
@@ -113,7 +131,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         docs_url="/docs" if api_docs_enabled else None,
         redoc_url="/redoc" if api_docs_enabled else None,
         openapi_url="/openapi.json" if api_docs_enabled else None,
-        swagger_ui_parameters={"persistAuthorization": False})
+        swagger_ui_parameters={"persistAuthorization": False},
+        lifespan=_running(Scheduler(jobs, schedules, clock)) if schedules else None)
 
     def include_router(router):
         # 포함 전에 설정해야 지연 라우터를 쓰는 FastAPI에서도 문서 계약이 유지된다.

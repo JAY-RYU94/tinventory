@@ -447,6 +447,7 @@ job_runs = Table("job_runs", metadata,
     Column("started_at", _TS, nullable=False), Column("heartbeat_at", _TS, nullable=False),
     Column("finished_at", _TS, nullable=True), Column("last_success_at", _TS, nullable=True),
     Column("detail", Text, nullable=False, default="{}"), Column("error", String(500), nullable=False, default=""),
+    Column("failures", Integer, nullable=False, default=0),  # 마지막으로 성공한 뒤 끝까지 하지 못한 실행의 수
 )
 
 # 관리 변경의 감사 기록. 다른 테이블을 참조하지 않는다(사용자·호스트를 지워도 남아야 한다).
