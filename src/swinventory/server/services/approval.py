@@ -1,34 +1,44 @@
-"""사용 승인 전이와 현재 요청에서 선택할 수 있는 작업을 함께 계산한다."""
+"""신청을 받는 조건, 승인 전이, 현재 요청에서 선택할 수 있는 작업을 함께 계산한다."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Mapping, Protocol, Sequence
 
 from swinventory.server.audit import Recorder
-from swinventory.server.repo.approval import SoftwareApprovalRepository
+from swinventory.server.repo.approval import OPEN_STATUSES, REQUESTABLE_CATEGORIES, ApprovalTarget, SoftwareApprovalRepository
 from swinventory.server.timeutil import normalize_ts
 
 ActionName = Literal["assign", "request_changes", "approve", "reject", "revoke_approval", "resubmit", "withdraw"]
-_PENDING = {"submitted", "reviewing", "needs_changes"}
 _ACTION_STATES = {
-    "assign": _PENDING,
-    "request_changes": {"submitted", "reviewing"},
-    "approve": {"reviewing"},
-    "reject": _PENDING,
-    "revoke_approval": {"approved"},
-    "resubmit": {"needs_changes"},
-    "withdraw": _PENDING,
+    "assign": OPEN_STATUSES,
+    "request_changes": ("submitted", "reviewing"),
+    "approve": ("reviewing",),
+    "reject": OPEN_STATUSES,
+    "revoke_approval": ("approved",),
+    "resubmit": ("needs_changes",),
+    "withdraw": OPEN_STATUSES,
 }
 ADMIN_ACTIONS = frozenset(_ACTION_STATES) - {"resubmit", "withdraw"}
-_REQUESTABLE_CATEGORIES = {"business_app", "needs_review"}
 
 
-class DecisionConflict(RuntimeError):
+class ApprovalError(Exception):
+    """신청이나 결정을 받아들이지 않은 이유. 문구를 사용자에게 그대로 보여 준다."""
+
+
+class RequestNotFound(ApprovalError):
     pass
 
 
-class RequestNotFound(LookupError):
-    pass
+class OutOfScope(ApprovalError):
+    """신청자에게 허용하지 않은 서버다."""
+
+
+class InvalidRequest(ApprovalError):
+    """보낸 값을 고쳐야 한다."""
+
+
+class DecisionConflict(ApprovalError):
+    """값은 맞지만 지금 상태에서는 할 수 없다."""
 
 
 class Action(Protocol):
@@ -48,23 +58,23 @@ class ApprovalAccess:
 
 def _timestamp(value: str | None, label: str, now: str) -> str:
     if not value:
-        raise ValueError(f"{label}을 입력하세요.")
+        raise InvalidRequest(f"{label}을 입력하세요.")
     text = value.strip()
     if not (text.endswith(("Z", "z")) or "+" in text[10:] or "-" in text[10:]):
-        raise ValueError(f"{label}에는 시간대 오프셋을 포함하세요.")
+        raise InvalidRequest(f"{label}에는 시간대 오프셋을 포함하세요.")
     try:
         result = normalize_ts(text)
     except ValueError:
-        raise ValueError(f"{label}의 날짜와 시간을 확인하세요.") from None
+        raise InvalidRequest(f"{label}의 날짜와 시간을 확인하세요.") from None
     if result <= now:
-        raise ValueError(f"{label}은 현재 이후여야 합니다.")
+        raise InvalidRequest(f"{label}은 현재 이후여야 합니다.")
     return result
 
 
 def _approval_state(approval: dict, now: str) -> str:
     if approval["state"] == "revoked" or approval["ended_at"] is not None:
         return "revoked"
-    if approval["valid_until"] < now:
+    if approval["valid_until"] <= now:
         return "expired"
     return "active" if approval["valid_from"] <= now else "not_active"
 
@@ -73,23 +83,44 @@ class SoftwareApprovalService:
     def __init__(self, repo: SoftwareApprovalRepository):
         self._repo = repo
 
-    def submission_product(self, source: str, name: str, arch: str, version: str, host_ids: list[str]) -> dict | None:
-        classification = self._repo.get_software_classification(source, name, arch)
-        if classification and classification["category"] not in _REQUESTABLE_CATEGORIES:
-            raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
-        if not self._repo.software_product_installed(source, name, arch, version, host_ids):
-            raise ValueError("선택한 모든 호스트에 지정 버전이 설치되어 있어야 합니다.")
-        return classification
+    def submit(self, host_id: str, products: Sequence[Mapping[str, str]], purpose: str, requester_id: str, now: str, record: Recorder) -> int:
+        """서버 한 대의 신청 묶음을 접수하고 묶음 번호를 돌려준다. 신청할 수 없는 제품이 있으면 아무것도 접수하지 않는다."""
+        for product in products:
+            refusal = self._refusal(self._repo.approval_target(product, host_id, now), host_id, requester_id)
+            if refusal is None and self._repo.has_open_software_request(product, host_id, requester_id):
+                refusal = DecisionConflict("이미 진행 중인 신청이 있습니다. 결과를 기다리거나 그 신청을 철회한 뒤 다시 신청하세요.")
+            if refusal:
+                raise type(refusal)(f"{product['name']} {product['version']} ({host_id}): {refusal}")
+        batch_id = self._repo.create_software_request_batch(host_id, products, purpose, requester_id, now)
+        record("request.create", "software_request_batch", batch_id, after={"host_id": host_id, "purpose": purpose, "items": list(products)})
+        return batch_id
 
-    def _blocker(self, action: str, item: dict, now: str) -> str | None:
+    def _refusal(self, target: ApprovalTarget, host_id: str, requester_id: str) -> ApprovalError | None:
+        requester = self._repo.get_user(requester_id)
+        if requester["role"] == "request" and host_id not in self._repo.get_software_request_scope(requester_id):
+            return OutOfScope("요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
+        if not target.installed:
+            return InvalidRequest("등록된 서버에 이 버전이 설치되어 있어야 합니다. 설치 목록을 새로고침한 뒤 다시 선택하세요.")
+        if target.category not in REQUESTABLE_CATEGORIES:
+            return InvalidRequest("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
+        if target.centrally_allowed:
+            return DecisionConflict("중앙에서 사전 허용한 소프트웨어입니다. 신청하지 않아도 사용할 수 있습니다.")
+        if target.approved_until:
+            return DecisionConflict("유효한 승인이 이미 있습니다.")
+        return None
+
+    def _target(self, item: dict, now: str) -> ApprovalTarget:
+        [host] = item["hosts"]
+        return self._repo.approval_target(item, host["host_id"], now)
+
+    @staticmethod
+    def _blocker(action: str, item: dict, target: ApprovalTarget, now: str) -> str | None:
         if action == "approve":
-            hosts = {host["host_id"] for host in item["hosts"]}
-            target = self._repo.approval_target(item, hosts, now)
-            if not target.business_app:
+            if target.category != "business_app":
                 return "승인하려면 제품을 업무용 앱으로 분류하세요."
             if not target.installed:
-                return "승인하려면 요청한 모든 호스트에 같은 버전이 설치되어 있어야 합니다."
-            if target.already_approved:
+                return "승인하려면 요청한 서버에 같은 버전이 설치되어 있어야 합니다."
+            if target.approved_until:
                 return "유효한 승인이 이미 있습니다."
         if action == "revoke_approval" and not any(
             _approval_state(approval, now) == "active" for approval in item["approvals"]
@@ -98,6 +129,7 @@ class SoftwareApprovalService:
         return None
 
     def describe(self, item: dict, access: ApprovalAccess, now: str) -> dict:
+        target = self._target(item, now)
         allowed: list[str] = []
         blocked: dict[str, str] = {}
         for action, states in _ACTION_STATES.items():
@@ -105,15 +137,18 @@ class SoftwareApprovalService:
                           else access.user_id == item["requester_id"])
             if not authorized or item["status"] not in states:
                 continue
-            reason = self._blocker(action, item, now)
+            reason = self._blocker(action, item, target, now)
             if reason:
                 blocked[action] = reason
             else:
                 allowed.append(action)
-        return {**item, "allowed_actions": allowed, "blocked_actions": blocked, "approvals": [
-            {**approval, "effective_state": _approval_state(approval, now)}
-            for approval in item["approvals"]
-        ]}
+        return {
+            **item, "allowed_actions": allowed, "blocked_actions": blocked,
+            "approvals": [{**approval, "effective_state": _approval_state(approval, now)} for approval in item["approvals"]],
+            "current_installed": target.installed, "centrally_allowed": target.centrally_allowed,
+            "approval_status": "active" if target.centrally_allowed or target.approved_until else "not_active",
+            "current_approval_until": target.approved_until,
+        }
 
     def _plan(self, item: dict, command: Action, expected_revision: int, actor_id: str, now: str) -> dict:
         action, reason = command.action, command.reason.strip()
@@ -123,7 +158,7 @@ class SoftwareApprovalService:
             raise DecisionConflict("요청이 변경되었습니다. 새로고침 후 다시 시도하세요.")
         if item["status"] not in _ACTION_STATES[action]:
             raise DecisionConflict("현재 요청 상태에서 해당 작업을 할 수 없습니다.")
-        if blocked := self._blocker(action, item, now):
+        if blocked := self._blocker(action, item, self._target(item, now), now):
             raise DecisionConflict(blocked)
 
         values: dict = {}
@@ -135,7 +170,7 @@ class SoftwareApprovalService:
                 raise DecisionConflict("담당자를 선택하세요.")
             assignee = self._repo.get_user(command.assignee_id)
             if not assignee or not assignee["active"] or assignee["role"] != "admin":
-                raise ValueError("활성 관리자 계정을 선택하세요.")
+                raise InvalidRequest("활성 관리자 계정을 선택하세요.")
             due = _timestamp(command.due_at, "처리 기한", now)
             values.update(status="reviewing", assignee_id=command.assignee_id, due_at=due)
             detail.update(assignee_id=command.assignee_id, due_at=due)
@@ -180,25 +215,19 @@ class SoftwareApprovalService:
         item = self._repo.get_software_request(request_id)
         if item is None:
             raise RequestNotFound("요청을 찾을 수 없습니다.")
-        plan = self._plan(item, command, expected_revision, actor_id, now)
-        if item["batch_id"] is not None:
-            self._repo.update_software_request_batch(item["batch_id"], [plan], actor_id, now)
-        else:
-            self._repo.update_software_request(request_id, expected_revision, plan["values"], actor_id,
-                plan["action"], plan["reason"], plan["detail"], now, approvals=plan["approvals"],
-                revoke_approvals=plan["revoke_approvals"])
-        self._record(record, item, plan)
+        self._decide(item["batch_id"], [(item, expected_revision)], command, actor_id, now, record)
 
     def decide_batch(self, batch_id: int, command: Action, revisions: dict[int, int], actor_id: str, now: str, record: Recorder) -> None:
-        batch = self._repo.get_software_request_batch(batch_id, now)
+        batch = self._repo.get_software_request_batch(batch_id)
         if batch is None or (command.action not in ADMIN_ACTIONS and batch["requester_id"] != actor_id):
             raise RequestNotFound("승인 요청을 찾을 수 없습니다.")
         children = {item["id"]: item for item in batch["items"]}
-        plans = []
-        for request_id, revision in revisions.items():
-            if request_id not in children:
-                raise RequestNotFound("승인 요청에 포함된 항목을 찾을 수 없습니다.")
-            plans.append(self._plan(children[request_id], command, revision, actor_id, now))
+        if not revisions.keys() <= children.keys():
+            raise RequestNotFound("승인 요청에 포함된 항목을 찾을 수 없습니다.")
+        self._decide(batch_id, [(children[request_id], revision) for request_id, revision in revisions.items()], command, actor_id, now, record)
+
+    def _decide(self, batch_id: int, selected: list[tuple[dict, int]], command: Action, actor_id: str, now: str, record: Recorder) -> None:
+        plans = [self._plan(item, command, revision, actor_id, now) for item, revision in selected]
         self._repo.update_software_request_batch(batch_id, plans, actor_id, now)
-        for plan in plans:
-            self._record(record, children[plan["request_id"]], plan)
+        for (item, _), plan in zip(selected, plans):
+            self._record(record, item, plan)

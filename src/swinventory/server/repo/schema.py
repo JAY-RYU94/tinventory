@@ -329,7 +329,7 @@ software_requests = Table("software_requests", metadata,
 )
 Index("ix_software_requests_status", software_requests.c.status, software_requests.c.due_at)
 Index("ix_software_requests_owner", software_requests.c.requester_id, software_requests.c.created_at)
-# A batch groups independent one-host request rows. Legacy multi-host requests remain unlinked.
+# 묶음은 서버 한 대에 대해 함께 낸 신청이다. 신청은 저마다 서버 하나를 가리키고 반드시 묶음 하나에 들어간다.
 software_request_batches = Table("software_request_batches", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("requester_id", String(32), ForeignKey("users.id"), nullable=False),

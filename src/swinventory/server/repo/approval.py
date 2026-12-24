@@ -3,16 +3,21 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from swinventory.server.repo.lookups import AccountLookup, HostLookup
+
+OPEN_STATUSES = ("submitted", "reviewing", "needs_changes")
+REQUESTABLE_CATEGORIES = ("business_app", "needs_review")
 
 
 @dataclass(frozen=True)
 class ApprovalTarget:
-    business_app: bool
+    """서버 한 대에 설치된 제품 버전 하나의 지금 상태."""
+    category: str  # 관리자 분류. 없으면 그 서버가 보고한 유형으로 정한다
     installed: bool
-    already_approved: bool
+    centrally_allowed: bool
+    approved_until: str | None  # 유효한 승인이 끝나는 시각. 이어서 시작할 갱신까지 포함한다
 
 
 class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
@@ -36,7 +41,8 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
                               include_request_state: bool = False) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def get_software_classification(self, source: str, name: str, arch: str) -> dict[str, Any] | None: ...
+    def get_software_classification(self, source: str, name: str, arch: str) -> dict[str, Any] | None:
+        """관리자가 저장한 분류. 분류한 적이 없으면 None."""
 
     @abstractmethod
     def set_software_classification(self, source: str, name: str, arch: str, values: dict[str, Any],
@@ -55,17 +61,16 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
     def software_request_scope_history(self, user_id: str) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def software_product_installed(self, source: str, name: str, arch: str, version: str, host_ids: list[str]) -> bool: ...
+    def approval_target(self, item: Mapping[str, Any], host_id: str, at: str) -> ApprovalTarget: ...
 
     @abstractmethod
-    def approval_target(self, item: Mapping[str, Any], host_ids: set[str], at: str) -> ApprovalTarget: ...
+    def has_open_software_request(self, item: Mapping[str, Any], host_id: str, requester_id: str) -> bool:
+        """이 사람이 같은 서버의 같은 버전에 이미 낸, 아직 끝나지 않은 신청이 있는지."""
 
     @abstractmethod
-    def create_software_request(self, values: dict[str, Any], host_ids: list[str], actor_id: str, at: str) -> int: ...
-
-    @abstractmethod
-    def create_software_request_batch(self, batch: dict[str, Any], items: list[dict[str, Any]],
-                                      actor_id: str, at: str) -> int: ...
+    def create_software_request_batch(self, host_id: str, products: Sequence[Mapping[str, str]], purpose: str,
+                                      requester_id: str, at: str) -> int:
+        """서버 한 대에 대한 신청 묶음. 제품마다 신청 하나를 만든다. 신청할 수 있는지는 부르는 쪽이 먼저 확인한다."""
 
     @abstractmethod
     def list_software_requests(self, *, requester_id: str | None, status: str | None, q: str,
@@ -86,18 +91,12 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
                                       offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
 
     @abstractmethod
-    def get_software_request_batch(self, batch_id: int, at: str) -> dict[str, Any] | None: ...
+    def get_software_request_batch(self, batch_id: int) -> dict[str, Any] | None: ...
 
     @abstractmethod
     def update_software_request_batch(self, batch_id: int, actions: list[dict[str, Any]],
                                       actor_id: str, at: str) -> None: ...
 
     @abstractmethod
-    def update_software_request(self, request_id: int, expected_revision: int, values: dict[str, Any],
-                                actor_id: str, action: str, reason: str, detail: dict[str, Any],
-                                at: str, approvals: list[dict[str, Any]] | None = None,
-                                revoke_approvals: bool = False) -> None: ...
-
-    @abstractmethod
     def close_host_requests(self, host_id: str, at: str) -> None:
-        """삭제하는 호스트의 유효한 승인을 끝내고 진행 중 신청을 닫는다. 다른 호스트도 대상인 신청은 이 호스트만 뺀다."""
+        """삭제하는 호스트의 유효한 승인을 끝내고 진행 중 신청을 닫는다."""
