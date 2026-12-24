@@ -47,19 +47,21 @@ class InstallationPage(Page[InstallationItem]):
     host_count: int
 
 
+def annotate_hosts(assets: AssetService, rows: list[dict], book: AssetBook | None = None) -> None:
+    """서버 행에 자산 열과 담당자를 붙인다."""
+    if not rows:
+        return
+    book = book or assets.book()
+    assets.annotate(rows, book)
+    for row in rows:
+        owners = book.host_view(row["host_id"])
+        row["primary_owner"] = owners["primary_owner"]
+        row["secondary_owner"] = owners["secondary_owner"]
+
+
 def build_router(repo: SoftwareInventoryRepository, access: Access, assets: AssetService) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read = [Depends(access.read)]
-
-    def annotate_hosts(rows: list[dict], book: AssetBook | None = None) -> None:
-        if not rows:
-            return
-        book = book or assets.book()
-        assets.annotate(rows, book)
-        for row in rows:
-            owners = book.host_view(row["host_id"])
-            row["primary_owner"] = owners["primary_owner"]
-            row["secondary_owner"] = owners["secondary_owner"]
 
     @router.get("/software-catalog", dependencies=read, response_model=Page[CatalogItem])
     def software_catalog(q: str = Query("", max_length=200), host: str | None = Query(None, max_length=128),
@@ -89,7 +91,7 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
         total, host_count, rows = repo.software_installations(
             name, version, host=host, q=term, sort=sort, direction=direction,
             offset=(page - 1) * page_size, limit=page_size, linked_assets=linked)
-        annotate_hosts(rows, book)
+        annotate_hosts(assets, rows, book)
         return {"items": rows, "total": total, "host_count": host_count, "page": page, "page_size": page_size}
 
     @router.get("/software", dependencies=read)
@@ -119,7 +121,7 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
         detail["hosts"] = [h for h in detail["hosts"]
                            if (version is None or h["version"] == version) and (limit is None or version_key(h["version"]) < limit)]
         detail["filter"] = {"version": version, "below": below}
-        annotate_hosts(detail["hosts"])
+        annotate_hosts(assets, detail["hosts"])
         if fmt == "csv":
             return csv_response(detail["hosts"], ["host_id", "hostname", "version", "arch", "source", "asset_no", "kind", "domain",
                                                   "primary_owner", "secondary_owner"],

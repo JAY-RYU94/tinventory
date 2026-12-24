@@ -344,6 +344,7 @@ software_request_hosts = Table("software_request_hosts", metadata,
     Column("host_id", String(128), nullable=False),  # 호스트를 지워도 이력은 남는다(hosts 를 참조하지 않는다)
     PrimaryKeyConstraint("request_id", "host_id"),
 )
+Index("ix_software_request_hosts_host", software_request_hosts.c.host_id)
 software_request_events = Table("software_request_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),

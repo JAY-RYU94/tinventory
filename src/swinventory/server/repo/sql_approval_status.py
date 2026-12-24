@@ -1,12 +1,17 @@
 """승인 상태를 정하는 SQL 식. 서버 화면, 신청·승인 검사, 전체 목록이 같은 식을 쓴다."""
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
-from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, or_, select
 
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.approval import OPEN_STATUSES
+from swinventory.server.repo.approval import OPEN_STATUSES, REQUESTABLE_CATEGORIES
+from swinventory.server.repo.approval_status import (ApprovalStatusRepository, ExpiringSort, RequestableCategory, UnapprovedHostSort,
+                                                     UnapprovedSort)
+from swinventory.server.repo.software import Direction
+from swinventory.server.repo.sql_base import SqlMethods
+from swinventory.server.repo.sql_query import escape_like
 
 PRODUCT_KEY = ("source", "name", "arch")
 VERSION_KEY = (*PRODUCT_KEY, "version")
@@ -65,13 +70,138 @@ def approved_until(target: Mapping[str, Any], at: str) -> Any:
                                                            unexpired(at)).scalar_subquery()
 
 
-def shown_requests(*conditions: Any) -> Any:
-    """서버의 제품 버전마다 보여 줄 신청 하나. 진행 중인 신청이 있으면 그것을, 없으면 가장 최근에 낸 신청을 고른다."""
+def shown_requests(host_ids: Collection[str], requester_id: str | None) -> Any:
+    """서버의 제품 버전마다 보여 줄 신청 하나. 진행 중인 신청이 있으면 그것을, 없으면 가장 최근에 낸 신청을 고른다.
+
+    requester_id 를 주면 그 사람의 신청만 본다.
+    """
     requests, targets, items = S.software_requests, S.software_request_hosts, S.software_request_batch_items
     version = [targets.c.host_id, *(requests.c[key] for key in VERSION_KEY)]
     rank = func.row_number().over(partition_by=version, order_by=[case((requests.c.status.in_(OPEN_STATUSES), 0), else_=1),
                                                                  requests.c.created_at.desc(), requests.c.id.desc()])
     ranked = (select(*version, requests.c.id.label("request_id"), requests.c.status.label("request_status"), items.c.batch_id, rank.label("rank"))
               .select_from(requests.join(targets, targets.c.request_id == requests.c.id).join(items, items.c.request_id == requests.c.id))
-              .where(*conditions).subquery())
+              .where(targets.c.host_id.in_(host_ids)))
+    if requester_id is not None:
+        ranked = ranked.where(requests.c.requester_id == requester_id)
+    ranked = ranked.subquery()
     return select(ranked).where(ranked.c.rank == 1).subquery("shown_requests")
+
+
+def _versions(table: Any) -> list[Any]:
+    return [table.c[key] for key in VERSION_KEY]
+
+
+def _described(packages: Any) -> list[Any]:
+    known = S.software_classifications.c
+    return [effective_category(packages).label("category"), func.coalesce(known.product_name, "").label("product_name"),
+            func.coalesce(known.publisher, "").label("publisher")]
+
+
+def _needs_approval(packages: Any) -> Any:
+    return and_(effective_category(packages).in_(REQUESTABLE_CATEGORIES), ~centrally_allowed(packages.c))
+
+
+def _unapproved(at: str) -> Select:
+    """서버 화면에 not_active·classification_required 로 나오는 설치."""
+    p = S.installed_packages
+    return (select(p.c.host_id, *_versions(p), *_described(p)).select_from(with_classification(p))
+            .where(_needs_approval(p), ~approved(p.c, at)))
+
+
+def _expiring(at: str, until: str) -> Select:
+    p, a = S.installed_packages, S.software_approvals
+    end = func.max(a.c.valid_until)  # 갱신을 승인했으면 그 갱신이 끝나는 시각이다
+    ends = (select(a.c.host_id, *_versions(a), end.label("approval_until")).where(unexpired(at))
+            .group_by(a.c.host_id, *_versions(a)).having(end <= until).subquery("ends"))
+    return (select(p.c.host_id, S.hosts.c.hostname, *_versions(p), *_described(p), ends.c.approval_until)
+            .select_from(with_classification(p).join(ends, and_(ends.c.host_id == p.c.host_id, matches(ends, p.c)))
+                         .join(S.hosts, S.hosts.c.host_id == p.c.host_id))
+            .where(_needs_approval(p)))
+
+
+def _contains(q: str, *fields: Any) -> Any:
+    pattern = f"%{escape_like(q.casefold())}%"
+    return or_(*(func.lower(field).like(pattern, escape="\\") for field in fields))
+
+
+def _page(c: Connection, stmt: Select, key: Any, direction: Direction, unique: Sequence[Any], offset: int,
+          limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+    """전체 수를 같은 조회에서 센다. unique 는 순서를 하나로 정하는 열이다."""
+    ordered = stmt.add_columns(func.count().over().label("total")).order_by(key.desc() if direction == "desc" else key.asc(), *unique)
+    rows = [dict(row) for row in c.execute(ordered.offset(offset).limit(limit)).mappings()]
+    if not rows and offset:  # 마지막 쪽을 넘으면 전체 수를 실은 행도 없다
+        return c.scalar(select(func.count()).select_from(stmt.subquery())), []
+    totals = [row.pop("total") for row in rows]
+    return (totals[0] if totals else 0), rows
+
+
+def _add_requests(c: Connection, rows: list[dict[str, Any]], requester_id: str | None) -> None:
+    key, shown = ("host_id", *VERSION_KEY), shown_requests({row["host_id"] for row in rows}, requester_id)
+    found = {tuple(request[k] for k in key): request for request in c.execute(select(shown)).mappings()}
+    for row in rows:
+        request = found.get(tuple(row[k] for k in key))
+        for column in ("request_id", "request_status", "batch_id"):
+            row[column] = request[column] if request else None
+        row["request_no"] = request_no(request["request_id"]) if request else None
+
+
+class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
+    def unapproved_software(self, at: str, *, category: RequestableCategory | None, source: str | None, host: str | None, q: str,
+                            sort: UnapprovedSort, direction: Direction, offset: int, limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+        u = _unapproved(at).subquery("unapproved")
+        software = [*_versions(u), u.c.category, u.c.product_name, u.c.publisher]
+        hosts = func.count()
+        stmt = select(*software, hosts.label("host_count")).group_by(*software)
+        for column, value in ((u.c.category, category), (u.c.source, source), (u.c.host_id, host)):
+            if value is not None:
+                stmt = stmt.where(column == value)
+        if q:
+            stmt = stmt.where(_contains(q, u.c.name, u.c.product_name, u.c.publisher))
+        with self._conn() as c:
+            return _page(c, stmt, {"name": func.lower(u.c.name), "hosts": hosts}[sort], direction,
+                         [func.lower(u.c.name), u.c.name, u.c.source, u.c.arch, u.c.version], offset, limit)
+
+    def unapproved_installations(self, at: str, *, category: RequestableCategory | None, product: Mapping[str, str], host: str | None, q: str,
+                                 sort: UnapprovedHostSort, direction: Direction, offset: int, limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+        u, h = _unapproved(at).subquery("unapproved"), S.hosts
+        stmt = select(u, h.c.hostname).select_from(u.join(h, h.c.host_id == u.c.host_id)).where(*(u.c[key] == value for key, value in product.items()))
+        if category is not None:
+            stmt = stmt.where(u.c.category == category)
+        if host is not None:
+            stmt = stmt.where(u.c.host_id == host)
+        if q:
+            stmt = stmt.where(_contains(q, h.c.hostname, u.c.host_id, u.c.name, u.c.product_name, u.c.publisher))
+        with self._conn() as c:
+            return _page(c, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
+                         [h.c.hostname, u.c.host_id, func.lower(u.c.name), *_versions(u)], offset, limit)
+
+    def expiring_approvals(self, at: str, until: str, *, host_ids: Collection[str] | None, host: str | None, q: str,
+                           requester_id: str | None, include_request_state: bool, sort: ExpiringSort, direction: Direction,
+                           offset: int, limit: int | None) -> tuple[int, list[dict[str, Any]]]:
+        e = _expiring(at, until).subquery("expiring")
+        stmt = select(e)
+        if host_ids is not None:
+            stmt = stmt.where(e.c.host_id.in_(host_ids))
+        if host is not None:
+            stmt = stmt.where(e.c.host_id == host)
+        if q:
+            stmt = stmt.where(_contains(q, e.c.hostname, e.c.host_id, e.c.name, e.c.product_name, e.c.publisher))
+        key = {"until": e.c.approval_until, "hostname": func.lower(e.c.hostname), "name": func.lower(e.c.name)}[sort]
+        with self._conn() as c:
+            total, rows = _page(c, stmt, key, direction, [e.c.approval_until, e.c.hostname, e.c.host_id, *_versions(e)], offset, limit)
+            if include_request_state:
+                _add_requests(c, rows, requester_id)
+        return total, rows
+
+    def approval_counts(self, at: str, until: str) -> dict[str, Any]:
+        u = _unapproved(at).cte("unapproved")
+        versions = select(u.c.category, *_versions(u)).distinct().subquery()
+        software = select(versions.c.category, func.count().label("software")).group_by(versions.c.category).subquery()
+        hosts = select(u.c.category, func.count(distinct(u.c.host_id)).label("hosts")).group_by(u.c.category).subquery()
+        with self._conn() as c:
+            found = {row.category: {"software": row.software, "hosts": row.hosts} for row in c.execute(
+                select(software.c.category, software.c.software, hosts.c.hosts).join(hosts, hosts.c.category == software.c.category))}
+            expiring = c.scalar(select(func.count()).select_from(_expiring(at, until).subquery()))
+        nothing = {"software": 0, "hosts": 0}
+        return {"unapproved": found.get("business_app", nothing), "unclassified": found.get("needs_review", nothing), "expiring": expiring}

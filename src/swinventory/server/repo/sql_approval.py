@@ -142,8 +142,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                   approved_until(p.c, at).label("approval_until"), impact, impact_count]
         from_clause = with_classification(p)
         if include_request_state:
-            visible = [] if requester_id is None else [S.software_requests.c.requester_id == requester_id]
-            request = shown_requests(S.software_request_hosts.c.host_id == host_id, *visible)
+            request = shown_requests([host_id], requester_id)
             from_clause = from_clause.outerjoin(request, matches(request, p.c))
             values.extend([request.c.request_status, request.c.request_id, request.c.batch_id])
         stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id)
