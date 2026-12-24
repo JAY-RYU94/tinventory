@@ -1,4 +1,4 @@
-"""자산 화면: CSV 가져오기."""
+"""자산 화면: 수집 시각, CSV 가져오기."""
 from __future__ import annotations
 
 import pytest
@@ -7,6 +7,13 @@ from tests.ui.site import call
 
 KOREAN_CSV = ("자산번호,구분,호스트명,비고,담당자(정),담당자(부)\r\n"
               "KR-{n},물리,db-kr{n}.corp.example,서울 전산실 3층,김민수,뷁훑\r\n")     # 뷁·훑은 옛 EUC-KR 에는 없고 엑셀이 쓰는 CP949 에만 있다
+
+
+def test_the_summary_and_the_details_show_the_collection_on_the_same_clock(site, make_page):
+    page = make_page(timezone_id="America/New_York")
+    open_route(page, site.base, f"#/assets/{site.linked_asset}")
+    collected = page.locator("time").all_inner_texts()
+    assert len(collected) >= 2 and len(set(collected)) == 1, collected
 
 
 def choose_csv(page, content: bytes):

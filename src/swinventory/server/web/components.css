@@ -214,8 +214,6 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .view-tabs a:hover { color: var(--accent); }
 .view-tabs a.active, .view-tabs a[aria-current="page"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 .view-tab-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.table-filter-context { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0; overflow-wrap: anywhere; }
-.table-filter-context > button { flex: none; }
 .asset-context-strip { display: flex; min-width: 0; min-height: 39px; flex-wrap: wrap; align-items: center; gap: 7px 18px; margin: 0 0 12px; padding: 7px 11px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; }
 .asset-context-strip b { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .asset-collection-details { margin: 0 0 12px; border-bottom: 1px solid var(--line); }
@@ -278,27 +276,16 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-queue-sub, .batch-item-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 .batch-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .batch-item-table { min-width: 1060px; }
-.batch-item-table .batch-item-product { width: 17%; }
-.batch-item-table .batch-item-version { width: 8%; }
-.batch-item-table .batch-item-installed { width: 8%; }
-.batch-item-table .batch-item-status { width: 10%; }
-.batch-item-table .batch-item-approval { width: 9%; }
-.batch-item-table .batch-item-impact { width: 9%; }
+.batch-item-table .batch-item-select { width: 4%; text-align: center; }
+.batch-item-table .batch-item-version { width: 7%; }
+.batch-item-table .batch-item-installed { width: 7%; }
+.batch-item-table .batch-item-status { width: 9%; }
+.batch-item-table .batch-item-approval { width: 10%; }
+.batch-item-table .batch-item-impact { width: 8%; }
 .batch-item-table .batch-item-cves { width: 11%; }
 .batch-item-table .batch-item-assignment { width: 10%; }
-.batch-item-table .batch-item-actions { width: 18%; }
-.batch-item-table:has(.batch-item-select) .batch-item-select { width: 4%; text-align: center; }
-.batch-item-table:has(.batch-item-select) .batch-item-product { width: 15%; }
-.batch-item-table:has(.batch-item-select) .batch-item-version { width: 7%; }
-.batch-item-table:has(.batch-item-select) .batch-item-installed { width: 7%; }
-.batch-item-table:has(.batch-item-select) .batch-item-status { width: 9%; }
-.batch-item-table:has(.batch-item-select) .batch-item-approval { width: 8%; }
-.batch-item-table:has(.batch-item-select) .batch-item-impact { width: 8%; }
-.batch-item-table:has(.batch-item-select) .batch-item-cves { width: 12%; }
-.batch-item-table:has(.batch-item-select) .batch-item-assignment { width: 9%; }
-.batch-item-table:has(.batch-item-select) .batch-item-actions { width: 21%; }
+.batch-item-table .batch-item-actions { width: 19%; }
 .batch-item-selection { width: 17px; height: 17px; margin: 0; }
-.batch-item-select { text-align: center; }
 .batch-status, .batch-impact { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .batch-impact.is-confirmed { color: var(--err); font-weight: 600; }
 .batch-installation-missing { color: var(--err); font-weight: 600; }
@@ -339,14 +326,14 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-history-details { margin-top: 8px; border-top: 1px solid var(--line); }
 .batch-history-details > summary { padding: 5px 0; }
 .vulnerability-table { min-width: 920px; }
-.vulnerability-table .vulnerability-id { width: 18%; }
+.vulnerability-table .vulnerability-id { width: 16%; }
 .vulnerability-table .vulnerability-severity { width: 11%; }
 .vulnerability-table .vulnerability-kev { width: 10%; }
 .vulnerability-table .vulnerability-confirmed { width: 12%; }
 .vulnerability-table .vulnerability-review { width: 12%; }
 .vulnerability-table .vulnerability-not-affected { width: 14%; }
 .vulnerability-table .vulnerability-unmatched { width: 13%; }
-.vulnerability-table .vulnerability-sync { width: 10%; }
+.vulnerability-table .vulnerability-sync { width: 12%; }
 .vulnerability-drilldown { display: grid; min-width: 0; gap: 7px; }
 .vulnerability-drilldown-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
 .vulnerability-drilldown-heading p { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }

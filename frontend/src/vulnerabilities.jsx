@@ -5,7 +5,7 @@ import { impactLabel } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc } from "./navigation";
 import { api, errMsg, isAdminSession } from "./session";
-import { compactKstTime, timeEl } from "./time";
+import { timeEl } from "./time";
 import { expandCell, SortableGrid } from "./ui-table";
 import { feedTone } from "./vulnerability-feeds";
 
@@ -58,7 +58,7 @@ export function vulnerabilityColumns(detailHref, expandable = false) {
           : <span className="tabular-nums">{count}대</span>;
       },
     })),
-    { title: "취약점 갱신", cls: "vulnerability-sync", sort: (row) => row.modified_at, render: (row) => compactKstTime(row.modified_at) },
+    { title: "취약점 갱신", cls: "vulnerability-sync", sort: (row) => row.modified_at, render: (row) => timeEl(row.modified_at) },
   ];
 }
 
