@@ -11,10 +11,10 @@ pytest.importorskip("playwright.sync_api", reason="playwright 가 설치되어 �
 from playwright.sync_api import expect  # noqa: E402
 
 
-def launch_chromium(playwright):
+def launch_chromium(playwright, **options):
     browser = playwright.chromium
     if Path(browser.executable_path).is_file():
-        return browser.launch(headless=True)
+        return browser.launch(headless=True, **options)
     system_chrome = (
         shutil.which("google-chrome"),
         shutil.which("chromium"),
@@ -22,7 +22,7 @@ def launch_chromium(playwright):
     )
     for path in system_chrome:
         if path and Path(path).is_file():
-            return browser.launch(executable_path=path, headless=True)
+            return browser.launch(executable_path=path, headless=True, **options)
     pytest.skip("Chromium을 설치하세요: python -m playwright install chromium")
 
 
