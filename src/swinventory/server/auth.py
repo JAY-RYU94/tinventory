@@ -7,7 +7,7 @@ from typing import Any, Callable, Collection, Iterable
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer
 
-from swinventory.server.accounts import PENDING, Accounts
+from swinventory.server.accounts import CHANGE_PASSWORD, PENDING, SET_UP_MFA, Accounts
 from swinventory.server.accounts.limits import TokenGuesses, too_many
 from swinventory.server.accounts.tokens import roles_of, was_issued
 from swinventory.server.audit import Actor, AuditTrail, Recorder
@@ -48,6 +48,7 @@ class ApiSettings:
     osv_enabled: bool = True               # 끄면 설치된 패키지 이름·버전을 외부(api.osv.dev)로 보내지 않는다
     osv_exclude: tuple[str, ...] = ()      # 외부 조회에서 뺄 패키지 이름 패턴(fnmatch)
     allow_self_approval: bool = True       # 끄면 자기 신청을 스스로 승인할 수 없다
+    require_mfa: str = "off"               # 다중 인증을 켜야 하는 사용자. accounts.MFA_REQUIRED_FOR 의 키
 
     def __post_init__(self) -> None:
         if self.max_future_seconds is not None and not 0 <= self.max_future_seconds <= 86400:
@@ -118,7 +119,8 @@ class Access:
     signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
     entering: Callable[..., Caller]        # signed_in 에 더해, 먼저 끝낼 일이 남은 로그인도 받는다
     personal: Callable[..., Caller]        # ID·비밀번호로 로그인한 본인. 토큰은 막힌다
-    changing_password: Callable[..., Caller]  # personal 에 더해, 먼저 끝낼 일이 남은 로그인도 받는다
+    changing_password: Callable[..., Caller]  # personal 에 더해, 비밀번호를 바꿔야 하는 로그인도 받는다
+    setting_up_mfa: Callable[..., Caller]  # personal 에 더해, 다중 인증을 켜야 하는 로그인도 받는다
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
     host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
     ingest: Callable[..., Collector]       # 수집 토큰. 묶인 호스트와 보낸 곳을 돌려준다
@@ -195,7 +197,8 @@ class Authenticator:
         return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
                       signed_in=self.require("read", "request"),
                       entering=self.require("read", "request", tolerates=PENDING),
-                      personal=self.personal(), changing_password=self.personal(tolerates=PENDING),
+                      personal=self.personal(), changing_password=self.personal(tolerates=(CHANGE_PASSWORD,)),
+                      setting_up_mfa=self.personal(tolerates=(SET_UP_MFA,)),
                       caller_role=self.caller_role(), host_scope=self.host_scope(),
                       ingest=self.collector(scoped=self.require_scoped_ingest), enrollment=self.collector(scoped=False),
                       audited=self.recorder(trail))

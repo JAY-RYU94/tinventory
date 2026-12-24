@@ -91,7 +91,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     policy_store = KernelPolicyStore(repo, clock)
     ai_store = AiConfigStore(repo, box, env, settings.ai_endpoint_allowlist, clock)
     reports = ReportService(repo, ai_store, policy_store.load, llm_factory, clock, settings.stale_after_hours)
-    accounts = Accounts(repo, clock, box, env)
+    accounts = Accounts(repo, clock, box, env, settings.require_mfa)
     auth = Authenticator(settings, accounts)
     accounts.legacy_roles = auth.static_roles_of
     app = InventoryApp(title="swinventory", version="0.1.0",

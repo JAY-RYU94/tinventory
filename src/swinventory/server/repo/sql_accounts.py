@@ -30,7 +30,8 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
     def list_users(self) -> list[dict[str, Any]]:
         with self._conn() as c:
             u = S.users.c
-            members = select(u.id, u.username, u.role, u.active, u.generation, u.must_change_password, u.created_at)
+            members = select(u.id, u.username, u.role, u.active, u.generation, u.must_change_password,
+                             u.mfa_enabled_at.is_not(None).label("mfa_enabled"), u.created_at)
             members = members.where(u.id != ADMIN_TOKEN_ACTOR_ID).order_by(u.username)
             return [dict(row) for row in c.execute(members).mappings()]
 
@@ -55,7 +56,7 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         t, u = S.access_tokens, S.users
         return select(*self._token_columns(), u.c.active.label("user_active"), u.c.generation.label("user_generation"),
                       u.c.role.label("user_role"), u.c.must_change_password.label("user_must_change_password"),
-                      u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
+                      u.c.mfa_enabled_at.label("user_mfa_enabled_at"), u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
 
     def find_token(self, digest: str) -> dict[str, Any] | None:
         with self._conn() as c:

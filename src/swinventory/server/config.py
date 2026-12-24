@@ -11,11 +11,11 @@ import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields
-from typing import Any, Generic, Mapping, Sequence, TypeVar
+from typing import Any, Generic, Iterable, Mapping, Sequence, TypeVar
 
 from fastapi import HTTPException
 
-from swinventory.server.accounts import check_password, username_key
+from swinventory.server.accounts import MFA_REQUIRED_FOR, check_password, username_key
 from swinventory.server.auth import ApiSettings
 from swinventory.server.secrets import SecretBox, SecretError
 
@@ -72,6 +72,19 @@ class Flag(Setting[bool]):
             return self._WORDS[raw.lower()]
         except KeyError:
             raise ValueError("true 또는 false 로 적으세요") from None
+
+
+class Choice(Setting[str]):
+    """정해진 낱말 가운데 하나. 첫 번째가 기본값이다."""
+
+    def __init__(self, name: str, words: Iterable[str]):
+        self._words = tuple(words)
+        super().__init__(name, self._words[0])
+
+    def parse(self, raw: str) -> str:
+        if raw.lower() not in self._words:
+            raise ValueError(f"{', '.join(self._words)} 가운데 하나로 적으세요")
+        return raw.lower()
 
 
 class Number(Setting[Any]):
@@ -234,6 +247,7 @@ class ServerConfig:
     jwt_secrets_previous: tuple[str, ...] = _env(SigningKeys("SWINV_JWT_SECRET_PREVIOUS"))
     admin_username: str | None = _env(Username("SWINV_ADMIN_USERNAME", None))
     admin_password: str | None = _env(Password("SWINV_ADMIN_PASSWORD", None))
+    require_mfa: str = _env(Choice("SWINV_REQUIRE_MFA", MFA_REQUIRED_FOR))
     nvd_api_key: str | None = _env(Secret("SWINV_NVD_API_KEY", None))
     osv_enabled: bool = _env(Flag("SWINV_OSV_ENABLED", True))
     osv_exclude: tuple[str, ...] = _env(Patterns("SWINV_OSV_EXCLUDE"))

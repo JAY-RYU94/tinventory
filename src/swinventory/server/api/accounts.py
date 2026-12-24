@@ -23,6 +23,7 @@ class Input(BaseModel):
 class Login(Input):
     username: str = Field(min_length=1, max_length=64)
     password: SecretStr
+    code: SecretStr | None = Field(None, max_length=64, description="다중 인증을 켠 사용자의 인증 앱 코드나 복구 코드. 없이 보내면 401 과 code=mfa_required 를 받는다")
 
 
 class NewUser(Input):
@@ -57,6 +58,18 @@ class Password(Input):
     new_password: SecretStr
 
 
+class MfaSetup(Input):
+    password: SecretStr
+
+
+class MfaCode(Input):
+    code: SecretStr = Field(min_length=1, max_length=64)
+
+
+class MfaOff(MfaSetup, MfaCode):
+    pass
+
+
 def bearer(authorization: str | None) -> str:
     scheme, _, token = (authorization or "").partition(" ")
     return token.strip() if scheme.lower() == "bearer" else ""
@@ -76,7 +89,8 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
     admin, personal_admin = [Depends(access.admin)], [Depends(access.personal_admin)]
 
-    @router.post("/auth/login", dependencies=[Depends(json_only)])
+    @router.post("/auth/login", dependencies=[Depends(json_only)],
+                 openapi_extra={"requestBody": {"required": True, "content": {"application/json": {"schema": Login.model_json_schema()}}}})
     async def login(request: Request):
         origin = origin_of(request)
         try:
@@ -85,15 +99,17 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
             await compute(accounts.malformed_login, origin.address)
             raise HTTPException(422, "입력값의 형식과 길이를 확인하세요.") from None
         await sleep(await compute(accounts.admit, body.username, origin.address))
-        return await compute(accounts.login, body.username, body.password.get_secret_value(), origin)
+        code = body.code.get_secret_value() if body.code else ""
+        return await compute(accounts.login, body.username, body.password.get_secret_value(), code, origin)
 
     @router.get("/auth/me")
     def me(caller: Caller = Depends(access.entering)):
         """pending 은 이 로그인이 먼저 끝내야 하는 일의 code. 남아 있으면 그 일을 끝내는 요청 외에는 같은 code 의 403 을 받는다."""
         p = caller.principal
         if p:
-            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"], "pending": caller.pending}
-        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None, "pending": None}
+            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"], "pending": caller.pending,
+                    "mfa": accounts.mfa_state(p["user_id"]) if caller.kind == "session" else None}
+        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None, "pending": None, "mfa": None}
 
     @router.post("/auth/logout")
     def logout(caller: Caller = Depends(access.entering)):
@@ -107,6 +123,22 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
                        record: Recorder = Depends(access.audited)):
         """로그인과 같은 응답. 지금 쓰던 로그인도 무효가 되므로 받은 토큰으로 이어서 쓴다."""
         return await compute(accounts.change_password, bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), origin, record)
+
+    @router.post("/auth/mfa/setup", dependencies=[Depends(access.setting_up_mfa)])
+    async def set_up_mfa(body: MfaSetup, authorization: str | None = Header(None)):
+        """인증 앱에 넣을 비밀(secret)과 그 주소(uri). 이 응답에서만 볼 수 있다. enable 로 켜기 전에는 로그인에 영향이 없다."""
+        return await compute(accounts.set_up_mfa, bearer(authorization), body.password.get_secret_value())
+
+    @router.post("/auth/mfa/enable", dependencies=[Depends(access.setting_up_mfa)])
+    def enable_mfa(body: MfaCode, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """인증 앱에 보이는 코드로 켠다. 복구 코드는 이 응답에서만 볼 수 있다. 본인의 다른 로그인은 끝난다."""
+        return {"recovery_codes": accounts.enable_mfa(bearer(authorization), body.code.get_secret_value(), record)}
+
+    @router.post("/auth/mfa/disable", dependencies=[Depends(access.personal)])
+    async def disable_mfa(body: MfaOff, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """code 는 인증 앱 코드나 복구 코드. 다중 인증이 필수인 서버에서는 곧바로 다시 등록해야 계속 쓸 수 있다."""
+        await compute(accounts.disable_mfa, bearer(authorization), body.password.get_secret_value(), body.code.get_secret_value(), record)
+        return {"ok": True}
 
     @router.get("/auth/sessions")
     def sessions(caller: Caller = Depends(access.personal)):
@@ -145,6 +177,12 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     def end_user_sessions(user_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         """그 사용자의 로그인을 모두 끝낸다. API 토큰은 남는다."""
         return {"ended": accounts.end_user_sessions(bearer(authorization), user_id, record)}
+
+    @router.delete("/users/{user_id}/mfa", dependencies=personal_admin)
+    def reset_mfa(user_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """기기를 잃은 사용자의 다중 인증을 끄고 로그인을 모두 끝낸다. API 토큰은 남는다."""
+        accounts.reset_mfa(bearer(authorization), user_id, record)
+        return {"ok": True}
 
     @router.get("/tokens", dependencies=admin)
     def tokens():

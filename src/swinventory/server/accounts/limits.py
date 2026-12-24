@@ -1,4 +1,4 @@
-"""비밀번호와 환경변수 토큰을 맞혀 보는 시도의 제한."""
+"""비밀번호와 인증 코드, 환경변수 토큰을 맞혀 보는 시도의 제한."""
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +20,7 @@ WINDOW_SECONDS = 900
 MAX_PER_ADDRESS = 30
 MAX_PER_USER_AND_ADDRESS = 5
 MAX_PER_CONFIRMATION = 5
+MAX_CODE_GUESSES = 10    # 비밀번호를 아는 사람이 시험할 수 있는 인증 코드의 수. 하루 내내 시험해도 맞힐 확률은 0.3%다
 FREE_FAILURES = 5        # 사용자 전체의 실패가 이만큼 쌓이면 기다리게 한다
 MAX_DELAY_SECONDS = 8.0
 MAX_TOKEN_GUESSES = 100  # 한 주소가 틀린 토큰을 보낼 수 있는 횟수
@@ -80,6 +81,10 @@ class LoginLimits(AccountPart):
     def _confirmation(username: str) -> Counter:
         return Counter(_digest("confirmation", username), _digest("user", username), MAX_PER_CONFIRMATION)
 
+    @staticmethod
+    def _codes(username: str) -> Counter:
+        return Counter(_digest("code", username), _digest("user", username), MAX_CODE_GUESSES)
+
     def refusal(self, username: str, address: str) -> HTTPException | None:
         return self._refusal(self._by_address(address), self._here(username, address))
 
@@ -89,20 +94,35 @@ class LoginLimits(AccountPart):
     def confirmation_refusal(self, username: str) -> HTTPException | None:
         return self._refusal(self._confirmation(username))
 
+    def code_refusal(self, username: str) -> HTTPException | None:
+        """비밀번호가 맞은 뒤에만 묻는다. 여러 주소에서 코드를 나눠 시험해도 막는다. 비밀번호를 모르는 사람은 이 한도를 채울 수 없다."""
+        return self._refusal(self._codes(username))
+
     def _refusal(self, *counters: Counter) -> HTTPException | None:
         now = self.now()
         found = self.repo.login_failures([counter.key for counter in counters], now - WINDOW_SECONDS)
         left = [found[c.key][0] + WINDOW_SECONDS - now for c in counters if c.key in found and found[c.key][1] >= c.limit]
-        return too_many("비밀번호 확인에 여러 번 실패했습니다.", max(left)) if left else None
+        return too_many("본인 확인에 여러 번 실패했습니다.", max(left)) if left else None
+
+    def _count_of(self, counter: Counter) -> int:
+        return self.repo.login_failures([counter.key], self.now() - WINDOW_SECONDS).get(counter.key, (0, 0))[1]
 
     def delay(self, username: str) -> float:
         """이 ID 의 비밀번호를 보기 전에 기다릴 시간. 모든 주소의 실패를 합해 늘린다."""
         counter = self._everywhere(username)
-        _, count = self.repo.login_failures([counter.key], self.now() - WINDOW_SECONDS).get(counter.key, (0, 0))
+        count = self._count_of(counter)
         return 0.0 if count < counter.limit else min(MAX_DELAY_SECONDS, 2.0 ** (count - counter.limit))
 
     def failed(self, username: str, address: str) -> None:
         self._count(self._by_address(address), self._here(username, address), self._everywhere(username))
+
+    def code_failed(self, username: str, address: str) -> None:
+        """비밀번호는 맞고 코드가 틀렸다."""
+        codes = self._codes(username)
+        self.failed(username, address)
+        self._count(codes)
+        if self._count_of(codes) == codes.limit:
+            log.warning("%s 로그인의 비밀번호는 맞고 인증 코드만 %d번 틀렸다. 비밀번호가 새어 나갔을 수 있다", username, codes.limit)
 
     def malformed(self, address: str) -> None:
         self._count(self._by_address(address))

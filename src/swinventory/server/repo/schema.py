@@ -250,6 +250,10 @@ users = Table("users", metadata,
     Column("active", Boolean, nullable=False), Column("generation", Integer, nullable=False),
     Column("must_change_password", Boolean, nullable=False, default=False),  # 관리자가 정해 준 비밀번호를 아직 바꾸지 않았다
     Column("previous_password_hash", Text),  # 본인이 바로 전에 쓰던 비밀번호
+    Column("mfa_secret", Text),              # 인증 앱과 나눈 비밀(암호문). mfa_enabled_at 이 비어 있으면 등록하는 중이다
+    Column("mfa_enabled_at", _TS),
+    Column("mfa_last_step", Integer, nullable=False, default=0),  # 마지막으로 쓴 코드의 시각 단계. 그때까지의 코드는 다시 받지 않는다
+    Column("mfa_recovery_codes", Text, nullable=False, default="[]"),  # 남은 복구 코드의 해시(JSON 목록)
     Column("created_at", _TS, nullable=False))
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),

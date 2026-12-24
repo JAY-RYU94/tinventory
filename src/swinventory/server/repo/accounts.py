@@ -10,7 +10,7 @@ from swinventory.server.repo.lookups import AccountLookup
 class AccountRepository(AccountLookup, ABC):
     @abstractmethod
     def list_users(self) -> list[dict[str, Any]]:
-        """로그인할 수 있는 사용자. 비밀번호 해시는 빠진다."""
+        """로그인할 수 있는 사용자. 비밀번호 해시와 다중 인증의 비밀은 빠진다."""
 
     @abstractmethod
     def create_user(self, values: dict[str, Any]) -> None: ...
@@ -23,7 +23,8 @@ class AccountRepository(AccountLookup, ABC):
 
     @abstractmethod
     def find_token(self, digest: str) -> dict[str, Any] | None:
-        """토큰의 정보(해시 제외)와 주인의 지금 상태(username, user_active, user_role, user_generation, user_must_change_password)."""
+        """토큰의 정보(해시 제외)와 주인의 지금 상태(username, user_active, user_role, user_generation, user_must_change_password,
+        user_mfa_enabled_at)."""
 
     @abstractmethod
     def get_token(self, token_id: str) -> dict[str, Any] | None:

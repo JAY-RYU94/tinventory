@@ -5,6 +5,7 @@ import csv
 import inspect
 import io
 import json
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from swinventory.server.ai.llm import LlmClient, LlmResult
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.audit import AuditRepository
-from tests.server.access import PASSWORD, STATIC, Call, api_routes, bearer, create_user, session
+from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, session
 from tests.server.conftest import ctr, dpkg, k8s, make_snapshot
 
 AT = "2026-11-05T00:00:00.000000Z"
@@ -25,6 +26,7 @@ EXEMPT = {
     ("POST", "/v1/enroll"): "수집 토큰으로만 부른다. 기록은 test_host_tokens.py 가 확인한다",
     ("POST", "/v1/auth/login"): "로그인 자체는 관리 변경이 아니다",
     ("POST", "/v1/auth/logout"): "자기 세션 종료",
+    ("POST", "/v1/auth/mfa/setup"): "켜기 전에는 로그인에 영향이 없다. 켠 사실은 user.mfa_enable 로 남는다",
     ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",
     ("POST", "/v1/reports"): "LLM 호출이 필요해 아래에서 따로 확인한다",
     ("POST", "/v1/vulnerabilities/sync"): "외부 통신이 필요해 아래에서 따로 확인한다",
@@ -65,9 +67,7 @@ def world(client, repo, service):
         "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
     assert single.status_code == 201, single.text
     report = repo.add_report(AT, "m", "본문", {}, None, None)
-    other_login = next(s["id"] for s in client.get("/v1/auth/sessions", headers=admin).json() if not s["current"])
-    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report,
-            "other_login": other_login}
+    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report}
 
 
 def _scenarios(w) -> dict[tuple[str, str], Call]:
@@ -76,7 +76,10 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
     return {
         ("POST", "/v1/auth/password"): Call("/v1/auth/password", {"current_password": PASSWORD, "new_password": "another-long-password"}, "user.password_change", ids["admin-a"]),
         ("DELETE", "/v1/auth/sessions"): Call("/v1/auth/sessions", None, "user.sessions_end", ids["admin-a"]),
-        ("DELETE", "/v1/auth/sessions/{session_id}"): Call(f"/v1/auth/sessions/{w['other_login']}", None, "user.sessions_end", ids["admin-a"]),
+        ("DELETE", "/v1/auth/sessions/{session_id}"): Call("", None, "user.sessions_end", ids["admin-a"]),
+        ("POST", "/v1/auth/mfa/enable"): Call("/v1/auth/mfa/enable", None, "user.mfa_enable", ids["admin-a"]),
+        ("POST", "/v1/auth/mfa/disable"): Call("/v1/auth/mfa/disable", None, "user.mfa_disable", ids["admin-a"]),
+        ("DELETE", "/v1/users/{user_id}/mfa"): Call(f"/v1/users/{ids['viewer']}/mfa", None, "user.mfa_reset", ids["viewer"]),
         ("DELETE", "/v1/users/{user_id}/sessions"): Call(f"/v1/users/{ids['viewer']}/sessions", None, "user.sessions_end", ids["viewer"]),
         ("POST", "/v1/users"): Call("/v1/users", {"username": "new-user", "password": PASSWORD, "role": "read"}, "user.create"),
         ("PATCH", "/v1/users/{user_id}"): Call(f"/v1/users/{ids['viewer']}", {"role": "admin", "password": "replaced-long-password"}, "user.update", ids["viewer"]),
@@ -114,21 +117,40 @@ def _entries(client, **params):
     return response.json()
 
 
+def _prepared(client, repo, clock, world, route, call: Call) -> Call:
+    """먼저 보내야 하는 요청이 있는 변경은 그 요청을 보내고, 받은 값으로 채운다."""
+    admin, viewer = world["admin"], world["people"]["viewer"]["id"]
+    if route == ("POST", "/v1/software-request-batches/{batch_id}/actions"):
+        batch = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다",
+            "items": [{"source": "dpkg", "name": "bash", "arch": "amd64", "version": "5.2"}]}).json()
+        item = batch["items"][0]
+        return replace(call, path=f"/v1/software-request-batches/{batch['id']}/actions", target=str(item["id"]),
+                       body={"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]})
+    if route == ("DELETE", "/v1/auth/sessions/{session_id}"):
+        other = next(s for s in client.get("/v1/auth/sessions", headers=admin).json() if not s["current"])
+        return replace(call, path=f"/v1/auth/sessions/{other['id']}")
+    if route == ("DELETE", "/v1/users/{user_id}/mfa"):
+        repo.update_user(viewer, {"mfa_enabled_at": AT})
+        client.delete(f"/v1/users/{viewer}/sessions", headers=admin)
+    if route in {("POST", "/v1/auth/mfa/enable"), ("POST", "/v1/auth/mfa/disable")}:
+        client.delete("/v1/auth/sessions", headers=admin)
+        phone = Phone(client.post("/v1/auth/mfa/setup", headers=admin, json={"password": PASSWORD}).json()["secret"], clock)
+        if route[1].endswith("enable"):
+            return replace(call, body={"code": phone.code()})
+        client.post("/v1/auth/mfa/enable", headers=admin, json={"code": phone.code()})
+        return replace(call, body={"password": PASSWORD, "code": phone.code(1)})
+    return call
+
+
 def test_every_changing_route_is_covered_by_a_scenario_or_an_exemption(app, world):
     changing = {(m, p) for m, p in api_routes(app) if m in ("POST", "PUT", "PATCH", "DELETE")}
     assert changing == set(_scenarios(world)) | set(EXEMPT)
 
 
 @pytest.mark.parametrize("route", sorted(set(_scenarios({"people": {n: {"id": n} for n in ("admin-a", "admin-b", "asker", "viewer")}, "token": {"id": "t"},
-    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1, "other_login": "s"}))), ids=lambda r: f"{r[0]} {r[1]}")
-def test_change_records_who_what_and_where(client, world, route):
-    call = _scenarios(world)[route]
-    if route == ("POST", "/v1/software-request-batches/{batch_id}/actions"):
-        batch = client.post("/v1/software-request-batches", headers=world["admin"], json={"host_id": "h1", "purpose": "업무에 필요합니다",
-            "items": [{"source": "dpkg", "name": "bash", "arch": "amd64", "version": "5.2"}]}).json()
-        item = batch["items"][0]
-        call = Call(f"/v1/software-request-batches/{batch['id']}/actions", {"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]},
-                    call.action, str(item["id"]))
+    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1}))), ids=lambda r: f"{r[0]} {r[1]}")
+def test_change_records_who_what_and_where(client, repo, clock, world, route):
+    call = _prepared(client, repo, clock, world, route, _scenarios(world)[route])
     before = _entries(client)["total"]
     response = client.request(route[0], call.path, headers=world["admin"], json=call.body)
     assert response.status_code in (200, 201), response.text

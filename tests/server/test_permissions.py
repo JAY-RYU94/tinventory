@@ -14,6 +14,7 @@ INGEST = {("POST", "/v1/ingest"), ("POST", "/v1/enroll"), ("GET", "/v1/ingest/id
 SIGNED_IN = {
     ("GET", "/v1/whoami"), ("GET", "/v1/auth/me"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password"),
     ("GET", "/v1/auth/sessions"), ("DELETE", "/v1/auth/sessions"), ("DELETE", "/v1/auth/sessions/{session_id}"),
+    ("POST", "/v1/auth/mfa/setup"), ("POST", "/v1/auth/mfa/enable"), ("POST", "/v1/auth/mfa/disable"),
 }
 # 요청자가 쓰는 API. 호스트 정보를 담은 응답은 지정된 호스트로 제한된다(아래 범위 시험).
 REQUESTER = {
@@ -39,7 +40,7 @@ READ = {
 }
 ADMIN = {
     ("GET", "/v1/users"), ("POST", "/v1/users"), ("PATCH", "/v1/users/{user_id}"), ("GET", "/v1/tokens"), ("POST", "/v1/tokens"),
-    ("DELETE", "/v1/users/{user_id}/sessions"),
+    ("DELETE", "/v1/users/{user_id}/sessions"), ("DELETE", "/v1/users/{user_id}/mfa"),
     ("DELETE", "/v1/tokens/{token_id}"), ("GET", "/v1/audit"), ("PUT", "/v1/hosts/{host_id}/tags"), ("DELETE", "/v1/hosts/{host_id}"),
     ("PUT", "/v1/settings/kernel-policy"), ("GET", "/v1/settings/ai"), ("PUT", "/v1/settings/ai"), ("POST", "/v1/settings/ai/test"),
     ("PUT", "/v1/network/ip-ranges"), ("PUT", "/v1/k8s/clusters/{cluster_id}/name"), ("POST", "/v1/assets"), ("POST", "/v1/assets/import"),
