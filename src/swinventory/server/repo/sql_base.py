@@ -8,9 +8,8 @@ from contextvars import ContextVar
 from typing import Iterator
 
 from sqlalchemy import Connection, Engine, select
-from sqlalchemy.exc import IntegrityError
 
-from swinventory.server.repo.errors import ConflictError
+from swinventory.server.repo.db_errors import translated
 
 
 class SqlMethods(ABC):
@@ -26,15 +25,12 @@ class SqlMethods(ABC):
         if self._tx.get() is not None:
             yield
             return
-        try:
-            with self._engine.begin() as conn:
-                token = self._tx.set(conn)
-                try:
-                    yield
-                finally:
-                    self._tx.reset(token)
-        except IntegrityError as exc:  # 롤백된 뒤에 도메인 예외로 바꿔 호출자가 재시도를 판단하게 한다
-            raise ConflictError(str(exc.orig)) from exc
+        with translated(), self._engine.begin() as conn:  # 롤백된 뒤에 도메인 예외로 바꿔 호출자가 재시도를 판단하게 한다
+            token = self._tx.set(conn)
+            try:
+                yield
+            finally:
+                self._tx.reset(token)
 
     @contextmanager
     def _conn(self, write: bool = False) -> Iterator[Connection]:
@@ -42,7 +38,7 @@ class SqlMethods(ABC):
         if active is not None:
             yield active
             return
-        with (self._engine.begin() if write else self._engine.connect()) as conn:
+        with translated(), (self._engine.begin() if write else self._engine.connect()) as conn:
             yield conn
 
     def ping(self) -> None:

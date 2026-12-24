@@ -15,7 +15,7 @@ from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key
+from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, upsert
 
 
 class SqlIngestMethods(SqlMethods, IngestRepository):
@@ -68,19 +68,15 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
 
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None:
         t = S.host_source_freshness
-        if self._engine.dialect.name == "postgresql":
-            from sqlalchemy.dialects.postgresql import insert as dialect_insert
-        else:
-            from sqlalchemy.dialects.sqlite import insert as dialect_insert
         successes = set(collected)
         with self._conn(write=True) as c:
             for source in sorted(successes | set(errors)):
                 if source in successes:
-                    stmt = dialect_insert(t).values(host_id=host_id, source=source, last_success_at=at,
+                    stmt = upsert(c, t).values(host_id=host_id, source=source, last_success_at=at,
                         last_attempt_at=at, state="ok", last_error="")
                     updates = {"last_success_at": at, "last_attempt_at": at, "state": "ok", "last_error": ""}
                 else:
-                    stmt = dialect_insert(t).values(host_id=host_id, source=source, last_success_at=None,
+                    stmt = upsert(c, t).values(host_id=host_id, source=source, last_success_at=None,
                         last_attempt_at=at, state="failed", last_error=errors[source])
                     updates = {"last_attempt_at": at, "state": "failed", "last_error": errors[source]}
                 c.execute(stmt.on_conflict_do_update(index_elements=[t.c.host_id, t.c.source], set_=updates))

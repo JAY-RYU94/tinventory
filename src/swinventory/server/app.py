@@ -39,7 +39,7 @@ from swinventory.server.mcp import install_mcp
 from swinventory.server.openapi import configure_openapi
 from swinventory.server.middleware import BodySizeLimitMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware
 from swinventory.server.policy import KernelPolicyStore
-from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
 from swinventory.server.secrets import SecretBox
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.vulnerabilities import VulnerabilityFeedService
@@ -109,6 +109,16 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
             return JSONResponse(status_code=422, content={"detail": "입력값의 형식과 길이를 확인하세요."})
         return await request_validation_exception_handler(request, exc)
 
+    @app.exception_handler(RepositoryError)
+    async def repository_error(request, exc):
+        """라우트가 따로 처리하지 않은 저장소 예외. 에이전트는 422 를 영구 거절로, 503 을 나중에 재시도로 읽는다."""
+        if isinstance(exc, ConflictError):
+            return JSONResponse(status_code=409, content={"detail": "다른 요청이 먼저 바꾼 데이터입니다. 새로 불러온 뒤 다시 시도하세요."})
+        if isinstance(exc, InvalidDataError):
+            return JSONResponse(status_code=422, content={"detail": "저장할 수 없는 값이 있습니다. 길이와 문자를 확인하세요."})
+        log.warning("%s %s: %s", request.method, request.url.path, exc, exc_info=exc)
+        return JSONResponse(status_code=503, headers={"Retry-After": "30"},
+                            content={"detail": "DB 가 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."})
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict:

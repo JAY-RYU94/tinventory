@@ -9,6 +9,14 @@ from sqlalchemy import (
 metadata = MetaData()
 _TS = String(32)
 
+# 적용한 이관의 번호(migrations/). 번호마다 한 번만 실행한다.
+schema_migrations = Table(
+    "schema_migrations", metadata,
+    Column("version", Integer, primary_key=True, autoincrement=False),
+    Column("name", String(100), nullable=False),
+    Column("applied_at", _TS, nullable=False),
+)
+
 hosts = Table(
     "hosts", metadata,
     Column("host_id", String(128), primary_key=True),

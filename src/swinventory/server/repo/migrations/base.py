@@ -1,0 +1,112 @@
+"""스키마 버전 관리.
+
+새 DB 는 metadata 로 최신 구조를 바로 만든다. 기존 DB 는 두 단계로 맞춘다.
+
+1. 더하기만 하는 변경(빠진 테이블·열·색인)은 metadata 와 비교해 자동으로 채운다. 영역마다 ALTER 문을 쓰지 않는다.
+2. 값 이관·형식 변경·열 제거처럼 비교만으로 알 수 없는 변경은 Migration 하나로 적는다. 적용한 번호를
+   schema_migrations 에 남겨 한 번만 실행한다.
+
+전체가 트랜잭션 하나이고 시작할 때 DB 잠금을 잡는다. 여러 프로세스가 동시에 처음 기동해도 한쪽만 실행한다.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Callable, ClassVar, Iterator, Sequence
+
+from sqlalchemy import Column, Connection, Engine, MetaData, Table, inspect, literal, text
+from sqlalchemy.schema import CreateColumn
+
+from swinventory.server.timeutil import normalize_ts
+
+_LOCK_KEY = 0x73776E7631  # PostgreSQL advisory lock 번호. 호스트별 적재 잠금(해시)과 겹치지 않는 고정값
+_HISTORY = "schema_migrations"
+
+
+class SchemaTooNewError(RuntimeError):
+    """이 서버보다 새 버전이 만든 DB 다. 옛 서버가 쓰면 새 열의 값이 비므로 기동하지 않는다."""
+
+
+class Migration(ABC):
+    """기존 DB 에 한 번만 적용하는 변경. 새 DB 에서는 실행하지 않고 적용한 것으로 기록한다.
+
+    기록이 없던 시절의 DB 에서도 돌기 때문에, 이미 바뀐 구조를 만나면 아무 일도 하지 않아야 한다.
+    """
+
+    version: ClassVar[int]
+    name: ClassVar[str]
+
+    @abstractmethod
+    def apply(self, conn: Connection) -> None: ...
+
+
+class SchemaManager:
+    def __init__(self, engine: Engine, metadata: MetaData, migrations: Sequence[Migration],
+                 clock: Callable[[], str] = lambda: normalize_ts(datetime.now(timezone.utc))):
+        self._engine = engine
+        self._metadata = metadata
+        self._migrations = sorted(migrations, key=lambda m: m.version)
+        self._clock = clock
+
+    def upgrade(self) -> None:
+        with self._exclusive() as conn:
+            existing = set(inspect(conn).get_table_names())
+            applied = self._applied(conn) if _HISTORY in existing else set()
+            unknown = applied - {m.version for m in self._migrations}
+            if unknown:
+                raise SchemaTooNewError(f"이 DB 는 더 새 버전의 서버가 만들었습니다(스키마 {max(unknown)}). 서버를 그 버전 이상으로 올리세요.")
+            fresh = not existing & (set(self._metadata.tables) - {_HISTORY})
+            self._metadata.create_all(conn)
+            if not fresh:
+                self._add_missing(conn, existing)
+            for migration in self._migrations:
+                if migration.version in applied:
+                    continue
+                if not fresh:
+                    migration.apply(conn)
+                conn.execute(self._metadata.tables[_HISTORY].insert().values(
+                    version=migration.version, name=migration.name, applied_at=self._clock()))
+
+    @contextmanager
+    def _exclusive(self) -> Iterator[Connection]:
+        with self._engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("SET LOCAL statement_timeout = 0"))  # 큰 테이블의 색인 생성은 요청 제한보다 오래 걸린다
+                conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _LOCK_KEY})
+            else:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")  # 읽기 전에 쓰기 잠금을 잡아 두 기동이 같은 상태를 보지 않게 한다
+            yield conn
+
+    def _applied(self, conn: Connection) -> set[int]:
+        return {row[0] for row in conn.execute(text(f"SELECT version FROM {_HISTORY}"))}
+
+    def _add_missing(self, conn: Connection, existing: set[str]) -> None:
+        inspector = inspect(conn)
+        names = sorted(existing & set(self._metadata.tables))
+        columns = {key[1]: {c["name"] for c in found} for key, found in inspector.get_multi_columns(filter_names=names).items()}
+        indexes = {key[1]: {i["name"] for i in found} for key, found in inspector.get_multi_indexes(filter_names=names).items()}
+        for name in names:
+            table = self._metadata.tables[name]
+            for column in table.columns:
+                if column.name not in columns[name]:
+                    conn.execute(text(self._add_column_sql(conn, table, column)))
+            for index in table.indexes:
+                if index.name not in indexes.get(name, set()):
+                    index.create(conn)
+
+    @staticmethod
+    def _add_column_sql(conn: Connection, table: Table, column: Column) -> str:
+        """기존 행을 채울 기본값까지 담은 ALTER 문. 모델의 파이썬 기본값도 DB 기본값으로 옮긴다."""
+        default = column.server_default.arg if column.server_default is not None else None
+        if default is None and column.default is not None and column.default.is_scalar:
+            value = literal(column.default.arg, column.type).compile(dialect=conn.dialect, compile_kwargs={"literal_binds": True})
+            default = text(str(value))
+        if default is None and not column.nullable:
+            raise RuntimeError(f"{table.name}.{column.name}: 기존 테이블에 더하는 필수 열에는 기본값이 있어야 한다")
+        added = Column(column.name, column.type, nullable=column.nullable, server_default=default)
+        Table(table.name, MetaData(), added)  # 열 정의를 렌더링하려면 테이블에 속해야 한다
+        sql = f"ALTER TABLE {conn.dialect.identifier_preparer.format_table(table)} ADD COLUMN {CreateColumn(added).compile(dialect=conn.dialect)}"
+        for key in column.foreign_keys:
+            sql += f" REFERENCES {key.column.table.name}({key.column.name})"
+        return sql

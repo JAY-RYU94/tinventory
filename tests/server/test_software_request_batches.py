@@ -471,6 +471,8 @@ def test_removed_license_columns_migrate_idempotently_without_losing_requests(cl
             with repo._engine.begin() as connection:
                 connection.execute(text(
                     f"ALTER TABLE {table_name} ADD COLUMN license_evidence VARCHAR(2000) NOT NULL DEFAULT ''"))
+    with repo._engine.begin() as connection:  # 그 시절 DB 에는 이관 기록이 없다
+        connection.execute(text("DELETE FROM schema_migrations"))
 
     SqlInventoryRepository(repo._engine)
     repeated = SqlInventoryRepository(repo._engine)

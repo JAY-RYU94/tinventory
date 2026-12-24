@@ -52,6 +52,26 @@ if TEST_DB_URL:
     TEST_DB_URL = os.environ["SWINV_TEST_DB_URL"] = _worker_db_url(TEST_DB_URL)
 
 
+_SHAPE_SQL = """SELECT md5(string_agg(c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY c.relname, a.attname))
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+    WHERE c.relkind IN ('r', 'i') AND c.relnamespace = current_schema()::regnamespace"""
+_clean_shape: list[str] = []
+
+
+def _empty_tables(engine, metadata) -> None:
+    """PostgreSQL 테이블을 비운다. 앞 테스트가 구조를 바꿨으면(이관 시험) 전부 다시 만든다."""
+    from sqlalchemy import text
+
+    with engine.begin() as c:
+        if _clean_shape and c.execute(text(_SHAPE_SQL)).scalar_one() == _clean_shape[0]:
+            c.execute(text(f"TRUNCATE {', '.join(t.name for t in metadata.sorted_tables)} RESTART IDENTITY CASCADE"))
+            return
+    metadata.drop_all(engine)
+    metadata.create_all(engine)
+    with engine.connect() as c:
+        _clean_shape[:] = [c.execute(text(_SHAPE_SQL)).scalar_one()]
+
+
 @pytest.fixture
 def repo():
     """기본은 SQLite 인메모리. SWINV_TEST_DB_URL 이 있으면 그 DB(PostgreSQL 등)로 같은 테스트를 돌린다."""
@@ -66,10 +86,40 @@ def repo():
     from swinventory.server.repo.schema import metadata
 
     r = SqlInventoryRepository.from_url(TEST_DB_URL)
-    metadata.drop_all(r._engine)
-    metadata.create_all(r._engine)
+    _empty_tables(r._engine, metadata)
     yield r
     r._engine.dispose()
+
+
+@pytest.fixture
+def empty_engines(tmp_path):
+    """테이블이 하나도 없는 DB 둘. PostgreSQL 이면 이 테스트만 쓰는 스키마를 만들고 끝나면 지운다."""
+    from uuid import uuid4
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    if not (TEST_DB_URL or "").startswith("postgresql"):
+        engines = [create_engine(f"sqlite:///{tmp_path / name}") for name in ("old.db", "new.db")]
+        yield tuple(engines)
+        for engine in engines:
+            engine.dispose()
+        return
+    admin, names = create_engine(TEST_DB_URL), [f"test_{uuid4().hex}" for _ in range(2)]
+    with admin.begin() as c:
+        for name in names:
+            c.execute(text(f'CREATE SCHEMA "{name}"'))
+    query = {k: v for k, v in make_url(TEST_DB_URL).query.items() if k != "options"}
+    engines = [create_engine(make_url(TEST_DB_URL).set(query={**query, "options": f"-csearch_path={name}"})) for name in names]
+    try:
+        yield tuple(engines)
+    finally:
+        for engine in engines:
+            engine.dispose()
+        with admin.begin() as c:
+            for name in names:
+                c.execute(text(f'DROP SCHEMA "{name}" CASCADE'))
+        admin.dispose()
 
 
 @pytest.fixture

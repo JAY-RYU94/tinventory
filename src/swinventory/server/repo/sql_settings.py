@@ -9,6 +9,7 @@ from sqlalchemy import delete, insert, select, update
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.settings import SettingRepository
 from swinventory.server.repo.sql_base import SqlMethods
+from swinventory.server.repo.sql_query import upsert
 
 
 class SqlSettingMethods(SqlMethods, SettingRepository):
@@ -27,11 +28,7 @@ class SqlSettingMethods(SqlMethods, SettingRepository):
         table = S.app_settings
         with self._conn(write=True) as connection:
             if expected is None:
-                if connection.dialect.name == "postgresql":
-                    from sqlalchemy.dialects.postgresql import insert as insert_if_absent
-                else:
-                    from sqlalchemy.dialects.sqlite import insert as insert_if_absent
-                statement = (insert_if_absent(table).values(key=key, value=value, updated_at=at)
+                statement = (upsert(connection, table).values(key=key, value=value, updated_at=at)
                              .on_conflict_do_nothing(index_elements=[table.c.key]))
             else:
                 statement = (update(table).where(table.c.key == key, table.c.value == expected)
