@@ -13,7 +13,7 @@ from swinventory.common.models import OsInfo
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.server.conftest import Clock, make_snapshot
-from tests.ui.site import ADM, ING, RD, call, serving
+from tests.ui.site import ADM, ING, RD, call, serving, sign_in
 
 UBUNTU = OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04")
 ROCKY = OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4")
@@ -39,6 +39,13 @@ class Fleet:
 
     def call(self, path: str, method: str = "GET", body=None, token: str = ADM):
         return call(self.base, path, token, method, body)
+
+    def requester(self, *host_ids: str) -> str:
+        """host_ids 만 볼 수 있는 요청자의 로그인. 대상 서버는 관리자의 개인 로그인으로만 정한다."""
+        token, manager = sign_in(self.base, "requester", "request"), sign_in(self.base, "manager", "admin")
+        user_id = self.call("/v1/auth/me", token=token)["user_id"]
+        self.call(f"/v1/software-request-scopes/{user_id}", "PUT", {"host_ids": list(host_ids)}, token=manager)
+        return token
 
 
 @contextmanager

@@ -24,13 +24,12 @@ export function localMidnightUtc(ymd) {
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
 export const deadlineEl = (iso) => iso ? timeEl(iso) : <span className="muted">미지정</span>;
 export const stamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
+export const duration = (seconds) => (seconds < 5400 ? `${Math.round(seconds / 60)}분`
+  : seconds < 129600 ? `${Math.round(seconds / 3600)}시간` : `${Math.round(seconds / 86400)}일`);
 export function ago(iso) {
   const d = new Date(iso);
   if (isNaN(d)) return "-";
   const s = Math.max(0, (Date.now() - d.getTime()) / 1000);
-  if (s < 90) return "방금 전";
-  if (s < 5400) return `${Math.round(s / 60)}분 전`;
-  if (s < 129600) return `${Math.round(s / 3600)}시간 전`;
-  return `${Math.round(s / 86400)}일 전`;
+  return s < 90 ? "방금 전" : `${duration(s)} 전`;
 }
 export const agoEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{ago(iso)}</time> : "-";

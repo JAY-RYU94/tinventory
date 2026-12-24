@@ -1,7 +1,11 @@
 import { createRef, useState } from "react";
 import { softwareAccess } from "./approval-actions";
-import { assetCols, assetLink, assetOwnerDetails, eventColumns, hostColumn, hostLink, imageLink, link, tagsView } from "./cells";
+import {
+  assetCols, assetLink, assetOwnerDetails, complianceState, eventColumns, hostColumn, hostLink, imageLink, interfaceName, interfaceState, link,
+  rebootOrder, rebootState, ruleName, tagsView,
+} from "./cells";
 import { AdminNote } from "./form-controls";
+import { CollectionNotices, CollectorTable, hostNoteOptions, hostNotes, ReceivedSnapshots } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import { InventoryList } from "./inventory-list";
 import {
@@ -16,24 +20,25 @@ import { Icon } from "./workspace";
 
 export async function viewHosts(rest, q) {
   if (rest[0]) return hostDetail(rest.join("/"), q);
-  const st = { status: q.get("status") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
+  const st = { status: q.get("status") || "", has: q.get("has") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
   const params = (query = st.q) => {
     const p = new URLSearchParams();
     tagList(st.tag).forEach((t) => p.append("tag", t));
     if (st.status) p.set("status", st.status);
+    if (st.has) p.set("has", st.has);
     if (query.trim()) p.set("q", query.trim());
     return p;
   };
   const first = await api(`/v1/hosts?${params()}`);
   const columns = [
-    { title: "상태", sort: (x) => STATUS_ORDER[x.status] ?? 9, render: statusBadge },
+    { title: "상태", sort: (x) => STATUS_ORDER[x.status] ?? 9, render: (x) => <>{statusBadge(x)}{hostNotes(x)}</> },
     { ...hostColumn, render: (x) => hostLink(x, "record-link") },
     ...assetCols,
     { title: "도메인", sort: (x) => x.domain, render: (x) => x.domain || "-" },
     { title: "IP", mono: true, sort: (x) => x.ips[0] || null, render: (x) => (x.ips.length ? [x.ips.slice(0, 2).join(", "), x.ips.length > 2 ? ` +${x.ips.length - 2}` : ""] : "-") },
     { title: "OS", cls: "os", sort: (x) => x.os_name, render: (x) => x.os_name || "-" },
     { title: "실행 중 커널", mono: true, sort: (x) => x.running, render: (x) => <>{x.running || "-"} {x.kernel_compliant === false && badge("하한선 미달", "err")}</> },
-    { title: "재부팅", desc: true, sort: (x) => Number(!!x.reboot_required), render: (x) => (x.reboot_required ? badge("필요", "warn") : "") },
+    { title: "재부팅", desc: true, sort: (x) => rebootOrder(x.reboot_required), render: (x) => rebootState(x.reboot_required) },
     { title: "마지막 수집", sort: (x) => stamp(x.last_seen), render: (x) => agoEl(x.last_seen) },
     { title: "태그", render: (x) => tagsView(x.tags) },
   ];
@@ -47,6 +52,7 @@ export async function viewHosts(rest, q) {
     filters={(apply) => <>
       <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
         options={[["", "모든 상태"], ...labelOptions(STATUS)]} />
+      <GridSelect label="확인할 것" value={st.has} onChange={(has) => apply({ has })} options={[["", "전체"], ...hostNoteOptions]} />
       <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
     </>} />;
 }
@@ -61,9 +67,9 @@ async function hostDetail(hostId, q) {
   try { summary = (await api(`/v1/hosts/${enc(hostId)}/software-summary`)).items; }
   catch (err) { softwareError = errMsg(err); }
   const access = await softwareAccess(hostId, summary);
-  const errors = Object.entries(host.last_errors || {});
   const searchRef = createRef();
   const softwareSection = createRef();
+  const receivedSection = createRef();
   const activeSoftware = q.get("section") === "software";
   const kernel = data.kernel;
   const openSoftware = () => {
@@ -73,6 +79,12 @@ async function hostDetail(hostId, q) {
     replaceQuery(base, { section: "software", software_q: filters.get("software_q") || "", software_filter: filters.get("software_filter") || "" });
     section.scrollIntoView({ block: "start" });
     searchRef.current.focus({ preventScroll: true });
+  };
+  const showReceived = () => {
+    const section = receivedSection.current;
+    section.open = true;
+    section.scrollIntoView({ block: "start" });
+    section.querySelector("summary").focus({ preventScroll: true });
   };
   const remove = async (event) => {
     if (!confirm(`'${host.hostname}' 와(과) 모든 이력을 삭제합니다. 계속할까요?\n(같은 서버가 다시 수집되면 새 호스트로 등록됩니다)`)) return;
@@ -94,10 +106,9 @@ async function hostDetail(hostId, q) {
     { title: "노출", sort: (p) => p.exposure, render: exposureCell },
   ];
   const interfaces = [
-    { title: "이름", mono: true, sort: (item) => item.name, render: (item) => item.name },
+    { title: "이름", mono: true, sort: (item) => item.name, render: (item) => interfaceName(item.name, item.internal) },
     { title: "MAC", mono: true, sort: (item) => item.mac, render: (item) => item.mac || "-" },
-    { title: "상태", sort: (item) => item.state, render: (item) => <span className={`badge ${item.state === "up" ? "ok" : ""}`}>
-      {item.state === "up" || item.state === "down" ? item.state : "알 수 없음"}</span> },
+    { title: "상태", sort: (item) => item.state, render: (item) => interfaceState(item.state) },
     { title: "주소", mono: true, render: (item) => item.addresses.length
       ? <>{item.addresses.map((address) => <div key={address}>{address}</div>)}</>
       : <span className="muted">전역 주소 없음</span> },
@@ -113,9 +124,7 @@ async function hostDetail(hostId, q) {
           onClick={remove}>호스트 삭제</button>
       </div>
     </div>
-    {errors.length > 0 && <div className="notice"><strong>마지막 수집에서 실패한 수집기</strong>
-      {errors.map(([name, message]) => <div className="mono" key={name}>{name}: {message}</div>)}
-    </div>}
+    <CollectionNotices host={host} freshness={data.source_freshness} showReceived={isAdmin() ? showReceived : null} />
     <div className="grid2 detail-summary">
       <div className="panel"><h2>수집 정보</h2><dl className="kv">
         <dt>host_id</dt><dd className="mono">{host.host_id}</dd>
@@ -127,13 +136,17 @@ async function hostDetail(hostId, q) {
       <div className="panel"><h2>커널 상태</h2>{kernel ? <dl className="kv">
         <dt>실행 중 커널</dt><dd className="mono">{kernel.running}</dd>
         <dt>설치된 최신</dt><dd className="mono">{kernel.latest_installed}</dd>
-        <dt>커널 하한선</dt><dd>{kernel.min_kernel ? <>
-          <span className="mono">{kernel.min_kernel}</span> <span className={`badge ${kernel.compliant ? "ok" : "err"}`}>{kernel.compliant ? "준수" : "미달"}</span>
-        </> : <span className="muted">미설정</span>}</dd>
-        <dt>재부팅</dt><dd><span className={`badge ${kernel.reboot_required ? "warn" : "ok"}`}>{kernel.reboot_required ? "재부팅 필요" : "최신"}</span></dd>
+        <dt>커널 하한선</dt><dd>{kernel.min_kernel && <><span className="mono">{kernel.min_kernel}</span> <span className="muted">({ruleName(kernel.kernel_rule)} 기준)</span> </>}
+          {complianceState(kernel.compliant, kernel.kernel_rule, host.os_family)}</dd>
+        <dt>재부팅</dt><dd>{rebootState(kernel.reboot_required)}
+          {kernel.reboot_required === null && <div className="hint">실행 중인 커널이 설치 목록에 없거나 재부팅 표시를 읽지 못했습니다.</div>}</dd>
         <dt>설치된 커널</dt><dd className="mono">{data.kernels.map((entry) => <div key={entry.version}>{entry.version}{entry.is_running ? " ← 실행 중" : ""}</div>)}</dd>
       </dl> : <span className="muted">커널 정보 없음</span>}</div>
     </div>
+    <details className="asset-collection-details"><summary>수집기 상태 ({data.source_freshness.length})</summary>
+      <CollectorTable rows={data.source_freshness} warnings={host.warnings} emptyMessage="수집기별 기록이 아직 없습니다. 다음 수집 뒤에 보입니다." />
+    </details>
+    {isAdmin() && <ReceivedSnapshots hostId={hostId} sectionRef={receivedSection} />}
     <h2>장비·자산</h2>
     <div className="grid2">{assetPanel(data)}{hardwarePanel(data.hardware)}</div>
     <details className="inventory-section" data-kind="software" id="host-software" open={activeSoftware} ref={(node) => {

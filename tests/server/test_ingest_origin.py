@@ -181,3 +181,23 @@ def test_the_number_of_names_kept_is_limited(client, report):
     for name in ("web01", "db01", "web01", *(f"app{n:03}" for n in range(30))):
         report(name)
     assert len(conflict_of(client)["hostnames"]) == 20
+
+
+# --- 확인할 것이 있는 서버만 고르기 ---
+
+def test_hosts_that_need_a_look_can_be_listed(client, clock, report):
+    for name in ("web01", "db01", "web01"):
+        report(name)
+    report("fine", host_id="fine")
+    report("partial", host_id="partial", warnings={"software.dpkg": "못 읽은 폴더 2개"})
+    late = make_snapshot(host_id="late", hostname="late", at=clock() - timedelta(hours=3)).to_dict()
+    sent = {**bearer(STATIC["ingest"]), "X-Swinventory-Sent-At": (clock() - timedelta(hours=3)).isoformat()}
+    assert client.post("/v1/ingest", json=late, headers=sent).status_code == 200
+    overview = get(client, "/v1/overview")
+    for has, wanted in (("warnings", ["partial"]), ("clock_skew_seconds", ["late"]), ("identity_conflict", ["h1"])):
+        assert [h["host_id"] for h in get(client, f"/v1/hosts?has={has}")] == wanted
+    assert (overview["clock_skew_count"], overview["identity_conflict_count"]) == (1, 1)
+    assert get(client, "/v1/hosts?has=identity_conflict&q=partial") == [], "다른 조건과 함께 건다"
+    exported = client.get("/v1/hosts?has=warnings&format=csv", headers=READ).text.splitlines()
+    assert len(exported) == 2 and exported[1].startswith("partial,")
+    assert client.get("/v1/hosts?has=errors", headers=READ).status_code == 422

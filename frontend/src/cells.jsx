@@ -48,6 +48,13 @@ export function complianceState(compliant, rule, family) {
   return <span className="muted"><span className="nobreak">판정할 수 없음</span> <span className="nobreak">({family === "windows" ? "수정 번호" : "커널 버전"}를 모름)</span></span>;
 }
 
+// 에이전트는 64자를 넘는 어댑터 이름을 앞부분과 '~', 구분용 16진수 8자리로 줄여 보낸다.
+export const interfaceName = (name, internal) => <>{name}
+  {/^.{55}~[0-9A-F]{8}$/.test(name) && <span className="muted nobreak" title="64자를 넘는 이름을 줄였습니다. 끝의 8자리는 같은 이름으로 시작하는 어댑터를 구분하는 값입니다"> (줄인 이름)</span>}
+  {internal && <> <span className="badge" title="docker0 처럼 서버 안에서만 쓰는 장치입니다. 이 주소는 IP 충돌로 세지 않습니다">내부용</span></>}</>;
+export const interfaceState = (state) => (state === "up" || state === "down" ? badge(state, state === "up" ? "ok" : "")
+  : badge("알 수 없음", ""));
+
 export function eventColumns(withAsset = true) {
   return [
     { title: "시각", desc: true, sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },

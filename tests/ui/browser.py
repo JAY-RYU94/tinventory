@@ -49,7 +49,7 @@ def settle(page) -> None:
     page.evaluate("() => new Promise((done) => setTimeout(done))")   # 주소를 바꾼 직후에는 옛 화면이 그대로다. 앱이 hashchange 를 받은 뒤에 본다
     expect(page.locator(LOADING)).to_have_count(0)
     expect(page.locator("#app h1").first).to_be_visible()
-    expect(page.locator(READY).first).to_be_visible()
+    expect(page.locator(READY).filter(visible=True).first).to_be_visible()    # 접힌 자리에 있는 것이 먼저 나올 수 있다
 
 
 def fresh_url(base: str, route: str) -> str:

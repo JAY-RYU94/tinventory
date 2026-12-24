@@ -1,0 +1,269 @@
+"""호스트 화면: 무엇을 모으지 못했는지, 시계와 식별자가 의심스러운지, 누가 보냈는지를 목록과 상세가 알려 준다."""
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+
+import pytest
+from swinventory.common.models import PackageRecord
+from tests.server.conftest import ctr, dpkg, hw, iface
+from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.fleet import WINDOWS, running_fleet
+from tests.ui.site import RD
+
+SHORTENED = "vEthernet (Intel(R) Ethernet 10G 2P X550-t Adapter - Vi~0A1B2C3D"
+
+
+@pytest.fixture(scope="module")
+def fleet(tmp_path_factory):
+    with running_fleet(tmp_path_factory.mktemp("hosts")) as fleet:
+        ago = lambda **kwargs: timedelta(**kwargs)  # noqa: E731
+        fleet.report("healthy", packages=[dpkg("bash", "5.1")], hardware=hw())
+        fleet.report("failed", hardware=hw(), ago=ago(hours=2))
+        fleet.report("failed", errors={"hardware": "제한 시간을 넘겼습니다"})
+        fleet.report("partial", warnings={"software.dpkg": "못 읽은 폴더 2개"},
+                     packages=[dpkg("bash", "5.1"), dpkg("x" * 600, "1"), PackageRecord("", "출처 없음", "1")])
+        fleet.report("off", containers=[ctr()], ago=ago(hours=2))
+        fleet.report("off", disabled=["containers"])
+        fleet.report("aged", hardware=hw(), ago=ago(days=5))
+        fleet.report("aged")
+        fleet.report("slow-clock", clock_off=-ago(days=30))
+        fleet.report("fast-clock", clock_off=ago(hours=2))
+        for hours, name in ((3, "db01"), (2, "web03"), (1, "db01")):
+            fleet.report("cloned", name, ago=ago(hours=hours))
+        token = fleet.call("/v1/tokens", "POST", {"name": "복제본 수집", "role": "ingest", "host_id": "cloned"})["access_token"]
+        fleet.report("cloned", "db01", token=token, errors={"software.rpm": "잠김"})
+        fleet.report("gone", hardware=hw(), ago=ago(days=6))
+        fleet.report("own-kernel", reboot=None)
+        fleet.report("win", os=WINDOWS, interfaces=[iface(SHORTENED, addresses=("10.0.0.9/24",))])
+        yield fleet
+
+
+def notice(page, title: str):
+    return page.locator("#app .notice", has=page.get_by_text(title, exact=True))
+
+
+def collectors(page) -> dict[str, list[str]]:
+    """수집기마다 상태 표에 보이는 [상태, 이유]."""
+    page.get_by_text("수집기 상태", exact=False).first.click()
+    table = page.get_by_role("region", name="수집기 상태", exact=True)
+    return {row.locator("td").nth(0).inner_text(): [row.locator("td").nth(1).inner_text(), row.locator("td").nth(4).inner_text()]
+            for row in table.locator("tbody tr").all()}
+
+
+# --- 수집 상태 ---
+
+def test_a_failed_collector_says_why_and_that_the_values_are_older(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/failed")
+    shown = notice(page, "마지막 수집에서 실패한 항목이 있습니다.")
+    expect(shown).to_contain_text("hardware: 제한 시간을 넘겼습니다")
+    expect(shown).to_contain_text("그 전에 모은 값")
+    assert collectors(page)["hardware"] == ["실패", "제한 시간을 넘겼습니다"]
+    assert page.problems == []
+
+
+def test_a_partial_collection_tells_how_much_was_left_out(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/partial")
+    shown = notice(page, "일부만 수집했습니다.")
+    expect(shown).to_contain_text("software.dpkg: 못 읽은 폴더 2개; 길이나 형식이 맞지 않는 항목 1건을 버렸습니다.")
+    expect(shown).to_contain_text("소프트웨어(출처를 알 수 없음): 길이나 형식이 맞지 않는 항목 1건을 버렸습니다.")
+    expect(notice(page, "마지막 수집에서 실패한 항목이 있습니다.")).to_have_count(0)
+    states = collectors(page)
+    assert states["software.dpkg"] == ["일부만 수집", "못 읽은 폴더 2개; 길이나 형식이 맞지 않는 항목 1건을 버렸습니다."]
+    assert states["kernel"] == ["성공", ""]
+
+
+def test_a_collector_that_is_off_is_not_a_failure(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/off")
+    expect(page.locator("#app .notice")).to_have_count(0)
+    assert collectors(page)["containers"] == ["꺼짐·해당 없음", ""]
+
+
+def test_a_collector_that_stopped_reporting_is_marked_old(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/aged")
+    expect(notice(page, "오래된 값이 섞여 있습니다.")).to_contain_text(re.compile(r"hardware: 마지막 성공 \d{4}-\d\d-\d\d \d\d:\d\d"))
+    states = collectors(page)
+    assert states["hardware"][0].split() == ["성공", "오래됨"] and states["kernel"] == ["성공", ""]
+
+
+def test_a_host_that_stopped_reporting_is_described_once(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/gone")
+    expect(page.locator("#app .notice")).to_have_count(1)
+    expect(notice(page, "수집이 끊겼습니다.")).to_contain_text("6일 전")
+
+
+def test_a_healthy_host_has_nothing_to_warn_about(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/healthy")
+    expect(page.locator("#app .notice")).to_have_count(0)
+    assert set(state for state, _ in collectors(page).values()) == {"성공"}
+
+
+# --- 시계와 식별자 ---
+
+@pytest.mark.parametrize("host, wanted", [("slow-clock", "이 서버의 시계가 30일 늦습니다."), ("fast-clock", "이 서버의 시계가 2시간 빠릅니다.")])
+def test_a_wrong_clock_is_named_with_its_size_and_the_remedy(fleet, make_page, host, wanted):
+    page = make_page()
+    open_route(page, fleet.base, f"#/hosts/{host}")
+    expect(notice(page, wanted)).to_contain_text("chrony·NTP")
+    expect(notice(page, wanted)).to_contain_text("관리 서버의 시계로 기록합니다")
+
+
+def test_a_cloned_host_is_suspected_and_can_be_repaired(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/cloned")
+    shown = notice(page, "여러 서버가 같은 식별자로 보고하는 것으로 의심됩니다.")
+    expect(shown).to_contain_text("db01, web03")
+    shown.get_by_text("식별자를 새로 만드는 방법", exact=True).click()
+    expect(shown.locator("pre")).to_have_text("sudo rm -f /etc/machine-id /var/lib/dbus/machine-id\nsudo systemd-machine-id-setup\nsudo reboot")
+    expect(shown).to_contain_text("복제본에서만")
+    expect(shown).to_contain_text("MachineGuid")
+
+
+def test_an_administrator_sees_who_sent_each_snapshot(fleet, make_page):
+    page = make_page()
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
+    open_route(page, fleet.base, "#/hosts/cloned")
+    assert not [url for url in requests if "/snapshots" in url], "펼치기 전에는 받지 않는다"
+    notice(page, "여러 서버가 같은 식별자로 보고하는 것으로 의심됩니다.").get_by_role("button", name="받은 기록 보기").click()
+    table = page.get_by_role("region", name="받은 기록", exact=True)
+    rows = table.locator("tbody tr")
+    expect(rows).to_have_count(4)
+    assert [row.locator("td").nth(1).inner_text() for row in rows.all()] == ["db01", "db01", "web03", "db01"]
+    newest, oldest = rows.first, rows.last
+    expect(newest).to_contain_text("127.0.0.1")
+    expect(newest).to_contain_text("복제본 수집")
+    expect(newest).to_contain_text("실패 1개: software.rpm")
+    expect(oldest).to_contain_text("공용 토큰")
+    expect(oldest).to_contain_text("성공 3개")
+    assert page.problems == []
+
+
+def test_the_senders_clock_is_shown_next_to_ours(fleet, make_page):
+    page = make_page(timezone_id="UTC")
+    open_route(page, fleet.base, "#/hosts/slow-clock")
+    page.get_by_text("받은 기록", exact=False).first.click()
+    row = page.get_by_role("region", name="받은 기록", exact=True).locator("tbody tr").first
+    expect(row).to_be_visible()
+    received, collected = (row.locator("td").nth(place).locator("time").get_attribute("datetime") for place in (0, 4))
+    snapshot = fleet.call("/v1/hosts/slow-clock/snapshots")[0]
+    assert (received, collected) == (snapshot["received_at"], snapshot["collected_at"]) and received[:10] != collected[:10]
+
+
+@pytest.mark.parametrize("role", ["read", "request"])
+def test_others_are_not_offered_the_senders(fleet, make_page, role):
+    page = make_page(RD if role == "read" else fleet.requester("cloned"))
+    open_route(page, fleet.base, "#/hosts/cloned")
+    expect(notice(page, "여러 서버가 같은 식별자로 보고하는 것으로 의심됩니다.")).to_be_visible()
+    expect(page.get_by_text("받은 기록")).to_have_count(0)
+    assert page.problems == []
+
+
+def test_received_records_can_be_retried_after_an_error(fleet, make_page):
+    page = make_page()
+    page.route("**/snapshots*", lambda route: route.fulfill(status=503, json={"detail": "데이터베이스가 바쁩니다. 잠시 뒤에 다시 시도하세요."}), times=1)
+    open_route(page, fleet.base, "#/hosts/healthy")
+    page.get_by_text("받은 기록", exact=False).first.click()
+    expect(page.locator(".error")).to_have_text("받은 기록을 불러오지 못했습니다: 데이터베이스가 바쁩니다. 잠시 뒤에 다시 시도하세요. 다시 시도")
+    page.get_by_role("button", name="다시 시도").click()
+    expect(page.get_by_role("region", name="받은 기록", exact=True).locator("tbody tr")).to_have_count(1)
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_hostile_and_endless_texts_stay_inside_the_screen(tmp_path, make_page, width):
+    markup, endless = "<img src=x onerror=alert(1)>", "x" * 400
+    with running_fleet(tmp_path) as fleet:
+        for hours, name in ((3, markup), (2, endless[:255]), (1, markup)):
+            fleet.report("evil", name, ago=timedelta(hours=hours), errors={"software." + "y" * 55: endless}, warnings={"software.dpkg": markup + endless},
+                         packages=[dpkg("bash", "5.1")], interfaces=[iface(markup), iface("z" * 64, addresses=())])
+        page = make_page(width=width)
+        open_route(page, fleet.base, "#/hosts/evil")
+        for title in ("수집기 상태", "받은 기록"):
+            page.locator("details > summary", has_text=title).click()
+            expect(page.get_by_role("region", name=title, exact=True)).to_be_visible()
+        expect(page.locator("#app h1")).to_contain_text(markup)
+        assert page.locator("#app img").count() == 0 and page.problems == []
+        assert page.evaluate("() => document.documentElement.scrollWidth - innerWidth") <= 0
+        outside = page.locator("#app .notice, #app .notice *").evaluate_all("(els) => els.filter((el) => el.getBoundingClientRect().right > innerWidth).map((el) => el.outerHTML.slice(0, 80))")
+        assert outside == [] and spilled_cells(page) == []
+
+
+# --- 재부팅·인터페이스 ---
+
+def test_the_reboot_state_has_three_values(fleet, make_page):
+    page = make_page()
+    for host, wanted in (("healthy", "필요 없음"), ("own-kernel", "확인하지 못함")):
+        open_route(page, fleet.base, f"#/hosts/{host}")
+        state = page.locator("dt:text-is('재부팅') + dd")
+        expect(state).to_contain_text(wanted)
+        expect(state).not_to_contain_text("최신")
+    expect(state).to_contain_text("실행 중인 커널이 설치 목록에 없거나")
+    expect(page.locator("dt:text-is('커널 하한선') + dd")).to_have_text("적용할 기준 없음")
+
+
+def test_a_shortened_adapter_name_says_so(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/win")
+    cell = page.get_by_role("region", name="인터페이스", exact=True).locator("tbody td").first
+    expect(cell).to_contain_text(SHORTENED)
+    expect(cell).to_contain_text("줄인 이름")
+
+
+# --- 목록 ---
+
+def listed(page) -> dict[str, str]:
+    """호스트마다 상태 칸의 글자."""
+    return {row.locator("td").nth(1).inner_text(): " ".join(row.locator("td").nth(0).inner_text().split()) for row in page.locator("#app tbody tr").all()}
+
+
+def test_the_list_marks_hosts_that_need_a_look(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts")
+    assert listed(page) == {
+        "healthy": "정상", "failed": "수집 오류", "partial": "정상 일부만 수집", "off": "정상", "aged": "정상", "slow-clock": "정상 시계 오차",
+        "fast-clock": "정상 시계 오차", "db01": "수집 오류 식별자 중복 의심", "gone": "수집 끊김", "own-kernel": "정상", "win": "정상"}
+    assert spilled_cells(page) == [] and page.problems == []
+
+
+@pytest.mark.parametrize("option, value, count, hosts", [
+    ("일부만 수집", "warnings", None, {"partial"}),
+    ("시계 오차", "clock_skew_seconds", "clock_skew_count", {"slow-clock", "fast-clock"}),
+    ("식별자 중복 의심", "identity_conflict", "identity_conflict_count", {"db01"}),
+])
+def test_hosts_that_need_a_look_can_be_listed_on_their_own(fleet, make_page, option, value, count, hosts):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts")
+    choose_grid_option(page, "확인할 것", option)
+    expect(grid_trigger(page, "확인할 것", option)).to_be_visible()
+    settle(page)
+    assert set(listed(page)) == hosts and hash_query(page) == {"has": [value]}
+    assert csv_query(page) == {"has": [value], "format": ["csv"]}
+    assert count is None or fleet.call("/v1/overview")[count] == len(hosts)
+    open_route(page, fleet.base, f"#/hosts?has={value}")                   # 개요가 이 주소로 잇는다
+    assert set(listed(page)) == hosts
+
+
+def test_the_list_never_shows_an_unknown_reboot_state_as_blank(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts")
+    place = page.locator("#app thead th").all_inner_texts().index("재부팅")
+    cells = {row.locator("td").nth(1).inner_text(): row.locator("td").nth(place).inner_text() for row in page.locator("#app tbody tr").all()}
+    assert cells["own-kernel"] == "확인하지 못함" and cells["healthy"] == "필요 없음"
+
+
+# --- 연결된 자산 ---
+
+def test_a_linked_asset_shows_the_same_collection_problems(fleet, make_page):
+    asset = fleet.call("/v1/assets", "POST", {"asset_no": "P-1", "kind": "physical", "hostname": "partial"})
+    page = make_page()
+    open_route(page, fleet.base, f"#/assets/{asset['id']}")
+    expect(notice(page, "일부만 수집했습니다.")).to_contain_text("못 읽은 폴더 2개")
+    open_route(page, fleet.base, f"#/assets/{asset['id']}?tab=software")
+    assert collectors(page) == {"software.dpkg": ["일부만 수집", "못 읽은 폴더 2개; 길이나 형식이 맞지 않는 항목 1건을 버렸습니다."]}
+    assert page.problems == []

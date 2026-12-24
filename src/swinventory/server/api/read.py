@@ -65,6 +65,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
     def hosts(tag: list[str] = Query(default=[]), ip: str | None = Query(None, max_length=64, description="이 IP 를 가진 호스트(정확히 일치)"),
               q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·OS 이름·자산번호·도메인·IP 부분 일치(대소문자 무시)"),
               status: str | None = Query(None, pattern="^(ok|error|stale)$", description="ok=정상, error=마지막 수집에 실패한 수집기가 있음, stale=수집이 끊김"),
+              has: Literal["warnings", "clock_skew_seconds", "identity_conflict"] | None = Query(
+                  None, description="이 값이 있는 호스트만. warnings=일부만 수집함, clock_skew_seconds=시계가 어긋남, identity_conflict=여러 서버가 같은 식별자로 보고하는 것으로 의심됨"),
               fmt: str = _FORMAT, scope: HostScope = Depends(access.host_scope)) -> Response | list[dict]:
         cutoff, policy = stale_before(), load_policy()
         out = []
@@ -76,7 +78,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             out.append(h)
         assets.annotate(out)
         needle = (q or "").strip().lower()   # 자산번호·도메인은 annotate 로 붙는 열이라 q·status 는 그 뒤에 거른다
-        out = [h for h in out if (status is None or h["status"] == status) and (not needle or _host_matches(h, needle))]
+        out = [h for h in out if (status is None or h["status"] == status) and (has is None or h[has]) and (not needle or _host_matches(h, needle))]
         if fmt == "csv":
             return csv_response([{**h, "ips": ";".join(h["ips"])} for h in out], _HOST_CSV, "hosts.csv")   # CSV 에서만 ips 를 ';' 로 잇는다
         return JSONResponse(out)
