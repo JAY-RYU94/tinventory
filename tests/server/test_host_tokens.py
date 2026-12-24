@@ -140,6 +140,11 @@ def test_token_for_an_inexact_host_id_is_not_issued(client, host_id):
     assert client.post("/v1/tokens", headers=ADMIN, json={"name": "수집", "role": "ingest", "host_id": host_id}).status_code == 422
 
 
+@pytest.mark.parametrize("name", ["", "  ", "수집\n관리자", "수집\x1b[31m", "가" * 101])
+def test_a_token_name_is_one_readable_line(client, name):
+    assert client.post("/v1/tokens", headers=ADMIN, json={"name": name, "role": "ingest"}).status_code == 422
+
+
 def test_host_id_belongs_to_collection_tokens_only(client):
     viewer = create_user(client, "viewer", "read")
     assert client.post("/v1/tokens", headers=ADMIN, json={"name": "조회", "role": "read", "user_id": viewer["id"], "host_id": "h1"}).status_code == 422
