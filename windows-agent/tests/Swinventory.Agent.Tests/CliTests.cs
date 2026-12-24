@@ -206,6 +206,33 @@ public class CliTests : IDisposable
         Assert.Equal(4, Directory.GetFiles(target).Length);      // 첫 회차가 실패해도 다음 회차는 수집한다
     }
 
+    [Fact]
+    public void A_resident_agent_uses_a_new_token_from_the_next_round_without_a_restart()
+    {
+        var token = _host.Write("token", "revoked-token");
+        _host.Hostname = () => { File.WriteAllText(token, "new-token"); return "WIN-SRV01"; };      // 첫 회차가 도는 동안 다시 등록했다
+        _host.Http = new FakeHttp((Func<SentRequest, HttpResult>)(request => FakeHttp.Status(request.Token == "new-token" ? 200 : 401)));
+        Assert.Equal(6, _host.Run("run", "--max-runs", "2", "--config", _host.Config(new { server_url = "https://inv.example.com", token_file = token, spool_path = _host.Spool })));
+        Assert.Empty(_host.Spooled);
+        Assert.Equal("new-token", ((FakeHttp)_host.Http).Requests[^1].Token);
+    }
+
+    [Fact]
+    public void A_resident_agent_stops_only_when_the_settings_are_wrong_from_the_start()
+    {
+        var token = Path.Combine(_host.Dir, "token");
+        var cfg = _host.Config(new { server_url = "https://inv.example.com", token_file = token, spool_path = _host.Spool });
+        _host.Http = new FakeHttp();
+        Assert.Equal(2, _host.Run("run", "--max-runs", "3", "--config", cfg));
+        Assert.Empty(_host.Sleeps);
+
+        File.WriteAllText(token, "tok");
+        _host.Hostname = () => { if (_host.Sleeps.Count == 0) File.Delete(token); return "WIN-SRV01"; };
+        _host.Sleep = _ => { if (_host.Sleeps.Count == 2) File.WriteAllText(token, "tok"); };                  // 둘째 회차에만 토큰 파일이 없다
+        Assert.Equal(2, _host.Run("run", "--max-runs", "3", "--config", cfg));
+        Assert.Equal(2, ((FakeHttp)_host.Http).Requests.Count);
+    }
+
     [Theory]
     [InlineData("--interval", "-5")] [InlineData("--interval", "0")] [InlineData("--interval", "99999999999")] [InlineData("--interval", "NaN")]
     [InlineData("--max-runs", "0")] [InlineData("--max-runs", "abc")] [InlineData("--interval")] [InlineData("bogus")] [InlineData("print")]

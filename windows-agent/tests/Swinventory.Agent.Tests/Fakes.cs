@@ -121,6 +121,7 @@ internal sealed class AgentHost : IDisposable
     public DateTimeOffset Now { get; set; } = Fx.Now;
     public Func<string> Hostname { get; set; } = () => "WIN-SRV01";
     public List<TimeSpan> Sleeps { get; } = new();
+    public Action<TimeSpan> Sleep { get; set; } = _ => { };
     public string Out { get; private set; } = "";
     public string Err { get; private set; } = "";
     public string Spool => Path.Combine(Dir, "spool");
@@ -145,7 +146,7 @@ internal sealed class AgentHost : IDisposable
         var (o, e) = (new StringWriter(), new StringWriter());
         var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe,
             cfg => Http ?? new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation),
-            IsWindows, Sleeps.Add, Env, new StringReader(Stdin), o, e, LogFile, () => Now, Hostname, new[] { Path.Combine(Dir, "projects") }));
+            IsWindows, duration => { Sleeps.Add(duration); Sleep(duration); }, Env, new StringReader(Stdin), o, e, LogFile, () => Now, Hostname, new[] { Path.Combine(Dir, "projects") }));
         (Out, Err) = (o.ToString(), e.ToString());
         return code;
     }

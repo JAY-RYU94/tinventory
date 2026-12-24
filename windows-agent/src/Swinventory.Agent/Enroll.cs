@@ -16,11 +16,6 @@ internal static class Enroll
 {
     public static int Run(AgentConfig cfg, CliRuntime rt, AgentLog log)
     {
-        if (!rt.IsWindows)
-        {
-            log.Error("이 에이전트는 Windows 전용입니다");
-            return Cli.Unsupported;
-        }
         var received = AgentToken.Parse(rt.In.ReadToEnd(), "표준 입력");
         var hostId = rt.Profile().HostId();
         using var api = rt.Connect(cfg, log);
@@ -41,17 +36,18 @@ internal static class Enroll
     /// <summary>이미 저장된 토큰이 이 서버용으로 유효하면 그대로 쓴다. 다시 설치해도 등록 토큰이 필요 없다.</summary>
     private static string? Stored(AgentConfig cfg, ServerApi api, string hostId, AgentLog log)
     {
-        if (cfg.TokenFile is null || !File.Exists(cfg.TokenFile)) return null;
+        if (cfg.Token is null && !File.Exists(cfg.TokenFile)) return null;
         try
         {
-            var token = AgentToken.ReadFile(cfg.TokenFile);
-            return api.Identity(token).HostId == hostId ? token : null;
+            var token = cfg.RequireToken();
+            if (api.Identity(token).HostId == hostId) return token;
+            log.Warning("저장된 토큰은 이 서버에 발급한 것이 아니어서 새로 등록합니다");
         }
         catch (Exception ex) when (ex is ConfigException or TokenRejectedException)
         {
             log.Warning($"저장된 토큰을 쓸 수 없어 새로 등록합니다: {ex.Message}");
-            return null;
         }
+        return null;
     }
 
     private static string Exchange(ServerApi api, string received, EnrollRequest host)

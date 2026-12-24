@@ -423,8 +423,8 @@ public class SpoolingTransportTests : IDisposable
         var (t, inner, sp) = Make(s => { _now += TimeSpan.FromSeconds(50); return null; });
         for (var n = 1; n <= 8; n++) sp.Put(Fx.Snap(n));
         Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(9)));
-        Assert.Equal(new[] { "01", "02", "03", "04" }, inner.Sent);
-        Assert.Equal(new[] { "05", "06", "07", "08", "09" }, Waiting(sp));
+        Assert.Equal(new[] { "01", "02", "03" }, inner.Sent);         // 두 에이전트 모두 2분까지 다시 보낸다
+        Assert.Equal(new[] { "04", "05", "06", "07", "08", "09" }, Waiting(sp));
         t.Flush();                                                   // 사람이 부른 flush 는 끝까지 보낸다
         Assert.Equal(0, sp.Count);
     }

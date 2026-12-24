@@ -42,6 +42,15 @@ public class EnrollTests : IDisposable
         Assert.Equal(("/v1/ingest/identity", "stored-token"), (Requests.Single().Url.AbsolutePath, Requests.Single().Token));
     }
 
+    [Fact]
+    public void A_token_written_in_the_settings_file_counts_as_stored()
+    {
+        _host.Http = new FakeHttp(Identity(AgentHost.HostId));
+        Assert.Equal(0, _host.Run("enroll", "--token-stdin", "--config", _host.Config(new { server_url = "https://inv.example.com", token = "stored-token" })));
+        Assert.Equal("stored-token", _host.Out.Trim());
+        Assert.Equal("stored-token", Requests.Single().Token);
+    }
+
     [Theory]
     [InlineData("OTHER-HOST")] [InlineData(null)]
     public void A_stored_token_of_another_server_or_a_shared_one_is_replaced(string? owner)
@@ -49,6 +58,7 @@ public class EnrollTests : IDisposable
         Assert.Equal(0, Enroll(Identity(owner), Created("host-token")));
         Assert.Equal("host-token", _host.Out.Trim());
         Assert.Equal("shared-token", Requests[1].Token);
+        Assert.Contains("새로 등록합니다", _host.Err);
     }
 
     [Theory]

@@ -117,80 +117,95 @@ public static class Cli
         if (options.Command != "doctor") sinks.Add(new ConsoleSink(rt.Err));   // doctor 는 결과를 표로 보여 준다
         if (rt.LogFile is { } file) sinks.Add(new RotatingFileSink(file));
         var log = new AgentLog(rt.Clock, sinks.ToArray());
-        try { return Execute(options, rt, log); }
+        return ExitCode(() => Execute(options, rt, log), log);
+    }
+
+    /// <summary>실패를 한 줄 기록과 종료 코드로 바꾼다. 어떤 예외도 호출 스택으로 끝나지 않는다.</summary>
+    private static int ExitCode(Func<int> command, AgentLog log)
+    {
+        try { return command(); }
         catch (ConfigException ex) { log.Error($"설정 오류: {ex.Message}"); return ConfigError; }
-        catch (Exception ex) { log.Error($"예상하지 못한 오류로 멈췄습니다: {ex.GetType().Name}: {ex.Message}"); return Failed; }
+        catch (PermanentTransportException ex) { log.Error($"스냅샷을 보내지 못했습니다: {ex.Message}"); return Rejected; }
+        catch (TokenRejectedException ex)
+        {
+            log.Error("서버가 수집 토큰을 거부했습니다. 등록을 다시 하세요: 관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤, " +
+                      $"새 등록 토큰으로 설치 명령을 다시 실행합니다. {ex.Message}");
+            return TokenRejected;
+        }
+        catch (TransportException ex) { log.Error($"스냅샷을 보내지도 보관하지도 못했습니다: {ex.Message}"); return Failed; }
+        catch (Exception ex) { log.Error($"실패했습니다: {ex.GetType().Name}: {ex.Message}"); return Failed; }
     }
 
     private static int Execute(Options options, CliRuntime rt, AgentLog log)
     {
         if (options.Command == "doctor") return new Doctor(rt, log).Run(options.Config, options.Overrides);
-
-        var cfg = AgentConfig.Load(options.Config, rt.Env, options.Overrides);
-        if (options.Command == "print") return Collect(options, cfg, null, rt, log);
-        if (options.Command == "enroll") return Enroll.Run(cfg, rt, log);
-        if (cfg.ServerUrl is null && cfg.JsonDir is { } dir && options.Command != "flush") return Repeat(options, cfg, new JsonFileTransport(dir), rt, log);
-
-        using var api = rt.Connect(cfg, log);
-        var transport = new SpoolingTransport(new HttpsTransport(api, cfg.RequireToken()), new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems), log, rt.Clock);
-        return options.Command == "flush" ? Flush(transport, log) : Repeat(options, cfg, transport, rt, log);
-    }
-
-    private static int Repeat(Options options, AgentConfig cfg, ITransport transport, CliRuntime rt, AgentLog log)
-    {
-        if (options.Command != "run") return Collect(options, cfg, transport, rt, log);
-        var worst = Ok;
-        for (var runs = 1; ; runs++)
-        {
-            worst = Math.Max(worst, Collect(options, cfg, transport, rt, log));
-            if (runs >= options.MaxRuns) return worst;
-            rt.Sleep(TimeSpan.FromSeconds(options.Interval));
-        }
-    }
-
-    private static int Flush(SpoolingTransport transport, AgentLog log)
-    {
-        try
-        {
-            transport.Flush();
-            return Ok;
-        }
-        catch (TokenRejectedException ex) { return Refused(ex, log); }
-        catch (Exception ex) when (ex is TransportException or SpoolException) { log.Error($"스풀을 다 비우지 못했습니다: {ex.Message}"); return Undelivered; }
-    }
-
-    /// <summary>한 번 수집해 보낸다(transport 가 없으면 출력만). run 이 다음 회차를 계속하도록 어떤 예외도 새어 나가지 않는다.</summary>
-    private static int Collect(Options options, AgentConfig cfg, ITransport? transport, CliRuntime rt, AgentLog log)
-    {
+        if (options.Command == "flush") return Flush(Load(options, rt), rt, log);
         if (!rt.IsWindows)
         {
             log.Error("이 에이전트는 Windows 전용입니다(Linux 서버는 Python 에이전트를 사용합니다)");
             return Unsupported;
         }
-        try
+        switch (options.Command)
         {
-            var version = typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0";
-            var snapshot = new SnapshotOrchestrator(rt.Profile(cfg.ProjectScanRoots), rt.Clock, rt.Hostname, version).Collect();
-            foreach (var (name, error) in snapshot.Errors) log.Warning($"수집기 실패(계속 진행): {name}: {error}");
-            if (transport is null)
-            {
-                rt.Out.WriteLine(SnapshotJson.Serialize(snapshot));
+            case "print":
+                rt.Out.WriteLine(SnapshotJson.Serialize(Take(Load(options, rt), rt, log)));
                 return Ok;
-            }
-            var outcome = transport.Send(snapshot);
-            log.Info($"스냅샷 {(outcome == SendOutcome.Sent ? "전송 완료" : "스풀에 보관")} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
-            return outcome == SendOutcome.Spooled && options.RequireDelivery ? Undelivered : Ok;
+            case "enroll": return Enroll.Run(Load(options, rt), rt, log);
+            case "run": return Repeat(options, rt, log);
+            default: return Collect(options, rt, log);
         }
-        catch (PermanentTransportException ex) { log.Error($"스냅샷을 보내지 못했습니다: {ex.Message}"); return Rejected; }
-        catch (TokenRejectedException ex) { return Refused(ex, log); }
-        catch (TransportException ex) { log.Error($"스냅샷을 보내지도 보관하지도 못했습니다: {ex.Message}"); return Failed; }
-        catch (Exception ex) { log.Error($"수집하지 못했습니다: {ex.GetType().Name}: {ex.Message}"); return Failed; }
     }
 
-    private static int Refused(TokenRejectedException ex, AgentLog log)
+    private static AgentConfig Load(Options options, CliRuntime rt) => AgentConfig.Load(options.Config, rt.Env, options.Overrides);
+
+    /// <summary>회차마다 설정·토큰·인증서를 다시 읽는다. 다시 등록하면 재시작하지 않아도 풀린다.</summary>
+    private static int Repeat(Options options, CliRuntime rt, AgentLog log)
     {
-        log.Error("서버가 수집 토큰을 거부했습니다. 등록을 다시 하세요: 관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤, " +
-                  $"새 등록 토큰으로 설치 명령을 다시 실행합니다. {ex.Message}");
-        return TokenRejected;
+        var worst = Ok;
+        for (var runs = 1; ; runs++)
+        {
+            var code = ExitCode(() => Collect(options, rt, log), log);
+            if (code == ConfigError && runs == 1) return code;   // 처음부터 틀린 설정은 바로 알린다
+            worst = Math.Max(worst, code);
+            if (runs >= options.MaxRuns) return worst;
+            rt.Sleep(TimeSpan.FromSeconds(options.Interval));
+        }
+    }
+
+    private static int Collect(Options options, CliRuntime rt, AgentLog log)
+    {
+        var cfg = Load(options, rt);
+        using var api = cfg.ServerUrl is null && cfg.JsonDir is not null ? null : rt.Connect(cfg, log);
+        ITransport transport = api is null ? new JsonFileTransport(cfg.JsonDir!) : Spooling(cfg, api, rt, log);
+        var snapshot = Take(cfg, rt, log);
+        var outcome = transport.Send(snapshot);
+        log.Info($"스냅샷 {(outcome == SendOutcome.Sent ? "전송 완료" : "스풀에 보관")} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
+        return outcome == SendOutcome.Spooled && options.RequireDelivery ? Undelivered : Ok;
+    }
+
+    private static int Flush(AgentConfig cfg, CliRuntime rt, AgentLog log)
+    {
+        using var api = rt.Connect(cfg, log);
+        try
+        {
+            Spooling(cfg, api, rt, log).Flush();
+            return Ok;
+        }
+        catch (Exception ex) when (ex is SpoolException or TransportException and not TokenRejectedException)
+        {
+            log.Error($"스풀을 다 비우지 못했습니다: {ex.Message}");
+            return Undelivered;
+        }
+    }
+
+    private static SpoolingTransport Spooling(AgentConfig cfg, ServerApi api, CliRuntime rt, AgentLog log) =>
+        new(new HttpsTransport(api, cfg.RequireToken()), new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems), log, rt.Clock);
+
+    private static Snapshot Take(AgentConfig cfg, CliRuntime rt, AgentLog log)
+    {
+        var version = typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0";
+        var snapshot = new SnapshotOrchestrator(rt.Profile(cfg.ProjectScanRoots), rt.Clock, rt.Hostname, version).Collect();
+        foreach (var (name, error) in snapshot.Errors) log.Warning($"수집기 실패(계속 진행): {name}: {error}");
+        return snapshot;
     }
 }

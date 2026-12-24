@@ -8,7 +8,7 @@ namespace Swinventory.Agent.Transport;
 /// 뒤의 것이 성공하면 서버는 정상이고 앞의 것들의 내용이 원인이므로 격리한다. 모두 실패하면 서버 문제로 보고 아무것도 버리지 않는다.</summary>
 public sealed class SpoolingTransport(ITransport inner, FileSpool spool, AgentLog log, Func<DateTimeOffset> clock) : ITransport
 {
-    private static readonly TimeSpan ResendBudget = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan ResendBudget = TimeSpan.FromMinutes(2);
 
     private sealed record Suspect(SpoolItem Item, ServerErrorException Cause);
 
