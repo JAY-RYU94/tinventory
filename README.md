@@ -32,13 +32,13 @@ python3.14 -m venv .venv && . .venv/bin/activate && pip install -e '.[server,pos
 make demo        # http://127.0.0.1:8000, 다른 포트는 make demo DEMO_PORT=8001
 ```
 
-`make demo`는 매번 새 임시 SQLite DB에 가상 호스트 30대와 승인 테스트 계정을 만들고, 터미널에 이번 실행에서 사용할 비밀번호를 표시합니다. 조회만 하려면 로그인 토큰 `demo`를 쓸 수 있습니다.
+`make demo`는 실행할 때마다 새 임시 DB에 가상 호스트 30대와 승인 테스트 계정을 만들고, 이번 실행에서만 쓸 비밀번호와 조회 토큰을 터미널에 보여 줍니다. 끝내면 DB도 지워집니다.
 
 1. `demo-request`로 로그인하고 **SW 사용 승인 → 호스트에서 신청**에서 `design-ws-01.demo`를 선택합니다. **DBeaver Community**와 **draw.io Desktop**을 묶거나 따로 신청할 수 있습니다.
 2. `demo-policy`로 로그인하고 **검토 대기**에서 시드에 들어 있는 **Notepad++** 요청 또는 방금 접수한 요청을 배정하고 승인합니다.
 3. **업무용 앱 → 중앙 허용 목록**에서 **7-Zip**을 확인합니다. 같은 버전이 설치된 두 Windows 호스트에서 자동 허용됩니다.
 
-서버를 띄우기 전에 데이터만 만들려면 `python scripts/seed_demo.py --db sqlite:///approval-demo.db --approval-demo`로 빈 SQLite DB를 지정합니다.
+데이터만 만들려면 `python scripts/seed_demo.py --db sqlite:///approval-demo.db --approval-demo`로 빈 SQLite DB를 지정합니다.
 
 ### 서버 배포 (Docker + PostgreSQL)
 
@@ -47,8 +47,18 @@ cp .env.example .env       # POSTGRES_PASSWORD, SWINV_INGEST_TOKENS, 최초 관�
 docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 ```
 
-사내망에 열 때는 `SWINV_BIND=0.0.0.0` 으로 바꾸되 **반드시 TLS 를 종단하는 리버스 프록시 뒤에** 둔다
-(또는 `python -m swinventory.server serve --ssl-certfile … --ssl-keyfile …`). 토큰과 관리자 계정이 모두 없으면 서버는 기동을 거부한다.
+기동할 때 환경변수를 모두 검사하고, 쓸 수 없는 값이나 이름의 오타가 있으면 이유를 알리고 멈춘다. 토큰과 관리자 계정이 모두 없어도 기동하지 않는다.
+
+사내망에 열 때는 **반드시 TLS 를 끝내는 리버스 프록시 뒤에** 둔다. nginx 설정 예시는 [`deploy/nginx/swinventory.conf`](deploy/nginx/swinventory.conf) 이고, 다른 프록시를 쓰면 아래를 맞춘다.
+
+| 맞출 것 | 빠뜨리면 |
+|---|---|
+| 요청 본문 32MB 이상(`SWINV_MAX_BODY_BYTES` 와 같게) | nginx 기본값은 1MB 라 패키지가 많은 서버의 수집이 413 으로 버려진다 |
+| 접속한 쪽의 주소를 `X-Forwarded-For` 로 전달 + 서버에 `SWINV_TRUSTED_PROXIES=<프록시 IP>` | 모두 한 곳에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 쓰고, 감사 기록에도 프록시 주소만 남는다 |
+| `SWINV_PUBLIC_URL=https://<접속 주소>` | 서버 등록 화면이 만드는 설치 명령에 잘못된 주소가 들어간다 |
+| 응답 대기 시간 180초 이상 | AI 리포트를 만드는 동안 504 가 난다 |
+
+프록시 없이 직접 HTTPS 로 열려면 `python -m swinventory.server serve --ssl-certfile … --ssl-keyfile …` 를 쓴다.
 
 ### 서버 등록 — Linux·Windows 를 한 줄로
 
@@ -387,7 +397,31 @@ RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전�
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
 - **입력 정제**: 수집 문자열의 제어문자(특히 PostgreSQL 이 저장하지 못하는 NUL)는 제거하고 받는다. 태그·AI 설정의 제어문자는 422, URL 의 `%00` 은 400. 네트워크 항목은 형식이 틀린 개별 항목(잘못된 IP·포트·프로토콜·MAC)만 걸러내고 나머지는 받는다 — 항목 하나가 호스트 전체 수집을 막지 않게.
 - **수집 순서**는 서버가 호스트별로 직렬화한다. 서버 수신 시각보다 기본 300초를 넘게 앞선 스냅샷은 거절한다(`SWINV_MAX_FUTURE_SECONDS`).
-- 서버는 시작할 때 기존 수집 토큰에 호스트 ID를 저장할 열을 추가한다. 배포 전에 PostgreSQL과 암호화 키를 백업한다.
+- **업그레이드**: 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다. 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+
+### 백업과 복구
+
+DB 와 암호화 키를 **둘 다** 백업하되 **서로 다른 곳에** 둔다. 이 키로 로그인·API·수집 토큰의 서명을 만들고 저장된 AI 키를 푼다.
+키를 잃으면 모든 에이전트를 다시 등록하고 AI 키도 다시 입력해야 한다. DB 와 키를 함께 얻은 사람은 저장된 AI 키를 풀 수 있다.
+
+```bash
+umask 077
+docker compose exec -T db pg_dump -U swinv -Fc swinv > swinventory.dump      # DB
+docker compose exec -T server cat /data/secret.key > secret.key              # 암호화 키 — .env 의 비밀값과 함께 비밀 저장소에
+```
+
+`.env` 에 `SWINV_SECRET_KEY` 나 `SWINV_JWT_SECRET` 을 적었다면 `secret.key` 대신 그 값을 보관한다.
+
+복구할 서버에는 같은 버전의 소스와 `.env` 를 두고, 서버를 띄우기 **전에** 아래 순서로 넣는다.
+
+```bash
+docker compose up -d --wait db                                                                       # 1. 빈 DB
+docker compose exec -T db pg_restore -U swinv -d swinv --exit-on-error < swinventory.dump            # 2. 자료
+docker compose run --rm -T --no-deps server sh -c 'umask 077; cat > /data/secret.key' < secret.key   # 3. 키
+docker compose up -d                                                                                 # 4. 서버
+```
+
+복구한 뒤 기존 계정으로 로그인하고, 호스트 화면에서 새 수집이 들어오는지 확인한다. 이미 쓰던 서버에 덮어쓸 때는 먼저 `docker compose down -v` 로 볼륨을 비운다(남은 자료도 지워진다).
 
 ## 에이전트↔서버 계약
 
@@ -465,7 +499,7 @@ MCP 클라이언트에서 서버 URL을 `https://<서버>/mcp`로 등록하고 H
 `inventory_port_summary`, `inventory_containers`, `inventory_images`,
 `inventory_clusters`, `inventory_assets`, `inventory_events`입니다.
 호출 입력 스키마는 기존 REST 필터에서 생성합니다. `host`는 서버 ID,
-`tag`는 `team=ops` 같은 문자열 배열입니다(해당 필터를 지원하는 도구에서 사용).
+`tag`는 `team:ops` 같은 문자열 배열입니다(해당 필터를 지원하는 도구에서 사용).
 소프트웨어·IP·포트·컨테이너는 해당 서버 소유 정보와 함께 반환합니다.
 
 목록은 `{items, total, offset, next_offset}`으로 반환합니다. `page_size` 기본 100·최대 500,

@@ -1,10 +1,13 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from scripts import demo
 from scripts.seed_demo import seed
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.cli import main as server_command
 from swinventory.server.repo.sql import SqlInventoryRepository
 
 
@@ -50,3 +53,28 @@ def test_approval_demo_is_ready_for_scoped_requests_and_review(tmp_path):
         result = client.post("/v1/software-request-batches", headers=requester,
                              json={"host_id": host_id, "items": items, "mode": "individual", "purpose": "데모 승인 플로우를 확인합니다."})
         assert result.status_code == 201 and len(result.json()["batches"]) == 2
+
+
+def test_demo_server_starts_with_fresh_credentials_and_cleans_up(monkeypatch, capsys):
+    """make demo — 서버의 설정 검사를 통과해야 하고, 터미널에 보여 준 비밀번호와 토큰으로 바로 쓸 수 있어야 한다."""
+    monkeypatch.setenv("SWINV_DB_URL", "sqlite:////nonexistent/production.db")      # 바깥 환경의 설정은 섞이지 않는다
+    seen = []
+
+    def serve(argv, *, env):
+        def check(app, **options):
+            printed = capsys.readouterr().out
+            with TestClient(app) as client:
+                for name in ("demo-request", "demo-policy"):
+                    password = next(line.split(" / ")[1] for line in printed.splitlines() if name in line)
+                    assert client.post("/v1/auth/login", json={"username": name, "password": password}).status_code == 200
+                token = next(line.split(": ")[1] for line in printed.splitlines() if "토큰" in line)
+                assert client.get("/v1/overview", headers={"Authorization": f"Bearer {token}"}).json()["host_count"] == 30
+            seen.append((options["host"], options["port"], env["SWINV_SECRET_FILE"], token))
+        return server_command(argv, env=env, run=check)
+
+    assert demo.main(["--port", "8123"], serve=serve) == 0
+    assert demo.main([], serve=serve) == 0
+    (host, port, key_file, first), (_, _, _, second) = seen
+    assert (host, port) == ("127.0.0.1", 8123)
+    assert not Path(key_file).parent.exists()
+    assert first != second
