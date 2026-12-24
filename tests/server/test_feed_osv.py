@@ -151,6 +151,7 @@ def test_kernel_advisories_cost_in_proportion_to_their_number(repo, osv, install
     ("DRUPAL-CONTRIB-2024-001", {}, "DRUPAL-CONTRIB-2024-001"),
     ("GHSA-jfh8-c2jp-5v3q", {"related": ["CVE-2024-1000"]}, "GHSA-jfh8-c2jp-5v3q"),  # GitHub 공지의 related 는 다른 취약점이다
     ("GHSA-jfh8-c2jp-5v3q", {"aliases": ["CVE-2024-1000", "MAL-2024-1"]}, "CVE-2024-1000"),
+    ("GHSA-jfh8-c2jp-5v3q", {"aliases": ["MAL-2024-1"]}, "MAL-2024-1"),
 ])
 def test_an_advisory_without_a_cve_keeps_its_own_number(repo, osv, install, sync, advisory_id, fields, number):
     install("h1", "Debian:12", npm("left-pad", "1.0.0"))
@@ -158,6 +159,7 @@ def test_an_advisory_without_a_cve_keeps_its_own_number(repo, osv, install, sync
     assert sync().records == 1
     [row] = repo.list_vulnerabilities(impact_status="affected")[1]
     assert (row["cve_id"], row["impact_status"], row["description"]) == (number, "confirmed", f"{advisory_id} 요약")
+    assert row["malicious"] == any(name.startswith("MAL-") for name in (advisory_id, *fields.get("aliases", ())))
     [match] = repo.vulnerability_detail(number)["matches"]
     assert advisory_id in match["evidence"] and on_tab(repo, "h1") == {"left-pad": ("confirmed", 1)}
 
@@ -221,7 +223,7 @@ def test_a_score_shared_by_several_flaws_is_the_last_resort(repo, osv, install, 
 
 def test_a_borrowed_score_gives_way_to_nvd(repo, osv, install, sync, clock):
     install("h1", "Debian:12", npm("left-pad", "1.0.0"))
-    osv.put("GHSA-1", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-1000"], severity=[{"type": "CVSS_V3", "score": V3}])
+    osv.put("GHSA-1", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-1000", "MAL-2026-1"], severity=[{"type": "CVSS_V3", "score": V3}])
     nvd = {"cve_id": "CVE-2026-1000", "description": "NVD", "published_at": None, "modified_at": None, "cvss_metrics": {}, "nvd_status": "Received",
            "references": [], "configurations": []}
     sync()
@@ -229,8 +231,10 @@ def test_a_borrowed_score_gives_way_to_nvd(repo, osv, install, sync, clock):
     assert score(repo, "CVE-2026-1000") == ("9.1", "CRITICAL", "GHSA-1"), "NVD 가 아직 점수를 매기지 않았다"
     repo.upsert_nvd_vulnerabilities([{**nvd, "cvss_score": "5.3", "cvss_severity": "MEDIUM"}], clock().isoformat())
     assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd")
+    assert repo.vulnerability_detail("CVE-2026-1000")["malicious"], "악성 패키지라는 것은 공지만 안다"
     sync()
-    assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd") and repo.vulnerability_detail("CVE-2026-1000")["description"] == "NVD"
+    detail = repo.vulnerability_detail("CVE-2026-1000")
+    assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd") and detail["description"] == "NVD"
 
 
 # ---- 공지를 받아 두고 바뀐 것만 다시 받는다
@@ -473,6 +477,21 @@ def test_rocky_advisories_match_by_either_name(repo, osv, install, sync, name):
     osv.put("RLSA-2024:6783", ("Rocky Linux:9", name, "1:3.0.7-24.el9"), upstream=["CVE-2024-6119"])
     sync()
     assert judged(repo, "openssl-libs") == {"CVE-2024-6119": (["1:3.0.7-24.el9"], [])}
+
+
+@pytest.mark.parametrize("fixed", ["2:9.16.23-11.el9", "32:9.16.23-11.el9"])
+def test_rocky_writes_only_the_last_digit_of_an_epoch(repo, osv, install, sync, fixed):
+    """그대로 견주면 32 가 2 보다 커서 고치지 않은 서버도 걸리지 않는다. 공지가 epoch 을 온전히 적게 되면 고친 서버가 걸리지도 않아야 한다."""
+    for system in ("Rocky Linux:9", "AlmaLinux:8"):
+        for state, version in (("old", "32:9.16.23-10.el9"), ("patched", "32:9.16.23-11.el9")):
+            install(f"{system[:4]}-{state}", system, rpm("bind-utils", version, of="bind"))
+    osv.put("RLSA-1", fixed=("Rocky Linux:9", "bind", fixed), upstream=["CVE-2024-1000"])
+    osv.put("RLSA-0", fixed=("Rocky Linux:9", "bind", fixed.replace("-11", "-9")), upstream=["CVE-2023-1000"])  # 두 서버가 모두 고쳤다
+    osv.put("ALSA-1", fixed=("AlmaLinux:8", "bind-utils", "32:9.16.23-11.el9"), upstream=["CVE-2024-1000"])
+    assert sync().records == 1
+    assert on_hosts(repo, "CVE-2024-1000") == {"Rock-old": "confirmed", "Alma-old": "confirmed", "Rock-patched": "no_observed_match", "Alma-patched": "no_observed_match"}
+    assert [row["cve_id"] for row in repo.list_vulnerabilities()[1]] == ["CVE-2024-1000"] and sorted(osv.details) == ["ALSA-1", "RLSA-1"]
+    assert {query[2] for query in osv.queried if query[0] == "AlmaLinux:8"} == {"32:9.16.23-10.el9", "32:9.16.23-11.el9"}
 
 
 @pytest.mark.parametrize("package, asked", [

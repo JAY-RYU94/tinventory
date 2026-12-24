@@ -1,6 +1,7 @@
 """외부 취약점 서비스의 대역. 요청을 기록하고, 실제 서비스처럼 구간을 거르고 쪽을 나눠 답한다."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import unquote
@@ -47,6 +48,12 @@ def nvd_item(cve_id: str, *, modified: datetime, published: datetime, score: flo
             "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}}]},
         "references": [{"url": f"https://vendor.example/{cve_id}", "source": "cve@example.org", "tags": ["Patch"]}],
         "configurations": cpe_match() if configurations is None else configurations}}
+
+
+def kev_row(cve_id: str, date_added: str = "2026-10-01") -> dict[str, Any]:
+    """저장소에 넣는 KEV 항목."""
+    return {"cve_id": cve_id, "vendor": "V", "product": "P", "vulnerability_name": "", "date_added": date_added, "due_date": "", "ransomware_use": "",
+            "required_action": "", "notes": "", "description": "", "references": []}
 
 
 class FakeNvd:
@@ -117,6 +124,12 @@ def advisory(advisory_id: str, *, modified: str = "2026-11-01T00:00:00Z", **fiel
             "summary": f"{advisory_id} 요약", "references": [{"type": "ADVISORY", "url": f"https://distro.example/{advisory_id}"}], **fields}
 
 
+def _order(version: str) -> tuple[int, list[int]]:
+    """버전의 순서. epoch 이 먼저다."""
+    epoch, _, rest = version.rpartition(":")
+    return int(epoch or 0), [int(number) for number in re.findall(r"[0-9]+", rest)]
+
+
 class FakeOsv:
     """querybatch 는 번호와 수정 시각만 준다. 상세는 하나씩 받아야 한다. 철회된 공지도 번호를 알면 상세는 받을 수 있다."""
 
@@ -124,6 +137,7 @@ class FakeOsv:
         self.page_size = page_size
         self.advisories: dict[str, dict[str, Any]] = {}
         self.affected: dict[tuple[str, str, str], list[str]] = {}   # (생태계, 패키지, 버전) → 공지 번호
+        self.fixed: list[tuple[str, str, str, str]] = []            # (공지 번호, 생태계, 패키지, 고친 버전). 그보다 낮은 버전이 모두 걸린다
         self.sources: dict[str, list[str]] = {}                     # 우분투 바이너리 → 소스 패키지
         self.bodies: list[dict[str, Any]] = []                      # 보낸 요청 본문 전부
         self.details: list[str] = []                                # 상세를 요청한 공지 번호
@@ -131,11 +145,13 @@ class FakeOsv:
         self.unknown: set[str] = set()                              # OSV 가 모르는 생태계. 하나라도 있으면 요청 전체를 거절한다
         self.query_error: FeedError | None = None
 
-    def put(self, advisory_id: str, *installed: tuple[str, str, str], **fields: Any) -> None:
-        """공지를 더하고, 영향받는 (생태계, 패키지, 버전)을 적는다."""
+    def put(self, advisory_id: str, *installed: tuple[str, str, str], fixed: tuple[str, str, str] | None = None, **fields: Any) -> None:
+        """공지를 더하고, 영향받는 (생태계, 패키지, 버전)이나 고친 버전을 적는다."""
         self.advisories[advisory_id] = advisory(advisory_id, **fields)
         for query in installed:
             self.affected.setdefault(query, []).append(advisory_id)
+        if fixed:
+            self.fixed.append((advisory_id, *fixed))
 
     @property
     def queried(self) -> set[tuple[str, str, str]]:
@@ -163,6 +179,7 @@ class FakeOsv:
         asked = (query["package"]["ecosystem"], query["package"]["name"], query["version"])
         # 버전을 비워 물으면 그 패키지의 공지를 모두 돌려준다.
         found = self.affected.get(asked, []) if asked[2] else [i for key, ids in self.affected.items() if key[:2] == asked[:2] for i in ids]
+        found = [*found, *(i for i, *package, version in self.fixed if package == [*asked[:2]] and _order(asked[2]) < _order(version))]
         listed = [i for i in found if "withdrawn" not in self.advisories[i]]
         start = int(query.get("page_token", "0"))
         page, following = listed[start:start + self.page_size], start + self.page_size

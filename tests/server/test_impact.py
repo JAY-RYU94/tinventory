@@ -15,6 +15,8 @@ from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
 from swinventory.server.repo import schema as S
 from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import SYSTEMS, dpkg
+from tests.server.feed_fakes import kev_row
+from tests.server.test_v4_read_projections import _nvd
 
 AT = "2026-11-05T00:00:00.000000Z"
 READ = bearer(STATIC["read"])
@@ -35,10 +37,7 @@ def admin(client):
 @pytest.fixture
 def known(repo):
     """취약점 번호를 등록한다."""
-    def run(*cve_ids, **fields):
-        repo.upsert_nvd_vulnerabilities([{"cve_id": cve_id, "description": "", "published_at": None, "modified_at": None, "cvss_score": "7.5", "cvss_severity": "HIGH",
-            "cvss_metrics": {}, "nvd_status": "Analyzed", "references": [], "configurations": [], **fields} for cve_id in cve_ids], AT)
-    return run
+    return lambda *cve_ids: repo.upsert_nvd_vulnerabilities([_nvd(cve_id) for cve_id in cve_ids], AT)
 
 
 @pytest.fixture
@@ -51,6 +50,31 @@ def answers(repo):
         repo.replace_assessments("osv", [Assessment(products, {cve_id: Finding(status, ("DSA-1",)) for cve_id, status in findings}, otherwise)
                                          for (findings, otherwise), products in groups.items()], AT)
     return run
+
+
+# ---- 생태계
+
+@pytest.mark.parametrize("source, name, version, expected", [
+    ("dpkg", "Debian GNU/Linux 12 (bookworm)", "12", "Debian:12"),
+    ("dpkg", "Debian GNU/Linux 12 (bookworm)", "12.5", "Debian:12"),
+    ("dpkg", "Ubuntu 22.04.5 LTS", "22.04", "Ubuntu:22.04:LTS"),
+    ("dpkg", "Ubuntu 23.10", "23.10", "Ubuntu:23.10"),
+    ("rpm", "Rocky Linux 9.4 (Blue Onyx)", "9.4", "Rocky Linux:9"),
+    ("rpm", "Rocky Linux 8.10 (Green Obsidian)", "8.10", "Rocky Linux:8"),
+    ("rpm", "AlmaLinux 9.4 (Seafoam Ocelot)", "9.4", "AlmaLinux:9"),
+    ("npm", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4", "npm"),
+    ("pypi", "", "", "PyPI"),
+    ("windows_os", "Windows Server 2022 Standard", "21H2", "Windows:21H2"),
+    ("dpkg", "Debian GNU/Linux trixie/sid", "", None),
+    ("rpm", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4", None),
+    ("rpm", "Oracle Linux Server 9.4", "9.4", None),
+    ("rpm", "CentOS Stream 9", "9", None),
+    ("rpm", "Debian GNU/Linux 12 (bookworm)", "12", None),  # 데비안에 rpm 으로 설치한 것은 데비안 공지에 없다
+    ("windows_os", "Windows", "", None),
+    ("chocolatey", "Windows Server 2022 Standard", "21H2", None),
+])
+def test_the_ecosystem_comes_from_the_system_of_the_server(source, name, version, expected):
+    assert ecosystem(source, name, version) == expected
 
 
 # ---- 다섯 화면의 답
@@ -67,9 +91,14 @@ class Rules:
         by_feed = {cve_id for product, (findings, _) in self.lookups.items() if product[1:3] == (source, name) for cve_id in findings}
         return by_feed | {cve_id for cve_id, *product in self.people if product == [source, name, arch]}
 
+    def unasked(self, place, source, name):
+        """조회하지 않은 버전의 답. 피드가 답한 적이 있는 제품이라야 다음 조회를 기다린다."""
+        answered = any(product[1:3] == (source, name) and (findings or otherwise != "not_assessed") for product, (findings, otherwise) in self.lookups.items())
+        return "pending" if place and answered else "not_assessed"
+
     def one(self, cve_id, place, source, name, arch, version):
         """제품 버전 하나와 취약점 하나."""
-        findings, otherwise = self.lookups.get((place, source, name, version), ({}, "pending" if place else "not_assessed"))
+        findings, otherwise = self.lookups.get((place, source, name, version), ({}, self.unasked(place, source, name)))
         feed = findings.get(cve_id, otherwise)
         status, versions = self.people.get((cve_id, source, name, arch), (None, {}))
         if status in ("not_affected", "needs_review"):
@@ -85,8 +114,8 @@ class Rules:
         candidates = set(found)
         if asked and (asked[1] == "pending" or not found):
             candidates.add(asked[1])
-        if not asked and place and found:
-            candidates.add("pending")
+        if not asked and found:
+            candidates.add(self.unasked(place, source, name))
         status = first(candidates)
         return status, 0 if status in ("no_observed_match", "not_assessed") else found[status]
 
@@ -101,8 +130,8 @@ class Rules:
 
     def waiting(self):
         return {host_id for host_id, place, *product in self.installed
-                if self.product(place, *product)[0] == "pending" or (place and (place, *product[:2], product[3]) not in self.lookups and self.linked(*product[:3]))
-                or self.lookups.get((place, *product[:2], product[3]), ("", ""))[1] == "pending"
+                if self.product(place, *product)[0] == "pending" or self.lookups.get((place, *product[:2], product[3]), ("", ""))[1] == "pending"
+                or ((place, *product[:2], product[3]) not in self.lookups and self.unasked(place, *product[:2]) == "pending" and self.linked(*product[:3]))
                 or any(self.one(cve_id, place, *product) == "pending" for cve_id in self.linked(*product[:3]))}
 
 
@@ -132,7 +161,7 @@ def random_site(seed):
     """작은 자료를 무작위로 만든다. 지금 설치되지 않은 버전의 답과, 사람의 판정이 섞여 있다."""
     rng = random.Random(seed)
     names, versions, cves = ("openssl", "curl", "perl"), ("1", "2", "3"), [f"CVE-2026-{1000 + n}" for n in range(6)]
-    density = (0.02, 0.05, 0.15)[seed % 3]
+    density, asked = (0.02, 0.05, 0.15)[seed % 3], (0.6, 0.6, 0.1)[seed // 3 % 3]  # 취약점이 걸리는 비율과, 조회한 버전의 비율
     hosts = {}
     for n in range(6):
         system = rng.choice(("Debian:12", "Debian:11", "Rocky Linux:9", "RHEL", "Amazon", "Unknown"))
@@ -143,7 +172,7 @@ def random_site(seed):
     lookups = {(place, source, name, version): (
                    {cve_id: rng.choice(("confirmed", "needs_review")) for cve_id in cves if rng.random() < density},
                    rng.choice(("no_observed_match", "no_observed_match", "no_observed_match", "pending", "not_assessed")))
-               for place, source in places for name in names for version in versions if rng.random() < 0.6}
+               for place, source in places for name in names for version in versions if rng.random() < asked}
     people = {(cve_id, source, name, arch): rng.choice((("not_affected", {}), ("needs_review", {}), ("affected_confirmed", {"1": "affected_confirmed", "2": "not_affected"})))
               for cve_id in cves for source, name, arch in sorted({package[:3] for _, packages in hosts.values() for package in packages}) if rng.random() < 0.08}
     return cves, hosts, lookups, people
@@ -180,6 +209,10 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     for status in IMPACTS:
         assert listed(client, impact=status).keys() == {cve_id for cve_id in cves if status_of[cve_id] == status}
     assert listed(client).keys() == {cve_id for cve_id in cves if status_of[cve_id] in ("confirmed", "needs_review", "pending")}
+    for sort, value in (("host_count", lambda row: row["host_count"]), ("impact_status", lambda row: -IMPACTS.index(row["impact_status"]))):
+        for direction in ("asc", "desc"):
+            values = [value(row) for row in listed(client, impact="all", sort=sort, direction=direction).values()]
+            assert values == sorted(values, reverse=direction == "desc"), (sort, direction)
     for host_id in hosts:
         on_host = {cve_id: found for cve_id in cves if (found := rules.hosts(cve_id, host=host_id))}
         assert {cve_id: row["impact_status"] for cve_id, row in listed(client, impact="all", host=host_id).items()} == {
@@ -259,6 +292,37 @@ def test_one_server_is_counted_once_for_each_vulnerability(client, install, know
     assert {status: row[f"{status}_host_count"] for status in IMPACTS} == {**dict.fromkeys(IMPACTS, 0), "needs_review": 1}
 
 
+@pytest.mark.parametrize("answered, shown", [
+    (None, ("not_affected", 1)),                 # 조회를 껐거나 아직 동기화하지 않았다. 기다려도 답이 오지 않는다
+    ("not_assessed", ("not_affected", 1)),       # 조회에서 제외한 제품
+    ("no_observed_match", ("pending", 0)),
+])
+def test_a_judged_product_waits_only_when_an_answer_will_come(client, admin, install, known, answers, answered, shown):
+    install("h1", "Debian:12", dpkg("corp-tool", "2"))
+    known("CVE-2026-1000")
+    if answered:
+        answers({("Debian:12", "dpkg", "corp-tool", "1"): ({}, answered)})
+    judgement = {"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "corp-tool", "arch": "amd64", "status": "not_affected", "evidence": "쓰지 않는 기능입니다."}
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json=judgement).status_code == 200
+    assert summary(client, "h1") == {("dpkg", "corp-tool", "amd64", "2"): shown}
+    assert overview(client)["pending_host_count"] == (shown[0] == "pending")
+    assert listed(client, impact="all")["CVE-2026-1000"]["impact_status"] == "not_affected"
+
+
+def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
+    """OSV 만 다시 받아도 NVD 로 한 판정은 그대로다."""
+    def judge(feed, name, cve_id):
+        repo.replace_assessments(feed, [Assessment([("npm", "npm", name, "1")], {cve_id: Finding("confirmed")}, "no_observed_match")], AT)
+
+    install("h1", "Debian:12", *(PackageRecord("npm", name, "1") for name in ("left-pad", "lodash")))
+    known("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000")
+    judge("osv", "left-pad", "CVE-2026-1000"), judge("nvd_cpe", "lodash", "CVE-2026-2000")
+    judge("osv", "left-pad", "CVE-2026-3000")
+    assert listed(client).keys() == {"CVE-2026-2000", "CVE-2026-3000"}
+    judge("nvd_cpe", "lodash", "CVE-2026-1000")
+    assert listed(client).keys() == {"CVE-2026-1000", "CVE-2026-3000"}
+
+
 def test_a_removed_product_leaves_no_work_behind(client, install, known, answers):
     install("h1", "Debian:12", dpkg("openssl", "3"))
     known("CVE-2026-1000")
@@ -288,11 +352,56 @@ def test_a_request_outlives_its_server(client, admin, install, known, answers):
     assert shown() == {"openssl": ("not_assessed", 0), "left-pad": ("confirmed", 1)}
 
 
+def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, install, known, answers):
+    """재판정을 기다리는 제품에는 수천 건이 걸리기도 한다. 신청 상세에는 급한 것부터 100건까지만 싣고, 건수는 모두 센다."""
+    install("h1", "Debian:12", dpkg("openssl", "2"))
+    cves = [f"CVE-2026-{1000 + n}" for n in range(130)]
+    known(*cves)
+    repo.replace_cisa_kev([kev_row(cves[129]), kev_row(cves[50])], "1", AT)
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({cve_id: "confirmed" if n >= 10 else "needs_review" for n, cve_id in enumerate(cves)}, "no_observed_match")})
+    created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
+        "items": [{"source": "dpkg", "name": "openssl", "arch": "amd64", "version": "2"}]})
+    [item] = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
+    assert item["security_impact"] == {"status": "confirmed", "cve_count": 120}
+    shown = [(row["cve_id"], row["is_kev"], row["impact_status"]) for row in item["impact_cves"]]
+    assert len(shown) == 100
+    assert shown[:4] == [(cves[50], True, "confirmed"), (cves[129], True, "confirmed"), (cves[10], False, "confirmed"), (cves[11], False, "confirmed")]
+
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({cves[0]: "needs_review", cves[1]: "confirmed", cves[50]: "needs_review"}, "no_observed_match")})
+    [item] = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
+    assert [row["cve_id"] for row in item["impact_cves"]] == [cves[1], cves[50], cves[0]]
+
+
+def test_a_system_with_a_judged_package_is_assessed(client, install, known, answers):
+    """소스 패키지를 몰라 '일치 없음'이라고 답하지 못하는 버전이라도, 걸린 것이 있으면 조회하는 배포판이다."""
+    install("h1", "Ubuntu:22.04:LTS", dpkg("linux-image", "5"))
+    install("h2", "Debian:12", dpkg("linux-image", "5"))
+    known("CVE-2026-1000")
+    answers({("Ubuntu:22.04:LTS", "dpkg", "linux-image", "5"): ({"CVE-2026-1000": "needs_review"}, "not_assessed"),
+             ("Debian:12", "dpkg", "linux-image", "5"): ({}, "not_assessed")})
+    totals = overview(client)
+    assert totals["unassessed_host_count"] == 1
+    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:12"].name, "os_version": "12", "host_count": 1}]
+
+
+def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, repo, install, known, answers):
+    install("h1", "Debian:12", dpkg("openssl", "2"))
+    known("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000")
+    repo.replace_cisa_kev([kev_row("CVE-2026-1000"), kev_row("CVE-2026-2000")], "1", AT)
+    answers({("Debian:12", "dpkg", "openssl", "2"): (
+        {"CVE-2026-1000": "confirmed", "CVE-2026-2000": "needs_review", "CVE-2026-3000": "confirmed"}, "no_observed_match")})
+    totals = overview(client)
+    assert (totals["confirmed_cve_count"], totals["needs_review_cve_count"], totals["confirmed_kev_cve_count"]) == (2, 1, 1)
+    assert {row["severity"]: row["cve_count"] for row in totals["severity_distribution"]} == {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "UNSCORED": 0}
+
+
 def test_a_requester_learns_nothing_about_other_servers(client, admin, install, known, answers):
     install("mine", "Debian:12", dpkg("openssl", "3"))
-    install("other", "Debian:12", dpkg("openssl", "2"))
+    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
     known("CVE-2026-1000")
     answers({("Debian:12", "dpkg", "openssl", "3"): ({}, "no_observed_match"), ("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "curl", "arch": "amd64",
+        "status": "needs_review", "evidence": "다른 서버의 제품에 남긴 메모"}).status_code == 200
     user = create_user(client, "asker", "request")
     assert client.put(f"/v1/software-request-scopes/{user['id']}", headers=admin, json={"host_ids": ["mine"]}).status_code == 200
     asker = session(client, "asker")
@@ -301,8 +410,8 @@ def test_a_requester_learns_nothing_about_other_servers(client, admin, install, 
     [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
     assert (match["status"], match["impact_status"], match["affected_versions"], match["evidence"]) == (None, "no_observed_match", [], "")
     assert {row["host_id"] for row in match["observed_installations"]} == {"mine"}
-    [everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
-    assert (everyone["impact_status"], everyone["affected_versions"]) == ("confirmed", ["2"])
+    [_, everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
+    assert (everyone["name"], everyone["impact_status"], everyone["affected_versions"]) == ("openssl", "confirmed", ["2"])
 
 
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):

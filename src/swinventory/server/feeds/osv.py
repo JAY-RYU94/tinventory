@@ -6,13 +6,13 @@ from collections.abc import Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
-from itertools import batched, groupby
+from itertools import batched, chain, groupby
 from operator import itemgetter
 from typing import Any
 
 from swinventory.server.feeds.base import BaseFeed, DownloadFeed, FeedResult, Report, clean_date, clean_links, clean_text, dicts, log, strings
 from swinventory.server.feeds.fetcher import FeedError, JsonFetcher, Timer
-from swinventory.server.feeds.osv_assessment import Advisory, Query, Question, assess, installed_products, lacks_source, question
+from swinventory.server.feeds.osv_assessment import Advisory, Query, Question, assess, installed_products, lacks_source, question, shortened
 from swinventory.server.feeds.osv_client import OsvClient
 from swinventory.server.impact import Product
 
@@ -75,12 +75,19 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
 
     def _ask(self, queries: Collection[Query]) -> None:
         for name, group in groupby(sorted(queries), key=itemgetter(0)):
+            asked = list(group)
+            rewritten = {query: pair for query in asked if (pair := shortened(query))}
             answers: dict[Query, set[str]] = defaultdict(set)
+            modified: dict[str, str] = {}
             with self._tolerating(name):
-                for query, found in self._client.listed(group):
+                for query, found in self._client.listed(sorted({*asked, *chain.from_iterable(rewritten.values())})):
                     answers[query].update(found)
-                    self._modified.update(found)
-                self._listed.update({query: tuple(sorted(found)) for query, found in answers.items()})
+                    modified.update(found)
+                for query, (short, highest) in rewritten.items():
+                    answers[query] |= answers[short] - answers[highest]
+                for query in asked:
+                    self._listed[query] = tuple(sorted(answers[query]))
+                    self._modified.update({advisory_id: modified[advisory_id] for advisory_id in self._listed[query]})
         if self._refused and not self._listed:
             raise next(iter(self._refused.values()))
 

@@ -20,6 +20,7 @@ _MALICIOUS = "MAL-"
 _WITHOUT_A_FLAW = ("ALBA-", "ALEA-", "RLBA-", "RLEA-")  # 버그 수정과 기능 추가 공지
 _LABELS = {"MODERATE": "MEDIUM", "IMPORTANT": "HIGH", "NEGLIGIBLE": "LOW"}
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+_LONG_EPOCH = re.compile(r"[0-9]+([0-9]):(.+)")
 _SIGNED_KERNEL = re.compile(r"linux-signed(?P<flavour>-.+?)??(?:-(?:amd64|arm64|i386|armhf|ppc64el|s390x|riscv64))?")
 
 
@@ -84,6 +85,16 @@ def _original(package: Package, version: str) -> Package:
     """서명한 커널 이미지는 소스 패키지가 따로 있지만(linux-signed-amd64 6.1.90+1) 공지는 원본(linux)에만 있다. 원본의 버전은 바이너리의 버전과 같다."""
     signed = _SIGNED_KERNEL.fullmatch(package[0])
     return (f"linux{signed['flavour'] or ''}", version) if signed else package
+
+
+def shortened(query: Query) -> tuple[Query, Query] | None:
+    """Rocky 공지는 두 자리 epoch 의 뒷자리만 적는다(bind 의 32:9.16.23 을 2:9.16.23 으로). 그대로 물으면 설치본이 늘 더 새것이라 아무 공지에도 걸리지 않는다.
+
+    공지처럼 줄인 질의와, 그 epoch 에 있을 수 없이 높은 버전의 질의를 준다. 뒤의 것에도 걸리는 공지는 epoch 을 온전히 적은 것이라 줄인 버전과 견줄 수 없다.
+    """
+    release, name, version = query
+    found = _LONG_EPOCH.fullmatch(version) if release.startswith("Rocky Linux:") else None
+    return ((release, name, f"{found[1]}:{found[2]}"), (release, name, f"{found[1]}:999999999")) if found else None
 
 
 def vulnerability_ids(advisory: Mapping[str, Any]) -> frozenset[str]:

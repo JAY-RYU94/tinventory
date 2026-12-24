@@ -68,7 +68,7 @@ class _Answer(NamedTuple):
     checked_at: str | None   # 아직 묻지 않았으면 None
 
 
-_UNASKED, _UNSUPPORTED = _Answer(None, PENDING, None), _Answer(None, NOT_ASSESSED, None)
+_WAITING, _UNASSESSED = _Answer(None, PENDING, None), _Answer(None, NOT_ASSESSED, None)
 
 
 class _Answers:
@@ -76,15 +76,20 @@ class _Answers:
 
     def __init__(self, rows: Iterable[tuple[Any, ...]]):
         self._answers: dict[_Name, dict[tuple[str, str], _Answer]] = defaultdict(dict)
+        self._answered: set[_Name] = set()
         self.names: dict[int, set[_Name]] = defaultdict(set)  # finding_set 마다 그 취약점들에 연결된 제품
         for source, name, version, place, finding_set, otherwise, checked_at in rows:
             self._answers[source, name][version, place] = _Answer(finding_set, _RANKS[otherwise], checked_at)
             if finding_set is not None:
                 self.names[finding_set].add((source, name))
+            if finding_set is not None or _RANKS[otherwise] != NOT_ASSESSED:
+                self._answered.add((source, name))
 
     def of(self, variant: _Variant) -> _Answer:
+        """묻지 않은 버전은, 피드가 답한 적이 있는 제품이면 다음 조회를 기다린다. 조회를 끄거나 제외한 제품은 기다려도 답이 오지 않는다."""
         source, name, _, version, place = variant
-        return self._answers.get((source, name), {}).get((version, place)) or (_UNASKED if place else _UNSUPPORTED)
+        answer = self._answers.get((source, name), {}).get((version, place))
+        return answer or (_WAITING if place and (source, name) in self._answered else _UNASSESSED)
 
     def sets(self, name: _Name) -> set[int]:
         return {answer.finding_set for answer in self._answers.get(name, {}).values() if answer.finding_set is not None}
