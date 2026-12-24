@@ -74,7 +74,7 @@ def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
     def get() -> SecretBox:
         with lock:
             if not box:
-                box.append(SecretBox.from_env(env, default_key_file=str(Path.home() / ".swinventory" / "secret.key")))
+                box.append(SecretBox.from_env(env))
             return box[0]
 
     return get
