@@ -397,14 +397,14 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         host_ids = body["host_ids"]
         if any(not isinstance(h, str) or not h or len(h) > 128 or has_control(h) for h in host_ids) or len(set(host_ids)) != len(host_ids):
             raise HTTPException(422, "대상 호스트를 확인하세요.")
-        user = repo.get_user(user_id)
-        if not user or user["role"] != "request":
-            raise HTTPException(404, "요청 권한이 있는 사용자를 찾을 수 없습니다.")
         for host_id in host_ids:
             if repo.get_host(host_id) is None:
                 raise HTTPException(422, f"등록된 호스트가 아닙니다: {host_id}")
         with accounts.admin(_bearer(authorization)):
             actor = _actor(accounts, authorization, "admin")
+            user = repo.get_user(user_id)
+            if not user or user["role"] != "request":
+                raise HTTPException(404, "요청 권한이 있는 사용자를 찾을 수 없습니다.")
             previous = repo.get_software_request_scope(user_id)
             repo.replace_software_request_scope(user_id, host_ids, actor["user_id"], normalize_ts(clock()))
             record("request_scope.update", "user", user_id, before={"host_ids": sorted(previous)}, after={"host_ids": sorted(host_ids)})
