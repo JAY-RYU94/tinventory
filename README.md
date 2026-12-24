@@ -185,7 +185,7 @@ Linux 에이전트(Python)와 **같은 구조·같은 의미**다: 수집기 격
 | 수집 | 방법 |
 |---|---|
 | 소프트웨어 | HKLM Uninstall 64/32비트(SystemComponent·ParentKeyName·업데이트 항목 제외) + `Get-HotFix`(PowerShell). `Win32_Product`(WMI)는 쓰지 않는다 |
-| 커널·재부팅 | `10.0.<CurrentBuildNumber>.<UBR>`, `RebootPending`/`RebootRequired` 키 존재 여부 |
+| 커널·재부팅 | `10.0.<CurrentBuildNumber>.<UBR>`(2012 는 `6.2`, 2012 R2 는 `6.3`), `RebootPending`/`RebootRequired` 키 존재 여부. UBR 이 없으면 세 칸으로 보내고 패치 수준을 모르는 서버로 본다 |
 | IP·MAC·열린 포트 | **PowerShell 이 아니라 관리형 API**(`NetworkInterface`, `IPGlobalProperties`) — 관리자 권한이 필요 없고 Linux 에서도 동작해 컨테이너에서 실제로 검증했다. 루프백·링크 로컬·식별 정보 없는 터널 장치와 UDP 동적 포트(49152+)는 제외 |
 | host_id | `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` |
 
@@ -345,9 +345,9 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 |---|---|
 | 읽는 파일 | npm `package-lock.json`·`npm-shrinkwrap.json`, Python `Pipfile.lock`·`poetry.lock`·`requirements*.txt`, `Cargo.lock`, `composer.lock`, NuGet `packages.lock.json`, `Gemfile.lock`, `gradle.lockfile`. yarn·pnpm·uv 의 잠금 파일은 읽지 않는다 |
 | 찾는 곳 | Linux `/home` `/srv` `/opt` `/var/www` `/workspace` `/workspaces` `/app`, Windows 사용자 프로필·`C:\src`·`C:\workspace`·`C:\workspaces`·`C:\inetpub\wwwroot` |
-| 찾는 곳 바꾸기 | 에이전트 설정 `{"project_scan_roots": ["/srv/apps"]}` 또는 환경변수 `SWINV_PROJECT_SCAN_ROOTS`(경로 구분자 목록이나 JSON 배열). 빈 배열이면 끈다 |
-| 한도 | 깊이 20, 폴더 50,000개, 잠금 파일 2,000개, 의존성 50,000개, 파일 하나 8 MiB, 60초 |
-| 건너뛰는 폴더 | 심볼릭 링크, 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `bin`·`obj`·`target`·`dist`·`build` |
+| 찾는 곳 바꾸기 | 에이전트 설정 `{"project_scan_roots": ["/srv/apps"]}` 또는 환경변수 `SWINV_PROJECT_SCAN_ROOTS`(경로 구분자 목록이나 JSON 배열). 빈 배열이면 끄고, 서버에 있던 그 서버의 의존성 목록도 비운다 |
+| 한도 | 깊이 20, 폴더 50,000개, 잠금 파일 2,000개, 의존성 50,000개, 파일 하나 8 MiB, 60초. 넘으면 거기까지 보내고 **일부만 수집**으로 알린다. 에이전트의 메모리는 1 GiB 까지이고, 모자라면 이 수집만 실패한다 |
+| 건너뛰는 폴더 | 심볼릭 링크와 Windows 정션(그 안도 보려면 실제 경로를 찾는 곳에 적는다), 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `bin`·`obj`·`target`·`dist`·`build` |
 | 보내는 것 | 이름·버전·범위(실행/개발/알 수 없음). 프로젝트 경로와 파일 내용은 보내지 않는다 |
 
 - 버전이 고정된 항목만 보낸다. `requirements.txt` 에서 `; python_version …` 같은 조건이 붙은 줄은 실제로 설치되는지 알 수 없어 범위를 `unknown` 으로 둔다.
@@ -433,7 +433,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **IP 충돌**: 같은 IP 를 **서로 다른 호스트**가 쓰는 경우. 한 호스트의 여러 인터페이스가 같은 IP 를 갖는 것(가상 IP·본딩)은 충돌이 아니다.
 - **변경 이력**: `ip_added` / `ip_removed` / `mac_changed` / `port_opened` / `port_closed`. 접두사 길이만 바뀐 것(`/24`→`/16`)이나 IP 가 인터페이스 사이를 옮겨간 것은 이벤트가 아니다. MAC 은 양쪽에 값이 있을 때만 비교한다. 루프백→전체 바인딩 같은 노출 변화는 `port_closed`+`port_opened`(detail.exposure)로 남는다.
 - **기준선**: 인터페이스와 포트는 각각 처음 수집된 회차가 기준선이다. 이미 등록된 호스트의 에이전트를 올려 네트워크 데이터가 처음 도착해도 이벤트가 쏟아지지 않는다. 수집기가 실패한 회차는 이전 상태를 그대로 둔다.
-- **Windows**: `Get-NetAdapter`/`Get-NetIPAddress`/`Get-NetTCPConnection -State Listen`/`Get-NetUDPEndpoint`(동적 포트 49152+ 제외)로 같은 모델에 담는다. Fake 로만 검증했다.
+- **Windows** 는 .NET 의 관리형 API 로 같은 값을 모은다. UDP 동적 포트(49152 이상)는 뺀다. Hyper-V·WSL·VPN 의 가상 어댑터는 이 서버가 실제로 쓰는 주소를 가지므로 그대로 둔다. 64자를 넘는 어댑터 이름은 앞 55자와 해시로 줄여 보낸다.
 - **필요 조건**: 인터페이스 수집에는 iproute2(`ip`)가 필요하다(없으면 `network.interfaces` 만 실패하고 나머지는 계속 수집). 서버는 구버전 에이전트(네트워크 수집 없음)도 계속 받는다.
 - AI 리포트에도 반영된다: IP 충돌, 노출된 주의 포트, 네트워크 정보를 보고하지 않는 호스트.
 
@@ -594,7 +594,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 |---|---|---|
 | GET | `/v1/whoami` | 이 토큰의 역할. 요청자 가능 |
 | GET | `/v1/overview` | 서버 수, 수집 상태, 재부팅 필요·하한선 미달 수, 커널 분포, 승인 현황, 최근 변경 |
-| GET | `/v1/hosts?tag=&ip=&q=&status=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `q`: 이름·ID·OS·자산번호·도메인·IP) / 상세. 요청자 가능 |
+| GET | `/v1/hosts?tag=&ip=&q=&status=&has=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `has`: warnings·clock_skew_seconds·identity_conflict 가 있는 서버만, `q`: 이름·ID·OS·자산번호·도메인·IP) / 상세. 요청자 가능 |
 | GET | `/v1/hosts/{id}/snapshots?limit=` | 이 서버의 수집을 언제 어느 토큰·주소로 받았는지. 관리자 |
 | PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제(신청·승인 이력은 남는다). 관리자 |
 | GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정 |
