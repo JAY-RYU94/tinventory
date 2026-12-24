@@ -77,8 +77,7 @@ class OwnAccount(AccountPart):
         return {**user, **values}
 
     def _end(self, sessions: list[dict[str, Any]], record: Recorder) -> int:
-        for session in sessions:
-            self.repo.revoke_token(session["id"])
+        self.repo.revoke_tokens(self.at(), ids=[session["id"] for session in sessions])
         if sessions:
             record("user.sessions_end", "user", sessions[0]["user_id"],
                    after={"username": sessions[0]["username"], "ended": [f"{s['name']}, {s['address']}" for s in sessions]})

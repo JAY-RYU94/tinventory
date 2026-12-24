@@ -90,7 +90,7 @@ def test_logins_that_no_longer_work_are_not_listed(client, clock, alice):
 def test_last_use_is_refreshed_without_writing_on_every_request(client, repo, clock, monkeypatch, alice):
     headers = session(client, "alice")
     writes, real = [], repo.touch_token
-    monkeypatch.setattr(repo, "touch_token", lambda token_id, at: (writes.append(at), real(token_id, at)))
+    monkeypatch.setattr(repo, "touch_token", lambda token_id, at, key_id: (writes.append(at), real(token_id, at, key_id)))
     for _ in range(12):
         clock.advance(minutes=1)
         assert works(client, headers)
@@ -102,9 +102,9 @@ def test_last_use_is_refreshed_without_writing_on_every_request(client, repo, cl
 def test_a_request_does_not_fail_because_the_last_use_cannot_be_written(client, repo, clock, monkeypatch, alice, before_upgrade):
     headers = session(client, "alice")
     if before_upgrade:
-        repo.touch_token(logins(client, headers)[0]["id"], None)
+        repo.touch_token(logins(client, headers)[0]["id"], None, None)
 
-    def busy(token_id, at):
+    def busy(*_):
         raise RepositoryBusyError("locked")
 
     monkeypatch.setattr(repo, "touch_token", busy)
@@ -181,7 +181,7 @@ def test_a_login_that_has_just_been_ended_cannot_end_the_others(client, repo, mo
     @contextmanager
     def ended_while_waiting():
         with lock():
-            repo.revoke_token(stolen_id)
+            repo.revoke_tokens("2026-11-05T00:00:00.000000Z", ids=[stolen_id])
             yield
 
     with monkeypatch.context() as patch:

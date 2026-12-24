@@ -6,17 +6,19 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 import jwt
 
 from swinventory.server.accounts.base import AccountPart
 from swinventory.server.accounts.keys import SigningKeys
 from swinventory.server.accounts.origins import Origin
+from swinventory.server.audit import Recorder
 from swinventory.server.repo.base import InventoryRepository, RepositoryError
 from swinventory.server.timeutil import normalize_ts
 
 ISSUER, AUDIENCE = "swinventory", "swinventory-api"
+ENV_TOKEN = "env"  # DB 에 행이 없는 환경변수 토큰을 가리키는 번호
 SESSION_HOURS = 8
 USE_RECORD_INTERVAL = {"api": timedelta(minutes=30), "session": timedelta(minutes=5)}  # 마지막 사용 시각을 다시 적는 간격
 # 사용자의 역할마다 그 사람의 토큰이 가질 수 있는 역할. 요청자는 지정된 서버만 보므로 조회 토큰을 가질 수 없다
@@ -58,7 +60,7 @@ class TokenRegistry(AccountPart):
         self.keys = keys
 
     def issue(self, user: dict[str, Any] | None, role: str, kind: str, name: str, hours: int | None, host_id: str | None = None,
-              *, enrolled: bool = False, address: str = "", last_used_at: str | None = None) -> dict[str, Any]:
+              *, enrolled_with: str | None = None, address: str = "", last_used_at: str | None = None) -> dict[str, Any]:
         """hours 가 None 이면 만료가 없다. nonce 는 DB 에 남기지 않는다 — DB 와 서명 키를 모두 얻어도 토큰을 다시 만들 수 없다."""
         now = self.now()
         expires_at = None if hours is None else now + hours * 3600
@@ -71,7 +73,7 @@ class TokenRegistry(AccountPart):
         token = jwt.encode(claims, self.keys.accepted[key_id], algorithm="HS256")
         self.repo.add_token(dict(id=tid, token_hash=_digest(token), user_id=user["id"] if user else None,
             generation=user["generation"] if user else 0, name=name, role=role, kind=kind,
-            created_at=self.at(), expires_at=expires_at, revoked=False, host_id=host_id, enrolled=enrolled,
+            created_at=self.at(), expires_at=expires_at, host_id=host_id, enrolled=enrolled_with is not None, enrolled_with=enrolled_with,
             address=address, last_used_at=last_used_at, key_id=key_id))
         return dict(id=tid, access_token=token, token_type="bearer", expires_in=None if hours is None else hours * 3600,
                     expires_at=expires_at, role=role)
@@ -83,9 +85,13 @@ class TokenRegistry(AccountPart):
         """이 사용자의 지금 유효한 로그인."""
         return [row for row in self.repo.list_sessions(user_id, self.now()) if self.in_force(row)]
 
-    def issue_host_token(self, host_id: str, name: str) -> dict[str, Any]:
-        """등록한 에이전트에 내주는 토큰: 그 호스트의 수집만 할 수 있고 만료가 없다."""
-        return self.issue(None, "ingest", "api", name, None, host_id, enrolled=True)
+    def issue_host_token(self, host_id: str, name: str, enrolled_with: str) -> dict[str, Any]:
+        """등록한 에이전트에 내주는 토큰: 그 호스트의 수집만 할 수 있고 만료가 없다. enrolled_with 는 등록 토큰의 번호(환경변수 토큰이면 ENV_TOKEN)다."""
+        return self.issue(None, "ingest", "api", name, None, host_id, enrolled_with=enrolled_with)
+
+    def find(self, token: str) -> dict[str, Any] | None:
+        """이 토큰의 행과 주인의 지금 상태. 회수·만료된 것도 나온다. 서명과 상태를 보지 않으므로 권한을 주는 근거로 쓸 수 없다."""
+        return self.repo.find_token(_digest(token))
 
     def principal(self, token: str) -> dict[str, Any] | None:
         """유효한 토큰의 행과 주인의 지금 상태. 하나라도 어긋나면 None."""
@@ -120,7 +126,7 @@ class TokenRegistry(AccountPart):
 
     def status_of(self, token: dict[str, Any]) -> TokenStatus:
         """목록에 보이는 상태이자 인증의 판정. 주인이 있는 토큰은 주인의 지금 상태(user_*)도 함께 읽은 행이어야 한다."""
-        if token["revoked"]:
+        if token["revoked_at"] is not None:
             return TokenStatus.REVOKED
         if token["expires_at"] is None:  # 기한이 없는 토큰은 한 호스트에 고정된 수집 토큰만 인정한다
             expired = token["role"] != "ingest" or token["host_id"] is None
@@ -138,6 +144,13 @@ class TokenRegistry(AccountPart):
     def needs_previous_key(self, token: dict[str, Any]) -> bool:
         """이전 키를 설정에서 지우면 무효가 되는 토큰인가. 어느 키로 서명했는지 모르면 그렇다고 본다."""
         return len(self.keys.accepted) > 1 and token["key_id"] != self.keys.current_id and self.in_force(token)
+
+    def revoke(self, record: Recorder, *, ids: Collection[str] = (), enrolled_with: str | None = None) -> int:
+        """번호가 ids 에 있거나 enrolled_with 로 등록한 토큰을 회수하고 하나씩 감사 기록에 남긴다. 새로 회수한 수를 준다."""
+        revoked = self.repo.revoke_tokens(self.at(), ids=ids, enrolled_with=enrolled_with)
+        for token in revoked:
+            record("token.revoke", "token", token["id"], before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
+        return len(revoked)
 
     def note_use(self, principal: dict[str, Any]) -> None:
         """토큰의 마지막 사용 시각과 서명한 키. 요청마다 쓰지는 않는다.

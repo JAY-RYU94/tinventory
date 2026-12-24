@@ -32,7 +32,7 @@ def test_scoped_ingest_credentials_cannot_write_a_different_host(client, repo):
     assert client.post('/v1/ingest', headers=agent, json=make_snapshot(host_id='node-1').to_dict()).status_code == 200
     assert client.post('/v1/ingest', headers=agent, json=make_snapshot(host_id='node-2').to_dict()).status_code == 403
     assert repo.get_host('node-2') is None
-    assert client.get('/v1/tokens', headers=AD).json()[0]['host_id'] == 'node-1'
+    assert client.get('/v1/tokens', headers=AD).json()['items'][0]['host_id'] == 'node-1'
 
 
 def test_a_token_cannot_be_rebuilt_from_the_database_and_the_signing_key(client, repo):
@@ -170,7 +170,7 @@ def test_jwt_verification_even_when_token_registry_contains_the_token(client,rep
     token=jwt.encode(claims,key if variant!='none' else '',algorithm='HS256' if variant!='none' else 'none')
     with repo.auth_lock():
         repo.add_token(dict(id=tid,token_hash=hashlib.sha256(token.encode()).hexdigest(),user_id=u['id'],generation=repo.get_user(u['id'])['generation'],
-            name='독립 검증',role='read',kind='api',created_at=clock().isoformat(),expires_at=claims.get('exp',now+3600),revoked=False))
+            name='독립 검증',role='read',kind='api',created_at=clock().isoformat(),expires_at=claims.get('exp',now+3600)))
     assert client.get('/v1/hosts',headers=bearer(token)).status_code==(200 if variant=='valid' else 401)
 
 
@@ -247,4 +247,4 @@ def test_api_token_becomes_invalid_after_owner_is_disabled(client):
     assert client.get('/v1/hosts',headers=bearer(token)).status_code==200
     assert client.patch('/v1/users/'+user['id'],headers=AD,json={'active':False}).status_code==200
     assert client.get('/v1/hosts',headers=bearer(token)).status_code==401
-    assert client.get('/v1/tokens',headers=AD).json()[0]['status']=='계정 변경으로 무효'
+    assert client.get('/v1/tokens',headers=AD).json()['items'][0]['status']=='계정 변경으로 무효'

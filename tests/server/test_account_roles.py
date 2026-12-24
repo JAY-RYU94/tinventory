@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
-from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
+from tests.server.access import PASSWORD, STATIC, bearer, create_user, listed_tokens, session
 from tests.server.conftest import dpkg, make_snapshot
 
 ADMIN = bearer(STATIC["admin"])
@@ -119,7 +119,7 @@ def api_token(client, people):
 def test_api_tokens_cannot_outlive_themselves_through_new_accounts_or_tokens(client, people, api_token):
     """관리자 API 토큰으로 관리자 계정이나 더 긴 토큰을 만들면, 그 토큰의 만료와 회수가 소용없어진다."""
     def accounts_and_tokens():
-        return client.get("/v1/users", headers=ADMIN).json(), [token["id"] for token in client.get("/v1/tokens", headers=ADMIN).json()]
+        return client.get("/v1/users", headers=ADMIN).json(), [token["id"] for token in listed_tokens(client)]
 
     before = accounts_and_tokens()
     refused = [
@@ -154,7 +154,7 @@ def test_a_token_is_worth_no_more_than_its_owner_is_now(client, repo, people, ro
     issued = issue(client, ADMIN, role, people[owner]).json()
     repo.update_user(people[owner], state)
     assert client.get("/v1/hosts", headers=bearer(issued["access_token"])).status_code == 401
-    (listed,) = client.get("/v1/tokens", headers=ADMIN).json()
+    (listed,) = listed_tokens(client)
     assert listed["status"] == "계정 변경으로 무효"
 
 
@@ -177,7 +177,7 @@ def test_a_requester_cannot_hold_a_token_that_sees_every_host(client, people):
 def test_requester_tokens_issued_earlier_are_marked_in_the_list(client, repo, people):
     issue(client, ADMIN, "read", people["viewer"])
     repo.add_token(dict(id="old", token_hash="x" * 64, user_id=people["asker"], generation=repo.get_user(people["asker"])["generation"], name="예전 토큰", role="request", kind="api",
-                        created_at="2026-11-01T00:00:00.000000Z", expires_at=2_000_000_000, revoked=False, host_id=None, enrolled=False))
-    listed = {token["name"]: token for token in client.get("/v1/tokens", headers=ADMIN).json()}
+                        created_at="2026-11-01T00:00:00.000000Z", expires_at=2_000_000_000, host_id=None, enrolled=False))
+    listed = {token["name"]: token for token in listed_tokens(client)}
     assert listed["예전 토큰"]["status"] == "유효" and "회수" in listed["예전 토큰"]["notice"]
     assert listed["배포 도구"]["notice"] is None

@@ -16,7 +16,7 @@ from swinventory.server import enrollment
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import RepositoryError
 from swinventory.server.repo.sql import SqlInventoryRepository
-from tests.server.access import STATIC, bearer, create_user, session
+from tests.server.access import STATIC, bearer, create_user, listed_tokens, session
 from tests.server.conftest import TEST_DB_URL, make_snapshot
 
 KEY = "host-token-test-key-" + "k" * 40
@@ -48,11 +48,6 @@ def report(client, headers, clock, host_id="h1", hostname="web01"):
     return client.post("/v1/ingest", headers=headers, json=make_snapshot(host_id=host_id, hostname=hostname, at=clock()).to_dict())
 
 
-def tokens(client, **match):
-    rows = client.get("/v1/tokens", headers=ADMIN).json()
-    return [row for row in rows if all(row[key] == value for key, value in match.items())]
-
-
 def test_enrollment_token_becomes_a_token_for_that_host_only(client, clock):
     assert report(client, SHARED, clock).status_code == 403, "등록 토큰으로는 수집을 보낼 수 없다"
     response = enroll(client)
@@ -62,10 +57,10 @@ def test_enrollment_token_becomes_a_token_for_that_host_only(client, clock):
     assert report(client, own, clock).status_code == 200
     assert report(client, own, clock, host_id="h2").status_code == 403, "다른 서버의 상태를 덮어쓸 수 없다"
     assert client.get("/v1/hosts", headers=own).status_code == 403
-    (row,) = tokens(client, host_id="h1")
+    (row,) = listed_tokens(client, host_id="h1")
     assert (row["role"], row["status"], row["expires_at"], row["enrolled"]) == ("ingest", "유효", None, True) and "web01" in row["name"]
     entry = client.get("/v1/audit?action=token.create", headers=ADMIN).json()["items"][0]
-    assert (entry["actor_name"], entry["address"], entry["target_id"]) == ("등록 토큰", "192.0.2.7", row["id"])
+    assert (entry["actor_name"], entry["address"], entry["target_id"]) == ("환경변수 수집 토큰", "192.0.2.7", row["id"])
     assert entry["detail"]["after"]["host_id"] == "h1" and response.json()["token"] not in str(entry)
 
 
@@ -73,7 +68,7 @@ def test_host_token_never_expires_but_can_be_revoked(client, clock):
     own = enrolled(client)
     clock.advance(days=4000)
     assert report(client, own, clock).status_code == 200
-    (row,) = tokens(client, host_id="h1")
+    (row,) = listed_tokens(client, host_id="h1")
     client.delete(f"/v1/tokens/{row['id']}", headers=ADMIN)
     assert report(client, own, clock).status_code == 401
     assert report(client, enrolled(client), clock).status_code == 200, "회수한 뒤에는 다시 등록할 수 있다"
@@ -92,7 +87,7 @@ def test_installer_that_lost_the_response_can_retry(client, clock):
     lost = enrolled(client)
     again = enrolled(client)
     assert report(client, lost, clock).status_code == 401 and report(client, again, clock).status_code == 200
-    assert [row["status"] for row in tokens(client, host_id="h1")].count("유효") == 1
+    assert [row["status"] for row in listed_tokens(client, host_id="h1")].count("유효") == 1
 
 
 def test_token_issued_by_an_administrator_is_not_replaced(client):
@@ -120,13 +115,13 @@ def test_enrollment_token_revoked_while_the_request_waits_is_refused(client, rep
     @contextmanager
     def revoked_first():
         with original():
-            repo.revoke_token(issued["id"])
+            repo.revoke_tokens("2026-11-05T00:00:00.000000Z", ids=[issued["id"]])
             yield
 
     monkeypatch.setattr(repo, "auth_lock", revoked_first)
     assert enroll(client, headers=bearer(issued["access_token"])).status_code == 401
     monkeypatch.undo()
-    assert tokens(client, host_id="h1") == []
+    assert listed_tokens(client, host_id="h1") == []
 
 
 @pytest.mark.parametrize("body", [{"host_id": "", "hostname": "a"}, {"host_id": "h\n1", "hostname": "a"}, {"host_id": " h1", "hostname": "a"},
@@ -203,14 +198,14 @@ def test_last_use_is_recorded_for_api_tokens_without_writing_every_time(client, 
     own, writes = enrolled(client), []
     original = repo.touch_token
     monkeypatch.setattr(repo, "touch_token", lambda *args: (writes.append(args), original(*args))[1])
-    assert tokens(client, host_id="h1")[0]["last_used_at"] is None
+    assert listed_tokens(client, host_id="h1")[0]["last_used_at"] is None
     for _ in range(3):
         report(client, own, clock)
         clock.advance(minutes=1)
-    assert len(writes) == 1 and tokens(client, host_id="h1")[0]["last_used_at"] == "2026-11-05T00:00:00.000000Z"
+    assert len(writes) == 1 and listed_tokens(client, host_id="h1")[0]["last_used_at"] == "2026-11-05T00:00:00.000000Z"
     clock.advance(minutes=30)
     report(client, own, clock)
-    assert tokens(client, host_id="h1")[0]["last_used_at"] == "2026-11-05T00:33:00.000000Z"
+    assert listed_tokens(client, host_id="h1")[0]["last_used_at"] == "2026-11-05T00:33:00.000000Z"
 
 
 def test_browser_sessions_do_not_write_a_last_use(client, repo, monkeypatch):
@@ -283,4 +278,4 @@ def test_simultaneous_enrollments_leave_exactly_one_valid_token(shared, clock):
 
     with ThreadPoolExecutor(6) as pool:
         assert set(pool.map(attempt, range(6))) == {201}
-    assert [row["status"] for row in tokens(client, host_id="h1")].count("유효") == 1
+    assert [row["status"] for row in listed_tokens(client, host_id="h1")].count("유효") == 1

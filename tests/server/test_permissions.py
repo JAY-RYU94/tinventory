@@ -40,6 +40,7 @@ READ = {
 }
 ADMIN = {
     ("GET", "/v1/users"), ("POST", "/v1/users"), ("PATCH", "/v1/users/{user_id}"), ("GET", "/v1/tokens"), ("POST", "/v1/tokens"),
+    ("POST", "/v1/tokens/revoke"), ("GET", "/v1/ingest/refused"),
     ("DELETE", "/v1/users/{user_id}/sessions"), ("DELETE", "/v1/users/{user_id}/mfa"),
     ("DELETE", "/v1/tokens/{token_id}"), ("GET", "/v1/audit"), ("PUT", "/v1/hosts/{host_id}/tags"), ("DELETE", "/v1/hosts/{host_id}"),
     ("PUT", "/v1/settings/kernel-policy"), ("GET", "/v1/settings/ai"), ("PUT", "/v1/settings/ai"), ("POST", "/v1/settings/ai/test"),

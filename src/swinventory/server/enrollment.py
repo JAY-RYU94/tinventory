@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from swinventory.server.accounts import Accounts
-from swinventory.server.accounts.tokens import TokenStatus
+from swinventory.server.accounts.tokens import ENV_TOKEN
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Collector
 
@@ -47,21 +47,21 @@ class HostEnrollment:
                 raise InvalidEnrollmentToken
             self._release(host_id, record)
             name = f"{hostname[:80]} (자동 등록)"
-            issued = self._accounts.tokens.issue_host_token(host_id, name)
-            record("token.create", "token", issued["id"], after={"name": name, "role": "ingest", "host_id": host_id, "expires_at": None})
+            enrolled_with = collector.token_id or ENV_TOKEN
+            issued = self._accounts.tokens.issue_host_token(host_id, name, enrolled_with)
+            record("token.create", "token", issued["id"],
+                   after={"name": name, "role": "ingest", "host_id": host_id, "expires_at": None, "enrolled_with": enrolled_with})
         return issued["access_token"]
 
     def _release(self, host_id: str, record: Recorder) -> None:
         """새 토큰을 내주기 전에 이 호스트의 이전 토큰을 회수한다. 한 번이라도 쓴 토큰이 살아 있으면 내주지 않는다.
 
-        쓰지 않은 토큰은 응답을 받지 못한 설치의 흔적이다. 키가 바뀌어 무효가 된 토큰도 회수해 두어야 키를 되돌릴 때 살아나지 않는다."""
-        status = self._accounts.tokens.status_of
-        alive = [token for token in self._repo.host_tokens(host_id) if status(token) in (TokenStatus.VALID, TokenStatus.KEY_CHANGED)]
-        if any(self._usable(token) and (not token["enrolled"] or token["last_used_at"] is not None) for token in alive):
+        쓰지 않은 토큰은 응답을 받지 못한 설치의 흔적이다. 키가 바뀌어 무효가 된 토큰도 회수해 두어야 키를 되돌릴 때 살아나지 않고,
+        만료된 토큰도 회수해 두어야 새 토큰을 받은 서버를 만료로 알리지 않는다."""
+        previous = [token for token in self._repo.host_tokens(host_id) if token["revoked_at"] is None]
+        if any(self._usable(token) and (not token["enrolled"] or token["last_used_at"] is not None) for token in previous):
             raise AlreadyEnrolled
-        for token in alive:
-            self._repo.revoke_token(token["id"])
-            record("token.revoke", "token", token["id"], before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
+        self._accounts.tokens.revoke(record, ids=[token["id"] for token in previous])
 
     def _usable(self, token: dict[str, Any] | None) -> bool:
         return token is not None and self._accounts.tokens.in_force(token)

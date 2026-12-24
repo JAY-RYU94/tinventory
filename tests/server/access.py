@@ -44,10 +44,12 @@ def change_password(client, headers: dict[str, str], current: str, new: str) -> 
 
 
 def listed_tokens(client, *, admin: str = STATIC["admin"], **where) -> list[dict]:
-    """토큰 목록 가운데 열의 값이 where 와 같은 것."""
-    response = client.get("/v1/tokens", headers=bearer(admin))
+    """토큰 목록 가운데 where 에 맞는 것(목록 API 의 조건이거나 열의 값)."""
+    response = client.get("/v1/tokens", headers=bearer(admin), params={"page_size": 200})
     assert response.status_code == 200, response.text
-    return [row for row in response.json() if all(row[column] == value for column, value in where.items())]
+    page = response.json()
+    assert page["total"] == len(page["items"]), "한 쪽에 다 들어오지 않았다"
+    return [row for row in page["items"] if all(row[column] == value for column, value in where.items())]
 
 
 class Phone:
