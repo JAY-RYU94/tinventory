@@ -7,6 +7,7 @@ $stubs = @{
     'Test-Administrator'   = 'function Test-Administrator { -not (Test-Path /t/not-admin) }'
     # 0=Administrators, 1=LOCAL SERVICE, 그 밖의 uid=일반 사용자
     'Get-Owner'            = 'function Get-Owner([string]$Path) {
+        if (Test-Path /t/before-owner) { /bin/sh /t/before-owner $Path }; if (-not (Test-Path -LiteralPath $Path)) { throw "경로를 찾을 수 없습니다: $Path" }
         $uid = [int](/usr/bin/stat -c %u $Path)
         [pscustomobject]@{ Sid = switch ($uid) { 0 { "S-1-5-32-544" } 1 { "S-1-5-19" } default { "S-1-5-21-1-2-3-$uid" } }; Name = "uid-$uid" }
     }'
@@ -27,7 +28,7 @@ foreach ($function in $functions | Sort-Object { $_.Extent.StartOffset } -Descen
 [IO.File]::WriteAllText('/t/install.ps1', $source)
 
 $global:Calls = [Collections.Generic.List[string]]::new()
-$global:Task = $null
+$global:Task = $global:OtherTask = $null
 $global:LastRun = @{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011 }
 function global:Start-Sleep { }
 # 진짜 ScheduledTasks 모듈처럼 호출한 스크립트의 $ErrorActionPreference 를 보지 못하고, 실패는 계속 진행하는 오류로 알린다.
@@ -37,12 +38,15 @@ New-Module -Name FakeScheduledTasks {
     function New-ScheduledTaskAction { [CmdletBinding()] param($Execute, $Argument) @{ Execute = $Execute; Argument = $Argument } }
     function New-ScheduledTaskTrigger { [CmdletBinding()] param([switch]$Once, $At, $RepetitionInterval, $RepetitionDuration, $RandomDelay)
         [pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = [Xml.XmlConvert]::ToString($RepetitionInterval) }; RandomDelay = "$RandomDelay" } }
-    function New-ScheduledTaskPrincipal { [CmdletBinding()] param($UserId, $LogonType, $RunLevel) "$UserId $LogonType $RunLevel" }
+    function New-ScheduledTaskPrincipal { [CmdletBinding()] param($UserId, $LogonType, $RunLevel) [pscustomobject]@{ UserId = $UserId; LogonType = $LogonType; RunLevel = $RunLevel } }
     function New-ScheduledTaskSettingsSet { [CmdletBinding()] param($ExecutionTimeLimit, [switch]$StartWhenAvailable, $MultipleInstances, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries) "$ExecutionTimeLimit" }
     function Register-ScheduledTask { [CmdletBinding()] param($TaskName, $Action, $Trigger, $Principal, $Settings, $Description, [switch]$Force)
         if (Denied Register) { Write-Error '액세스가 거부되었습니다'; return }
         $global:Calls.Add('register'); $global:Task = [pscustomobject]@{ State = 'Ready'; Execute = $Action.Execute; Argument = $Action.Argument; Triggers = @($Trigger); Principal = $Principal; Limit = $Settings } }
-    function Get-ScheduledTask { [CmdletBinding()] param($TaskName) if ($global:Task) { $global:Task } else { Write-Error '작업이 없습니다' } }
+    # 폴더를 정하지 않으면 다른 폴더에 있는 같은 이름의 작업($global:OtherTask)까지 돌려준다
+    function Get-ScheduledTask { [CmdletBinding()] param($TaskName, $TaskPath)
+        $found = @($global:Task) + @(if (-not $TaskPath) { $global:OtherTask }) | Where-Object { $_ }
+        if ($found) { $found } else { Write-Error '작업이 없습니다' } }
     function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskName) [pscustomobject]$global:LastRun }
     function Disable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('disable'); $global:Task.State = 'Disabled' }
     function Enable-ScheduledTask { [CmdletBinding()] param($TaskName) $global:Calls.Add('enable'); $global:Task.State = 'Ready' }
@@ -71,6 +75,7 @@ function Get-Tree {
 
 $results = foreach ($step in [IO.File]::ReadAllText($Steps) | ConvertFrom-Json -AsHashtable) {
     if ($step.sh) { /bin/sh -ec $step.sh; if ($LASTEXITCODE) { throw "준비 명령 실패: $($step.sh)" } }
+    if ($step.ps) { & ([scriptblock]::Create($step.ps)) }
     if ($null -eq $step.args) { continue }
     $global:Calls.Clear()
     [IO.File]::WriteAllText('/t/agent.calls', '')

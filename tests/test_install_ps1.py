@@ -137,14 +137,15 @@ def test_the_script_that_only_runs_on_windows_has_no_syntax_error():
 
 @pytest.fixture
 def installer(tmp_path):
-    """run(단계, …): 문자열은 준비 명령(sh), dict 는 install.ps1 의 인자(이름 앞에 $ 를 붙이면 환경변수). 인자를 준 단계마다 결과를 돌려준다."""
+    """run(단계, …): 문자열은 준비 명령(sh, $global: 로 시작하면 PowerShell), dict 는 install.ps1 의 인자(이름 앞에 $ 를 붙이면 환경변수).
+    인자를 준 단계마다 결과를 돌려준다."""
     (tmp_path / "v1.exe").write_text(V1)
     (tmp_path / "v2.exe").write_text(V2)
 
     def run(*steps, script=SCRIPTS / "install.ps1"):
         plan = [{"sh": "cp /in/*.exe /t; echo enroll-token-0001 > /t/enroll-token"}]
         for step in steps:
-            plan.append({"sh": step} if isinstance(step, str) else
+            plan.append({"ps" if step.startswith("$global:") else "sh": step} if isinstance(step, str) else
                         {"args": {k: v for k, v in step.items() if k[0] != "$"}, "env": {k[1:]: v for k, v in step.items() if k[0] == "$"}})
         (tmp_path / "steps.json").write_text(json.dumps(plan))
         r = subprocess.run(["docker", "run", "--rm", "--add-host", "host.docker.internal:host-gateway", "--tmpfs", "/t:exec",
@@ -194,10 +195,16 @@ def test_everything_is_private_from_the_start(installer):
     assert all(result.calls.index(f"mkdir {folder} {rights[folder]}") < result.calls.index(f"acl {DATA}/new-agent.json ReadAndExecute") for folder in (DATA, SPOOL, LOGS))
 
 
+def test_a_folder_that_was_already_there_becomes_private_before_anything_is_stored(installer):
+    result, = installer(f"mkdir -p {SPOOL} {INSTALL}", FIRST)
+    stored = result.calls.index(f"acl {INSTALL}/new-swinventory-agent.exe ReadAndExecute")
+    assert result.code == 0 and {f"acl {INSTALL} ReadAndExecute", f"acl {DATA} ReadAndExecute", f"acl {SPOOL} Modify"} <= set(result.calls[:stored]), result.calls
+
+
 def test_collection_runs_only_as_a_limited_scheduled_task(installer):
     result, = installer(FIRST)
     assert result.task["Execute"] == EXE and result.task["Argument"] == f'collect --require-delivery --config "{CONFIG}"'
-    assert result.task["Principal"] == "LOCALSERVICE ServiceAccount Limited"
+    assert result.task["Principal"] == {"UserId": "LOCALSERVICE", "LogonType": "ServiceAccount", "RunLevel": "Limited"}
     assert result.task["Triggers"][0]["Repetition"]["Interval"] == "PT1H"
     assert [call for call in result.calls if " " not in call] == ["register", "start"]
     assert [line for line in result.agent.splitlines() if line.startswith("argv: collect")] == [f"argv: collect --require-delivery --config {CONFIG}"]
@@ -286,6 +293,13 @@ def test_a_token_written_in_the_config_gives_way_to_the_issued_one(installer):
     assert replaced.tree[TOKEN]["text"] == "host-token-0001"
 
 
+def test_the_token_file_is_still_known_after_the_config_was_deleted(installer):
+    # 깨진 설정은 지우고 다시 실행하라고 안내한다. 이미 쓴 토큰은 서버가 다시 내주지 않으므로 에이전트가 저장된 것을 찾아야 한다
+    first, again = installer(FIRST, f"rm {CONFIG}", FIRST)
+    assert f'"token_file": "{TOKEN}"' in again.agent and again.code == 0, again.out
+    assert config(again) == config(first) and again.tree[TOKEN] == first.tree[TOKEN]
+
+
 def test_no_enroll_stores_the_given_token_without_asking_the_server(installer):
     result, = installer({**FIRST, "NoEnroll": True, "NoTask": True})
     assert result.code == 0, result.out
@@ -320,6 +334,21 @@ def test_a_broken_config_is_not_overwritten(installer, broken):
     assert second.calls == [] and second.agent == ""
 
 
+@pytest.mark.parametrize("home", ["/t/pf", "/t/pf64"])
+def test_a_32_bit_powershell_uses_the_same_program_folder(installer, home):
+    result, = installer("mkdir -p /t/pf64", {**FIRST, **({"$ProgramW6432": home} if home != "/t/pf" else {})})
+    assert result.code == 0 and result.task["Execute"] == f"{home}/swinventory/swinventory-agent.exe", result.out
+
+
+def test_an_interrupted_upgrade_is_finished_by_running_it_again(installer):
+    # 작업을 끄고 파일을 바꾸다가 강제로 끝난 상태
+    first, again = installer(FIRST, "$global:Task.State = 'Disabled'", f"cp /t/v2.exe {EXE}; echo half > {INSTALL}/new-swinventory-agent.exe",
+                             f"for f in token agent.json ca.pem client.pem client.key; do echo stale > {DATA}/new-$f; done", UPGRADE)
+    assert again.code == 0, again.out
+    assert again.tree[TOKEN] == first.tree[TOKEN] and config(again) == config(first) and again.tree[EXE]["text"] == V2
+    assert again.task["State"] == "Ready" and not [path for path in again.tree if "/new-" in path]
+
+
 # --- 다른 사용자가 먼저 만든 폴더 ---------------------------------------------------------
 
 @pytest.mark.parametrize("prepare,named", [
@@ -332,6 +361,7 @@ def test_a_broken_config_is_not_overwritten(installer, broken):
     (f"mkdir -p {LOGS}; ln /t/enroll-token {LOGS}/agent.log; chown 1001 {LOGS}/agent.log", f"{LOGS}/agent.log"),
     (f"mkdir -p {SPOOL}/rejected; chown 1 {SPOOL} {SPOOL}/rejected; ln -s /t/enroll-token {SPOOL}/rejected/a.json", f"{SPOOL}/rejected/a.json"),
     (f"mkdir {DATA}; echo x > {TOKEN}; chown 1 {TOKEN}", TOKEN),                       # 수집 계정은 보관함과 로그만 만든다
+    (f"mkdir {DATA}; ln /t/enroll-token {DATA}/new-token", f"{DATA}/new-token"),       # 하드 링크: 쓰면 다른 이름으로 읽힌다
 ])
 def test_a_folder_prepared_by_another_user_is_refused_untouched(installer, prepare, named):
     result, = installer(prepare, FIRST)
@@ -339,10 +369,38 @@ def test_a_folder_prepared_by_another_user_is_refused_untouched(installer, prepa
     assert result.calls == [] and result.agent == "" and TOKEN not in {p for p, node in result.tree.items() if node["text"] == "host-token-0001"}
 
 
-def test_a_folder_that_appears_while_installing_is_refused(installer):
-    result, = installer(f"echo 'mkdir -p {DATA}; chown 1001 {DATA}' > /t/race", FIRST)
+def test_nothing_is_deleted_through_a_refused_link(installer):
+    files = "swinventory-agent.exe token agent.json ca.pem client.pem client.key".split()
+    linked = f"mkdir /t/tmp/elsewhere; for f in {' '.join(files)}; do echo keep > /t/tmp/elsewhere/new-$f; done; ln -s /t/tmp/elsewhere {DATA}; ln -s /t/tmp/elsewhere {INSTALL}"
+    for result in installer(linked, FIRST, {**FIRST, "ServerUrl": "http://inventory.example.com"}, {"Uninstall": True, "Purge": True}):
+        assert result.code == 1, result.out
+        assert {path for path in texts(result) if "/elsewhere/" in path} == {f"/t/tmp/elsewhere/new-{name}" for name in files}
+
+
+@pytest.mark.parametrize("appears", [f"mkdir -p {DATA}; chown 1001 {DATA}", f"[ -e {DATA} ] || ln -s /t/tmp/elsewhere {DATA}"])
+def test_a_folder_that_appears_while_installing_is_refused(installer, appears):
+    result, = installer("mkdir /t/tmp/elsewhere", f"echo '{appears}' > /t/race", FIRST)
     assert result.code == 1 and DATA in result.out
     assert result.agent == "" and not texts(result).keys() & {TOKEN, CONFIG, EXE}
+    assert not [call for call in result.calls if call.startswith(f"acl {DATA}")]        # 링크라면 다른 폴더의 권한을 바꾸게 된다
+    assert not [path for path in result.tree if path.startswith("/t/tmp/elsewhere/")]
+
+
+def test_what_someone_put_into_an_open_folder_before_it_became_private_is_found(installer):
+    result, = installer(f"mkdir {DATA}", f"echo 'echo x > {CONFIG}; chown 1001 {CONFIG}' > /t/race", FIRST)
+    assert result.code == 1 and f"{CONFIG} " in result.out and result.agent == "", result.out
+
+
+def test_the_suggested_command_does_not_contain_a_name_someone_else_chose(installer):
+    # 큰따옴표 안의 $( ) 는 관리자가 붙여 넣으면 실행된다
+    result, = installer(f"mkdir {DATA}; touch '{DATA}/$(evil)'; chown 1001 '{DATA}/$(evil)'", FIRST)
+    assert result.code == 1 and "$(evil) " in result.out
+    assert re.findall(r'icacls "([^"]*)"', result.out) == [DATA]
+
+
+def test_a_snapshot_sent_while_the_folder_is_checked_does_not_stop_the_upgrade(installer):
+    _, second = installer(FIRST, f"echo '{{}}' > {SPOOL}/a.json; echo '[ $1 != {SPOOL}/a.json ] || rm -f $1' > /t/before-owner", UPGRADE)
+    assert second.code == 0, second.out
 
 
 def test_files_left_by_the_collecting_account_do_not_block_an_upgrade(installer):
@@ -395,6 +453,27 @@ def test_a_task_that_cannot_be_registered_or_removed_is_reported(installer):
     assert remove.tree[EXE] == upgrade.tree[EXE] and TOKEN in remove.tree                      # 남은 작업이 없는 파일을 실행하지 않게
 
 
+# 일반 사용자도 같은 이름의 작업을 만들 수 있다
+THEIR_TASK = ("[pscustomobject]@{ State = 'Ready'; Execute = 'calc'; Argument = ''; Principal = [pscustomobject]@{ LogonType = 'Interactive' };"
+              " Triggers = @([pscustomobject]@{ Repetition = [pscustomobject]@{ Interval = 'P31D' } }) }")
+
+
+def test_a_task_someone_else_registered_first_is_removed_not_taken_over(installer):
+    # 덮어 등록하면 그 작업의 주기와 권한이 남는다
+    result, = installer(f"$global:Task = {THEIR_TASK}", FIRST)
+    assert result.code == 0, result.out
+    assert result.calls.index("unregister") < result.calls.index("register")
+    assert result.task["Execute"] == EXE and result.task["Triggers"][0]["Repetition"]["Interval"] == "PT1H"
+    untouched, = installer(f"$global:Task = {THEIR_TASK}", {**FIRST, "NoTask": True})
+    assert untouched.code == 0 and "unregister" not in untouched.calls and untouched.task["Execute"] == "calc", untouched.out
+
+
+def test_a_task_of_the_same_name_in_another_folder_is_ignored(installer):
+    install, remove = installer(f"$global:OtherTask = {THEIR_TASK}", FIRST, {"Uninstall": True})
+    assert install.code == 0 and [call for call in install.calls if " " not in call] == ["register", "start"], install.out
+    assert install.task["Triggers"][0]["Repetition"]["Interval"] == "PT1H" and remove.code == 0
+
+
 def test_a_task_that_is_not_running_does_not_hold_back_an_upgrade_or_removal(installer):
     _, upgrade, remove = installer(FIRST, "touch /t/deny-Stop", UPGRADE, {"Uninstall": True})
     assert upgrade.code == 0 and upgrade.tree[EXE]["text"] == V2, upgrade.out
@@ -407,6 +486,8 @@ def test_no_task_prepares_files_and_leaves_the_task_as_it_was(installer):
     _, second = installer(FIRST, {**UPGRADE, "NoTask": True})
     assert second.code == 0 and second.tree[EXE]["text"] == V2, second.out
     assert second.task["State"] == "Ready" and "register" not in second.calls and "start" not in second.calls
+    _, off = installer(FIRST, "$global:Task.State = 'Disabled'", {**UPGRADE, "NoTask": True})
+    assert off.code == 0 and off.task["State"] == "Disabled" and "꺼져 있고" in off.out and "꺼져 있고" not in second.out
 
 
 # --- 첫 수집 -------------------------------------------------------------------------
@@ -457,7 +538,10 @@ def test_uninstall_keeps_the_data_unless_purged(installer):
 
 
 def test_purge_does_not_follow_links_or_delete_what_others_made(installer):
-    linked, theirs = installer(f"mkdir /t/pd/precious; echo keep > /t/pd/precious/file; ln -s /t/pd/precious {DATA}", {"Uninstall": True, "Purge": True},
-                               f"rm {DATA}; mkdir {DATA}; echo keep > {DATA}/file; chown -R 1001 {DATA}", {"Uninstall": True, "Purge": True})
+    linked, theirs, nested = installer(
+        f"mkdir /t/pd/precious; echo keep > /t/pd/precious/file; ln -s /t/pd/precious {DATA}", {"Uninstall": True, "Purge": True},
+        f"rm {DATA}; mkdir {DATA}; echo keep > {DATA}/file; chown -R 1001 {DATA}", {"Uninstall": True, "Purge": True},
+        f"chown -R 0 {DATA}; mkdir {LOGS}; ln -s /t/pd/precious {LOGS}/old", {"Uninstall": True, "Purge": True})
     assert linked.code == 1 and linked.tree["/t/pd/precious/file"]["text"] == "keep\n" and DATA in linked.out
     assert theirs.code == 1 and theirs.tree[f"{DATA}/file"]["text"] == "keep\n"
+    assert nested.code == 1 and nested.tree[f"{DATA}/file"]["text"] == "keep\n" and f"{LOGS}/old" in nested.out
