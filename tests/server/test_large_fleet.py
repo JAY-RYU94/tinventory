@@ -20,8 +20,9 @@ postgres = (TEST_DB_URL or "").startswith("postgresql")
 @pytest.fixture
 def client(repo, clock, service):
     for n in range(FLEET):
+        address = f"{n // 250}.{n % 250 + 1}"
         service.ingest(make_snapshot(host_id=f"h{n}", hostname=f"web{n:03}", packages=[dpkg("bash", "5.2")],
-                                     interfaces=[iface(addresses=(f"10.0.{n // 250}.{n % 250 + 1}/16",))], ports=[port("tcp", 22)]))
+                                     interfaces=[iface(addresses=(f"10.0.{address}/16",))], ports=[port("tcp", 22), port("tcp", 8125, f"127.0.{address}")]))
     clock.advance(hours=1)
     service.ingest(make_snapshot(host_id="h1", hostname="web001", at=clock(), packages=[dpkg("bash", "5.3")]))
     if not postgres:
@@ -67,6 +68,15 @@ def test_one_page_does_not_read_everything_about_every_host(client, repo, monkey
     monkeypatch.setattr(repo, "list_hosts", lambda *args: pytest.fail("모든 서버의 모든 값을 읽는다"))
     for path in ("/v1/hosts/h1", "/v1/events", "/v1/overview"):
         assert client.get(path, headers=bearer(STATIC["read"])).status_code == 200, path
+
+
+def test_a_question_about_some_ports_does_not_read_every_port(client, repo, monkeypatch):
+    """포트는 서버마다 수십 개라 가장 큰 표다. 모두 읽으면 서버 7만 대에서 개요 하나에 20초가 든다."""
+    read, list_ports = [], repo.list_ports
+    monkeypatch.setattr(repo, "list_ports", lambda *args, **options: read.append(rows := list_ports(*args, **options)) or rows)
+    for path in ("/v1/overview", "/v1/network/ports", "/v1/network/listening?port=80", "/v1/network/listening?notable=true", "/v1/network/listening?host=h1"):
+        assert client.get(path, headers=bearer(STATIC["read"])).status_code == 200, path
+    assert [(r["host_id"], r["port"]) for rows in read for r in rows] == [("h1", 22), ("h1", 8125)]
 
 
 @pytest.mark.parametrize("values", [[], ["b"], ["한글", "it's", 'quo"te', "back\\slash"], [str(n) for n in range(70_000)]])
