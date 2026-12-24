@@ -6,6 +6,7 @@ import re
 import shutil
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -216,12 +217,13 @@ for last; do :; done
 case "$1" in
   enable) [ -e "$units/$last" ] && : > "$BOX/timers/$last" ;;
   disable) [ -e "$units/$last" ] && rm "$BOX/timers/$last" ;;
+  reset-failed) shift; for unit; do rm -f "$BOX/failed/$unit"; done ;;
   stop) cp "$BOX/root/usr/local/lib/swinventory/swinventory-agent.pyz" "$BOX/stopped-agent" 2>/dev/null || : ;;
   start)
     unit=$units/$2
     status=0; $(sed -n 's/^ExecStart=//p' "$unit") 2>> "$BOX/journal" || status=$?
     echo "$status" > "$BOX/$2.status"
-    case " 0 $(sed -n 's/^SuccessExitStatus=//p' "$unit") " in *" $status "*) ;; *) echo "Job for $2 failed" >&2; exit 1 ;; esac ;;
+    case " 0 $(sed -n 's/^SuccessExitStatus=//p' "$unit") " in *" $status "*) ;; *) : > "$BOX/failed/$2"; echo "Job for $2 failed" >&2; exit 1 ;; esac ;;
   show)
     value=
     case "$3" in
@@ -286,7 +288,8 @@ class Box:
             (self.bin / name).chmod(0o755)
         (path / "accounts").touch()
         (path / "timers").mkdir()
-        for folder in ("run/systemd/system", "etc/systemd/system", "usr/local/lib", "var/lib", "sys/class/dmi/id"):
+        (path / "failed").mkdir()
+        for folder in ("run/systemd/system", "etc/systemd/system", "usr/local/lib", "var/lib", "var/run", "sys/class/dmi/id"):
             (self.root / folder).mkdir(parents=True)
         text = re.sub(r"^([A-Z_]+)=/", r"\1=ROOT/", SCRIPT.read_text(encoding="utf-8"), flags=re.M)
         assert not re.findall(r"(?<!\w)/(?:usr/local/lib|etc|var|run|sys)/", text)      # 이 컴퓨터의 파일을 건드리지 않는다
@@ -334,8 +337,9 @@ class Box:
     def tree(self) -> dict:
         return {str(p.relative_to(self.root)): (oct(p.stat().st_mode), p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")}
 
-    def timers(self) -> set:
-        return {timer.name for timer in (self.path / "timers").iterdir()}
+    def units_in(self, state: str) -> set:
+        """systemd 가 기억하는 유닛. state 는 timers(켜진 타이머)나 failed(마지막 실행이 실패한 유닛)."""
+        return {unit.name for unit in (self.path / state).iterdir()}
 
     def log(self, name: str) -> list:
         path = self.path / name
@@ -370,7 +374,8 @@ def test_first_install_stores_the_issued_token_and_starts_collecting(box, shell)
     assert collect["argv"][0] == str(box.agent) and "--require-delivery" in collect["argv"]
     assert collect["config"] == box.config() and collect["token"] == HOST_TOKEN + "\n"
     assert box.log("runuser") == ["swinventory"]                      # 등록은 수집 계정으로, 첫 수집은 정기 수집과 같은 유닛으로 한다
-    assert "OnCalendar=*:0/30\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+    timer = (box.units / "swinventory.timer").read_text(encoding="utf-8").splitlines()
+    assert {"OnCalendar=*:0/30", "RandomizedDelaySec=10min", "Persistent=true"} <= set(timer)      # 서버들이 한꺼번에 보내지 않고, 꺼져 있던 동안의 것은 켜질 때 수집한다
     assert "Fri 2026-12-25 02:00:00 UTC" in r.stdout and "collect 의 안내" in r.stdout + r.stderr
 
 
@@ -393,6 +398,7 @@ def test_installed_files_are_private_to_root_and_the_account(box, umask):
     modes = {name: mode for name, (mode, _) in box.tree().items()}
     assert [modes[f"etc/swinventory/{name}"] for name in ("token", "agent.json", "client.key", "client.pem")] == ["0o100640"] * 4
     assert modes["etc/swinventory"] == "0o40750" and modes["var/lib/swinventory"] == "0o40750" and modes["usr/local/lib/swinventory"] == "0o40755"
+    assert f"chgrp swinventory {box.conf}" in box.log("owners")
     for line in box.log("install"):
         assert "-o root" in line or line.endswith("var/lib/swinventory"), line
         assert "-g swinventory" in line or "/etc/swinventory" not in line, line
@@ -405,7 +411,7 @@ def test_the_unit_can_read_projects_in_home_folders_but_not_write_there(box):
     assert "ProtectHome=read-only" in unit
     assert {"User=swinventory", "NoNewPrivileges=true", "CapabilityBoundingSet=", "PrivateTmp=true", "PrivateDevices=true", "ProtectSystem=strict",
             f"ReadWritePaths={box.state}", "ProtectKernelTunables=true", "ProtectKernelModules=true", "ProtectControlGroups=true", "TimeoutStartSec=300",
-            "LimitDATA=1G"} <= set(unit)
+            "LimitDATA=1G", "UMask=0077"} <= set(unit)
 
 
 def test_without_systemd_the_first_collection_runs_as_the_account(box):
@@ -608,6 +614,14 @@ def test_plain_http_is_allowed_only_for_the_address_it_was_asked_for(box):
     assert box.config()["server_url"] == URL and "allow_insecure_http" not in box.config()
 
 
+def test_the_agent_next_to_the_script_is_used_by_default(box):
+    box.existing()
+    (box.path / "release").mkdir()
+    box.script = Path(shutil.copy(box.script, box.path / "release"))
+    shutil.copy(box.new, box.path / "release" / "swinventory-agent.pyz")
+    assert box.run().returncode == 0 and box.agent.read_bytes() == box.new.read_bytes()
+
+
 @pytest.mark.parametrize("sha,code", [("0" * 64, 1), (None, 0)])
 def test_the_hash_given_with_a_local_file_is_checked(box, sha, code):
     box.existing()
@@ -651,9 +665,9 @@ exec {Path(sys.base_prefix) / 'bin' / 'python3'} -c 'import sys; sys.version_inf
 
 
 def test_account_and_interpreter_chosen_before_are_kept(box):
-    python = box.path / "python3.99"
+    python = box.bin / "python3.99"
     python.symlink_to(Path(sys.base_prefix) / "bin" / "python3")
-    assert box.install("--user", "collector", "--python", python).returncode == 0
+    assert box.install("--user", "collector", "--python", "bin/python3.99").returncode == 0
     (box.path / "state-owner").write_text("collector\n")
     assert box.run("--pyz", box.new).returncode == 0
     unit = (box.units / "swinventory.service").read_text(encoding="utf-8")
@@ -740,6 +754,12 @@ def test_intervals_are_judged_by_systemd(box, interval, code):
     assert r.returncode == code, r.stderr
 
 
+def test_an_old_systemd_judges_the_interval_only_after_the_timer_is_enabled(box):
+    (box.bin / "systemd-analyze").write_text("#!/bin/sh\necho 'Unknown operation calendar.' >&2\nexit 1\n")
+    assert box.install("--interval", "Mon *-*-* 03:00:00").returncode == 0
+    assert "OnCalendar=Mon *-*-* 03:00:00\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+
+
 def test_a_timer_without_a_next_run_is_a_failure(box):
     r = box.install(FAKE_NEXT="")
     assert r.returncode == 1 and "swinventory.timer" in r.stderr
@@ -786,7 +806,8 @@ def test_the_helper_comes_from_the_verified_agent_and_runs_before_the_first_coll
     assert steps.index("start swinventory-containers.service") < steps.index("start swinventory.service")
     assert (box.helper / "collection_status.txt").exists() and "런타임" not in r.stderr
     assert oct(box.helper.stat().st_mode) == "0o42750"              # setgid 가 없으면 헬퍼가 만든 파일을 에이전트가 읽지 못한다
-    assert box.timers() == {"swinventory.timer", "swinventory-containers.timer"}
+    assert box.units_in("timers") == {"swinventory.timer", "swinventory-containers.timer"}
+    assert "OnUnitActiveSec=15min\n" in (box.units / "swinventory-containers.timer").read_text(encoding="utf-8")
     unit = (box.units / "swinventory-containers.service").read_text(encoding="utf-8").splitlines()
     assert {"ProtectSystem=strict", "NoNewPrivileges=true", "RestrictAddressFamilies=AF_UNIX", f"ReadWritePaths={box.helper}", "TimeoutStartSec=300"} <= set(unit)
 
@@ -797,6 +818,14 @@ def test_a_helper_that_missed_a_runtime_is_only_a_warning(box):
     assert r.returncode == 0 and "WARN" in r.stderr and "swinventory-containers" in r.stderr
 
 
+def test_a_docker_client_without_a_local_daemon_is_not_a_container_host(box):
+    (box.bin / "docker").write_text("#!/bin/sh\n")
+    (box.bin / "docker").chmod(0o755)
+    assert box.install().returncode == 0 and not box.helper.exists()
+    os.mknod(box.root / "var/run/docker.sock", stat.S_IFSOCK | 0o600)
+    assert box.run("--pyz", box.new).returncode == 0 and box.helper.exists()
+
+
 def test_declining_containers_is_remembered(box):
     """업그레이드가 root 로 도는 헬퍼를 말없이 되살리면 안 된다."""
     crictl(box)
@@ -804,10 +833,10 @@ def test_declining_containers_is_remembered(box):
     for args in (["--no-containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
         assert not box.helper.exists() and not list(box.units.glob("swinventory-containers.*")) and not (box.agent.parent / "containers-helper.sh").exists()
-        assert box.timers() == {"swinventory.timer"}
+        assert box.units_in("timers") == {"swinventory.timer"} and "stop swinventory-containers.service" in box.log("systemctl")
     for args in (["--containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
-        assert box.helper.exists() and len(list(box.units.glob("swinventory-containers.*"))) == 2 and len(box.timers()) == 2
+        assert box.helper.exists() and len(list(box.units.glob("swinventory-containers.*"))) == 2 and len(box.units_in("timers")) == 2
 
 
 def test_the_serial_follows_the_firmware_unless_it_has_none(box):
@@ -848,11 +877,12 @@ def test_a_new_account_that_comes_with_other_groups_is_not_used(box):
 
 def test_uninstall_stops_collection_and_keeps_settings_unless_purged(box):
     crictl(box)
-    assert box.install().returncode == 0
+    assert box.install(FAKE_COLLECT="1", FAKE_HELPER="1").returncode == 1 and box.units_in("failed") == {"swinventory.service", "swinventory-containers.service"}
     (box.path / "systemctl").unlink()
     r = box.run("--uninstall")
     assert r.returncode == 0, r.stderr
-    assert not box.agent.parent.exists() and not box.helper.exists() and not list(box.units.iterdir()) and box.timers() == set()
+    assert not box.agent.parent.exists() and not box.helper.exists() and not list(box.units.iterdir())
+    assert box.units_in("timers") == box.units_in("failed") == set()
     assert box.token() == HOST_TOKEN + "\n" and box.state.exists() and not (box.path / "deleted").exists()
     steps = box.log("systemctl")
     assert next(i for i, step in enumerate(steps) if step.startswith("stop ") and "swinventory.service" in step) < steps.index("daemon-reload")
