@@ -22,6 +22,7 @@ from swinventory.server.repo.hosts import EventSort
 from swinventory.server.repo.software import Direction
 from swinventory.server.timeutil import normalize_ts
 
+_NO_HOST = "호스트를 찾을 수 없습니다. 목록에서 다시 고르세요."
 _HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
 _KERNEL_SEARCH = ("hostname", "host_id", "asset_no")                          # 커널 호스트 목록 q 가 보는 열
 _HOST_CSV = ["hostname", "host_id", "asset_no", "kind", "domain", "ips", "os_name", "running", "kernel_compliant", "reboot_required",
@@ -84,7 +85,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
     def host(host_id: str, scope: HostScope = Depends(access.host_scope)) -> dict:
         detail = repo.host_detail(host_id) if scope.allows(host_id) else None
         if detail is None:
-            raise HTTPException(404, "host not found")
+            raise HTTPException(404, _NO_HOST)
         cutoff = stale_before()
         with_status(detail["host"], cutoff)
         for row in detail["source_freshness"]:  # 지금 보이는 값이 오래된 수집기. 꺼진 수집기는 보이는 값이 없다
@@ -102,20 +103,20 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
     def snapshots(host_id: str, limit: int = Query(50, ge=1, le=500)) -> list[dict]:
         """이 호스트로 받은 스냅샷을 누가 어디서 보냈는가. token_id 가 null 이면 환경변수로 정한 공용 토큰이다."""
         if repo.get_host(host_id) is None:
-            raise HTTPException(404, "host not found")
+            raise HTTPException(404, _NO_HOST)
         return repo.list_snapshots(host_id, limit)
 
     @router.put("/hosts/{host_id}/tags", dependencies=admin)
     @retry_once_on(DeadlockError)
     def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):
-            raise HTTPException(422, "tag key 1~64자(':' 불가), value 255자 이하")
+            raise HTTPException(422, "태그 이름은 ':' 없이 1~64자, 값은 255자까지 적으세요.")
         if any(has_control(k) or has_control(v) for k, v in tags.items()):
-            raise HTTPException(422, "tag 에 제어문자를 넣을 수 없다")
+            raise HTTPException(422, "태그에 제어문자를 넣을 수 없습니다. 지우고 다시 저장하세요.")
         with repo.transaction():
             previous = repo.set_tags(host_id, tags)
             if previous is None:
-                raise HTTPException(404, "host not found")
+                raise HTTPException(404, _NO_HOST)
             record("host.tags", "host", host_id, before=previous, after=tags)
         return {"tags": tags}
 
@@ -126,7 +127,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         with repo.transaction():
             host = repo.get_host(host_id)
             if host is None or not repo.delete_host(host_id, normalize_ts(clock())):
-                raise HTTPException(404, "host not found")
+                raise HTTPException(404, _NO_HOST)
             record("host.delete", "host", host_id, before={"hostname": host.hostname, "os_name": host.os_name, "first_seen": host.first_seen,
                                                            "last_seen": host.last_seen})
         return {"deleted": host_id}

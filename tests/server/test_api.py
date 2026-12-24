@@ -107,6 +107,23 @@ def test_overview(client, clock):
     assert (o["healthy_count"], o["stale_count"], o["error_count"]) == (0, 3, 0)
 
 
+@pytest.mark.parametrize("method, path", [("get", "/v1/hosts/none"), ("get", "/v1/hosts/none/snapshots"), ("put", "/v1/hosts/none/tags"),
+                                          ("delete", "/v1/hosts/none"), ("get", "/v1/images/none"), ("get", "/v1/k8s/clusters/none"),
+                                          ("put", "/v1/k8s/clusters/none/name"), ("get", "/v1/software/none")])
+def test_what_is_missing_is_said_in_words_a_person_can_act_on(client, method, path):
+    response = client.request(method, path, headers=AD, **({"json": {"name": "prod"}} if method == "put" else {}))
+    assert response.status_code == 404 and "찾을 수 없습니다" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("tags, says", [({"a:b": "x"}, "':'"), ({"": "x"}, "1~64자"), ({"k" * 65: "x"}, "1~64자"), ({"team": "x" * 256}, "255자"), ({"team": "a\x1bb"}, "제어문자")])
+def test_a_wrong_tag_is_refused_with_the_rule_it_breaks(client, tags, says):
+    refused = client.put("/v1/hosts/h1/tags", json=tags, headers=AD)
+    assert refused.status_code == 422 and says in refused.json()["detail"] and refused.json()["detail"].endswith("요.")
+    for query in ("env", ":prod"):
+        unread = client.get("/v1/hosts", params={"tag": query}, headers=RD)
+        assert unread.status_code == 422 and "이름:값" in unread.json()["detail"]
+
+
 def test_tags_roundtrip_and_filter(client):
     seed(client)
     r = client.put("/v1/hosts/a/tags", json={"team": "infra", "env": "prod"}, headers=AD)
