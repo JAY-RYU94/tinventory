@@ -276,6 +276,7 @@ function Get-IssuedToken([string]$Received) {
     $process.StandardInput.Close()
     $issued = $process.StandardOutput.ReadToEnd().Trim()
     $process.WaitForExit()
+    if (Test-Path -LiteralPath $LogFile) { Set-PrivateAcl $LogFile 'Modify' }   # 방금 관리자로 남긴 기록을 다음 설치가 다른 사용자의 파일로 보지 않게 한다
     if ($errors.Result) { [Console]::Error.Write($errors.Result) }
     if ($process.ExitCode) {
         Fail "이 서버를 등록하지 못해 설치된 에이전트와 설정은 바꾸지 않았습니다. 위의 이유를 해결한 뒤 다시 실행하세요. 기록: $LogFile" `

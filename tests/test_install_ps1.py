@@ -351,6 +351,14 @@ def test_files_left_by_the_collecting_account_do_not_block_an_upgrade(installer)
     assert second.tree[f"{SPOOL}/a.json"]["uid"] == 1
 
 
+def test_the_log_written_while_enrolling_does_not_block_the_next_run(installer):
+    # 관리자가 만든 개체의 기본 소유자를 Administrators 가 아니라 만든 사람으로 정한 정책이 있다
+    failed, again = installer(f"echo 'echo 이유 > {LOGS}/agent.log; chown 1001 {LOGS}/agent.log; exit 3' > /t/enroll.sh", FIRST, "rm /t/enroll.sh", FIRST)
+    assert failed.code == 3 and failed.tree[f"{LOGS}/agent.log"]["text"] == "이유\n"
+    assert again.code == 0, again.out
+    assert f"acl {LOGS}/agent.log Modify" in failed.calls                              # 수집 계정도 이어서 쓴다
+
+
 # --- 에이전트 파일의 검증과 교체 ------------------------------------------------------------
 
 def test_the_hash_is_checked_for_a_local_file_too(installer):
