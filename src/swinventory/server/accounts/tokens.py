@@ -1,0 +1,105 @@
+"""회수할 수 있는 JWT. 서명만 믿지 않고 DB 의 상태(회수·만료·계정 세대)를 요청마다 확인한다."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import secrets
+from datetime import datetime, timedelta
+from typing import Any, Callable
+
+import jwt
+
+from swinventory.server.accounts.base import AccountPart
+from swinventory.server.repo.base import InventoryRepository, RepositoryError
+from swinventory.server.timeutil import normalize_ts
+
+ISSUER, AUDIENCE = "swinventory", "swinventory-api"
+SESSION_HOURS = 8
+USE_RECORD_INTERVAL = timedelta(minutes=30)  # 마지막 사용 시각을 다시 적는 간격
+
+log = logging.getLogger("swinventory.server")
+
+
+def roles_of(principal: dict[str, Any]) -> set[str]:
+    """요청자에게는 조회 역할이 없다. 지정된 호스트로 응답을 거르는 라우트만 요청자를 받는다(auth.HostScope)."""
+    if principal["role"] == "admin":
+        return {"admin", "request", "read"} if principal["kind"] == "session" else {"admin", "read"}
+    return {principal["role"]}
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class TokenRegistry(AccountPart):
+    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], signing_key: Callable[[], bytes]):
+        super().__init__(repo, clock)
+        self._signing_key = signing_key
+
+    def issue(self, user: dict[str, Any] | None, role: str, kind: str, name: str, hours: int | None, host_id: str | None = None,
+              *, enrolled: bool = False) -> dict[str, Any]:
+        """hours 가 None 이면 만료가 없다. nonce 는 DB 에 남기지 않는다 — DB 와 서명 키를 모두 얻어도 토큰을 다시 만들 수 없다."""
+        now = self.now()
+        expires_at = None if hours is None else now + hours * 3600
+        tid = secrets.token_hex(16)
+        claims = dict(iss=ISSUER, aud=AUDIENCE, sub=user["id"] if user else "service", jti=tid,
+                      iat=now, nbf=now, scope=role, kind=kind, nonce=secrets.token_urlsafe(24))
+        if expires_at is not None:
+            claims["exp"] = expires_at
+        token = jwt.encode(claims, self._signing_key(), algorithm="HS256")
+        self.repo.add_token(dict(id=tid, token_hash=_digest(token), user_id=user["id"] if user else None,
+            generation=user["generation"] if user else 0, name=name, role=role, kind=kind,
+            created_at=self.at(), expires_at=expires_at, revoked=False, host_id=host_id, enrolled=enrolled))
+        return dict(id=tid, access_token=token, token_type="bearer", expires_in=None if hours is None else hours * 3600,
+                    expires_at=expires_at, role=role)
+
+    def start_session(self, user: dict[str, Any]) -> dict[str, Any]:
+        return self.issue(user, user["role"], "session", "웹 로그인", SESSION_HOURS)
+
+    def issue_host_token(self, host_id: str, name: str) -> dict[str, Any]:
+        """등록한 에이전트에 내주는 토큰: 그 호스트의 수집만 할 수 있고 만료가 없다."""
+        return self.issue(None, "ingest", "api", name, None, host_id, enrolled=True)
+
+    def principal(self, token: str) -> dict[str, Any] | None:
+        """유효한 토큰의 행과 주인의 지금 상태. 하나라도 어긋나면 None."""
+        if len(token) > 8192 or token.count(".") != 2:
+            return None
+        try:
+            claims = jwt.decode(token, self._signing_key(), algorithms=["HS256"], issuer=ISSUER, audience=AUDIENCE,
+                options={"require": ["iat", "nbf", "sub", "jti", "iss", "aud"], "verify_exp": False, "verify_iat": False, "verify_nbf": False})
+            now = self.now()
+            if any(type(claims[k]) is not int for k in ("iat", "nbf")) or claims["nbf"] > now or claims["iat"] > now:
+                return None
+            row = self.repo.find_token(_digest(token))
+            if not row or not self.in_force(row) or (row["id"], row["expires_at"]) != (claims["jti"], claims.get("exp")):
+                return None
+            if (claims.get("scope"), claims.get("kind"), claims["sub"]) != (row["role"], row["kind"], row["user_id"] or "service"):
+                return None
+            if row["user_id"] and (not row["user_active"] or row["generation"] != row["user_generation"] or (row["role"] == "admin" and row["user_role"] != "admin")):
+                return None
+            return row
+        except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
+            return None
+
+    def in_force(self, token: dict[str, Any]) -> bool:
+        """회수되지 않았고 기한 안인가. 기한이 없는 토큰은 한 호스트에 고정된 수집 토큰만 인정한다."""
+        if token["revoked"]:
+            return False
+        if token["expires_at"] is None:
+            return token["role"] == "ingest" and token["host_id"] is not None
+        return token["expires_at"] > self.now()
+
+    def note_use(self, principal: dict[str, Any]) -> None:
+        """API 토큰의 마지막 사용 시각. 요청마다 쓰지는 않는다.
+
+        첫 사용은 등록을 다시 받아도 되는지 정하는 근거이므로 기록하지 못하면 요청을 실패시킨다. 그 뒤의 기록은 참고용이다."""
+        if principal["kind"] != "api":
+            return
+        now, last = self.clock(), principal["last_used_at"]
+        if last is None:
+            self.repo.touch_token(principal["id"], normalize_ts(now))
+        elif last <= normalize_ts(now - USE_RECORD_INTERVAL):
+            try:
+                self.repo.touch_token(principal["id"], normalize_ts(now))
+            except RepositoryError as exc:
+                log.warning("토큰 사용 시각을 남기지 못했다: %s", exc)

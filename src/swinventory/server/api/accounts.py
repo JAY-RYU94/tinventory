@@ -1,13 +1,14 @@
 """ID/PW 로그인, 관리자 계정·JWT 발급/회수. 비밀번호·토큰 원문은 조회 응답에 포함하지 않는다."""
 from typing import Literal
 
+from anyio import sleep
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
-from swinventory.server.accounts import Accounts
+from swinventory.server.accounts import Accounts, compute
 from swinventory.server.api.models import HostId
 from swinventory.server.audit import Recorder
-from swinventory.server.auth import Access, Caller
+from swinventory.server.auth import Access, Caller, client_address
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
 
 
@@ -50,20 +51,26 @@ def bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
+def json_only(request: Request) -> None:
+    """브라우저는 다른 사이트의 JSON 요청을 보내기 전에 서버에 물어보지만 양식은 그냥 보낸다. 받으면 남의 주소로 틀린 로그인을 보낼 수 있다."""
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "로그인 요청은 JSON 으로 보내세요(Content-Type: application/json).")
+
+
 def build_router(accounts: Accounts, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
     admin = [Depends(access.admin)]
 
-    @router.post("/auth/login")
+    @router.post("/auth/login", dependencies=[Depends(json_only)])
     async def login(request: Request):
-        ip = request.client.host if request.client else "unknown"
-        accounts.record_login_ip_attempt(ip)
+        address = client_address(request)
         try:
             body = Login.model_validate(await request.json())
         except (TypeError, ValueError, ValidationError):
+            await compute(accounts.malformed_login, address)
             raise HTTPException(422, "입력값의 형식과 길이를 확인하세요.") from None
-        password = body.password.get_secret_value()
-        return accounts.login(body.username, password, ip, ip_attempt_recorded=True)
+        await sleep(await compute(accounts.admit, body.username, address))
+        return await compute(accounts.login, body.username, body.password.get_secret_value(), address)
 
     @router.get("/auth/me")
     def me(caller: Caller = Depends(access.signed_in)):
@@ -80,8 +87,8 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return {"ok": True}
 
     @router.post("/auth/password", dependencies=[Depends(access.signed_in)])
-    def password(body: Password, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        accounts.change_password(bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), record)
+    async def password(body: Password, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        await compute(accounts.change_password, bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), record)
         return {"ok": True}
 
     @router.get("/users", dependencies=admin)
@@ -89,26 +96,17 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return accounts.repo.list_users()
 
     @router.post("/users", status_code=201, dependencies=admin)
-    def new_user(body: NewUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        with accounts.admin(bearer(authorization)):
-            user = accounts.create_user(body.username, body.password.get_secret_value(), body.role)
-            record("user.create", "user", user["id"], after={k: user[k] for k in ("username", "role", "active")})
-            return user
+    async def new_user(body: NewUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        return await compute(accounts.create_user, bearer(authorization), body.username, body.password.get_secret_value(), body.role, record)
 
     @router.patch("/users/{user_id}", dependencies=admin)
-    def change_user(user_id: str, body: ChangeUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+    async def change_user(user_id: str, body: ChangeUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         values = body.model_dump(exclude_unset=True)
         if any(v is None for v in values.values()):
             raise HTTPException(422, "값을 비워서 변경할 수 없습니다.")
         if body.password is not None:
             values["password"] = body.password.get_secret_value()
-        with accounts.admin(bearer(authorization)):
-            before = accounts.repo.get_user(user_id) or {}
-            user = accounts.update_user(user_id, dict(values))
-            shown = ("username", "role", "active")
-            record("user.update", "user", user_id, before={k: before[k] for k in shown},
-                   after={**{k: user[k] for k in shown}, **({"password": "초기화"} if "password" in values else {})})
-            return user
+        return await compute(accounts.update_user, bearer(authorization), user_id, values, record)
 
     @router.get("/tokens", dependencies=admin)
     def tokens():
@@ -116,7 +114,7 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         rows = accounts.repo.list_tokens()
         for row in rows:
             user = users.get(row["user_id"])
-            row["status"] = ("회수됨" if row["revoked"] else "만료" if not accounts.in_force(row)
+            row["status"] = ("회수됨" if row["revoked"] else "만료" if not accounts.tokens.in_force(row)
                 else "계정 변경으로 무효" if row["user_id"] and (not user or not user["active"] or user["generation"] != row["generation"])
                 else "유효")
         return rows

@@ -1,0 +1,208 @@
+"""계정: 로그인, 사용자 변경, 토큰 발급 권한.
+
+계정 변경과 토큰 발급의 경쟁은 저장소의 auth_lock 으로 직렬화한다. 비밀번호 계산은 잠금 밖에서 하고,
+그 사이에 바뀔 수 있는 것은 잠금 안에서 다시 확인한다. 계산이 들어 있는 메서드는 passwords.compute 로 부른다.
+"""
+from __future__ import annotations
+
+import re
+import secrets
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any, Callable, Iterator, Mapping
+
+from fastapi import HTTPException
+
+from swinventory.server.accounts.base import AccountPart
+from swinventory.server.accounts.limits import LoginLimits
+from swinventory.server.accounts.passwords import check_password, password_hash, password_matches
+from swinventory.server.accounts.tokens import TokenRegistry, roles_of
+from swinventory.server.audit import Recorder
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, InventoryRepository
+from swinventory.server.secrets import SecretBox
+
+_USER = re.compile(r"[a-z0-9][a-z0-9._-]{2,63}\Z")
+DEFAULT_TOKEN_HOURS = 24
+_AUDITED = ("username", "role", "active")
+
+
+def username_key(username: str) -> str:
+    value = username.strip().lower()
+    if not _USER.fullmatch(value):
+        raise HTTPException(422, "ID는 영문 소문자·숫자·점·밑줄·하이픈으로 3~64자입니다.")
+    return value
+
+
+def public_user(user: dict[str, Any]) -> dict[str, Any]:
+    return {k: user[k] for k in ("id", "username", "role", "active", "created_at")}
+
+
+class Accounts(AccountPart):
+    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], box: Callable[[], SecretBox], env: Mapping[str, str]):
+        super().__init__(repo, clock)
+        self.box = box
+        key = env.get("SWINV_JWT_SECRET", "")
+        if key and len(key.encode()) < 32:
+            raise ValueError("SWINV_JWT_SECRET 는 32바이트 이상이어야 합니다.")
+        self._key = key.encode() if key else None
+        self.tokens = TokenRegistry(repo, clock, self.signing_key)
+        self.limits = LoginLimits(repo, clock)
+        self.legacy_roles: Callable[[str], set[str]] = lambda _: set()
+        username, password = env.get("SWINV_ADMIN_USERNAME"), env.get("SWINV_ADMIN_PASSWORD")
+        if bool(username) != bool(password):
+            raise ValueError("SWINV_ADMIN_USERNAME 과 SWINV_ADMIN_PASSWORD 는 함께 설정하세요.")
+        if username and password and not repo.list_users():
+            first = self._new_user(username, password, "admin")
+            with repo.auth_lock():
+                if not repo.list_users():
+                    repo.create_user(first)
+
+    def signing_key(self) -> bytes:
+        return self._key if self._key is not None else self.box().derive_key(b"swinventory.jwt.hs256.v1")
+
+    # --- 권한 ---
+
+    def principal(self, token: str) -> dict[str, Any] | None:
+        return self.tokens.principal(token)
+
+    @contextmanager
+    def admin(self, token: str) -> Iterator[None]:
+        with self.repo.auth_lock():
+            # 의존성 통과 후 잠금을 기다리는 동안 회수·권한 변경됐을 수 있다.
+            principal = self.principal(token)
+            if "admin" not in (self.legacy_roles(token) | (roles_of(principal) if principal else set())):
+                raise HTTPException(403, "관리자 권한이 필요합니다.")
+            yield
+
+    def ensure_admin_token_actor(self, at: str) -> None:
+        """Under auth_lock, create the non-login identity used by configured admin tokens."""
+        if self.repo.get_user(ADMIN_TOKEN_ACTOR_ID) is None:
+            self.repo.create_user(dict(id=ADMIN_TOKEN_ACTOR_ID, username="관리자 토큰", password_hash="",
+                role="read", active=False, generation=1, created_at=at))
+
+    # --- 로그인 ---
+
+    def admit(self, username: str, address: str) -> float:
+        """비밀번호를 보기 전에 기다릴 시간(초). 이 주소에서 이미 막혔으면 429."""
+        name = username.strip().lower()
+        if refusal := self.limits.refusal(name, address):
+            raise refusal
+        return self.limits.delay(name)
+
+    def malformed_login(self, address: str) -> None:
+        """읽을 수 없는 요청도 주소의 실패로 센다."""
+        with self.repo.auth_lock():
+            refusal = self.limits.address_refusal(address)
+            if refusal is None:
+                self.limits.malformed(address)
+        if refusal:
+            raise refusal
+
+    def login(self, username: str, password: str, address: str) -> dict[str, Any]:
+        name = username.strip().lower()
+        if refusal := self.limits.refusal(name, address):
+            raise refusal
+        user = self.repo.get_user(name, by_name=True) if _USER.fullmatch(name) else None
+        correct = password_matches(password, user["password_hash"] if user else "")
+        with self.repo.auth_lock():
+            refusal = self.limits.refusal(name, address)  # 동시에 보낸 다른 시도가 그새 한도를 채웠을 수 있다
+            if refusal is None:
+                current = self._unchanged(user) if correct else None
+                if current:
+                    self.limits.passed(name, address)
+                    return self.tokens.start_session(current)
+                self.limits.failed(name, address)
+                refusal = HTTPException(401, "ID 또는 비밀번호가 올바르지 않습니다.")
+        raise refusal  # 잠금 안에서 던지면 방금 센 실패도 취소된다
+
+    def _unchanged(self, user: dict[str, Any]) -> dict[str, Any] | None:
+        """비밀번호를 계산하는 동안 막히거나 비밀번호가 바뀌지 않았으면 지금의 사용자."""
+        current = self.repo.get_user(user["id"])
+        return current if current and current["active"] and current["password_hash"] == user["password_hash"] else None
+
+    # --- 사용자 ---
+
+    def _member(self, user_id: str) -> dict[str, Any]:
+        user = self.repo.get_user(user_id) if user_id != ADMIN_TOKEN_ACTOR_ID else None
+        if user is None:
+            raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+        return user
+
+    def _new_user(self, username: str, password: str, role: str) -> dict[str, Any]:
+        username = username_key(username)
+        check_password(password)
+        return dict(id=secrets.token_hex(16), username=username, password_hash=password_hash(password), role=role,
+                    active=True, generation=1, created_at=self.at())
+
+    def create_user(self, token: str, username: str, password: str, role: str, record: Recorder) -> dict[str, Any]:
+        user = self._new_user(username, password, role)
+        with self.admin(token):
+            if self.repo.get_user(user["username"], by_name=True):
+                raise HTTPException(409, "이미 사용 중인 ID입니다.")
+            self.repo.create_user(user)
+            record("user.create", "user", user["id"], after={k: user[k] for k in _AUDITED})
+        return public_user(user)
+
+    def update_user(self, token: str, user_id: str, changes: dict[str, Any], record: Recorder) -> dict[str, Any]:
+        """changes: role, active, password 가운데 바꿀 것만."""
+        if not changes:
+            raise HTTPException(422, "변경할 값을 입력하세요.")
+        values = {k: v for k, v in changes.items() if k != "password"}
+        if "password" in changes:
+            self._member(user_id)
+            check_password(changes["password"])
+            values["password_hash"] = password_hash(changes["password"])
+        with self.admin(token):
+            before = self._member(user_id)
+            if before["active"] and before["role"] == "admin" and (values.get("active") is False or values.get("role", "admin") != "admin"):
+                if sum(u["active"] and u["role"] == "admin" for u in self.repo.list_users()) <= 1:
+                    raise HTTPException(409, "마지막 활성 관리자는 권한을 내리거나 비활성화할 수 없습니다.")
+            after = self._save(before, values)
+            record("user.update", "user", user_id, before={k: before[k] for k in _AUDITED},
+                   after={**{k: after[k] for k in _AUDITED}, **({"password": "초기화"} if "password" in changes else {})})
+        return public_user(after)
+
+    def _save(self, user: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+        """계정이 바뀌면 세대를 올려 이미 나간 토큰을 모두 무효로 만든다."""
+        values = {**values, "generation": user["generation"] + 1}
+        self.repo.update_user(user["id"], values)
+        if "password_hash" in values:
+            self.limits.forget(user["username"])
+        return {**user, **values}
+
+    def change_password(self, token: str, current: str, new: str, record: Recorder) -> None:
+        """본인이 바꾼다. 훔친 세션으로 현재 비밀번호를 알아내지 못하게 틀린 횟수를 센다."""
+        check_password(new)
+        principal = self.principal(token)
+        if not principal or principal["kind"] != "session":
+            raise HTTPException(403, "ID·비밀번호로 로그인한 사용자만 변경할 수 있습니다.")
+        user = self.repo.get_user(principal["user_id"])
+        if refusal := self.limits.confirmation_refusal(user["username"]):
+            raise refusal
+        encoded = password_hash(new) if password_matches(current, user["password_hash"]) else None
+        with self.repo.auth_lock():
+            if self.principal(token) is None:
+                raise HTTPException(401, "로그인이 끝났습니다. 다시 로그인하세요.", headers={"WWW-Authenticate": "Bearer"})
+            refusal = self.limits.confirmation_refusal(user["username"])
+            if refusal is None and encoded is None:
+                self.limits.confirmation_failed(user["username"])
+                refusal = HTTPException(400, "현재 비밀번호가 올바르지 않습니다.")
+            if refusal is None:
+                self._save(user, {"password_hash": encoded})
+                record("user.password_change", "user", user["id"], after={"username": user["username"], "password": "변경"})
+        if refusal:
+            raise refusal
+
+    # --- 토큰 발급 ---
+
+    def issue_api(self, name: str, role: str, user_id: str | None, hours: int | None, host_id: str | None = None) -> dict[str, Any]:
+        """hours 를 비우면 호스트에 고정된 수집 토큰은 만료가 없고, 나머지는 하루다."""
+        user = self.repo.get_user(user_id) if user_id else None
+        if role != "ingest" and (not user or not user["active"] or (role == "admin" and user["role"] != "admin")
+                                  or (role == "request" and user["role"] not in ("request", "admin"))):
+            raise HTTPException(422, "활성 사용자를 선택하고 사용자 권한 범위 안에서 발급하세요.")
+        if role == "ingest" and user_id:
+            raise HTTPException(422, "수집 토큰은 사용자 없이 발급하세요.")
+        if hours is None and host_id is None:
+            hours = DEFAULT_TOKEN_HOURS
+        return self.tokens.issue(user, role, "api", name, hours, host_id)

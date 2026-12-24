@@ -1,8 +1,8 @@
-"""사용자·토큰·로그인 시도 SQL. 상태 변경은 auth_lock 안에서 직렬화한다."""
+"""사용자·토큰·로그인 실패 SQL. 상태 변경은 auth_lock 안에서 직렬화한다."""
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Collection
 
 from sqlalchemy import delete, insert, select, update
 
@@ -29,8 +29,8 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
 
     def list_users(self) -> list[dict[str, Any]]:
         with self._conn() as c:
-            cols = [v for v in S.users.c if v.name not in {"password_hash", "failed_logins", "locked_until"}]
-            members = select(*cols).where(S.users.c.id != ADMIN_TOKEN_ACTOR_ID).order_by(S.users.c.username)
+            u = S.users.c
+            members = select(u.id, u.username, u.role, u.active, u.generation, u.created_at).where(u.id != ADMIN_TOKEN_ACTOR_ID).order_by(u.username)
             return [dict(row) for row in c.execute(members).mappings()]
 
     def create_user(self, values: dict[str, Any]) -> None:
@@ -83,24 +83,23 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
             row = c.execute(select(*self._token_columns()).where(token)).mappings().first()
             return dict(row) if row else None
 
-    def login_attempt(self, key: str, now: int) -> int:
-        """해시된 IP/사용자 키의 15분 창을 센다. 만료 행은 같이 정리한다."""
-        with self._conn(write=True) as c:
-            c.execute(delete(S.login_attempts).where(S.login_attempts.c.started_at <= now - 900))
-            row = c.execute(select(S.login_attempts).where(S.login_attempts.c.key == key)).mappings().first()
-            if row:
-                count = row["count"] + 1
-                c.execute(update(S.login_attempts).where(S.login_attempts.c.key == key).values(count=count))
-            else:
-                count = 1
-                c.execute(insert(S.login_attempts).values(key=key, started_at=now, count=count))
-            return count
+    def login_failures(self, keys: Collection[str], since: int) -> dict[str, tuple[int, int]]:
+        t = S.login_attempts
+        with self._conn() as c:
+            rows = c.execute(select(t.c.key, t.c.started_at, t.c.count).where(t.c.key.in_(keys), t.c.started_at > since))
+            return {key: (started_at, count) for key, started_at, count in rows}
 
-    def forgive_login_attempt(self, key: str) -> None:
-        attempt = S.login_attempts
-        with self._conn(write=True) as c:
-            c.execute(update(attempt).where(attempt.c.key == key).values(count=attempt.c.count - 1))
+    def add_login_failure(self, key: str, subject: str, now: int, since: int) -> None:
+        t = S.login_attempts
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(delete(t).where(t.c.started_at <= since))
+            if not c.execute(update(t).where(t.c.key == key).values(count=t.c.count + 1)).rowcount:
+                c.execute(insert(t).values(key=key, subject=subject, started_at=now, count=1))
 
-    def clear_login_attempt(self, key: str) -> None:
+    def clear_login_failures(self, key: str) -> None:
         with self._conn(write=True) as c:
             c.execute(delete(S.login_attempts).where(S.login_attempts.c.key == key))
+
+    def clear_user_login_failures(self, subject: str) -> None:
+        with self._conn(write=True) as c:
+            c.execute(delete(S.login_attempts).where(S.login_attempts.c.subject == subject))

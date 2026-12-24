@@ -248,7 +248,6 @@ users = Table("users", metadata,
     Column("id", String(32), primary_key=True), Column("username", String(64), nullable=False, unique=True),
     Column("password_hash", Text, nullable=False), Column("role", String(16), nullable=False),
     Column("active", Boolean, nullable=False), Column("generation", Integer, nullable=False),
-    Column("failed_logins", Integer, nullable=False), Column("locked_until", Integer, nullable=False),
     Column("created_at", _TS, nullable=False))
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
@@ -262,8 +261,10 @@ access_tokens = Table("access_tokens", metadata,
     Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
     Column("last_used_at", _TS))
 Index("ix_access_tokens_host", access_tokens.c.host_id)
+# 비밀번호 확인에 실패한 횟수. key 는 세는 단위(주소, 사용자와 주소 …)의 해시, subject 는 사용자 ID 의 해시(사용자와 무관하면 빈 값)다.
 login_attempts = Table("login_attempts", metadata,
-    Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+    Column("key", String(64), primary_key=True), Column("subject", String(64), nullable=False, default=""),
+    Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
 
 # 관리자가 지정한 업무용 분류가 자동 수집된 패키지 유형보다 우선한다.
 software_preapprovals = Table("software_preapprovals", metadata,

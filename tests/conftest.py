@@ -8,15 +8,15 @@ from __future__ import annotations
 import pytest
 
 try:
-    from swinventory.server import accounts
+    from swinventory.server.accounts import passwords
 except ImportError:  # 에이전트만 설치한 환경(server extra 없음)에서도 tests/agent 는 돌아야 한다
-    accounts = None
+    passwords = None
 
-PRODUCTION_KDF_ITERATIONS = accounts.ITERATIONS if accounts else None
+PRODUCTION_KDF_ITERATIONS = passwords.ITERATIONS if passwords else None
 TEST_KDF_ITERATIONS = 1_000
 
-if accounts:  # 모듈·세션 범위 픽스처가 만든 해시와도 맞아야 하므로 테스트마다가 아니라 처음 한 번 바꾼다
-    accounts.ITERATIONS = TEST_KDF_ITERATIONS
+if passwords:  # 모듈·세션 범위 픽스처가 만든 해시와도 맞아야 하므로 테스트마다가 아니라 처음 한 번 바꾼다
+    passwords.ITERATIONS = TEST_KDF_ITERATIONS
 
 
 def pytest_configure(config):
@@ -25,5 +25,5 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def _production_kdf(request, monkeypatch):
-    if "real_kdf" in request.keywords and accounts:
-        monkeypatch.setattr(accounts, "ITERATIONS", PRODUCTION_KDF_ITERATIONS)
+    if "real_kdf" in request.keywords and passwords:
+        monkeypatch.setattr(passwords, "ITERATIONS", PRODUCTION_KDF_ITERATIONS)

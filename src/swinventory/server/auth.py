@@ -7,11 +7,17 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer
 
+from swinventory.server.accounts.tokens import roles_of
 from swinventory.server.audit import Actor, AuditTrail, Recorder
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
 
 if TYPE_CHECKING:
     from swinventory.server.accounts import Accounts
+
+
+def client_address(request: Request) -> str:
+    """실제 접속 주소. 프록시의 머리글은 앞단에서 이미 풀었다."""
+    return request.client.host if request.client else ""
 
 
 class _BearerHeader(HTTPBearer):
@@ -137,8 +143,8 @@ class Authenticator:
         principal = self.accounts.principal(token)
         if principal is None:
             raise _unauthorized("invalid token")
-        self.accounts.note_use(principal)
-        return Caller(frozenset(self.accounts.roles_of(principal)), principal)
+        self.accounts.tokens.note_use(principal)
+        return Caller(frozenset(roles_of(principal)), principal)
 
     def check(self, request: Request, *roles: str) -> Caller:
         """라우트 의존성을 거치지 않는 곳(본문 관문, MCP)의 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
@@ -184,14 +190,10 @@ class Authenticator:
         dependency.required_role = "read"
         return dependency
 
-    @staticmethod
-    def _address(request: Request) -> str:
-        return request.client.host if request.client else ""
-
     def recorder(self, trail: AuditTrail) -> Callable[..., Recorder]:
         """변경한 사람을 감사 기록에 묶는다. 권한 판정은 하지 않는다(라우트의 다른 의존성이 한다)."""
         def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Recorder:
-            address, principal = self._address(request), caller.principal
+            address, principal = client_address(request), caller.principal
             if principal is None:
                 known = (ADMIN_TOKEN_ACTOR_ID, "환경변수 토큰") if "admin" in caller.roles else (None, "등록 토큰")
                 return Recorder(trail, Actor("static", *known, address))
@@ -208,7 +210,7 @@ class Authenticator:
             token = self._allow(caller, ("ingest",)).principal or {}
             if scoped and token.get("host_id") is None:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다. 에이전트의 enroll 명령으로 이 서버를 등록하세요.")
-            return Collector(token.get("host_id"), token.get("id", ""), self._address(request), token.get("expires_at"))
+            return Collector(token.get("host_id"), token.get("id", ""), client_address(request), token.get("expires_at"))
 
         dependency.required_role = "ingest"
         return dependency

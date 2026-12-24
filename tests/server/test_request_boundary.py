@@ -17,7 +17,7 @@ from starlette.responses import Response
 from swinventory.agent.transport.http import UrllibPoster
 from swinventory.server import app as server_app
 from swinventory.server import middleware
-from swinventory.server.accounts import MAX_LOGIN_ATTEMPTS_PER_IP
+from swinventory.server.accounts.limits import MAX_PER_ADDRESS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
 from swinventory.server.repo.errors import RepositoryBusyError
@@ -329,26 +329,26 @@ def test_login_limit_is_per_client_behind_a_proxy(make_app):
     app = make_app(trusted_proxies=("10.0.0.2",))
     proxy = TestClient(app, client=("10.0.0.2", 50000))
     create_user(proxy, "alice", "read")
-    assert {login(proxy, f"nobody{i}", address="203.0.113.66") for i in range(MAX_LOGIN_ATTEMPTS_PER_IP)} == {401}
+    assert {login(proxy, f"nobody{i}", address="203.0.113.66") for i in range(MAX_PER_ADDRESS)} == {401}
     assert login(proxy, address="203.0.113.9") == 200
     assert login(proxy, "nobody", address="203.0.113.66") == 429, "다른 주소의 성공이 이 주소의 횟수를 줄인다"
     assert login(proxy, address="203.0.113.9") == 200, "한 사람의 실패가 같은 프록시를 쓰는 다른 사람을 막는다"
     direct = TestClient(app, client=("203.0.113.70", 50000))
-    forged = [login(direct, f"nobody{i}", address=f"198.51.100.{i}") for i in range(MAX_LOGIN_ATTEMPTS_PER_IP + 1)]
+    forged = [login(direct, f"nobody{i}", address=f"198.51.100.{i}") for i in range(MAX_PER_ADDRESS + 1)]
     assert forged[-1] == 429, "주소를 지어내 횟수 제한을 피했다"
 
 
 def test_successful_logins_do_not_use_up_the_limit(app):
     client = TestClient(app)
     create_user(client, "alice", "read")
-    assert [login(client) for _ in range(MAX_LOGIN_ATTEMPTS_PER_IP + 3)] == [200] * (MAX_LOGIN_ATTEMPTS_PER_IP + 3)
+    assert [login(client) for _ in range(MAX_PER_ADDRESS + 3)] == [200] * (MAX_PER_ADDRESS + 3)
 
 
 def test_a_successful_login_does_not_forgive_earlier_failures(app):
     """성공할 때마다 지우면 계정 하나를 가진 사람이 횟수 제한 없이 다른 계정의 비밀번호를 시험할 수 있다."""
     client = TestClient(app)
     create_user(client, "alice", "read")
-    assert {login(client, f"nobody{i}") for i in range(MAX_LOGIN_ATTEMPTS_PER_IP - 1)} == {401}
+    assert {login(client, f"nobody{i}") for i in range(MAX_PER_ADDRESS - 1)} == {401}
     assert login(client) == 200
     assert [login(client, "nobody-a"), login(client, "nobody-b"), login(client)] == [401, 429, 429]
 

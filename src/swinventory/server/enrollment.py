@@ -46,7 +46,7 @@ class HostEnrollment:
                 raise InvalidEnrollmentToken
             self._release(host_id, record)
             name = f"{hostname[:80]} (자동 등록)"
-            issued = self._accounts.issue_host_token(host_id, name)
+            issued = self._accounts.tokens.issue_host_token(host_id, name)
             record("token.create", "token", issued["id"], after={"name": name, "role": "ingest", "host_id": host_id, "expires_at": None})
         return issued["access_token"]
 
@@ -60,7 +60,7 @@ class HostEnrollment:
             record("token.revoke", "token", token["id"], before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
 
     def _usable(self, token: dict[str, Any] | None) -> bool:
-        return token is not None and self._accounts.in_force(token)
+        return token is not None and self._accounts.tokens.in_force(token)
 
     def newcomers(self, after: int | None) -> dict[str, Any]:
         """after 커서 뒤에 처음 수집된 서버. 커서를 주지 않으면 지금 위치만 돌려준다."""

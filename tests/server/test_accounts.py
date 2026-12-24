@@ -2,7 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from swinventory.server.app import create_app, ApiSettings
-from swinventory.server.accounts import MAX_LOGIN_ATTEMPTS_PER_IP
+from swinventory.server.accounts.limits import MAX_PER_ADDRESS
 from tests.server.test_api import AD, RD, ING
 from tests.server.conftest import make_snapshot
 
@@ -107,7 +107,7 @@ def test_validation_and_login_lockout(client,clock):
 
 def test_malformed_login_json_counts_toward_ip_attempt_limit(client):
     headers = {"Content-Type": "application/json"}
-    for _ in range(MAX_LOGIN_ATTEMPTS_PER_IP):
+    for _ in range(MAX_PER_ADDRESS):
         response = client.post("/v1/auth/login", content="{", headers=headers)
         assert response.status_code == 422
     limited = client.post("/v1/auth/login", content="{", headers=headers)

@@ -1,15 +1,16 @@
-"""사용자·토큰·로그인 시도 저장소 계약. 상태 변경은 auth_lock 안에서 직렬화한다."""
+"""사용자·토큰·로그인 실패 저장소 계약. 상태 변경은 auth_lock 안에서 직렬화한다."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Collection
 
 from swinventory.server.repo.lookups import AccountLookup
 
 
 class AccountRepository(AccountLookup, ABC):
     @abstractmethod
-    def list_users(self) -> list[dict[str, Any]]: ...
+    def list_users(self) -> list[dict[str, Any]]:
+        """로그인할 수 있는 사용자. 비밀번호 해시는 빠진다."""
 
     @abstractmethod
     def create_user(self, values: dict[str, Any]) -> None: ...
@@ -43,11 +44,15 @@ class AccountRepository(AccountLookup, ABC):
         """회수한 토큰의 정보(해시 제외). 없으면 None."""
 
     @abstractmethod
-    def login_attempt(self, key: str, now: int) -> int: ...
+    def login_failures(self, keys: Collection[str], since: int) -> dict[str, tuple[int, int]]:
+        """키마다 (세기 시작한 시각, 횟수). since 이전에 세기 시작한 것과 없는 키는 빠진다."""
 
     @abstractmethod
-    def forgive_login_attempt(self, key: str) -> None:
-        """이번 시도를 횟수에서 뺀다."""
+    def add_login_failure(self, key: str, subject: str, now: int, since: int) -> None:
+        """이 키의 횟수를 하나 늘린다. since 이전에 세기 시작한 행은 키와 관계없이 지운다."""
 
     @abstractmethod
-    def clear_login_attempt(self, key: str) -> None: ...
+    def clear_login_failures(self, key: str) -> None: ...
+
+    @abstractmethod
+    def clear_user_login_failures(self, subject: str) -> None: ...
