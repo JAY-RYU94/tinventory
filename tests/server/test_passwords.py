@@ -158,6 +158,12 @@ def test_ordinary_long_passwords_need_no_special_characters(client, password):
     assert client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": password}).status_code == 200
 
 
+def test_two_letters_of_an_id_may_appear_in_the_password(client):
+    """두 글자까지 막으면 r.i 같은 ID 를 쓰는 사람은 river 가 든 비밀번호도 정할 수 없다."""
+    user = create_user(client, "r.i", "read")
+    assert client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": "purple lamp under river"}).status_code == 200
+
+
 @pytest.mark.parametrize("password, status", [("7k2m97k2m97k", 200), ("7k2m7k2m7k2m", 422)])
 def test_at_least_five_different_unpredictable_characters_must_remain(client, password, status):
     user = create_user(client, "alice", "read")

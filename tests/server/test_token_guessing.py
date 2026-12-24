@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -79,6 +80,15 @@ def test_expired_or_revoked_tokens_are_not_guesses(app, blocked):
     assert {office.get("/v1/hosts", headers=bearer(issued["access_token"])).status_code for _ in range(LIMIT + 1)} == {401}
     assert office.get("/v1/hosts", headers=READ).status_code == 200
     assert blocked.get("/v1/hosts", headers=bearer(issued["access_token"])).status_code == 401
+
+
+@pytest.mark.parametrize("claims", [{}, {"iss": "elsewhere"}])
+def test_tokens_of_other_systems_are_guesses(app, claims):
+    """다른 시스템의 JWT 를 환경변수 토큰으로 쓰는 곳도 있다. 모양만 보고 세지 않으면 그 토큰은 끝없이 시험할 수 있다."""
+    client = at(app, HOME)
+    foreign = bearer(jwt.encode(claims, "x" * 40, algorithm="HS256"))
+    assert {client.get("/v1/hosts", headers=foreign).status_code for _ in range(LIMIT)} == {401}
+    assert client.get("/v1/hosts", headers=READ).status_code == 429
 
 
 def test_requests_without_a_token_are_not_counted(app):

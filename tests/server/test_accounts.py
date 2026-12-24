@@ -94,7 +94,9 @@ def test_jwt_expiration_tampering_scope_and_revocation(client, clock):
     assert client.delete('/v1/tokens/'+d['id'],headers=AD).status_code == 200
     assert client.get('/v1/hosts',headers=h).status_code == 401
     session=bearer(login(client).json()['access_token'])
-    clock.advance(hours=9)
+    clock.advance(hours=8,seconds=-1)
+    assert client.get('/v1/hosts',headers=session).status_code == 200
+    clock.advance(seconds=1)
     assert client.get('/v1/hosts',headers=session).status_code == 401
     ingest=client.post('/v1/tokens',headers=AD,json={'name':'수집기','role':'ingest','expires_hours':1}).json()
     assert client.get('/v1/hosts',headers=bearer(ingest['access_token'])).status_code == 403
@@ -143,9 +145,10 @@ def test_bootstrap_is_once_only_and_last_admin_cannot_be_removed(repo,clock):
 @pytest.mark.real_kdf
 def test_secrets_are_hashed_and_validation_errors_do_not_reflect_passwords(client,repo):
     import hashlib
-    u=account(client)
+    u,twin=account(client),account(client,'twin')
     assert repo.get_user(u['id'])['password_hash'].startswith('pbkdf2_sha256$600000$')
     assert PASSWORD not in repo.get_user(u['id'])['password_hash']
+    assert repo.get_user(u['id'])['password_hash'] != repo.get_user(twin['id'])['password_hash'], '같은 비밀번호를 쓰는 사람이 드러나지 않는다'
     listed=client.get('/v1/users',headers=AD).text
     assert 'pbkdf2' not in listed and 'hash' not in listed and PASSWORD not in listed
     d=login(client).json()
