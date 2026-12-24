@@ -5,21 +5,26 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Collection, Mapping
+from uuid import uuid4
 
 import anyio
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 if TYPE_CHECKING:
     from swinventory.server.auth import Authenticator
 
+log = logging.getLogger("swinventory.server")
 KIB, MIB = 1024, 1024 * 1024
 CALLER_MAX_AGE = 2.0  # 본문을 이보다 오래 받았으면 토큰을 다시 확인한다(초)
 LINGER_SECONDS = 5.0  # 거절한 뒤 아직 오고 있는 본문을 받아서 버리는 시간
@@ -123,6 +128,43 @@ class LingeringCloseMiddleware(HttpMiddleware):
             await send(message)
 
         await self.app(request.scope, receive_and_track, send_and_close)
+
+
+class UnexpectedErrorMiddleware(HttpMiddleware):
+    """처리하지 못한 예외. 원인은 로그에만 남기고 응답에는 그 기록을 찾을 번호만 준다."""
+
+    async def handle(self, request: Request, receive: Receive, send: Send) -> None:
+        answering = False
+
+        async def watch(message: Message) -> None:
+            nonlocal answering
+            answering = True
+            await send(message)
+
+        try:
+            await self.app(request.scope, receive, watch)
+        except Exception:
+            if answering:
+                raise  # 이미 보낸 응답은 고칠 수 없다. 웹 서버가 원인을 적고 연결을 끊어, 받는 쪽이 잘린 줄 알게 한다
+            number = uuid4().hex[:12]
+            log.exception("오류 %s: %s %s", number, request.method, request.scope["path"])
+            answer = JSONResponse({"detail": f"서버에서 예상하지 못한 오류가 났습니다. 다시 해도 같으면 관리자에게 오류 번호 {number} 를 알려 주세요.",
+                                   "code": "unexpected", "error_id": number}, 500)
+            await answer(request.scope, receive, send)
+
+
+class TrustedProxyMiddleware(ProxyHeadersMiddleware):
+    """믿는 프록시가 전한 접속 주소와 https 여부를 쓴다."""
+
+    _unlisted_seen = False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not self._unlisted_seen and scope["type"] == "http" and scope.get("client") and scope["client"][0] not in self.trusted_hosts \
+                and any(name == b"x-forwarded-for" for name, _ in scope["headers"]):
+            self._unlisted_seen = True
+            log.warning("%s 에서 X-Forwarded-For 머리글이 왔습니다. 이 주소가 프록시라면 SWINV_TRUSTED_PROXIES 에 적으세요. 적지 않으면 모든 사용자가 "
+                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", scope["client"][0])
+        await super().__call__(scope, receive, send)
 
 
 class RejectNulMiddleware(HttpMiddleware):
