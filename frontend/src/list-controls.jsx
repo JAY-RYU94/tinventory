@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { hostOptions } from "./host-groups";
 import { GridSelect } from "./ui-table";
 
@@ -28,6 +28,31 @@ export function TagFilter({ initial, apply }) {
       onChange={(event) => { setValue(event.target.value); setError(""); }}
       onBlur={(event) => commit(event.currentTarget.value)}
       onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) commit(event.currentTarget.value); }} />
+    {error && <span className="field-error" id={id} role="alert">{error}</span>}
+  </>;
+}
+
+// 날짜 칸은 한 자리를 칠 때마다 다른 날짜가 된다(2026 을 치는 동안 0002·0020·0202 년). 키보드로 치는 동안에는 기다렸다가
+// Enter 나 칸을 벗어날 때 적용하고, 달력에서 고른 날짜는 바로 적용한다. max 는 연도를 네 자리에서 끝내 다음 자리로 넘어가게 한다.
+export function DateFilter({ label, value, onChange }) {
+  const id = useId();
+  const typing = useRef(false);
+  const [error, setError] = useState("");
+  function commit(input) {
+    const { badInput, rangeUnderflow } = input.validity;
+    setError(badInput ? "날짜를 끝까지 입력하세요." : rangeUnderflow ? "2000년부터 조회할 수 있습니다. 연도를 확인하세요." : "");
+    if (input.validity.valid && input.value !== value) onChange(input.value);
+  }
+  return <>
+    <label>{label}<input type="date" min="2000-01-01" max="9999-12-31" defaultValue={value}
+      aria-invalid={error ? true : undefined} aria-describedby={error ? id : undefined}
+      onPointerDown={() => { typing.current = false; }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") commit(event.currentTarget);
+        else typing.current = true;
+      }}
+      onChange={(event) => { if (typing.current) setError(""); else commit(event.currentTarget); }}
+      onBlur={(event) => commit(event.currentTarget)} /></label>
     {error && <span className="field-error" id={id} role="alert">{error}</span>}
   </>;
 }

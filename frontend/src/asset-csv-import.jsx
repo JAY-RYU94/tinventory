@@ -18,6 +18,17 @@ const importFields = new Set([
   "primary_owner", "secondary_owner", "match_by",
 ]);
 
+// 엑셀의 'CSV UTF-8' 은 UTF-8, 한국어 엑셀의 기본 CSV 는 CP949(웹 표준 이름은 euc-kr)다. 파일에는 표시가 없어 UTF-8 로 엄격하게 읽어 보고 정한다.
+function decodeCsv(bytes) {
+  for (const encoding of ["utf-8", "euc-kr"]) {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      if (!text.includes("\0")) return { text, guessed: encoding === "euc-kr" };
+    } catch { /* 이 인코딩의 파일이 아니다 */ }
+  }
+  throw new Error("파일의 글자를 읽을 수 없습니다. 엑셀에서 'CSV UTF-8(쉼표로 분리)' 형식으로 저장한 뒤 다시 선택하세요.");
+}
+
 function parseRecords(text) {
   const records = [];
   let record = [], cell = "", quoted = false, touched = false;
@@ -42,15 +53,18 @@ function parseRecords(text) {
 }
 
 function parseAssetCsv(text) {
-  const records = parseRecords(text.replace(/^\uFEFF/, ""));
+  const records = parseRecords(text);
   if (records.length < 2) throw new Error("헤더와 자산 데이터가 있는 CSV를 선택하세요.");
   const headers = records[0].map((value) => {
     const header = value.trim();
     const normalized = header.toLowerCase().replace(/\s+/g, " ");
     return aliases.get(normalized) || normalized;
   });
-  if (!headers.includes("asset_no") || !headers.includes("kind"))
-    throw new Error("CSV에 asset_no(자산번호)와 kind(구분) 열이 있어야 합니다.");
+  const missing = [["asset_no", "자산번호"], ["kind", "구분"]].filter(([name]) => !headers.includes(name));
+  if (missing.length) {
+    const names = missing.map(([name, label]) => `${name}(${label})`).join("·");
+    throw new Error(`CSV 첫 줄에 ${names} 열이 없습니다. 'CSV 서식 다운로드'로 받은 파일의 열 이름을 그대로 쓰세요.`);
+  }
   const hasMatchBy = headers.includes("match_by");
   const seen = new Set();
   for (const header of headers) {
@@ -118,8 +132,10 @@ export function AssetCsvImportDialog({ opener, onClose, submit }) {
     setFileName(file?.name || "");
     if (!file) return;
     if (file.size > MAX_CSV_BYTES) { setParseError("CSV 파일은 5 MiB 이하로 선택하세요."); return; }
-    try { setParsed(parseAssetCsv(await file.text())); }
-    catch (error) { setParseError(error.message); }
+    try {
+      const { text, guessed } = decodeCsv(await file.arrayBuffer());
+      setParsed({ ...parseAssetCsv(text), guessed });
+    } catch (error) { setParseError(error.message); }
   }
 
   async function apply() {
@@ -153,6 +169,8 @@ export function AssetCsvImportDialog({ opener, onClose, submit }) {
         </div>
         {parseError && <div className="full error" role="alert">{parseError}</div>}
         {parsed && <div className="full">
+          {parsed.guessed && <p className="notice" role="status">한국어 엑셀의 기본 형식(CP949)으로 읽었습니다. 미리보기에서 한글이 맞는지 확인하세요.
+            엑셀에서 &apos;CSV UTF-8(쉼표로 분리)&apos;로 저장하면 글자가 바뀌지 않습니다.</p>}
           <p className="hint">가져올 자산 {parsed.rows.length.toLocaleString("ko-KR")}개 · 자산번호가 비어 있어 건너뛸 행 {parsed.skipped.toLocaleString("ko-KR")}개</p>
           <SortableGrid frame={{ title: "가져올 행 미리보기" }} columns={previewColumns} rows={parsed.rows.slice(0, 20)}
             options={{ fixed: true, ariaLabel: "자산 CSV 미리보기" }} emptyMessage="미리 볼 자산이 없습니다." />
