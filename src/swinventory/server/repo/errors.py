@@ -1,6 +1,9 @@
 """저장소 계약이 던지는 예외와 예약 식별자."""
 from __future__ import annotations
 
+from functools import wraps
+from typing import Callable
+
 ADMIN_TOKEN_ACTOR_ID = "static-admin-token"
 
 
@@ -18,3 +21,20 @@ class InvalidDataError(RepositoryError):
 
 class RepositoryBusyError(RepositoryError):
     """지금은 처리할 수 없다(교착·잠금 대기·제한 시간·연결 실패). 잠시 뒤 다시 시도하면 된다."""
+
+
+class DeadlockError(RepositoryBusyError):
+    """서로 기다리던 트랜잭션 가운데 하나로 뽑혀 DB 가 취소했다. 되돌려진 상태이므로 처음부터 다시 하면 된다."""
+
+
+def retry_once_on(*errors: type[RepositoryError]) -> Callable[[Callable], Callable]:
+    """트랜잭션을 여는 함수에 붙인다. errors 로 되돌려졌으면 처음부터 한 번만 다시 한다."""
+    def decorate(operation: Callable) -> Callable:
+        @wraps(operation)
+        def run(*args, **kwargs):
+            try:
+                return operation(*args, **kwargs)
+            except errors:
+                return operation(*args, **kwargs)
+        return run
+    return decorate

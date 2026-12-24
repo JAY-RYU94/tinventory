@@ -14,7 +14,7 @@ from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
 from swinventory.server.repo.approval import SoftwareApprovalRepository
-from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError
+from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, DeadlockError, retry_once_on
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, ApprovalError, DecisionConflict,
                                                  InvalidRequest, OutOfScope, RequestNotFound, SoftwareApprovalService)
 from swinventory.server.timeutil import normalize_ts
@@ -397,6 +397,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return {"user_id": user_id, "host_ids": repo.get_software_request_scope(user_id)}
 
     @router.put("/software-request-scopes/{user_id}", dependencies=admin)
+    @retry_once_on(DeadlockError)
     def set_scope(user_id: str, body: dict, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if set(body) != {"host_ids"} or not isinstance(body.get("host_ids"), list) or len(body["host_ids"]) > 1000:
             raise HTTPException(422, "host_ids 배열을 입력하세요.")
@@ -424,6 +425,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return repo.software_request_scope_history(user_id)
 
     @router.post("/software-requests", status_code=201, dependencies=approver)
+    @retry_once_on(DeadlockError)
     def create_request(body: NewRequest, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         """제품 하나를 여러 서버에서 쓰겠다고 신청한다. 결정은 서버마다 따로 하므로 서버마다 신청이 하나씩 생긴다."""
         at = normalize_ts(clock())
@@ -435,6 +437,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                              for item in repo.get_software_request_batch(batch_id)["items"]]}
 
     @router.post("/software-request-batches", status_code=201, dependencies=approver)
+    @retry_once_on(DeadlockError)
     def create_request_batch(body: NewBatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         at = normalize_ts(clock())
         items = [item.model_dump(exclude={"purpose"}) for item in body.items]
@@ -498,6 +501,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return describe_batch(batch, authorization, now)
 
     @router.post("/software-request-batches/{batch_id}/actions")
+    @retry_once_on(DeadlockError)
     def request_batch_action(batch_id: int, body: BatchAction, role: str = Depends(approval_role),
                              authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         now = normalize_ts(clock())
@@ -559,6 +563,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return service.describe(item, approval_access(authorization), normalize_ts(clock()))
 
     @router.post("/software-requests/{request_id}/actions")
+    @retry_once_on(DeadlockError)
     def request_action(request_id: int, body: RequestAction, role: str = Depends(approval_role),
                        authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         now = normalize_ts(clock())

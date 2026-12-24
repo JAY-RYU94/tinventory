@@ -3,288 +3,279 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Annotated, Any
+from dataclasses import dataclass
+from itertools import batched
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, SkipValidation, TypeAdapter, ValidationError, model_validator
 
 from swinventory.common.hardware import clean_serial, domain_of
-from swinventory.common.models import Snapshot
+from swinventory.common.models import (
+    ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot,
+)
+from swinventory.server.api.intake import (
+    MAX_COLLECTORS, MAX_COLLECTOR_NAME, MAX_REASON, Intake, Item, Mend, Tally, Text, Trimmed, clean_text, collector_names, collector_reasons,
+    has_control, strip_controls, usable,
+)
+from swinventory.server.domain import SOFTWARE_PREFIX, software_collector
 from swinventory.server.timeutil import normalize_ts
 
+__all__ = ["Accepted", "HostId", "IngestSnapshot", "has_control", "strip_controls"]
 
-# NUL 은 PostgreSQL 텍스트 컬럼에 저장할 수 없고(적재가 500 으로 실패 → 에이전트가 같은 스냅샷을 영원히 재전송),
-# 그 밖의 제어문자도 화면·CSV·AI 프롬프트에서 위험하다. 거부(422)하면 패키지명 하나가 호스트 전체의 수집을 막으므로
-# 제거하고 받는다. 탭·개행·CR 은 오류 메시지에 쓰이므로 유지한다.
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
-
-def has_control(text: str) -> bool:
-    return bool(_CONTROL.search(text))
+MAX_PACKAGES = 100_000
+MAX_INTERFACES = 2048    # 컨테이너 노드는 파드마다 인터페이스가 하나씩 있다
+MAX_ADDRESSES = 10_000   # IPVS 모드의 kube-proxy 는 모든 서비스 주소를 한 인터페이스에 붙인다
+MAX_PORTS = 20_000
+MAX_CONTAINERS = 5000
+MAX_KERNELS = 256
 
 
 def _exact_host_id(value: str) -> str:
     """host_id 는 권한을 가르는 식별자다. 다듬어서 받으면 다른 호스트의 식별자와 같아질 수 있어 그대로 맞는 것만 받는다."""
     if value != value.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
-        raise ValueError("host_id 에 앞뒤 공백이나 제어문자를 넣을 수 없다")
+        raise ValueError("host_id 의 앞뒤 공백과 제어문자를 지우고 다시 보내세요.")
     return value
 
 
 HostId = Annotated[str, Field(min_length=1, max_length=128), AfterValidator(_exact_host_id)]
 
 
-def strip_controls(value: Any) -> Any:
-    if isinstance(value, str):
-        return _CONTROL.sub("", value)
-    if isinstance(value, list):
-        return [strip_controls(v) for v in value]
-    if isinstance(value, dict):
-        return {strip_controls(k): strip_controls(v) for k, v in value.items()}
-    return value
+class PackageIn(Item):
+    # 네 값은 설치 항목의 키다. PostgreSQL 은 색인 한 행이 2,704바이트를 넘으면 저장을 거절하므로 host_id(최대 512바이트)를 뺀 만큼만 받는다.
+    _MAX_KEY_BYTES = 2048
 
+    source: Text = Field(min_length=1, max_length=64)
+    name: Text = Field(min_length=1, max_length=512)
+    version: Text = Field(default="", max_length=256)
+    arch: Text = Field(default="", max_length=32)
+    source_name: Annotated[Text, Mend.BLANK] = Field(default="", max_length=512)
+    source_version: Annotated[Text, Mend.BLANK] = Field(default="", max_length=256)
+    package_type: Annotated[Literal["", "os", "library", "application"], Mend.DEFAULT] = ""
+    dependency_scope: Annotated[Literal["", "runtime", "development", "unknown"], Mend.DEFAULT] = ""
 
-class _Sanitized(BaseModel):
-    @field_validator("*", mode="before")  # 길이·필수 검증보다 먼저 — "\x00" 하나뿐인 값이 빈 문자열로 통과하지 않게
+    @model_validator(mode="after")
+    def _fits_index(self) -> Self:
+        if len(f"{self.source}{self.name}{self.arch}{self.version}".encode()) > self._MAX_KEY_BYTES:
+            raise ValueError("이름과 버전이 너무 길다")
+        return self
+
     @classmethod
-    def _strip(cls, value: Any) -> Any:
-        return strip_controls(value)
+    def accept_all(cls, entries, tally_of):
+        """수만 건일 수 있어 묶음째 검증하고, 틀린 것이 있는 묶음만 항목마다 본다."""
+        accepted: list[Self] = []
+        for chunk in batched(entries, 500):
+            try:
+                accepted += _PACKAGES.validate_python(chunk)
+            except ValidationError:
+                accepted += super().accept_all(chunk, tally_of)
+        return accepted
 
 
-class PackageIn(_Sanitized):
-    source: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=512)
-    version: str = Field(default="", max_length=256)
-    arch: str = Field(default="", max_length=32)
-    source_name: str = Field(default="", max_length=512)
-    source_version: str = Field(default="", max_length=256)
-    package_type: str = Field(default="", max_length=24)
-    dependency_scope: str = Field(default="", max_length=24)
+_PACKAGES = TypeAdapter(list[PackageIn])
+_UNKNOWN_SOFTWARE = "software"  # source 를 읽을 수 없어 어느 수집기 것인지 모르는 항목
 
-    @field_validator("package_type")
+
+def _package_collector(entry: Any) -> str:
+    source = entry.source if isinstance(entry, PackageIn) else clean_text(entry.get("source")) if isinstance(entry, dict) else ""
+    return software_collector(source) if 0 < len(source) <= 64 else _UNKNOWN_SOFTWARE
+
+
+class OsIn(Item):
+    family: Annotated[Text, Mend.BLANK] = Field(default="", max_length=32)
+    name: Annotated[Text, Mend.CUT] = Field(max_length=255)
+    version: Annotated[Text, Mend.CUT] = Field(default="", max_length=64)
+
+
+class KernelIn(Item):
+    running: Text = Field(min_length=1, max_length=128)
+    installed: list[str] = Field(default_factory=list, max_length=MAX_KERNELS)
+    reboot_required: Annotated[bool | None, Mend.DEFAULT] = Field(default=None, description="null 이면 판정 불가(실행 중 커널이 설치 목록에 없음)")
+
     @classmethod
-    def _package_type(cls, value: str) -> str:
-        return value if value in {"", "os", "library", "application"} else ""
-
-    @field_validator("dependency_scope")
-    @classmethod
-    def _dependency_scope(cls, value: str) -> str:
-        return value if value in {"", "runtime", "development", "unknown"} else ""
-
-
-class OsIn(_Sanitized):
-    family: str = Field(max_length=32)
-    name: str = Field(max_length=255)
-    version: str = Field(max_length=64)
-
-
-class KernelIn(_Sanitized):
-    running: str = Field(min_length=1, max_length=128)
-    installed: list[str] = Field(max_length=256)
-    reboot_required: bool | None = Field(default=None, description="null 이면 판정 불가(실행 중 커널이 설치 목록에 없음)")
+    def normalized(cls, raw: dict[str, Any], tally: Tally) -> dict[str, Any]:
+        return {**raw, "installed": usable(raw.get("installed"), lambda v: v if 0 < len(v) <= 128 else None, MAX_KERNELS, tally)}
 
 
 _MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
 
-def _clean_interfaces(raw: Any) -> Any:
-    """잘못된 항목 하나가 호스트의 커널·소프트웨어 수집까지 막지 않도록, 형식이 틀린 값은 고치거나 버리고 받는다."""
-    if not isinstance(raw, list):
-        return raw
-    out = []
-    for item in raw:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"] or len(item["name"]) > 64:
-            continue
-        mac = str(item.get("mac") or "").lower().replace("-", ":")
-        addrs = []
-        for a in item.get("addresses") or []:
-            try:
-                addrs.append(str(ipaddress.ip_interface(a)))
-            except (ValueError, TypeError):
-                continue
-        out.append({"name": item["name"], "mac": mac if _MAC.match(mac) else "",
-                    "state": item.get("state") if item.get("state") in ("up", "down", "unknown") else "unknown",
-                    "addresses": sorted(set(addrs))[:256]})
-    return out
+def _mac(value: Any) -> str:
+    """터널 장치의 '주소'는 MAC 이 아니라 끝점 IP 다. MAC 모양일 때만 MAC 으로 본다."""
+    mac = value.lower().replace("-", ":") if isinstance(value, str) else ""
+    return mac if _MAC.match(mac) else ""
 
 
-def _clean_ports(raw: Any) -> Any:
-    if not isinstance(raw, list):
-        return raw
-    out = []
-    for item in raw:
-        if not isinstance(item, dict) or item.get("proto") not in ("tcp", "udp"):
-            continue
-        port, bind = item.get("port"), item.get("bind")
-        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
-            continue
-        if bind == "*":
-            bind = "0.0.0.0"
-        try:
-            ip = ipaddress.ip_address(bind)
-        except (ValueError, TypeError):
-            continue
-        out.append({"proto": item["proto"], "port": port, "bind": str(getattr(ip, "ipv4_mapped", None) or ip)})   # IPv4 에는 ipv4_mapped 가 없다
-    return out
-
-
-_HARDWARE_KINDS = ("physical", "virtual", "container", "unknown")
-_HARDWARE_MAX = {"virt": 64, "vendor": 255, "model": 255, "serial": 128, "fqdn": 255, "domain": 255}
-
-
-def _clean_hardware(raw: Any) -> Any:
-    """장비 정보는 부가 정보다 — 값 하나가 이상해도 호스트의 커널·소프트웨어 수집을 막지 않게 고치거나 비우고 받는다."""
-    if not isinstance(raw, dict):
+def _cidr(value: str) -> str | None:
+    try:
+        return None if "%" in value else str(ipaddress.ip_interface(value))
+    except ValueError:
         return None
-    out: dict[str, str] = {}
-    for key, limit in _HARDWARE_MAX.items():
-        value = raw.get(key)
-        out[key] = value.strip()[:limit] if isinstance(value, str) else ""
-    out["kind"] = raw.get("kind") if raw.get("kind") in _HARDWARE_KINDS else "unknown"
-    out["serial"] = clean_serial(out["serial"])
-    out["domain"] = out["domain"].lower() or domain_of(out["fqdn"])
-    return out
 
 
-class HardwareIn(_Sanitized):
-    kind: str = Field(default="unknown", max_length=16, description="physical | virtual | container | unknown")
-    virt: str = Field(default="", max_length=64, description="하이퍼바이저·컨테이너 이름(vmware, kvm, hyperv, docker …)")
-    vendor: str = Field(default="", max_length=255)
-    model: str = Field(default="", max_length=255)
-    serial: str = Field(default="", max_length=128, description="root 가 아니면 읽지 못해 비어 있을 수 있다")
-    fqdn: str = Field(default="", max_length=255)
-    domain: str = Field(default="", max_length=255)
+def _bind(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        ip = ipaddress.ip_address("0.0.0.0" if value == "*" else value)
+    except ValueError:
+        return None
+    return str(getattr(ip, "ipv4_mapped", None) or ip)  # IPv4 에는 ipv4_mapped 가 없다
 
 
-_CONTAINER_STATES = ("running", "exited", "created", "paused", "unknown")
-_CONTAINER_MAX = {"runtime": 32, "container_id": 64, "name": 255, "image": 512, "image_id": 80, "image_digest": 80, "created_at": 32, "pod": 255, "namespace": 255}
-MAX_CONTAINERS = 5000
+class InterfaceIn(Item):
+    name: Text = Field(min_length=1, max_length=64)
+    mac: str = Field(default="", max_length=17)
+    state: Annotated[Literal["up", "down", "unknown"], Mend.DEFAULT] = "unknown"
+    addresses: list[str] = Field(default_factory=list, max_length=MAX_ADDRESSES, description="CIDR. 상한은 모든 인터페이스를 합한 수다")
+
+    @classmethod
+    def normalized(cls, raw: dict[str, Any], tally: Tally) -> dict[str, Any]:
+        return {**raw, "mac": _mac(raw.get("mac")), "addresses": usable(raw.get("addresses"), _cidr, MAX_ADDRESSES, tally)}
+
+
+class PortIn(Item):
+    proto: Literal["tcp", "udp"]
+    port: int = Field(strict=True, ge=1, le=65535)
+    bind: str = Field(max_length=64)
+
+    @classmethod
+    def normalized(cls, raw: dict[str, Any], tally: Tally) -> dict[str, Any]:
+        return {**raw, "bind": _bind(raw.get("bind"))}
+
+
+class HardwareIn(Item):
+    kind: Annotated[Literal["physical", "virtual", "container", "unknown"], Mend.DEFAULT] = "unknown"
+    virt: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=64, description="하이퍼바이저·컨테이너 이름(vmware, kvm, hyperv, docker …)")
+    vendor: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=255)
+    model: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=255)
+    serial: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=128, description="root 가 아니면 읽지 못해 비어 있을 수 있다")
+    fqdn: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=255)
+    domain: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=255)
+
+    @model_validator(mode="after")
+    def _derive(self) -> Self:
+        self.serial = clean_serial(self.serial)
+        self.domain = self.domain.lower() or domain_of(self.fqdn)
+        return self
+
+
+class ContainerIn(Item):
+    """컨테이너 하나. 라벨처럼 모르는 필드는 무시한다(비밀이 들어 있을 수 있다)."""
+
+    runtime: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=32)
+    container_id: Trimmed = Field(min_length=1, max_length=64)
+    name: Annotated[Trimmed, Mend.CUT] = Field(min_length=1, max_length=255)
+    image: Trimmed = Field(min_length=1, max_length=512)
+    image_id: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=80)
+    image_digest: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=80)
+    state: Annotated[Literal["running", "exited", "created", "paused", "unknown"], Mend.DEFAULT] = "unknown"
+    created_at: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=32)
+    pod: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=255, description="쿠버네티스 파드(노드의 CRI 라벨에서)")
+    namespace: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=255)
+
+
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _clean_containers(raw: Any) -> Any:
-    """컨테이너 한 건이 이상해도 호스트의 커널·소프트웨어 수집까지 막지 않도록 고치거나 버리고 받는다. 알 수 없는 필드(라벨 등)는 무시한다."""
-    if not isinstance(raw, list):
-        return []
-    out: list[dict[str, str]] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        row = {k: (item.get(k).strip()[:limit] if isinstance(item.get(k), str) else "") for k, limit in _CONTAINER_MAX.items()}
-        if not (row["container_id"] and row["name"] and row["image"]):
-            continue
-        row["state"] = item.get("state") if item.get("state") in _CONTAINER_STATES else "unknown"
-        out.append(row)
-        if len(out) >= MAX_CONTAINERS:
-            break
-    return out
-
-
-def _clean_k8s(raw: Any) -> Any:
-    if not isinstance(raw, dict):
-        return None
-    def text(key: str, limit: int) -> str:
-        v = raw.get(key)
-        return v.strip()[:limit] if isinstance(v, str) else ""
-    cluster = text("cluster_id", 64).lower()
-    api = text("api_server", 255)
-    out = {"cluster_id": cluster if _HEX64.match(cluster) else "", "api_server": "" if "@" in api else api,
-           "version": text("version", 64), "runtime": text("runtime", 32)}
-    return out if any(out.values()) else None
-
-
-class ContainerIn(_Sanitized):
-    runtime: str = Field(default="", max_length=32)
-    container_id: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=255)
-    image: str = Field(min_length=1, max_length=512)
-    image_id: str = Field(default="", max_length=80)
-    image_digest: str = Field(default="", max_length=80)
-    state: str = Field(default="unknown", max_length=16, description="running | exited | created | paused | unknown")
-    created_at: str = Field(default="", max_length=32)
-    pod: str = Field(default="", max_length=255, description="쿠버네티스 파드(노드의 CRI 라벨에서)")
-    namespace: str = Field(default="", max_length=255)
-
-
-class K8sIn(_Sanitized):
+class K8sIn(Item):
     cluster_id: str = Field(default="", max_length=64, description="클러스터 CA 인증서 SHA-256(소문자 hex 64자). 비면 클러스터 미확인")
-    api_server: str = Field(default="", max_length=255, description="표시용. 자격증명이 섞인 주소는 버린다")
-    version: str = Field(default="", max_length=64)
-    runtime: str = Field(default="", max_length=32)
+    api_server: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=255, description="표시용. 자격증명이 섞인 주소는 버린다")
+    version: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=64)
+    runtime: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=32)
 
-
-class InterfaceIn(_Sanitized):
-    name: str = Field(min_length=1, max_length=64)
-    mac: str = Field(default="", max_length=17)
-    state: str = Field(default="unknown", max_length=16)
-    addresses: list[str] = Field(default_factory=list, max_length=256)
-
-
-class PortIn(_Sanitized):
-    proto: str = Field(max_length=8)
-    port: int = Field(ge=1, le=65535)
-    bind: str = Field(max_length=64)
-
-
-class IngestSnapshot(_Sanitized):
-    """미지의 필드는 무시한다 — 새 에이전트가 먼저 배포돼도 서버가 깨지지 않게."""
-
-    host_id: str = Field(min_length=1, max_length=128)
-    hostname: str = Field(min_length=1, max_length=255)
-    collected_at: str = Field(description="ISO-8601. 타임존이 없으면 UTC 로 간주")
-    agent_version: str = Field(max_length=32)
-    os: OsIn | None = None
-    kernel: KernelIn | None = None
-    packages: list[PackageIn] = Field(default_factory=list, max_length=100_000)
-    interfaces: list[InterfaceIn] = Field(default_factory=list, max_length=256, description="네트워크 인터페이스(전역 주소만). 수집기 network.interfaces")
-    ports: list[PortIn] = Field(default_factory=list, max_length=20_000, description="리슨 중인 포트. 수집기 network.ports")
-    hardware: HardwareIn | None = Field(default=None, description="장비 정보(VM/물리·제조사·시리얼·FQDN). 수집기 hardware")
-    containers: list[ContainerIn] = Field(default_factory=list, max_length=MAX_CONTAINERS, description="컨테이너(노드의 CRI·Docker). 수집기 containers")
-    k8s: K8sIn | None = Field(default=None, description="이 호스트가 쿠버네티스 노드일 때의 식별 정보")
-    collected: list[str] = Field(default_factory=list, description="성공한 수집기 이름")
-    errors: dict[str, str] = Field(default_factory=dict, description="실패한 수집기 이름 → 사유")
-    warnings: dict[str, str] = Field(default_factory=dict, description="성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집)")
-    disabled: list[str] = Field(default_factory=list, description="꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 비운다")
-
-    @model_validator(mode="before")
     @classmethod
-    def _reject_host_id_controls(cls, raw: Any) -> Any:
-        # host_id는 인가 비교와 저장에 쓰는 식별자다. 일반 텍스트 필드처럼 제어문자를
-        # 제거하면 `host_id + NUL`이 기존 호스트와 같아지므로, 정규화 전에 거부한다.
-        if isinstance(raw, dict):
-            host_id = raw.get("host_id")
-            if isinstance(host_id, str) and any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in host_id):
-                raise ValueError("host_id 에 제어문자를 넣을 수 없다")
-        return raw
+    def normalized(cls, raw: dict[str, Any], tally: Tally) -> dict[str, Any]:
+        cluster, server = (clean_text(raw.get(name)).strip() for name in ("cluster_id", "api_server"))
+        return {**raw, "cluster_id": cluster.lower() if _HEX64.match(cluster.lower()) else "", "api_server": "" if "@" in server else server}
 
-    @field_validator("interfaces", mode="before")
-    @classmethod
-    def _interfaces(cls, v: Any) -> Any:
-        return _clean_interfaces(strip_controls(v))
 
-    @field_validator("ports", mode="before")
-    @classmethod
-    def _ports(cls, v: Any) -> Any:
-        return _clean_ports(strip_controls(v))
+@dataclass(frozen=True)
+class Accepted:
+    """받은 스냅샷. truncated 는 상한을 넘어 일부만 담긴 수집기다(무엇이 빠졌는지 모른다)."""
 
-    @field_validator("hardware", mode="before")
-    @classmethod
-    def _hardware(cls, v: Any) -> Any:
-        return _clean_hardware(strip_controls(v))
+    snapshot: Snapshot
+    truncated: frozenset[str]
 
-    @field_validator("containers", mode="before")
-    @classmethod
-    def _containers(cls, v: Any) -> Any:
-        return _clean_containers(strip_controls(v))
 
-    @field_validator("k8s", mode="before")
-    @classmethod
-    def _k8s(cls, v: Any) -> Any:
-        return _clean_k8s(strip_controls(v))
+def _valid_ts(value: str) -> str:
+    try:
+        normalize_ts(value)
+    except ValueError:
+        raise ValueError("ISO-8601 시각으로 보내세요(예: 2026-12-24T09:00:00Z).") from None
+    return value
 
-    @field_validator("collected_at")
-    @classmethod
-    def _valid_ts(cls, v: str) -> str:
-        normalize_ts(v)  # 형식 오류면 ValueError → 422
-        return v
 
-    def to_snapshot(self) -> Snapshot:
-        return Snapshot.from_dict(self.model_dump())
+_CollectorNames = Annotated[list[Annotated[str, Field(max_length=MAX_COLLECTOR_NAME)]], Field(max_length=MAX_COLLECTORS)]
+_CollectorReasons = Annotated[dict[str, Annotated[str, Field(max_length=MAX_REASON)]], Field(max_length=MAX_COLLECTORS)]
+
+
+class IngestSnapshot(BaseModel):
+    """host_id·hostname·collected_at 이 틀리면 거절한다. 나머지는 규칙에 맞지 않는 항목만 버리거나 줄이고 받는다. 모르는 필드는 무시한다."""
+
+    host_id: HostId
+    hostname: Annotated[Text, BeforeValidator(strip_controls)] = Field(min_length=1, max_length=255)
+    collected_at: Annotated[str, AfterValidator(_valid_ts)] = Field(description="ISO-8601. 타임존이 없으면 UTC 로 간주")
+    # 아래는 계약 문서에 형식만 싣고, 검사는 accept 가 항목마다 한다.
+    agent_version: SkipValidation[Annotated[str, Field(max_length=32)]] = ""
+    os: SkipValidation[OsIn | None] = None
+    kernel: SkipValidation[KernelIn | None] = None
+    packages: SkipValidation[Annotated[list[PackageIn], Field(max_length=MAX_PACKAGES)]] = Field(default_factory=list)
+    interfaces: SkipValidation[Annotated[list[InterfaceIn], Field(max_length=MAX_INTERFACES)]] = Field(
+        default_factory=list, description="네트워크 인터페이스(전역 주소만). 수집기 network.interfaces")
+    ports: SkipValidation[Annotated[list[PortIn], Field(max_length=MAX_PORTS)]] = Field(
+        default_factory=list, description="리슨 중인 포트. 수집기 network.ports")
+    hardware: SkipValidation[HardwareIn | None] = Field(default=None, description="장비 정보(VM/물리·제조사·시리얼·FQDN). 수집기 hardware")
+    containers: SkipValidation[Annotated[list[ContainerIn], Field(max_length=MAX_CONTAINERS)]] = Field(
+        default_factory=list, description="컨테이너(노드의 CRI·Docker). 수집기 containers")
+    k8s: SkipValidation[K8sIn | None] = Field(default=None, description="이 호스트가 쿠버네티스 노드일 때의 식별 정보")
+    collected: SkipValidation[_CollectorNames] = Field(default_factory=list, description="성공한 수집기 이름")
+    errors: SkipValidation[_CollectorReasons] = Field(default_factory=dict, description="실패한 수집기 이름 → 사유")
+    warnings: SkipValidation[_CollectorReasons] = Field(
+        default_factory=dict, description="성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집)")
+    disabled: SkipValidation[_CollectorNames] = Field(
+        default_factory=list, description="꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 비운다")
+
+    def accept(self) -> Accepted:
+        """항목마다 받거나 고치거나 버린 결과. 수만 건을 검사하므로 이벤트 루프가 아닌 작업 스레드에서 부른다."""
+        intake = Intake()
+        k8s = K8sIn.accept(self.k8s, intake.tallies["containers"]) if self.k8s is not None else None
+        snapshot = Snapshot(
+            host_id=self.host_id, hostname=self.hostname, collected_at=self.collected_at, agent_version=clean_text(self.agent_version)[:32],
+            os=_record(OsInfo, intake.one(OsIn, self.os, "os")),
+            kernel=_record(KernelInfo, intake.one(KernelIn, self.kernel, "kernel")),
+            packages=_records(PackageRecord, intake.many(PackageIn, self.packages, MAX_PACKAGES, _package_collector)),
+            interfaces=_records(NetworkInterface, intake.many(InterfaceIn, self.interfaces, MAX_INTERFACES, lambda _: "network.interfaces")),
+            ports=_records(ListeningPort, intake.many(PortIn, self.ports, MAX_PORTS, lambda _: "network.ports")),
+            hardware=_record(HardwareInfo, intake.one(HardwareIn, self.hardware, "hardware")),
+            containers=_records(ContainerRecord, intake.many(ContainerIn, self.containers, MAX_CONTAINERS, lambda _: "containers")),
+            k8s=_record(K8sNodeInfo, k8s) if k8s and any(vars(k8s).values()) else None,
+        )
+        self._settle(snapshot, intake)
+        return Accepted(snapshot, intake.truncated())
+
+    def _settle(self, snapshot: Snapshot, intake: Intake) -> None:
+        """수집기마다 결과를 하나로 정한다. 보낸 것을 하나도 받지 못한 수집기는 실패다. 성공으로 두면 전부 제거된 것이 된다."""
+        errors, names = collector_reasons(self.errors), collector_names(self.collected)
+        orphans = intake.tallies[_UNKNOWN_SOFTWARE]
+        for name in names:
+            tally = intake.tallies[name]
+            if name.startswith(SOFTWARE_PREFIX) and not tally.lost:
+                tally = orphans
+            if tally.lost and name not in intake.stored and name not in errors:
+                errors[name] = f"받은 값을 하나도 저장하지 못해 이전 상태를 유지합니다. {tally.notice()}"
+        collected = [name for name in names if name not in errors]
+        warnings = {name: reason for name, reason in collector_reasons(self.warnings).items() if name in collected}
+        for name in (*collected, _UNKNOWN_SOFTWARE):
+            if notice := intake.tallies[name].notice():
+                reported = warnings.get(name, "")[:MAX_REASON - len(notice) - 2]
+                warnings[name] = f"{reported}; {notice}" if reported else notice
+        snapshot.collected, snapshot.errors, snapshot.warnings = collected, errors, warnings
+        snapshot.disabled = [name for name in collector_names(self.disabled) if name not in errors and name not in collected]
+
+
+def _record(kind: type, item: Item | None) -> Any:
+    return kind.from_dict(vars(item)) if item is not None else None
+
+
+def _records(kind: type, items: list[Item]) -> list[Any]:
+    return [kind.from_dict(vars(item)) for item in items]

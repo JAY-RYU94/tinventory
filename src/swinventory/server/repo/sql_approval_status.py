@@ -11,7 +11,7 @@ from swinventory.server.repo.approval_status import (ApprovalStatusRepository, E
                                                      UnapprovedHostSort, UnapprovedSort)
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like
+from swinventory.server.repo.sql_query import escape_like, one_of
 
 PRODUCT_KEY = ("source", "name", "arch")
 VERSION_KEY = (*PRODUCT_KEY, "version")
@@ -81,7 +81,7 @@ def shown_requests(host_ids: Collection[str], requester_id: str | None) -> Any:
                                                                  requests.c.created_at.desc(), requests.c.id.desc()])
     ranked = (select(*version, requests.c.id.label("request_id"), requests.c.status.label("request_status"), items.c.batch_id, rank.label("rank"))
               .select_from(requests.join(targets, targets.c.request_id == requests.c.id).join(items, items.c.request_id == requests.c.id))
-              .where(targets.c.host_id.in_(host_ids)))
+              .where(one_of(targets.c.host_id, host_ids)))
     if requester_id is not None:
         ranked = ranked.where(requests.c.requester_id == requester_id)
     ranked = ranked.subquery()
@@ -199,7 +199,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         e = _expiring(at, until).subquery("expiring")
         stmt = select(e)
         if host_ids is not None:
-            stmt = stmt.where(e.c.host_id.in_(host_ids))
+            stmt = stmt.where(one_of(e.c.host_id, host_ids))
         if host is not None:
             stmt = stmt.where(e.c.host_id == host)
         if q:

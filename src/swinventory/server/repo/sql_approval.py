@@ -208,6 +208,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def replace_software_request_scope(self, user_id: str, host_ids: list[str], actor_id: str, at: str) -> None:
         t, events = S.software_request_host_scopes, S.software_request_scope_events
         with self.transaction(), self._conn(write=True) as c:
+            self._lock_hosts(c, host_ids)
             old = [r[0] for r in c.execute(select(t.c.host_id).where(t.c.user_id == user_id).order_by(t.c.host_id))]
             c.execute(delete(t).where(t.c.user_id == user_id))
             if host_ids:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
@@ -16,7 +16,7 @@ from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
 from swinventory.server.overview import Overview
 from swinventory.server.policy import KernelPolicy
-from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import DeadlockError, InventoryRepository, retry_once_on
 from swinventory.server.timeutil import normalize_ts
 
 _HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
@@ -82,7 +82,10 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         detail = repo.host_detail(host_id) if scope.allows(host_id) else None
         if detail is None:
             raise HTTPException(404, "host not found")
-        with_status(detail["host"], stale_before())
+        cutoff = stale_before()
+        with_status(detail["host"], cutoff)
+        for row in detail["source_freshness"]:  # 지금 보이는 값이 오래된 수집기. 꺼진 수집기는 보이는 값이 없다
+            row["stale"] = row["state"] != "disabled" and row["last_success_at"] is not None and row["last_success_at"] < cutoff
         detail["ports"] = [annotate_port(p) for p in detail["ports"]]
         detail["asset"] = assets.book().host_view(host_id)
         if detail["kernel"]:
@@ -90,7 +93,15 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             detail["kernel"].update(min_kernel=minimum, compliant=compliant)
         return detail
 
+    @router.get("/hosts/{host_id}/snapshots", dependencies=admin)
+    def snapshots(host_id: str, limit: int = Query(50, ge=1, le=500)) -> list[dict]:
+        """이 호스트로 받은 스냅샷을 누가 어디서 보냈는가. token_id 가 null 이면 환경변수로 정한 공용 토큰이다."""
+        if repo.get_host(host_id) is None:
+            raise HTTPException(404, "host not found")
+        return repo.list_snapshots(host_id, limit)
+
     @router.put("/hosts/{host_id}/tags", dependencies=admin)
+    @retry_once_on(DeadlockError)
     def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):
             raise HTTPException(422, "tag key 1~64자(':' 불가), value 255자 이하")
@@ -104,6 +115,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return {"tags": tags}
 
     @router.delete("/hosts/{host_id}", dependencies=admin)
+    @retry_once_on(DeadlockError)
     def delete_host(host_id: str, record: Recorder = Depends(access.audited)) -> dict:
         """폐기된 서버 정리. 신청·승인 이력은 남는다. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""
         with repo.transaction():
@@ -119,7 +131,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return repo.kernel_distribution()
 
     @router.get("/kernels/hosts", dependencies=read, response_model=None)
-    def kernel_hosts(reboot_required: bool | None = None, running: str | None = None, compliant: bool | None = None,
+    def kernel_hosts(reboot_required: bool | Literal["unknown"] | None = Query(None, description="unknown=판정 불가(실행 중 커널이 설치 목록에 없음)"),
+                     running: str | None = None, compliant: bool | None = None,
                      platform: str | None = Query(None, pattern="^(windows|linux|unknown)$"),
                      distribution: str | None = Query(None, max_length=255),
                      tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·자산번호 부분 일치(대소문자 무시)"),

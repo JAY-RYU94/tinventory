@@ -1,5 +1,7 @@
+from dataclasses import replace
 from datetime import timedelta
 
+from swinventory.common.models import PackageRecord
 from swinventory.server.domain import EventType
 from tests.server.conftest import T0, dpkg, make_snapshot, rpm
 
@@ -77,6 +79,15 @@ def test_packages_of_uncollected_sources_are_ignored(service, repo):
     assert [p["name"] for p in repo.host_detail("h1")["packages"]] == ["bash"]
 
 
+def test_package_descriptions_follow_the_agent_without_becoming_changes(service, repo):
+    """소스 패키지와 유형은 취약점 대조에 쓰인다. 이미 설치된 항목에도 반영하고, 보내지 않은 회차가 지우지 않는다."""
+    plain = PackageRecord("custom", "libssl3", "3.0.2", "amd64")
+    described = replace(plain, source_name="openssl", source_version="3.0.2-0ubuntu1", package_type="os", dependency_scope="runtime")
+    for hour, package in enumerate((plain, described, plain)):
+        assert service.ingest(make_snapshot(at=T0 + timedelta(hours=hour), packages=[package], sources=("custom",))).event_count == 0
+        assert repo.load_packages("h1", ["custom"]) == [described if hour else plain]
+
+
 def test_duplicate_snapshot_is_ignored(service, repo):
     service.ingest(make_snapshot(packages=[dpkg("bash", "5.1")]))
     res = service.ingest(make_snapshot(packages=[dpkg("bash", "9.9")]))  # 같은 collected_at
@@ -84,8 +95,9 @@ def test_duplicate_snapshot_is_ignored(service, repo):
     assert repo.host_detail("h1")["packages"][0]["version"] == "5.1"
 
 
-def test_stale_snapshot_is_recorded_but_does_not_touch_state(service, repo):
-    service.ingest(make_snapshot(at=T0 + timedelta(hours=2), packages=[dpkg("bash", "5.1")]))
+def test_stale_snapshot_is_recorded_but_does_not_touch_state(service, repo, clock):
+    clock.advance(hours=2)
+    service.ingest(make_snapshot(at=clock(), packages=[dpkg("bash", "5.1")]))
     res = service.ingest(make_snapshot(at=T0, packages=[dpkg("bash", "1.0")]))
     assert res.status == "stale" and res.event_count == 0
     assert repo.host_detail("h1")["packages"][0]["version"] == "5.1"

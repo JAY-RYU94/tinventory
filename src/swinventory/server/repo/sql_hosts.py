@@ -3,25 +3,30 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from typing import Any, Collection
+from time import sleep
+from typing import Any, Collection, Literal
 
-from sqlalchemy import Connection, and_, delete, distinct, exists, func, insert, select, update
+from sqlalchemy import Column, Connection, and_, delete, distinct, exists, func, insert, select, update
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.errors import DeadlockError, retry_once_on
 from swinventory.server.repo.hosts import HostRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, upsert
+from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
 
 # 호스트에 딸린 표. 외래 키에서 뽑으므로 표를 더해도 삭제에서 빠지지 않는다. 참조하는 쪽이 앞에 온다.
 _OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables) for column in table.columns
                   if any(key.column is S.hosts.c.host_id for key in column.foreign_keys)]
 
+_PRUNE_BATCH = 2_000         # 한 트랜잭션에서 지우는 행 수. 쓰기 잠금을 쥔 동안에는 수집이 기다린다
+_PRUNE_PAUSE_SECONDS = 0.02  # SQLite 는 기다리는 쪽이 간격을 두고 다시 시도한다. 쉬지 않으면 차례가 가지 않는다
+
 
 class SqlHostMethods(SqlMethods, HostRepository):
     def set_tags(self, host_id: str, tags: dict[str, str]) -> dict[str, str] | None:
         with self.transaction(), self._conn(write=True) as c:
-            if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id)).first() is None:
+            if not self._lock_hosts(c, [host_id]):
                 return None
             previous = self._tags_for(c, [host_id]).get(host_id, {})
             c.execute(delete(S.host_tags).where(S.host_tags.c.host_id == host_id))
@@ -31,35 +36,38 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return previous
 
     def delete_host(self, host_id: str, at: str) -> bool:
-        with self.transaction(), self._conn(write=True) as c:
-            return self._remove_host(c, host_id, at)
+        return self._remove_host(host_id, at)
 
-    def _remove_host(self, c: Connection, host_id: str, at: str) -> bool:
-        hostname = c.execute(select(S.hosts.c.hostname).where(S.hosts.c.host_id == host_id)).scalar_one_or_none()
-        if hostname is None:
-            return False
-        self.close_host_requests(host_id, at)
-        for table, column in _OWNED_BY_HOST:
-            c.execute(delete(table).where(column == host_id))
-        c.execute(delete(S.hosts).where(S.hosts.c.host_id == host_id))
-        name = {"hostname": hostname, "deleted_at": at}
-        c.execute(upsert(c, S.deleted_hosts).values(host_id=host_id, **name).on_conflict_do_update(index_elements=["host_id"], set_=name))
-        return True
+    @retry_once_on(DeadlockError)
+    def _remove_host(self, host_id: str, at: str, *, silent_since: str | None = None) -> bool:
+        """silent_since 를 주면 그 뒤에 보고한 호스트는 지우지 않는다."""
+        h = S.hosts
+        with self.transaction(), self._conn(write=True) as c:
+            self._lock_hosts(c, [host_id])
+            host = c.execute(select(h.c.hostname, h.c.last_seen).where(h.c.host_id == host_id)).first()
+            if host is None or (silent_since and host.last_seen >= silent_since):
+                return False
+            self.close_host_requests(host_id, at)
+            for table, column in _OWNED_BY_HOST:
+                c.execute(delete(table).where(column == host_id))
+            c.execute(delete(h).where(h.c.host_id == host_id))
+            name = {"hostname": host.hostname, "deleted_at": at}
+            c.execute(upsert(c, S.deleted_hosts).values(host_id=host_id, **name).on_conflict_do_update(index_elements=["host_id"], set_=name))
+            return True
 
     def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
-        out = {"snapshots": 0, "events": 0, "hosts": 0}
-        e, s = S.change_events, S.snapshots
-        with self.transaction(), self._conn(write=True) as c:
-            if hosts_before:
-                ids = [r[0] for r in c.execute(select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before))]
-                out["hosts"] = sum(self._remove_host(c, host_id, at) for host_id in ids)
-            if events_before:
-                out["events"] = c.execute(delete(e).where(e.c.occurred_at < events_before)).rowcount
-            if snapshots_before:
-                old = select(s.c.id).where(s.c.collected_at < snapshots_before)
-                c.execute(update(e).where(e.c.snapshot_id.in_(old)).values(snapshot_id=None))
-                out["snapshots"] = c.execute(delete(s).where(s.c.collected_at < snapshots_before)).rowcount
+        h, out = S.hosts, {"snapshots": 0, "events": 0, "hosts": 0}
+        if hosts_before:
+            with self._conn() as c:
+                silent = list(c.scalars(select(h.c.host_id).where(h.c.last_seen < hosts_before)))
+            for host_id in silent:
+                out["hosts"] += self._remove_host(host_id, at, silent_since=hosts_before)
+                sleep(_PRUNE_PAUSE_SECONDS)
+        if events_before:
+            out["events"] = self._delete_older(S.change_events.c.occurred_at, events_before)
+        if snapshots_before:
+            out["snapshots"] = self._delete_older(S.snapshots.c.received_at, snapshots_before)
         return out
 
     def latest_report(self) -> int:
@@ -76,18 +84,37 @@ class SqlHostMethods(SqlMethods, HostRepository):
                              .order_by(new.c.first_id.desc()).limit(limit)).mappings() if total else ()
             return total, [dict(row) for row in rows]
 
+    def _delete_older(self, column: Column, before: str) -> int:
+        total = 0
+        while deleted := self._delete_batch(column, before):
+            total += deleted
+            sleep(_PRUNE_PAUSE_SECONDS)
+        return total
+
+    @retry_once_on(DeadlockError)
+    def _delete_batch(self, column: Column, before: str) -> int:
+        table, e = column.table, S.change_events
+        with self.transaction(), self._conn(write=True) as c:
+            ids = list(c.scalars(select(table.c.id).where(column < before).order_by(column).limit(_PRUNE_BATCH)))
+            if not ids:
+                return 0
+            if table is S.snapshots:  # 이벤트는 보존 기간이 따로다
+                c.execute(update(e).where(e.c.snapshot_id.in_(ids)).values(snapshot_id=None))
+            return c.execute(delete(table).where(table.c.id.in_(ids))).rowcount
+
     @staticmethod
     def _tags_for(c: Connection, host_ids: list[str]) -> dict[str, dict[str, str]]:
         out: dict[str, dict[str, str]] = defaultdict(dict)
         if host_ids:
-            for r in c.execute(select(S.host_tags).where(S.host_tags.c.host_id.in_(host_ids))):
+            for r in c.execute(select(S.host_tags).where(one_of(S.host_tags.c.host_id, host_ids))):
                 out[r.host_id][r.key] = r.value
         return out
 
     @staticmethod
     def _host_dict(row: Any) -> dict[str, Any]:
         d = dict(row)
-        d["last_errors"] = json.loads(d["last_errors"])
+        d["last_errors"], d["warnings"] = json.loads(d["last_errors"]), json.loads(d.pop("last_warnings"))
+        d["identity_conflict"] = json.loads(d["identity_conflict"] or "null")
         return d
 
     @staticmethod
@@ -128,42 +155,50 @@ class SqlHostMethods(SqlMethods, HostRepository):
             pkgs = c.execute(select(p.c.source, p.c.name, p.c.version, p.c.arch)
                              .where(p.c.host_id == host_id).order_by(p.c.name, p.c.version)).mappings().all()
             tags = self._tags_for(c, [host_id]).get(host_id, {})
-            freshness = [dict(r) for r in c.execute(select(S.host_source_freshness).where(
-                S.host_source_freshness.c.host_id == host_id).order_by(S.host_source_freshness.c.source)).mappings()]
             events = self.list_events(host_id=host_id, limit=50)
-        ifaces, ports = self.get_network(host_id)
         hardware = self.get_hardware(host_id)
         k8s = self.get_k8s(host_id)
         return {
             "hardware": hardware.to_dict() if hardware else None,
             "containers": [c.to_dict() for c in self.get_containers(host_id)],
             "k8s": k8s.to_dict() if k8s else None,
-            "interfaces": [{"name": i.name, "mac": i.mac, "state": i.state, "addresses": list(i.addresses)} for i in ifaces],
-            "ports": [p.to_dict() for p in ports],
+            "interfaces": [i.to_dict() for i in self.get_interfaces(host_id)],
+            "ports": [p.to_dict() for p in self.get_ports(host_id)],
             "host": self._host_dict(host),
             "kernel": ({"running": ks["running"], "latest_installed": ks["latest_installed"],
-                        "reboot_required": bool(ks["reboot_required"])} if ks else None),
+                        "reboot_required": ks["reboot_required"]} if ks else None),
             "kernels": sorted(({"version": k["version"], "is_running": bool(k["is_running"])} for k in kernels),
                               key=lambda k: version_key(k["version"]), reverse=True),
             "packages": [dict(r) for r in pkgs],
-            "source_freshness": freshness,
+            "source_freshness": self.source_freshness(host_id),
             "tags": tags,
             "events": events,
         }
 
+    def list_snapshots(self, host_id: str, limit: int) -> list[dict[str, Any]]:
+        s, t = S.snapshots, S.access_tokens
+        stmt = (select(s.c.id, s.c.collected_at, s.c.received_at, s.c.hostname, s.c.address, s.c.token_id, t.c.name.label("token_name"),
+                       s.c.collected, s.c.errors)
+                .select_from(s.outerjoin(t, t.c.id == s.c.token_id)).where(s.c.host_id == host_id).order_by(s.c.id.desc()).limit(limit))
+        with self._conn() as c:
+            return [{**row, "collected": json.loads(row["collected"]), "errors": json.loads(row["errors"])} for row in c.execute(stmt).mappings()]
+
     def overview(self, stale_before: str) -> dict[str, Any]:
         h, k = S.hosts, S.host_kernel_state
         with self._conn() as c:
-            total = c.execute(select(func.count()).select_from(h)).scalar_one()
+            total, skewed, conflicted = c.execute(
+                select(func.count(), func.count(h.c.clock_skew_seconds), func.count(h.c.identity_conflict)).select_from(h)).one()
             healthy = c.execute(select(func.count()).select_from(h).where(and_(
                 h.c.last_errors == "{}", h.c.last_seen >= stale_before))).scalar_one()
             stale = c.execute(select(func.count()).select_from(h).where(h.c.last_seen < stale_before)).scalar_one()
-            reboot = c.execute(select(func.count()).select_from(k).where(k.c.reboot_required.is_(True))).scalar_one()
+            reboot, undecided = (c.execute(select(func.count()).select_from(k).where(k.c.reboot_required.is_(state))).scalar_one()
+                                 for state in (True, None))
         return {
             "host_count": total, "healthy_count": healthy,
             "stale_count": stale, "error_count": total - healthy - stale,  # error = 최근 수집됐지만 실패한 수집기가 있음
             "healthy_rate": (healthy / total) if total else 0.0,
-            "reboot_required_count": reboot,
+            "reboot_required_count": reboot, "reboot_unknown_count": undecided,
+            "clock_skew_count": skewed, "identity_conflict_count": conflicted,
             "kernel_distribution": self.kernel_distribution(),
             "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),
@@ -176,14 +211,14 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return [{"version": r.running, "host_count": r.n}
                 for r in sorted(rows, key=lambda r: (-r.n, r.running))]
 
-    def kernel_hosts(self, reboot_required: bool | None = None, running: str | None = None,
+    def kernel_hosts(self, reboot_required: bool | Literal["unknown"] | None = None, running: str | None = None,
                      tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
         q = (select(h.c.host_id, h.c.hostname, h.c.os_family, h.c.os_name, h.c.os_version,
                     k.c.running, k.c.latest_installed, k.c.reboot_required)
              .select_from(h.join(k, k.c.host_id == h.c.host_id)).order_by(h.c.host_id))
         if reboot_required is not None:
-            q = q.where(k.c.reboot_required.is_(reboot_required))
+            q = q.where(k.c.reboot_required.is_(None if reboot_required == "unknown" else reboot_required))
         if running is not None:
             q = q.where(k.c.running == running)
         for cond in self._tag_filters(h.c.host_id, tags):
@@ -191,8 +226,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
         with self._conn() as c:
             rows = c.execute(q).mappings().all()
             host_tags = self._tags_for(c, [r["host_id"] for r in rows])
-        return [{**dict(r), "reboot_required": bool(r["reboot_required"]),
-                 "tags": host_tags.get(r["host_id"], {})} for r in rows]
+        return [{**r, "tags": host_tags.get(r["host_id"], {})} for r in rows]
 
     @staticmethod
     def _event_filters(host_id: str | None, event_type: str | None, since: str | None, host_ids: Collection[str] | None) -> list[Any]:
@@ -205,7 +239,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
         if since:
             where.append(e.c.occurred_at >= since)
         if host_ids is not None:
-            where.append(e.c.host_id.in_(sorted(host_ids)))
+            where.append(one_of(e.c.host_id, host_ids))
         return where
 
     def list_events(self, host_id: str | None = None, event_type: str | None = None,

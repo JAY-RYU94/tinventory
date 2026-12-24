@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from sqlalchemy import (
-    Boolean, Column, ForeignKey, Index, Integer, MetaData, PrimaryKeyConstraint,
+    BigInteger, Boolean, Column, ForeignKey, Index, Integer, MetaData, PrimaryKeyConstraint,
     String, Table, Text, UniqueConstraint,
 )
 
@@ -28,7 +28,10 @@ hosts = Table(
     Column("first_seen", _TS, nullable=False),
     Column("last_seen", _TS, nullable=False),
     Column("last_snapshot_at", _TS, nullable=False),
-    Column("last_errors", Text, nullable=False, default="{}"),  # 마지막 수집의 errors(JSON)
+    Column("last_errors", Text, nullable=False, default="{}"),    # 마지막 수집에서 실패한 수집기 → 사유(JSON)
+    Column("last_warnings", Text, nullable=False, default="{}"),  # 마지막 수집에서 일부만 모은 수집기 → 사유(JSON)
+    Column("clock_skew_seconds", BigInteger, nullable=True),      # 이 서버의 시계보다 앞선 초. 오차가 작거나 모르면 NULL
+    Column("identity_conflict", Text, nullable=True),             # 여러 서버가 이 host_id 를 쓰는 것으로 보이면 그 이름과 시각(JSON)
 )
 
 host_tags = Table(
@@ -48,7 +51,7 @@ host_sources = Table(
     PrimaryKeyConstraint("host_id", "source"),
 )
 
-# collector 단위 수집 신선도. 실패 시 last_success_at 과 현재 설치 인벤토리는 유지한다.
+# collector 단위 수집 신선도. state: ok | failed(현재 값과 last_success_at 을 유지) | disabled(현재 값을 비움)
 host_source_freshness = Table(
     "host_source_freshness", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
@@ -64,20 +67,24 @@ snapshots = Table(
     "snapshots", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
-    Column("collected_at", _TS, nullable=False),
-    Column("received_at", _TS, nullable=False),
+    Column("collected_at", _TS, nullable=False),  # 보낸 서버의 시계
+    Column("received_at", _TS, nullable=False),   # 이 서버의 시계
     Column("collected", Text, nullable=False, default="[]"),
     Column("errors", Text, nullable=False, default="{}"),
+    Column("hostname", String(255), nullable=False, default=""),
+    Column("address", String(64), nullable=False, default=""),
+    Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
     sqlite_autoincrement=True,  # 등록 화면이 번호를 커서로 쓴다. SQLite 도 지운 번호를 다시 쓰지 않게 한다
 )
+Index("ix_snapshots_received", snapshots.c.received_at)
 
 host_kernel_state = Table(
     "host_kernel_state", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), primary_key=True),
     Column("running", String(128), nullable=False),
     Column("latest_installed", String(128), nullable=False),
-    Column("reboot_required", Boolean, nullable=False),
+    Column("reboot_required", Boolean, nullable=True),  # NULL: 판정 불가
     Column("updated_at", _TS, nullable=False),
 )
 Index("ix_kernel_state_running", host_kernel_state.c.running)
@@ -122,6 +129,8 @@ change_events = Table(
 Index("ix_events_host_time", change_events.c.host_id, change_events.c.occurred_at)
 Index("ix_events_type_time", change_events.c.event_type, change_events.c.occurred_at)
 Index("ix_events_subject", change_events.c.subject_key)
+Index("ix_events_time", change_events.c.occurred_at)
+Index("ix_events_snapshot", change_events.c.snapshot_id)
 
 # 관리자가 화면에서 바꾸는 설정(커널 하한선, AI 연결 등). 비밀은 SecretBox 로 암호화한 값만 저장한다.
 app_settings = Table(
@@ -319,6 +328,7 @@ software_request_host_scopes = Table("software_request_host_scopes", metadata,
     Column("granted_by", String(32), ForeignKey("users.id"), nullable=False), Column("granted_at", _TS, nullable=False),
     PrimaryKeyConstraint("user_id", "host_id"),
 )
+Index("ix_software_request_scopes_host", software_request_host_scopes.c.host_id)
 software_request_scope_events = Table("software_request_scope_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=False),

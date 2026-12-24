@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.middleware.exceptions import ExceptionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -115,7 +115,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         # Pydantic 기본 오류의 input 에 로그인 비밀번호·비밀 필드가 반사되지 않게 한다.
         if request.url.path == "/v1/settings/ai" or request.url.path.startswith(("/v1/auth/", "/v1/users", "/v1/tokens")):
             return JSONResponse(status_code=422, content={"detail": "입력값의 형식과 길이를 확인하세요."})
-        return await request_validation_exception_handler(request, exc)
+        # 다른 경로도 받은 값(input)은 되돌려 주지 않는다. 짝 없는 대체 문자가 있으면 응답을 만들 수 없어 500 이 된다.
+        return JSONResponse(status_code=422, content={"detail": [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]})
 
     @app.exception_handler(RepositoryError)
     async def repository_error(request, exc):
@@ -146,7 +147,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         return {"status": "ok"}
 
     access = auth.access(AuditTrail(repo, clock))
-    include_router(ingest_api.build_router(IngestService(repo, clock, max_future_seconds=settings.max_future_seconds), access))
+    include_router(ingest_api.build_router(IngestService(repo, clock), access))
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access))
     asset_service = AssetService(repo)

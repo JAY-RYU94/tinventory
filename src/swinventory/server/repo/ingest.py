@@ -4,7 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, ContextManager, Iterable
 
-from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
+from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord, Snapshot
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo.lookups import HostLookup
 
@@ -21,27 +21,45 @@ class IngestRepository(HostLookup, ABC):
     def snapshot_exists(self, host_id: str, collected_at: str) -> bool: ...
 
     @abstractmethod
-    def insert_snapshot(self, host_id: str, collected_at: str, received_at: str,
-                        collected: list[str], errors: dict[str, str]) -> int: ...
+    def insert_snapshot(self, snap: Snapshot, *, collected_at: str, received_at: str, token_id: str | None, address: str) -> int: ...
 
     @abstractmethod
-    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None: ...
+    def earlier_hostnames(self, snapshot_id: int, since: str) -> dict[str, tuple[int, int]]:
+        """같은 호스트로 since 뒤에, 이 스냅샷보다 먼저 받은 스냅샷에 적힌 호스트명 → 그 이름의 (처음, 마지막) 스냅샷 번호."""
 
     @abstractmethod
-    def synced_sources(self, host_id: str) -> set[str]: ...
+    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
+        """수집기별 마지막 결과를 남긴다. 성공하지 못한 수집기의 마지막 성공 시각은 그대로 둔다."""
+
+    @abstractmethod
+    def source_freshness(self, host_id: str) -> list[dict[str, Any]]:
+        """수집기별 마지막 결과: source, state(ok | failed | disabled), last_success_at, last_attempt_at, last_error."""
+
+    @abstractmethod
+    def forget_collectors(self, host_id: str, collectors: Iterable[str]) -> None:
+        """마지막 결과를 지운다."""
+
+    @abstractmethod
+    def synced_sources(self, host_id: str) -> set[str]:
+        """이전 상태가 온전해서 다음 회차와 비교할 수 있는 source."""
 
     @abstractmethod
     def mark_sources_synced(self, host_id: str, sources: Iterable[str], at: str) -> None: ...
 
     @abstractmethod
+    def forget_sources(self, host_id: str, sources: Iterable[str]) -> None:
+        """다음에 성공한 회차를 새 기준선으로 삼게 한다."""
+
+    @abstractmethod
     def load_packages(self, host_id: str, sources: Iterable[str]) -> list[PackageRecord]: ...
 
     @abstractmethod
-    def apply_package_changes(self, host_id: str, installed: list[PackageRecord],
-                              removed: list[PackageRecord]) -> None: ...
+    def apply_package_changes(self, host_id: str, installed: list[PackageRecord], removed: list[PackageRecord],
+                              described: list[PackageRecord]) -> None:
+        """described 는 이미 있는 항목 중 키가 아닌 값(소스 패키지, 유형)만 바뀐 것이다."""
 
     @abstractmethod
-    def refresh_package_source_metadata(self, host_id: str, packages: list[PackageRecord]) -> None: ...
+    def clear_packages(self, host_id: str, sources: Iterable[str]) -> None: ...
 
     @abstractmethod
     def get_kernel_state(self, host_id: str) -> KernelState | None: ...
@@ -50,7 +68,13 @@ class IngestRepository(HostLookup, ABC):
     def save_kernel_state(self, host_id: str, kernel: KernelInfo, latest_installed: str, at: str) -> None: ...
 
     @abstractmethod
-    def get_network(self, host_id: str) -> tuple[list[NetworkInterface], list[ListeningPort]]: ...
+    def clear_kernel_state(self, host_id: str) -> None: ...
+
+    @abstractmethod
+    def get_interfaces(self, host_id: str) -> list[NetworkInterface]: ...
+
+    @abstractmethod
+    def get_ports(self, host_id: str) -> list[ListeningPort]: ...
 
     @abstractmethod
     def replace_interfaces(self, host_id: str, interfaces: list[NetworkInterface]) -> None: ...
@@ -60,6 +84,9 @@ class IngestRepository(HostLookup, ABC):
 
     @abstractmethod
     def save_hardware(self, host_id: str, hardware: HardwareInfo, at: str) -> None: ...
+
+    @abstractmethod
+    def clear_hardware(self, host_id: str) -> None: ...
 
     @abstractmethod
     def get_hardware(self, host_id: str) -> HardwareInfo | None: ...
