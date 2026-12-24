@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Callable, Mapping
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, AsyncContextManager, AsyncIterator, Callable, Mapping, Sequence
 
 import logging
 import os
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.exceptions import ExceptionMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -23,6 +25,7 @@ from swinventory.server.ai.llm import LlmFactory, default_llm_factory
 from swinventory.server.ai.service import ReportService
 from swinventory.server.api import accounts as accounts_api
 from swinventory.server.accounts import Accounts
+from swinventory.server.accounts.directory import TokenDirectory
 from swinventory.server.api import assets as assets_api
 from swinventory.server.api import audit as audit_api
 from swinventory.server.api import containers as containers_api
@@ -30,11 +33,13 @@ from swinventory.server.api import enroll as enroll_api
 from swinventory.server.api import ingest as ingest_api
 from swinventory.server.api import network as network_api
 from swinventory.server.api import read as read_api
+from swinventory.server.api import refusals as refusals_api
 from swinventory.server.api import reports as reports_api
 from swinventory.server.api import settings as settings_api
 from swinventory.server.api import software_approvals as software_approvals_api
 from swinventory.server.api import software_inventory as software_inventory_api
 from swinventory.server.api import software_requests as software_requests_api
+from swinventory.server.api import tokens as tokens_api
 from swinventory.server.api import vulnerabilities as vulnerabilities_api
 from swinventory.server.api import whoami as whoami_api
 from swinventory.server.assets import AssetService
@@ -45,13 +50,17 @@ from swinventory.server.errors import CodedError, coded_error_handler
 from swinventory.server.feeds.sync import FeedSyncJob
 from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.mcp import install_mcp
+from swinventory.server.observe import ObserverMiddleware, RequestObserver
 from swinventory.server.openapi import configure_openapi
+from swinventory.server.opsview import RefusedSection, TokenSection
 from swinventory.server.middleware import (
     BodyGateMiddleware, LingeringCloseMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware, body_rules,
 )
 from swinventory.server.overview import InventorySection, Overview, VulnerabilitySection
 from swinventory.server.policy import KernelPolicyStore
+from swinventory.server.refusals import RefusedReports
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
+from swinventory.server.scheduler import Schedule, Scheduler
 from swinventory.server.secrets import SecretBox
 from swinventory.server.services.approval_overview import ApprovalSection
 from swinventory.server.services.assets import AssetLedgerService
@@ -66,9 +75,14 @@ WEB_DIR = Path(__file__).parent / "web"
 class InventoryApp(FastAPI):
     """모든 응답에 적용할 층은 FastAPI 가 500 을 만드는 층보다 바깥에 둔다."""
 
+    def __init__(self, observers: Sequence[RequestObserver], **options: Any):
+        super().__init__(**options)
+        self._observers = observers
+
     def build_middleware_stack(self):  # noqa: ANN201
         app = LingeringCloseMiddleware(super().build_middleware_stack())
-        return SecurityHeadersMiddleware(app, docs_paths={self.docs_url, self.redoc_url})
+        app = SecurityHeadersMiddleware(app, docs_paths={self.docs_url, self.redoc_url})
+        return ObserverMiddleware(app, self._observers)
 
 
 def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
@@ -78,19 +92,34 @@ def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
     def get() -> SecretBox:
         with lock:
             if not box:
-                box.append(SecretBox.from_env(env, default_key_file=str(Path.home() / ".swinventory" / "secret.key")))
+                box.append(SecretBox.from_env(env))
             return box[0]
 
     return get
+
+
+def _running(scheduler: Scheduler) -> Callable[[FastAPI], AsyncContextManager[None]]:
+    """서버가 요청을 받는 동안에만 예약 실행을 돌린다. 앱을 만들기만 하는 시험과 도구에서는 돌지 않는다."""
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        scheduler.start()
+        try:
+            yield
+        finally:
+            await run_in_threadpool(scheduler.stop)
+
+    return lifespan
 
 
 def create_app(repo: InventoryRepository, settings: ApiSettings,
                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
                secret_box: SecretBox | None = None, llm_factory: LlmFactory = default_llm_factory,
                env: Mapping[str, str] | None = None, agent_dir: Path | str | None = None,
-               api_docs_enabled: bool = True, jobs: JobRunner | None = None, feed_sync: Job | None = None) -> FastAPI:
+               api_docs_enabled: bool = True, jobs: JobRunner | None = None, feed_sync: Job | None = None,
+               schedules: Sequence[Schedule] = ()) -> FastAPI:
     """모든 의존성(저장소·설정·시계·비밀 키·LLM·백그라운드 작업)을 주입받는 앱 팩토리."""
     env = os.environ if env is None else env
+    jobs = jobs or JobRunner(repo, clock)
     box = (lambda: secret_box) if secret_box is not None else _lazy_secret_box(env)
     policy_store = KernelPolicyStore(repo, clock)
     ai_store = AiConfigStore(repo, box, env, settings.ai_endpoint_allowlist, clock)
@@ -98,14 +127,16 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     accounts = Accounts(repo, clock, box, env, settings.require_mfa)
     auth = Authenticator(settings, accounts)
     accounts.legacy_roles = auth.static_roles_of
-    app = InventoryApp(title="swinventory", version="0.1.0",
+    refused = RefusedReports(clock, timedelta(hours=settings.stale_after_hours))
+    app = InventoryApp([refused], title="swinventory", version="0.1.0",
         description="서버·소프트웨어·네트워크·컨테이너 인벤토리 API. "
         "로그인은 /v1/auth/login, 인증은 Authorize에 Bearer 토큰을 입력하세요. "
         "MCP 조회 연동 주소는 /mcp 입니다.",
         docs_url="/docs" if api_docs_enabled else None,
         redoc_url="/redoc" if api_docs_enabled else None,
         openapi_url="/openapi.json" if api_docs_enabled else None,
-        swagger_ui_parameters={"persistAuthorization": False})
+        swagger_ui_parameters={"persistAuthorization": False},
+        lifespan=_running(Scheduler(jobs, schedules, clock)) if schedules else None)
 
     def include_router(router):
         # 포함 전에 설정해야 지연 라우터를 쓰는 FastAPI에서도 문서 계약이 유지된다.
@@ -150,11 +181,14 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
 
     access = auth.access(AuditTrail(repo, clock))
     include_router(ingest_api.build_router(IngestService(repo, clock), access))
+    include_router(refusals_api.build_router(repo, refused, access))
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access))
+    token_directory = TokenDirectory(accounts.tokens)
+    include_router(tokens_api.build_router(accounts, token_directory, access))
     asset_service = AssetService(repo)
     overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours), VulnerabilitySection(repo),
-                         ApprovalSection(repo)], clock)
+                         ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused)], clock)
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_inventory_api.build_router(repo, access, asset_service))
     include_router(containers_api.build_router(repo, asset_service, access, clock))
@@ -168,8 +202,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
                                                       allow_self_approval=settings.allow_self_approval))
     include_router(software_approvals_api.build_router(repo, access, asset_service, clock))
     include_router(audit_api.build_router(repo, access))
-    include_router(vulnerabilities_api.build_router(repo, accounts, jobs or JobRunner(repo, clock),
-                                                    feed_sync or FeedSyncJob(repo, clock, settings), access, clock))
+    include_router(vulnerabilities_api.build_router(repo, accounts, jobs, feed_sync or FeedSyncJob(repo, clock, settings), access, clock))
     install_mcp(app, auth, settings.public_url)
     # 화면(정적 파일). API 라우트 뒤에 마운트해야 /v1·/healthz 와 선택적 문서 경로가 가려지지 않는다.
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

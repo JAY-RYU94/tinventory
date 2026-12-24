@@ -12,6 +12,7 @@ from typing import Any, Callable, Iterator
 from fastapi import HTTPException
 
 from swinventory.server.accounts.base import USERNAME, AccountPart
+from swinventory.server.accounts.keys import SigningKeys
 from swinventory.server.accounts.limits import LoginLimits
 from swinventory.server.accounts.mfa import CodeKind, SecondFactor
 from swinventory.server.accounts.origins import Origin
@@ -41,9 +42,9 @@ class WrongAnswer(HTTPException):
 
 class OwnAccount(AccountPart):
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], box: Callable[[], SecretBox],
-                 signing_key: Callable[[], bytes], require_mfa: str):
+                 keys: SigningKeys, require_mfa: str):
         super().__init__(repo, clock)
-        self.tokens = TokenRegistry(repo, clock, signing_key)
+        self.tokens = TokenRegistry(repo, clock, keys)
         self.limits = LoginLimits(repo, clock)
         self.mfa = SecondFactor(repo, clock, box)
         self._mfa_required_for = MFA_REQUIRED_FOR[require_mfa]
@@ -74,8 +75,7 @@ class OwnAccount(AccountPart):
         return {**user, **values}
 
     def _end(self, sessions: list[dict[str, Any]], record: Recorder) -> int:
-        for session in sessions:
-            self.repo.revoke_token(session["id"])
+        self.repo.revoke_tokens(self.at(), ids=[session["id"] for session in sessions])
         if sessions:
             record("user.sessions_end", "user", sessions[0]["user_id"],
                    after={"username": sessions[0]["username"], "ended": [f"{s['name']}, {s['address']}" for s in sessions]})

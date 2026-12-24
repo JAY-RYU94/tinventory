@@ -9,7 +9,7 @@ from fastapi.security import HTTPBearer
 
 from swinventory.server.accounts import CHANGE_PASSWORD, PENDING, SET_UP_MFA, Accounts
 from swinventory.server.accounts.limits import TokenGuesses, too_many
-from swinventory.server.accounts.tokens import roles_of, was_issued
+from swinventory.server.accounts.tokens import TokenStatus, roles_of, was_issued
 from swinventory.server.audit import Actor, AuditTrail, Recorder
 from swinventory.server.errors import CodedError
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
@@ -70,12 +70,36 @@ class HostScope:
 
 
 @dataclass(frozen=True)
+class Sender:
+    """요청에 든 토큰이 누구의 것인가. 거절한 토큰도 발급한 것이면 안다. 접근 로그와 거절 기록이 쓴다."""
+
+    name: str
+    roles: frozenset[str]
+    token_id: str | None = None  # 환경변수 토큰이면 None
+    host_id: str | None = None   # 이 호스트의 수집만 할 수 있는 토큰
+    status: TokenStatus = TokenStatus.VALID
+
+
+def _token_name(token: dict[str, Any]) -> str:
+    """같은 사람의 토큰이 여럿일 수 있어 API 토큰에는 토큰 이름도 붙인다."""
+    if token["kind"] == "api" and token["username"]:
+        return f"{token['username']} ({token['name']})"
+    return token["username"] or token["name"]
+
+
+@dataclass(frozen=True)
 class Caller:
     """요청 하나의 호출자. principal 은 DB 에 있는 토큰의 주인이고, 환경변수 토큰이면 None 이다."""
 
     roles: frozenset[str]
     principal: dict[str, Any] | None = None
     pending: str | None = None  # 로그인했지만 먼저 끝내야 하는 일(PENDING 의 키)
+
+    @property
+    def name(self) -> str:
+        if self.principal is not None:
+            return _token_name(self.principal)
+        return "환경변수 수집 토큰" if self.roles == {"ingest"} else "환경변수 토큰"
 
     @property
     def top_role(self) -> str:
@@ -150,26 +174,33 @@ class Authenticator:
             roles.add("read")
         return roles
 
-    def identify(self, authorization: str | None, address: str) -> Caller:
+    def identify(self, request: Request, authorization: str | None) -> Caller:
         """Authorization 헤더의 주인. 토큰이 없거나 틀리면 401, 틀린 토큰을 계속 보낸 주소이면 429.
 
         막힌 주소에서도 발급한 토큰은 받는다. 난수라 맞힐 수 없고, 같은 주소를 여러 에이전트와 사람이 함께 쓴다."""
+        address = client_address(request)
         scheme, _, token = (authorization or "").partition(" ")
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
             raise _unauthorized("missing bearer token")
         wait = self._guesses.wait(address)
         if not wait and (static := self.static_roles_of(token)):
-            return Caller(frozenset(static))
+            caller = Caller(frozenset(static))
+            request.state.sender = Sender(caller.name, caller.roles)
+            return caller
         principal = self.accounts.principal(token)
         if principal is None:
             if not was_issued(token):  # 만료되거나 회수된 토큰은 추측이 아니다
                 if wait:
                     raise too_many("이 주소에서 틀린 토큰이 여러 번 들어와 토큰 확인을 멈췄습니다.", wait)
                 self._guesses.record(address)
+            elif dead := self.accounts.tokens.find(token):
+                request.state.sender = Sender(_token_name(dead), frozenset(roles_of(dead)), dead["id"], dead["host_id"], self.accounts.tokens.status_of(dead))
             raise _unauthorized("invalid token")
         self.accounts.tokens.note_use(principal)
-        return Caller(frozenset(roles_of(principal)), principal, self.accounts.pending(principal))
+        caller = Caller(frozenset(roles_of(principal)), principal, self.accounts.pending(principal))
+        request.state.sender = Sender(caller.name, caller.roles, principal["id"], principal["host_id"])
+        return caller
 
     def check(self, request: Request, *roles: str) -> Caller:
         """라우트 의존성을 거치지 않는 곳(MCP)의 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
@@ -189,7 +220,7 @@ class Authenticator:
 
     def _caller(self, request: Request, authorization: str | None = Depends(bearer_header)) -> Caller:
         """요청마다 한 번만 확인한다. 본문이 있으면 BodyGateMiddleware 가 이미 확인했고, FastAPI 는 같은 요청의 의존성 결과를 재사용한다."""
-        return getattr(request.state, "caller", None) or self.identify(authorization, client_address(request))
+        return getattr(request.state, "caller", None) or self.identify(request, authorization)
 
     def access(self, trail: AuditTrail) -> Access:
         return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
@@ -244,14 +275,11 @@ class Authenticator:
     def recorder(self, trail: AuditTrail) -> Callable[..., Recorder]:
         """변경한 사람을 감사 기록에 묶는다. 권한 판정은 하지 않는다(라우트의 다른 의존성이 한다)."""
         def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Recorder:
-            address, principal = client_address(request), caller.principal
-            if principal is None:
-                known = (ADMIN_TOKEN_ACTOR_ID, "환경변수 토큰") if "admin" in caller.roles else (None, "등록 토큰")
-                return Recorder(trail, Actor("static", *known, address))
-            name = principal["username"] or principal["name"]
-            if principal["kind"] == "api" and principal["username"]:
-                name = f"{principal['username']} ({principal['name']})"  # 같은 사람의 토큰이 여럿일 수 있다
-            return Recorder(trail, Actor(principal["kind"], principal["user_id"] or principal["id"], name, address))
+            if caller.principal is not None:
+                actor_id = caller.principal["user_id"] or caller.principal["id"]
+            else:
+                actor_id = ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None
+            return Recorder(trail, Actor(caller.kind, actor_id, caller.name, client_address(request)))
 
         return dependency
 

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from swinventory.server.ai.llm import LlmClient, LlmResult
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.audit import AuditRepository
-from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, session
+from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, listed_tokens, session
 from tests.server.conftest import ctr, dpkg, k8s, make_snapshot
 
 AT = "2026-11-05T00:00:00.000000Z"
@@ -87,6 +87,7 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("PATCH", "/v1/users/{user_id}"): Call(f"/v1/users/{ids['viewer']}", {"role": "admin", "password": "replaced-long-password"}, "user.update", ids["viewer"]),
         ("POST", "/v1/tokens"): Call("/v1/tokens", {"name": "agent", "role": "ingest", "host_id": "h1"}, "token.create"),
         ("DELETE", "/v1/tokens/{token_id}"): Call(f"/v1/tokens/{w['token']['id']}", None, "token.revoke", w["token"]["id"]),
+        ("POST", "/v1/tokens/revoke"): Call("/v1/tokens/revoke", {"ids": [w["token"]["id"]]}, "token.revoke", w["token"]["id"]),
         ("PUT", "/v1/hosts/{host_id}/tags"): Call("/v1/hosts/h1/tags", {"team": "ops"}, "host.tags", "h1"),
         ("DELETE", "/v1/hosts/{host_id}"): Call("/v1/hosts/h2", None, "host.delete", "h2"),
         ("PUT", "/v1/settings/kernel-policy"): Call("/v1/settings/kernel-policy", {"rules": [{"os": "debian", "min_kernel": "5.15"}]}, "settings.kernel_policy", "kernel_policy"),
@@ -243,7 +244,7 @@ def test_change_is_rolled_back_when_the_record_cannot_be_written(app, client, re
     assert "new-user" not in client.get("/v1/users", headers=world["admin"]).text
     assert client.get("/v1/settings/kernel-policy", headers=world["admin"]).json()["rules"] == []
     assert client.get(f"/v1/assets/{world['spare']['id']}", headers=world["admin"]).status_code == 200
-    assert "agent" not in [t["name"] for t in client.get("/v1/tokens", headers=world["admin"]).json()]
+    assert "agent" not in [t["name"] for t in listed_tokens(client)]
 
 
 def test_static_and_api_tokens_are_named(client, world):

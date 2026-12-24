@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any, Collection
 
-from sqlalchemy import Select, delete, insert, select, update
+from sqlalchemy import ColumnElement, Select, and_, delete, insert, or_, select, update
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
 from swinventory.server.repo.accounts import AccountRepository
 from swinventory.server.repo.sql_base import SqlMethods
+from swinventory.server.timeutil import normalize_ts
 
 
 class SqlAccountMethods(SqlMethods, AccountRepository):
@@ -63,14 +65,23 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
             row = c.execute(self._owned_tokens().where(S.access_tokens.c.token_hash == digest)).mappings().first()
             return dict(row) if row else None
 
-    def list_tokens(self) -> list[dict[str, Any]]:
-        api = self._owned_tokens().where(S.access_tokens.c.kind == "api").order_by(S.access_tokens.c.created_at.desc())
+    def _api_tokens(self, *conditions: ColumnElement[bool]) -> list[dict[str, Any]]:
+        t = S.access_tokens
+        stmt = self._owned_tokens().add_columns(S.hosts.c.hostname).outerjoin(S.hosts, S.hosts.c.host_id == t.c.host_id)
         with self._conn() as c:
-            return [dict(row) for row in c.execute(api).mappings()]
+            return [dict(row) for row in c.execute(stmt.where(t.c.kind == "api", *conditions).order_by(t.c.created_at.desc(), t.c.id)).mappings()]
+
+    def list_tokens(self, *, role: str | None = None, host_id: str | None = None, enrolled_with: str | None = None) -> list[dict[str, Any]]:
+        wanted = {"role": role, "host_id": host_id, "enrolled_with": enrolled_with}
+        return self._api_tokens(*(S.access_tokens.c[name] == value for name, value in wanted.items() if value is not None))
+
+    def tokens_that_can_end(self, keys: Collection[str]) -> list[dict[str, Any]]:
+        t = S.access_tokens.c
+        return self._api_tokens(t.revoked_at.is_(None), or_(t.expires_at.is_not(None), t.key_id.not_in(keys)))
 
     def list_sessions(self, user_id: str, now: int) -> list[dict[str, Any]]:
         t = S.access_tokens.c
-        sessions = self._owned_tokens().where(t.user_id == user_id, t.kind == "session", t.revoked.is_(False), t.expires_at > now)
+        sessions = self._owned_tokens().where(t.user_id == user_id, t.kind == "session", t.revoked_at.is_(None), t.expires_at > now)
         with self._conn() as c:
             return [dict(row) for row in c.execute(sessions.order_by(t.created_at.desc(), t.id)).mappings()]
 
@@ -83,16 +94,24 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         with self._conn() as c:
             return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.host_id == host_id)).mappings()]
 
-    def touch_token(self, token_id: str, at: str) -> None:
+    def touch_token(self, token_id: str, at: str, key_id: str) -> None:
         with self._conn(write=True) as c:
-            c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at))
+            c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at, key_id=key_id))
 
-    def revoke_token(self, token_id: str) -> dict[str, Any] | None:
-        token = S.access_tokens.c.id == token_id
+    def delete_ended_tokens(self, kind: str, before: datetime) -> int:
+        t = S.access_tokens
+        ended = or_(t.c.expires_at < int(before.timestamp()), t.c.revoked_at < normalize_ts(before))
+        with self._conn(write=True) as c:
+            return c.execute(delete(t).where(t.c.kind == kind, ended)).rowcount
+
+    def revoke_tokens(self, at: str, *, ids: Collection[str] = (), enrolled_with: str | None = None) -> list[dict[str, Any]]:
+        t = S.access_tokens
+        chosen = t.c.id.in_(ids) if enrolled_with is None else or_(t.c.id.in_(ids), t.c.enrolled_with == enrolled_with)
+        live = and_(t.c.revoked_at.is_(None), chosen)
         with self.transaction(), self._conn(write=True) as c:
-            c.execute(update(S.access_tokens).where(token).values(revoked=True))
-            row = c.execute(select(*self._token_columns()).where(token)).mappings().first()
-            return dict(row) if row else None
+            found = [dict(row) for row in c.execute(select(*self._token_columns()).where(live)).mappings()]
+            c.execute(update(t).where(live).values(revoked_at=at))
+            return found
 
     def login_failures(self, keys: Collection[str], since: int) -> dict[str, tuple[int, int]]:
         t = S.login_attempts

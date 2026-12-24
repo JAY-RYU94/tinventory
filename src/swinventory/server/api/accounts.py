@@ -1,20 +1,18 @@
-"""ID/PW 로그인, 관리자 계정·JWT 발급/회수. 비밀번호·토큰 원문은 조회 응답에 포함하지 않는다."""
+"""로그인, 본인의 계정, 관리자의 사용자 관리. 비밀번호와 토큰 원문은 조회 응답에 넣지 않는다."""
 from typing import Literal
 
 from anyio import sleep
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from swinventory.server.accounts import Accounts, Origin, compute
-from swinventory.server.api.models import HostId
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, Caller, client_address
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
 
 
 Role = Literal["read", "request", "admin"]
-_REQUESTER_TOKEN = "요청자 권한의 토큰은 사용 승인 신청에 쓸 수 없습니다. 회수하고 ID·비밀번호로 로그인해서 신청하세요."
 
 
 class Input(BaseModel):
@@ -37,21 +35,6 @@ class ChangeUser(Input):
     role: Role | None = None
     active: bool | None = None
     password: SecretStr | None = None
-
-
-class NewToken(Input):
-    name: str = Field(min_length=1, max_length=100)
-    role: Literal["ingest", "read", "admin"] = "read"
-    user_id: str | None = Field(None, max_length=32)
-    host_id: HostId | None = None
-    expires_hours: int | None = Field(None, ge=1, le=720, description="비우면 host_id 를 지정한 수집 토큰은 만료 없음, 나머지는 24시간")
-
-    @field_validator("role", mode="before")
-    @classmethod
-    def _requesters_sign_in(cls, role: object) -> object:
-        if role == "request":
-            raise HTTPException(422, "요청자 권한의 API 토큰은 발급하지 않습니다. 사용 승인 신청은 ID·비밀번호로 로그인해서 하세요.")
-        return role
 
 
 class Password(Input):
@@ -117,7 +100,7 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     def logout(caller: Caller = Depends(access.entering)):
         if caller.principal:
             with accounts.repo.auth_lock():
-                accounts.repo.revoke_token(caller.principal["id"])
+                accounts.repo.revoke_tokens(accounts.at(), ids=[caller.principal["id"]])
         return {"ok": True}
 
     @router.post("/auth/password", dependencies=[Depends(access.changing_password)])
@@ -186,35 +169,6 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     def reset_mfa(user_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         """기기를 잃은 사용자의 다중 인증을 끄고 로그인을 모두 끝낸다. API 토큰은 남는다."""
         accounts.reset_mfa(bearer(authorization), user_id, record)
-        return {"ok": True}
-
-    @router.get("/tokens", dependencies=admin)
-    def tokens():
-        return [{**row, "status": accounts.tokens.status_of(row), "notice": _REQUESTER_TOKEN if row["role"] == "request" else None}
-                for row in accounts.repo.list_tokens()]
-
-    @router.post("/tokens", status_code=201)
-    def new_token(body: NewToken, authorization: str | None = Header(None), caller: Caller = Depends(access.admin),
-                  record: Recorder = Depends(access.audited)):
-        if body.role != "ingest":
-            caller.refuse_api_token()
-        if not body.name.strip() or any(ord(c) < 32 for c in body.name):
-            raise HTTPException(422, "토큰 이름에 제어문자를 넣을 수 없습니다.")
-        if body.host_id is not None and body.role != "ingest":
-            raise HTTPException(422, "호스트 ID는 수집 토큰에만 지정할 수 있습니다.")
-        with accounts.admin(bearer(authorization)):
-            token = accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)
-            record("token.create", "token", token["id"], after={"name": body.name.strip(), "role": body.role, "user_id": body.user_id,
-                                                               "host_id": body.host_id, "expires_at": token["expires_at"]})
-            return token
-
-    @router.delete("/tokens/{token_id}", dependencies=admin)
-    def revoke(token_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        with accounts.admin(bearer(authorization)):
-            token = accounts.repo.revoke_token(token_id)
-            if token is None:
-                raise HTTPException(404, "토큰을 찾을 수 없습니다.")
-            record("token.revoke", "token", token_id, before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
         return {"ok": True}
 
     return router

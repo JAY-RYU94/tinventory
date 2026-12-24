@@ -273,9 +273,11 @@ access_tokens = Table("access_tokens", metadata,
     Column("address", String(64), nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
     Column("created_at", _TS, nullable=False),
     Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
-    Column("revoked", Boolean, nullable=False),
+    Column("revoked_at", _TS),  # NULL = 회수하지 않음
     Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
-    Column("last_used_at", _TS))
+    Column("enrolled_with", String(32)),  # 그 등록 토큰의 번호. env = 환경변수의 토큰, NULL = 등록으로 받지 않았거나 기록하기 전
+    Column("last_used_at", _TS),
+    Column("key_id", String(16)))  # 서명한 키(accounts.keys). NULL = 기록하기 전에 발급하고 그 뒤로 쓰지 않은 토큰
 Index("ix_access_tokens_host", access_tokens.c.host_id)
 # 비밀번호 확인에 실패한 횟수. key 는 세는 단위(주소, 사용자와 주소 …)의 해시, subject 는 사용자 ID 의 해시(사용자와 무관하면 빈 값)다.
 login_attempts = Table("login_attempts", metadata,
@@ -487,6 +489,7 @@ job_runs = Table("job_runs", metadata,
     Column("started_at", _TS, nullable=False), Column("heartbeat_at", _TS, nullable=False),
     Column("finished_at", _TS, nullable=True), Column("last_success_at", _TS, nullable=True),
     Column("detail", Text, nullable=False, default="{}"), Column("error", String(500), nullable=False, default=""),
+    Column("failures", Integer, nullable=False, default=0),  # 마지막으로 성공한 뒤 끝까지 하지 못한 실행의 수
 )
 
 # 관리 변경의 감사 기록. 다른 테이블을 참조하지 않는다(사용자·호스트를 지워도 남아야 한다).

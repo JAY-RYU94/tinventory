@@ -125,6 +125,10 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return [exists().where(and_(t.c.host_id == host_col, t.c.key == k, t.c.value == v))
                 for k, v in (tags or {}).items()]
 
+    def hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
+        with self._conn() as c:
+            return {row.host_id: row.hostname for row in c.execute(select(S.hosts.c.host_id, S.hosts.c.hostname).where(S.hosts.c.host_id.in_(host_ids)))}
+
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
         stmt = (select(h, k.c.running, k.c.latest_installed, k.c.reboot_required)

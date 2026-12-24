@@ -37,6 +37,10 @@ class HostRepository(ABC):
         """커서 뒤에 처음 수집된 호스트의 수와, 최근 것부터 limit 개(host_id, hostname, os_name)."""
 
     @abstractmethod
+    def hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
+        """호스트의 이름. 없는 호스트는 빠진다."""
+
+    @abstractmethod
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod

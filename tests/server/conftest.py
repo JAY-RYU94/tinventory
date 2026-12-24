@@ -43,6 +43,12 @@ def clock():
     return Clock()
 
 
+@pytest.fixture
+def quick_passwords(monkeypatch):
+    """로그인이 많지만 비밀번호 계산은 주제가 아닌 시험의 시간을 줄인다. 실제 횟수는 test_accounts 가 지킨다."""
+    monkeypatch.setattr("swinventory.server.accounts.passwords.ITERATIONS", 1_000)
+
+
 TEST_DB_URL = os.environ.get("SWINV_TEST_DB_URL")  # 예: postgresql+psycopg://u:p@127.0.0.1:55432/swinv_test
 
 

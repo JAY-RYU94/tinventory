@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import Any, Collection
 
 from swinventory.server.repo.lookups import AccountLookup
@@ -31,8 +32,12 @@ class AccountRepository(AccountLookup, ABC):
         """토큰의 정보(해시 제외)."""
 
     @abstractmethod
-    def list_tokens(self) -> list[dict[str, Any]]:
-        """발급한 API 토큰. 행의 내용은 find_token 과 같다."""
+    def list_tokens(self, *, role: str | None = None, host_id: str | None = None, enrolled_with: str | None = None) -> list[dict[str, Any]]:
+        """발급한 API 토큰. 나중에 발급한 것부터. find_token 의 행에 그 서버의 이름(hostname)을 더한다."""
+
+    @abstractmethod
+    def tokens_that_can_end(self, keys: Collection[str]) -> list[dict[str, Any]]:
+        """회수하지 않은 API 토큰 가운데 만료가 있거나 keys 가 아닌 키로 서명한 것. 행의 내용은 list_tokens 와 같다."""
 
     @abstractmethod
     def list_sessions(self, user_id: str, now: int) -> list[dict[str, Any]]:
@@ -43,12 +48,16 @@ class AccountRepository(AccountLookup, ABC):
         """이 호스트에 고정된 수집 토큰(만료·회수된 것 포함)."""
 
     @abstractmethod
-    def touch_token(self, token_id: str, at: str) -> None:
-        """마지막 사용 시각을 남긴다."""
+    def touch_token(self, token_id: str, at: str, key_id: str) -> None:
+        """마지막 사용 시각과 서명한 키를 남긴다."""
 
     @abstractmethod
-    def revoke_token(self, token_id: str) -> dict[str, Any] | None:
-        """회수한 토큰의 정보(해시 제외). 없으면 None."""
+    def delete_ended_tokens(self, kind: str, before: datetime) -> int:
+        """before 보다 먼저 만료되거나 회수된 토큰(kind 는 api 나 session)의 행을 지우고 그 수를 준다."""
+
+    @abstractmethod
+    def revoke_tokens(self, at: str, *, ids: Collection[str] = (), enrolled_with: str | None = None) -> list[dict[str, Any]]:
+        """번호가 ids 에 있거나 enrolled_with 로 등록한 토큰을 회수한다. 새로 회수한 것의 정보(해시 제외)를 준다."""
 
     @abstractmethod
     def login_failures(self, keys: Collection[str], since: int) -> dict[str, tuple[int, int]]:
