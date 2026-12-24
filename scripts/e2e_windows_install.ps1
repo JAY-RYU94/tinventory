@@ -127,8 +127,8 @@ function Invoke-Api([string]$Path, [string]$Token = $Tokens.Read, [string]$Metho
 function Get-LastSnapshot { (Invoke-Api "/v1/hosts/$HostId").host.last_snapshot_at }
 
 function Revoke-HostToken {
-    $issued = Invoke-Api '/v1/tokens' -Token $Tokens.Admin
-    foreach ($token in $issued | Where-Object { $_.host_id -eq $HostId -and -not $_.revoked }) {
+    $issued = Invoke-Api "/v1/tokens?host_id=$HostId" -Token $Tokens.Admin
+    foreach ($token in $issued.items | Where-Object { -not $_.revoked_at }) {
         [void](Invoke-Api "/v1/tokens/$($token.id)" -Token $Tokens.Admin -Method Delete)
     }
 }

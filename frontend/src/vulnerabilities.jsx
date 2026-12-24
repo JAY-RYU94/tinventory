@@ -32,8 +32,9 @@ export function ScopeChips({ scope, hostLabel, impact, clear }) {
 
 // 판정마다 호스트 수를 보여 주는 열: 판정, 열의 CSS 이름, 호스트 수
 const impactCounts = [
-  ["confirmed", "confirmed", (row) => row.confirmed_host_count ?? row.host_count],
+  ["confirmed", "confirmed", (row) => row.confirmed_host_count],
   ["needs_review", "review", (row) => row.needs_review_host_count],
+  ["pending", "pending", (row) => row.pending_host_count],
   ["not_affected", "not-affected", (row) => row.not_affected_host_count],
   ["no_observed_match", "unmatched", (row) => row.no_observed_match_host_count],
 ];
@@ -139,7 +140,8 @@ function MatchEditor({ match, opener, onClose, searchProducts, save }) {
   </EditorDialog>;
 }
 
-const impactTones = { confirmed: "err", needs_review: "warn", not_affected: "ok" };
+const impactTones = { confirmed: "err", needs_review: "warn", pending: "warn", not_affected: "ok" };
+const AFFECTED = ["confirmed", "needs_review", "pending"];
 const impactBadge = (status) => <span className={`badge ${impactTones[status] || "neutral"}`}>{impactLabel(status)}</span>;
 const installationAsset = (row) => assetLink(`#/assets/${row.asset_id}`, row.asset_no);
 
@@ -227,7 +229,7 @@ export function VulnerabilityExpansion({ cveId, detailHref }) {
     ...row, name: row.name || row.product_name || match.name, product_name: row.product_name || row.name || match.name,
     source: row.source || match.source, arch: row.arch || match.arch,
     impact_status: row.impact_status || fallbackStatus[match.status] || "not_assessed",
-  }))).filter((row) => ["confirmed", "needs_review"].includes(row.impact_status));
+  }))).filter((row) => AFFECTED.includes(row.impact_status));
   const confirmedHosts = new Set(rows.filter((row) => row.impact_status === "confirmed").map((row) => row.host_id)).size;
   const reviewHosts = new Set(rows.filter((row) => row.impact_status === "needs_review").map((row) => row.host_id)).size;
   return <div className="vulnerability-drilldown">
@@ -254,7 +256,7 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, impact, clear
   });
   const narrowed = Boolean(impact) || Object.values(scope).some((value) => value !== null);
   const installations = observed.filter((row) =>
-    (!impact || (impact === "affected" ? ["confirmed", "needs_review"].includes(row.impact_status) : row.impact_status === impact))
+    (!impact || (impact === "affected" ? AFFECTED.includes(row.impact_status) : row.impact_status === impact))
     && Object.entries(SCOPE_FIELDS).every(([key, field]) => scope[key] === null || String(row[field] ?? "") === scope[key]));
   const columns = [
     hostColumn,
@@ -299,7 +301,7 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, impact, clear
         {matches.length ? matches.map((row) => <article className="match-card" key={productKey(row)}>
           <div className="section-heading"><strong>{row.source === "windows_os" ? `${row.name} · Windows OS` : <a href={`#/software/${enc(row.name)}`}>{row.name} · {row.source} · {row.arch}</a>}</strong>
             <div className="row-actions"><span className="badge neutral">{row.match_source === "osv" ? "OSV 자동 매핑" : row.match_source === "nvd_cpe" ? "Windows NVD CPE 자동 판정" : "수동 판정"}</span>
-              {impactBadge(fallbackStatus[row.status] || "not_affected")}</div></div>
+              {impactBadge(row.impact_status)}</div></div>
           <p>{row.evidence}</p>{row.conditions && <p className="muted">적용 조건: {row.conditions}</p>}
           {row.affected_versions?.length > 0 && <p>영향 확정 버전: {row.affected_versions.join(", ")}</p>}
           {row.needs_review_versions?.length > 0 && <p>확인 필요 버전: {row.needs_review_versions.join(", ")}</p>}

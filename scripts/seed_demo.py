@@ -83,7 +83,7 @@ CLUSTER_A, CLUSTER_B = "a1" * 32, "b2" * 32
 def containers_for(idx: int, round_no: int, xss: bool):
     """idx%4==0 → 운영 클러스터(A) 노드, idx%4==1 → 개발 클러스터(B) 노드, idx%6==2 → 일반 도커 서버. 2회차에는 일부 이미지 태그가 바뀐다."""
     def rec(runtime, name, image, state="running", pod="", namespace=""):
-        cid = f"{idx:02x}{abs(hash((name, pod))) % 10**10:010x}"[:12]
+        cid = f"{idx:02x}{abs(hash((name, pod, image))) % 10**10:010x}"[:12]    # 이미지를 바꾸면 컨테이너를 새로 만든다
         return ContainerRecord(runtime, cid, name, image, "sha256:" + "ab" * 32, "", state, "2026-11-05T09:00:00+00:00", pod, namespace)
     if idx % 4 in (0, 1):
         cluster = CLUSTER_A if idx % 4 == 0 else CLUSTER_B

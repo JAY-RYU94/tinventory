@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, text
+from sqlalchemy import create_engine, event, text
 
 from swinventory.server.api.ingest import HostTurns
 from swinventory.server.app import ApiSettings, create_app
@@ -175,16 +175,18 @@ def test_hosts_are_locked_in_the_same_order_by_everyone(repo, client, clock):
     service = IngestService(repo, clock)
     for n in (5, 3, 0, 4, 2):  # 표에 든 순서는 h1 부터다
         service.ingest(make_snapshot(host_id=f"h{n}", at=clock()))
-    with repo._engine.connect() as holder, repo._engine.connect() as waiter, ThreadPoolExecutor(1) as pool:
+    requests = create_engine(repo._engine.url)  # 서로 다른 요청이 쥔 연결을 한 자리에서 다룬다
+    with requests.connect() as holder, requests.connect() as waiter, ThreadPoolExecutor(1) as pool:
         repo._lock_hosts(holder, ["h0"])
         waiting = pool.submit(repo._lock_hosts, waiter, [f"h{n}" for n in (3, 1, 5, 0, 2, 4)])
         deadline = time.monotonic() + 20
         while not someone_waits_for(repo, holder.connection.dbapi_connection.info.backend_pid) and time.monotonic() < deadline:
             time.sleep(0.01)
-        with repo._engine.connect() as other:
+        with requests.connect() as other:
             free = set(other.scalars(text("SELECT host_id FROM hosts FOR UPDATE SKIP LOCKED")))
         holder.rollback()
         assert waiting.result(20) == {"h0", *free} and free == {"h1", "h2", "h3", "h4", "h5"}
+    requests.dispose()
 
 
 @postgres_only

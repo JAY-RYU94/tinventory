@@ -20,7 +20,11 @@ from swinventory.server.services.assets import AssetLedgerService
 _HTTP_STATUS = {InvalidAsset: 422, AssetConflict: 409, AssetNotFound: 404}
 
 
-class AssetUpdateIn(AssetIn):
+class AssetCreateIn(AssetIn):
+    parent_asset_id: DbInt | None = Field(default=None, description="VM 이 올라간 물리 장비의 자산 id")
+
+
+class AssetUpdateIn(AssetCreateIn):
     expected_revision: DbInt | None = Field(default=None, description="화면을 열 때 읽은 revision. 그 사이 바뀐 자산이면 409")
 
 
@@ -97,7 +101,7 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
         return {**found, "vms": vms}
 
     @router.post("", dependencies=admin, status_code=201)
-    def create(body: AssetIn, record: Recorder = Depends(access.audited)) -> dict:
+    def create(body: AssetCreateIn, record: Recorder = Depends(access.audited)) -> dict:
         with _ledger_errors():
             return ledger.create(body, record)
 

@@ -86,7 +86,7 @@ says "  이유를 알린다" "does not match the SHA-256 in this command. Nothin
 exits 1 "에이전트가 명령의 해시와 다르면 설치하지 않는다" on debian sh -c "${COMMAND/$AGENT_SHA/$ZEROS}"
 says "  이유를 알린다" "에이전트의 SHA-256 이 다릅니다"
 check "거절한 설치는 서버에 아무것도 남기지 않는다" on debian sh -c '! id swinventory && [ ! -e /usr/local/lib/swinventory ] && [ ! -e /etc/swinventory ]'
-same "거절한 설치는 토큰도 받지 않는다" 0 "$(admin /v1/tokens | field "len(d)")"
+same "거절한 설치는 토큰도 받지 않는다" 0 "$(admin /v1/tokens | field "d['total']")"
 
 echo "--- 설치"
 check "[ubuntu] 서버가 만든 명령을 그대로 실행해 설치하고 첫 수집을 보낸다" on ubuntu sh -c "$COMMAND"
@@ -95,7 +95,7 @@ check "[rocky] 내려받은 파일로 설치한다" on rocky sh /root/install.sh
   --pyz /root/agent.pyz --sha256 "$AGENT_SHA" --dmi-serial-file /root/serial
 same "서버 3대가 등록된다" "debian rocky ubuntu" "$(get /v1/hosts | field "' '.join(sorted(h['hostname'] for h in d))")"
 same "첫 수집은 기준선이라 이벤트가 없다" 0 "$(get /v1/events | field "len(d)")"
-same "서버마다 자기에게만 쓰는 수집 토큰을 받는다" "$(get /v1/hosts | field "sorted(h['host_id'] for h in d)")" "$(admin /v1/tokens | field "sorted(t['host_id'] for t in d)")"
+same "서버마다 자기에게만 쓰는 수집 토큰을 받는다" "$(get /v1/hosts | field "sorted(h['host_id'] for h in d)")" "$(admin /v1/tokens | field "sorted(t['host_id'] for t in d['items'])")"
 for n in $HOSTS; do
   same "[$n] 모든 수집기가 성공한다" "{}" "$(detail "$n" | field "d['host']['last_errors']")"
   check "[$n] 등록 토큰과 임시 폴더를 남기지 않는다" no_enrollment_leftovers "$n"
@@ -109,7 +109,7 @@ quiet on debian mv /etc/swinventory/token /root/token.lost
 exits 4 "[debian] 쓰고 있는 토큰이 있는 서버는 다시 등록하지 않는다" on debian sh -c "$COMMAND"
 says "  관리자가 할 일을 알린다" "이 서버의 수집 토큰을 회수한 뒤"
 quiet on debian mv /root/token.lost /etc/swinventory/token
-token_id=$(admin /v1/tokens | field "next(t['id'] for t in d if t['host_id'] == '$(host_id debian)')")
+token_id=$(admin "/v1/tokens?host_id=$(host_id debian)" | field "d['items'][0]['id']")
 quiet admin "/v1/tokens/$token_id" -X DELETE
 exits 6 "[debian] 회수한 토큰으로는 수집하지 못한다" agent debian collect
 check "[debian] 회수한 뒤에는 같은 명령으로 다시 등록한다" on debian sh -c "$COMMAND --dmi-serial-file /root/serial"

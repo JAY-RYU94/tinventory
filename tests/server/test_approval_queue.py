@@ -182,9 +182,10 @@ def test_twice_the_requests_take_twice_the_work(site):
         upgrade(site)
         steps = []
         with site.repo._engine.connect() as c:
-            c.connection.driver_connection.set_progress_handler(lambda: steps.append(1), 100)
-            assert site.get("alice", QUEUE)["total"] % 100 == 0
-            c.connection.driver_connection.set_progress_handler(None, 0)
+            database = c.connection.driver_connection  # 인메모리 DB 는 모든 요청이 이 연결 하나를 쓴다
+        database.set_progress_handler(lambda: steps.append(1), 100)
+        assert site.get("alice", QUEUE)["total"] % 100 == 0
+        database.set_progress_handler(None, 0)
         return len(steps)
 
     before, after = work_with_more_requests(), work_with_more_requests()

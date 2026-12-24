@@ -11,6 +11,7 @@ from swinventory.server.accounts.directory import TokenAlert, TokenDirectory, To
 from swinventory.server.accounts.tokens import TokenStatus
 from swinventory.server.api.accounts import Input, bearer
 from swinventory.server.api.models import HostId
+from swinventory.server.api.params import DbInt
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, Caller
 
@@ -63,7 +64,7 @@ def build_router(accounts: Accounts, directory: TokenDirectory, access: Access) 
                host_id: str | None = Query(None, max_length=128),
                enrolled_with: str | None = Query(None, max_length=32, description="이 등록 토큰(번호, 환경변수의 토큰이면 env)으로 등록한 서버의 토큰"),
                sort: TokenSort = "created_at", direction: Literal["asc", "desc"] = "desc",
-               page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)) -> dict:
+               page: DbInt = 1, page_size: int = Query(50, ge=1, le=200)) -> dict:
         found = directory.find(q=q, role=role, status=status, alert=alert, host_id=host_id, enrolled_with=enrolled_with,
                                sort=sort, descending=direction == "desc")
         start = (page - 1) * page_size

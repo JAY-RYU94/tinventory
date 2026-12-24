@@ -339,14 +339,15 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-history-details { margin-top: 8px; border-top: 1px solid var(--line); }
 .batch-history-details > summary { padding: 5px 0; }
 .vulnerability-table { min-width: 920px; }
-.vulnerability-table .vulnerability-id { width: 18%; }
-.vulnerability-table .vulnerability-severity { width: 11%; }
-.vulnerability-table .vulnerability-kev { width: 10%; }
-.vulnerability-table .vulnerability-confirmed { width: 12%; }
-.vulnerability-table .vulnerability-review { width: 12%; }
-.vulnerability-table .vulnerability-not-affected { width: 14%; }
-.vulnerability-table .vulnerability-unmatched { width: 13%; }
-.vulnerability-table .vulnerability-sync { width: 10%; }
+.vulnerability-table .vulnerability-id { width: 14%; }
+.vulnerability-table .vulnerability-severity { width: 10%; }
+.vulnerability-table .vulnerability-kev { width: 8%; }
+.vulnerability-table .vulnerability-confirmed { width: 10%; }
+.vulnerability-table .vulnerability-review { width: 10%; }
+.vulnerability-table .vulnerability-pending { width: 12%; }
+.vulnerability-table .vulnerability-not-affected { width: 12%; }
+.vulnerability-table .vulnerability-unmatched { width: 12%; }
+.vulnerability-table .vulnerability-sync { width: 12%; }
 .vulnerability-drilldown { display: grid; min-width: 0; gap: 7px; }
 .vulnerability-drilldown-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
 .vulnerability-drilldown-heading p { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }

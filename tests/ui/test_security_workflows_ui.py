@@ -326,7 +326,7 @@ def test_each_impact_count_opens_only_the_hosts_with_that_judgment(app_site):
         context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
         page = context.new_page()
         for column, judgment, hostname in (("vulnerability-confirmed", "영향 확인", "ui01.corp.example"),
-                                           ("vulnerability-unmatched", "확정 일치 없음", "patched.corp.example")):
+                                           ("vulnerability-pending", "재판정 대기", "patched.corp.example")):
             page.goto(f"{app_site['base']}/#/cves")
             row = page.locator(".vulnerability-table tbody tr").filter(has_text=CVE_ID)
             row.locator(f".{column}").get_by_role("link", name="1대", exact=True).click()

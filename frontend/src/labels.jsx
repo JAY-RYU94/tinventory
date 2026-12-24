@@ -23,7 +23,7 @@ export const REQUEST_STATUS = {
   rejected: ["반려", "err"], withdrawn: ["철회", ""],
 };
 export const IMPACT_STATUS = {
-  confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"],
+  confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"], pending: ["재판정 대기", "warn"],
   no_observed_match: ["확정 일치 없음", "neutral"], not_assessed: ["미평가", ""],
   not_affected: ["영향 없음 판정", "ok"],
 };
@@ -53,5 +53,5 @@ export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, 
 export const roleLabel = (r) => ({ read: "조회", request: "요청자", admin: "관리자", ingest: "수집 전용" })[r] || r;
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => REQUEST_STATUS[value]?.[0] || (value ? String(value) : "요청 없음");
-export const impactLabel = (value) => value === "affected" ? "영향 확인·확인 필요"
+export const impactLabel = (value) => value === "affected" ? "영향 확인·확인 필요·재판정 대기"
   : IMPACT_STATUS[value]?.[0] || (value ? String(value) : "판정 정보 없음");
