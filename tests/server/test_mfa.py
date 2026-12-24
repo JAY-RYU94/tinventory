@@ -293,6 +293,15 @@ def test_recovery_codes_still_work_when_the_encryption_key_is_lost(client, make_
     assert login(moved, codes[0]).status_code == 200
 
 
+def test_a_server_that_cannot_use_its_key_says_so(make_app, caplog):
+    """이유 없는 500 이면, 다중 인증을 강제한 서버의 관리자가 무엇을 고쳐야 할지 알 수 없다."""
+    client = at(make_app(key="not-a-key"), OFFICE)
+    create_user(client, "alice", "read")
+    refused = set_up(client, session(client, "alice"))
+    assert refused.status_code == 503 and "암호화 키" in refused.json()["detail"]
+    assert "SWINV_SECRET_KEY" in caplog.text and "not-a-key" not in caplog.text + refused.text
+
+
 # --- 끄기와 초기화 ---------------------------------------------------------------
 
 def test_turning_it_off_takes_the_password_and_a_code(client, clock, alice):
