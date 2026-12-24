@@ -40,5 +40,5 @@ class IdentityWatch:
     def _took_turns(self, current: str, hostname: str, snapshot_id: int, since: str) -> bool:
         """hostname 이 current 보다 먼저도 보고했는가. 적용하지 못하고 보관만 한 스냅샷에 새 이름이 먼저 나온 것은 되돌아온 것이 아니다."""
         seen = self._repo.earlier_hostnames(snapshot_id, since)
-        turn = max((last for name, (_, last) in seen.items() if _same_host(name, current)), default=0)
+        _, turn = seen.get(current, (0, 0))
         return any(first < turn for name, (first, _) in seen.items() if _same_host(name, hostname))
