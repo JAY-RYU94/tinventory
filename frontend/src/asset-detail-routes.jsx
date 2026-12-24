@@ -148,9 +148,8 @@ async function softwareTab(assetNo, hostDetail, base, state) {
 async function cvesTab(hostId, base, state) {
   const searchRef = createRef();
   const load = async ({ q, impact, page }) => {
-    const params = new URLSearchParams({ host: hostId, page: String(page), page_size: "50" });
+    const params = new URLSearchParams({ host: hostId, impact: impact || "all", page: String(page), page_size: "50" });
     if (q.trim()) params.set("q", q.trim());
-    if (impact) params.set("impact", impact);
     const result = await api(`/v1/vulnerabilities?${params}`);
     return { rows: result.items, total: result.total };
   };
