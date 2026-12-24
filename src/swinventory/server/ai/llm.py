@@ -135,7 +135,7 @@ class OpenAICompatClient(LlmClient):
             return "AI 서버의 사용 한도를 넘었습니다(429). 잠시 뒤 다시 시도하고, 계속되면 제공자의 사용량과 결제 상태를 확인하세요."
         if status >= 500:
             return f"AI 서버에서 오류가 났습니다({status}). 잠시 뒤 다시 시도하고, 계속되면 AI 서버의 로그를 확인하세요."
-        return self._with_reason(f"AI 서버가 요청을 거부했습니다({status})", raw, "모델 이름과 최대 출력 토큰을 확인하세요.")
+        return self._with_reason(f"AI 서버가 요청을 거부했습니다({status})", raw, "엔드포인트와 모델 이름, 최대 출력 토큰을 확인하세요.")
 
     def _with_reason(self, what: str, raw: bytes, hint: str) -> str:
         """본문에 AI 서버의 설명이 있으면 그것을, 없으면 확인할 것을 붙인다."""
