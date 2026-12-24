@@ -93,3 +93,50 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements/agent.txt
       - run: python -m pytest -q tests/agent tests/common
       - run: python scripts/build_agent.py && python dist/swinventory-agent.pyz print > /dev/null
+
+  windows-agent:
+    name: Windows 에이전트 (빌드 · 계약 · 설치 스크립트)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/dev.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: windows-agent/build.sh test
+      - run: windows-agent/build.sh contract
+      - run: make pwsh-image
+      - run: python -m pytest -q -rs -n auto --no-skips tests/test_csharp_contract.py tests/test_install_ps1.py tests/test_install_ps1_command.py tests/test_install_ps1_validation.py
+      - run: PY=python scripts/e2e_windows_agent.sh
+
+  windows:
+    name: 실제 Windows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.405
+      - run: dotnet test windows-agent/tests/Swinventory.Agent.Tests --nologo
+      - run: >-
+          dotnet publish windows-agent/src/Swinventory.Agent -c Release -r win-x64 --self-contained
+          -p:PublishSingleFile=true -p:PublishTrimmed=true -p:EnableCompressionInSingleFile=true
+          -o windows-agent/artifacts/win-x64
+      - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/server.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: scripts\e2e_windows_install.ps1
+        shell: powershell

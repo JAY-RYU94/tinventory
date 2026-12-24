@@ -19,8 +19,29 @@ if accounts:  # 모듈·세션 범위 픽스처가 만든 해시와도 맞아야
     accounts.ITERATIONS = TEST_KDF_ITERATIONS
 
 
+def pytest_addoption(parser):
+    parser.addoption("--no-skips", action="store_true",
+                     help="건너뛴 시험이 하나라도 있으면 실패로 끝낸다. 준비물이 빠져 확인하지 못한 것을 통과로 보지 않게 한다")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_kdf: 운영과 같은 비밀번호 해시 반복 횟수를 쓴다")
+
+
+def _unwanted_skips(config) -> int:
+    if not config.getoption("no_skips") or hasattr(config, "workerinput"):   # xdist 의 작업자는 자기 몫만 안다
+        return 0
+    return len(config.pluginmanager.get_plugin("terminalreporter").stats.get("skipped", ()))
+
+
+def pytest_sessionfinish(session):
+    if _unwanted_skips(session.config) and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if skipped := _unwanted_skips(config):
+        terminalreporter.write_line(f"건너뛴 시험이 {skipped}건 있어 실패로 끝냅니다(--no-skips).", red=True)
 
 
 @pytest.fixture(autouse=True)
