@@ -77,6 +77,18 @@ class Caller:
 
 
 @dataclass(frozen=True)
+class Collector:
+    """수집 요청을 보낸 토큰과 주소. host_id 가 None 이면 어느 호스트에도 묶이지 않은 공용 토큰이다."""
+
+    host_id: str | None
+    token_id: str  # DB 에 있는 토큰의 번호. 환경변수 토큰이면 빈 문자열
+    address: str
+
+    def may_report(self, host_id: str) -> bool:
+        return self.host_id is None or self.host_id == host_id
+
+
+@dataclass(frozen=True)
 class Access:
     """라우터가 받는 인증 의존성 묶음. 라우트는 이 중 하나로 권한을 선언한다."""
 
@@ -85,7 +97,7 @@ class Access:
     signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
     host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
-    ingest: Callable[..., "str | None"]    # 수집 토큰. 묶인 호스트 ID 를 돌려준다
+    ingest: Callable[..., Collector]       # 수집 토큰. 묶인 호스트와 보낸 곳을 돌려준다
     audited: Callable[..., Recorder]       # 변경 라우트가 감사 기록을 남길 때 쓴다
 
 
@@ -168,10 +180,14 @@ class Authenticator:
         dependency.required_role = "read"
         return dependency
 
+    @staticmethod
+    def _address(request: Request) -> str:
+        return request.client.host if request.client else ""
+
     def recorder(self, trail: AuditTrail) -> Callable[..., Recorder]:
         """변경한 사람을 감사 기록에 묶는다. 권한 판정은 하지 않는다(라우트의 다른 의존성이 한다)."""
         def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Recorder:
-            address, principal = request.client.host if request.client else "", caller.principal
+            address, principal = self._address(request), caller.principal
             if principal is None:
                 return Recorder(trail, Actor("static", ADMIN_TOKEN_ACTOR_ID, "환경변수 토큰", address))
             name = principal["username"] or principal["name"]
@@ -181,13 +197,12 @@ class Authenticator:
 
         return dependency
 
-    def ingest_credential(self) -> Callable[..., str | None]:
-        def dependency(caller: Caller = Depends(self._caller)) -> str | None:
-            self._allow(caller, ("ingest",))
-            host_id = caller.principal["host_id"] if caller.principal else None
-            if self.require_scoped_ingest and host_id is None:
+    def ingest_credential(self) -> Callable[..., Collector]:
+        def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Collector:
+            token = self._allow(caller, ("ingest",)).principal or {}
+            if self.require_scoped_ingest and token.get("host_id") is None:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다.")
-            return host_id
+            return Collector(token.get("host_id"), token.get("id", ""), self._address(request))
 
         dependency.required_role = "ingest"
         return dependency

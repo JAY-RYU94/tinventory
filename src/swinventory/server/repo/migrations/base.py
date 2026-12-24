@@ -2,7 +2,8 @@
 
 새 DB 는 metadata 로 최신 구조를 바로 만든다. 기존 DB 는 두 단계로 맞춘다.
 
-1. 더하기만 하는 변경(빠진 테이블·열·색인)은 metadata 와 비교해 자동으로 채운다. 영역마다 ALTER 문을 쓰지 않는다.
+1. 값을 잃지 않는 변경(빠진 테이블·열·색인, 필수를 풀어 비울 수 있게 된 열)은 metadata 와 비교해 자동으로 맞춘다.
+   영역마다 ALTER 문을 쓰지 않는다.
 2. 값 이관·형식 변경·열 제거처럼 비교만으로 알 수 없는 변경은 Migration 하나로 적는다. 적용한 번호를
    schema_migrations 에 남겨 한 번만 실행한다.
 
@@ -16,7 +17,7 @@ from datetime import datetime, timezone
 from typing import Callable, ClassVar, Iterator, Sequence
 
 from sqlalchemy import Column, Connection, Engine, MetaData, Table, inspect, literal, text
-from sqlalchemy.schema import CreateColumn
+from sqlalchemy.schema import CreateColumn, CreateTable
 
 from swinventory.server.timeutil import normalize_ts
 
@@ -70,13 +71,24 @@ class SchemaManager:
 
     @contextmanager
     def _exclusive(self) -> Iterator[Connection]:
-        with self._engine.begin() as conn:
+        with self._engine.connect() as conn:
             if conn.dialect.name == "postgresql":
-                conn.execute(text("SET LOCAL statement_timeout = 0"))  # 큰 테이블의 색인 생성은 요청 제한보다 오래 걸린다
-                conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _LOCK_KEY})
-            else:
-                conn.exec_driver_sql("BEGIN IMMEDIATE")  # 읽기 전에 쓰기 잠금을 잡아 두 기동이 같은 상태를 보지 않게 한다
-            yield conn
+                with conn.begin():
+                    conn.execute(text("SET LOCAL statement_timeout = 0"))  # 큰 테이블의 색인 생성은 요청 제한보다 오래 걸린다
+                    conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _LOCK_KEY})
+                    yield conn
+                return
+            # SQLite 의 테이블 재작성은 참조 검사를 꺼야 한다. 이 설정은 트랜잭션 안에서 바꿀 수 없어 밖에서 끄고 되돌린다.
+            checked = conn.exec_driver_sql("PRAGMA foreign_keys").scalar()
+            conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            conn.commit()
+            try:
+                with conn.begin():
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")  # 읽기 전에 쓰기 잠금을 잡아 두 기동이 같은 상태를 보지 않게 한다
+                    yield conn
+            finally:
+                conn.exec_driver_sql(f"PRAGMA foreign_keys={int(checked)}")
+                conn.commit()
 
     def _applied(self, conn: Connection) -> set[int]:
         return {row[0] for row in conn.execute(text(f"SELECT version FROM {_HISTORY}"))}
@@ -84,16 +96,37 @@ class SchemaManager:
     def _add_missing(self, conn: Connection, existing: set[str]) -> None:
         inspector = inspect(conn)
         names = sorted(existing & set(self._metadata.tables))
-        columns = {key[1]: {c["name"] for c in found} for key, found in inspector.get_multi_columns(filter_names=names).items()}
+        columns = {key[1]: {c["name"]: c["nullable"] for c in found} for key, found in inspector.get_multi_columns(filter_names=names).items()}
         indexes = {key[1]: {i["name"] for i in found} for key, found in inspector.get_multi_indexes(filter_names=names).items()}
         for name in names:
             table = self._metadata.tables[name]
             for column in table.columns:
                 if column.name not in columns[name]:
                     conn.execute(text(self._add_column_sql(conn, table, column)))
+            required = [column.name for column in table.columns if column.nullable and columns[name].get(column.name) is False]
+            if required and conn.dialect.name == "sqlite":
+                self._rebuild(conn, table)
+                indexes[name] = set()  # 옛 테이블과 함께 지워졌다
+            else:
+                for column in required:
+                    conn.execute(text(f"ALTER TABLE {name} ALTER COLUMN {column} DROP NOT NULL"))
             for index in table.indexes:
                 if index.name not in indexes.get(name, set()):
                     index.create(conn)
+
+    @staticmethod
+    def _rebuild(conn: Connection, table: Table) -> None:
+        """SQLite 는 열의 제약을 바꾸지 못하므로 지금 모델의 구조로 새로 만들어 행을 옮긴다(공식 문서의 절차)."""
+        name, temporary = table.name, f"{table.name}__new"
+        ddl = str(CreateTable(table).compile(dialect=conn.dialect))
+        conn.exec_driver_sql(ddl.replace(f"CREATE TABLE {name}", f"CREATE TABLE {temporary}", 1))
+        columns = ", ".join(column.name for column in table.columns)
+        conn.exec_driver_sql(f"INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {name}")
+        conn.exec_driver_sql(f"DROP TABLE {name}")
+        conn.exec_driver_sql(f"ALTER TABLE {temporary} RENAME TO {name}")
+        broken = conn.exec_driver_sql(f"PRAGMA foreign_key_check({name})").first()
+        if broken:
+            raise RuntimeError(f"{name}: 옮긴 뒤 참조가 맞지 않는다({broken})")
 
     @staticmethod
     def _add_column_sql(conn: Connection, table: Table, column: Column) -> str:

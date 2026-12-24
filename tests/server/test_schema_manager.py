@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import Column, ForeignKey, Index, Integer, MetaData, String, Table, create_engine, event, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from swinventory.server.repo.migrations import MIGRATIONS
 from swinventory.server.repo.migrations.base import Migration, SchemaManager, SchemaTooNewError
@@ -79,6 +80,33 @@ def test_required_column_without_a_default_fails_with_the_column_name(tmp_path):
     broken.tables["items"].append_column(Column("owner", String(20), nullable=False))
     with pytest.raises(RuntimeError, match=r"items\.owner"):
         SchemaManager(engine, broken, []).upgrade()
+
+
+def test_required_column_becomes_optional_without_losing_rows_indexes_or_references(empty_engines):
+    """모델에서 필수를 풀면 기존 DB 도 풀린다. SQLite 는 테이블을 다시 만들어야 하므로 참조하는 행까지 그대로인지 본다."""
+    engine, _ = empty_engines
+    if engine.dialect.name == "sqlite":
+        event.listen(engine, "connect", lambda dbapi, _: dbapi.execute("PRAGMA foreign_keys=ON"))
+
+    def model(optional: bool) -> MetaData:
+        metadata = _metadata(extra=True)
+        metadata.tables["items"].c.level.nullable = optional
+        return metadata
+
+    SchemaManager(engine, model(False), []).upgrade()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO items (id, name, note, level) VALUES (1, 'web', '메모', 5), (2, 'db', '', 7)"))
+        c.execute(text("INSERT INTO item_links (item_id) VALUES (1)"))
+    for _ in range(2):  # 색인은 첫 기동에서 이미 있어야 한다(다음 기동이 메워 주기를 기다리지 않는다)
+        SchemaManager(engine, model(True), []).upgrade()
+        assert {i["name"] for i in inspect(engine).get_indexes("items")} == {"ix_items_name"}
+    with engine.begin() as c:
+        c.execute(text("UPDATE items SET level = NULL WHERE id = 2"))
+        assert c.execute(text("SELECT id, name, note, level, until FROM items ORDER BY id")).all() == [(1, "web", "메모", 5, None), (2, "db", "", None, None)]
+        assert c.execute(text("SELECT item_id FROM item_links")).all() == [(1,)]
+    assert {c["name"]: c["nullable"] for c in inspect(engine).get_columns("items")}["name"] is False, "다른 열의 필수는 그대로다"
+    with pytest.raises(IntegrityError), engine.begin() as c:
+        c.execute(text("INSERT INTO item_links (item_id) VALUES (99)"))  # 준비가 끝난 연결은 다시 참조를 검사한다
 
 
 def test_failed_migration_leaves_no_record_and_no_partial_change(tmp_path):
