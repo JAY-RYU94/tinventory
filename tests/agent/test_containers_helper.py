@@ -205,7 +205,8 @@ def test_the_journal_says_how_to_drop_a_runtime_that_is_no_longer_used(docker_ho
     docker_host.install("crictl", **crictl_answers("coredns"))
     docker_host.listen(CONTAINERD)
     _daemon_stopped(docker_host)
-    assert f"{docker_host.out}/docker_* " in docker_host.run().stderr
+    journal = docker_host.run().stderr
+    assert "docker 로 컨테이너를 조회하지 못했습니다." in journal and f"{docker_host.out}/docker_* " in journal
     for old in docker_host.out.glob("docker_*"):
         old.unlink()
     assert docker_host.run().returncode == 0
