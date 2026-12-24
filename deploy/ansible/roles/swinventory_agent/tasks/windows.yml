@@ -157,6 +157,12 @@
          or ((swinv_purge | bool) and swinventory_agent_data_win.stat.exists) }}
   when: swinv_state == 'absent'
 
+- name: "[check 모드] 제거가 필요하다(실제로는 아무것도 바꾸지 않음)"
+  ansible.windows.win_shell: "exit 0"
+  changed_when: true
+  check_mode: false
+  when: swinv_state == 'absent' and swinventory_agent_needs_removal | bool and ansible_check_mode
+
 - name: 제거
   when: swinv_state == 'absent' and swinventory_agent_needs_removal | bool and not ansible_check_mode
   block:
