@@ -1,26 +1,21 @@
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, Iterator
 
-from swinventory.agent.collectors.kernel import LinuxKernelCollector
+from swinventory.agent.collectors.kernel import InstalledKernel, LinuxKernelCollector
 from swinventory.agent.collectors.software import SoftwareCollector
-from swinventory.agent.runtime.command import CommandError, CommandRunner, run_checked
+from swinventory.agent.runtime.command import CommandRunner, run_checked, tabbed_rows
 from swinventory.common.models import PackageRecord
 
-RPM_FORMAT = r"%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"
-RPM_LIST_CMD = ("rpm", "-qa", "--qf", r"%{NAME}\t%{EVR}\t%{ARCH}\n")
-KERNEL_PACKAGES = ("kernel-core", "kernel")  # RHEL8+ 는 kernel-core, 없으면 kernel
+RPM_LIST_CMD = ("rpm", "-qa", "--qf", r"%{NAME}\t%{EVR}\t%{ARCH}\t%{SOURCERPM}\n")
+# `rpm -q 이름` 과 달리 맞는 패키지가 없어도 성공하고 빈 목록을 준다.
+RPM_KERNEL_CMD = ("rpm", "-qa", "--qf", r"%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n", "kernel*")
 
-
-def rpm_kernel_cmd(package: str) -> tuple[str, ...]:
-    return ("rpm", "-q", "--qf", RPM_FORMAT, package)
-
-
-def _split(line: str) -> list[str]:
-    parts = line.split("\t")
-    if len(parts) != 3:
-        raise ValueError(f"예상치 못한 rpm 출력: {line!r}")
-    return parts
+_SOURCE_RPM = re.compile(r"(.+)-([^-]+-[^-]+)\.(?:no)?src\.rpm")
+# 커널 이미지가 든 패키지. RHEL 8 부터 이미지는 -core 에 있고, -core 를 뗀 이름의 묶음 패키지가 같은 버전으로 함께 깔린다.
+# kernel6.12 는 Amazon Linux 2023, kernel-lt 와 kernel-ml 은 ELRepo 의 이름이다.
+_KERNEL_IMAGE = re.compile(r"(kernel[\d.]*(?:-(uek|rt|64k|lt|ml))?)(?:-core)?")
 
 
 class RpmSoftware(SoftwareCollector):
@@ -33,33 +28,31 @@ class RpmSoftware(SoftwareCollector):
         return run_checked(self._runner, RPM_LIST_CMD).stdout
 
     def _parse(self, raw: Any) -> list[PackageRecord]:
-        out: list[PackageRecord] = []
-        for line in raw.splitlines():
-            if not line.strip():
-                continue
-            name, version, arch = _split(line)
-            if name == "gpg-pubkey":
-                continue
-            # 같은 (name, arch) 의 다중 버전(kernel-core 등)을 합치지 않고 그대로 보존한다.
-            out.append(PackageRecord(self.source, name, version.removeprefix("0:"), arch,
-                                     package_type="os", dependency_scope="unknown"))
-        return out
+        rows = [(name, version.removeprefix("0:"), arch, *_source(source_rpm))
+                for name, version, arch, source_rpm in tabbed_rows(raw, 4) if name != "gpg-pubkey"]
+        # 소스 rpm 의 파일 이름에는 epoch 이 없다. 같은 소스에서 나온 패키지 가운데 버전이 소스와 같은 것에서 얻는다.
+        with_epoch = {(source_name, version.partition(":")[2]): version for _, version, _, source_name, _ in rows if ":" in version}
+        # 같은 (name, arch) 의 다중 버전(kernel-core 등)을 합치지 않고 그대로 보존한다.
+        return [PackageRecord(self.source, name, version, arch, source_name, with_epoch.get((source_name, source_version), source_version),
+                              package_type="os", dependency_scope="unknown")
+                for name, version, arch, source_name, source_version in rows]
+
+
+def _source(source_rpm: str) -> tuple[str, str]:
+    """openssl-3.0.7-27.el9.src.rpm → (openssl, 3.0.7-27.el9). 적혀 있지 않으면(`(none)`) 빈 값."""
+    match = _SOURCE_RPM.fullmatch(source_rpm)
+    return (match[1], match[2]) if match else ("", "")
 
 
 class RhelKernel(LinuxKernelCollector):
-    def _list_installed(self) -> list[str]:
-        for pkg in KERNEL_PACKAGES:
-            res = self._runner.run(rpm_kernel_cmd(pkg))
-            text = res.stderr + res.stdout
-            if res.returncode != 0:
-                if "is not installed" in text:
-                    continue
-                raise CommandError(f"rpm exited {res.returncode}: {text.strip()}")
-            versions = []
-            for line in res.stdout.splitlines():
-                if line.strip():
-                    _name, version, arch = _split(line)
-                    versions.append(f"{version}.{arch}")  # uname -r 형식과 맞춘다
-            if versions:
-                return versions
-        return []
+    def _query_packages(self) -> str:
+        return run_checked(self._runner, RPM_KERNEL_CMD).stdout
+
+    def _parse_packages(self, output: str) -> Iterator[InstalledKernel]:
+        for name, version, arch in tabbed_rows(output, 3):
+            image = _KERNEL_IMAGE.fullmatch(name)
+            if image:
+                flavor, variant = image.groups()
+                # 기본 커널과 한 소스로 만든 변형은 uname 끝에 +rt, +64k 가 붙는다. 옛 실시간 커널은 버전에 .rtNN 이 들어 있다.
+                suffix = f"+{variant}" if variant in {"rt", "64k"} and f".{variant}" not in version else ""
+                yield InstalledKernel(f"{version}.{arch}{suffix}", flavor)

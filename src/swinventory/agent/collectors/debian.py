@@ -1,25 +1,29 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterator
 
-from swinventory.agent.collectors.kernel import LinuxKernelCollector
+from swinventory.agent.collectors.kernel import InstalledKernel, LinuxKernelCollector
 from swinventory.agent.collectors.software import SoftwareCollector
-from swinventory.agent.runtime.command import CommandError, CommandRunner, run_checked
+from swinventory.agent.runtime.command import CommandRunner, run_checked, tabbed_rows
 from swinventory.common.models import PackageRecord
 
 # dpkg-query 가 \t, \n 이스케이프를 직접 해석하므로 백슬래시 문자열 그대로 넘긴다.
 DPKG_LIST_CMD = ("dpkg-query", "-W", r"-f=${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${source:Package}\t${source:Version}\n")
-DPKG_KERNEL_CMD = ("dpkg-query", "-W", r"-f=${Package}\t${Version}\t${db:Status-Abbrev}\n", "linux-image-*")
+DPKG_KERNEL_CMD = ("dpkg-query", "-W", r"-f=${Package}\t${db:Status-Abbrev}\n", "linux-image-*")
+_NOT_FOUND = 1  # dpkg-query 의 종료 코드. 오류는 2 다
 
-_KERNEL_PKG = re.compile(r"^linux-image-(\d.*)$")  # linux-image-generic 같은 메타 패키지는 숫자로 시작하지 않아 제외
+# 새 버전의 파일이 풀려 있는 상태: 설치됨, 풀림, 설정 실패, 트리거 대기 두 가지.
+_INSTALLED_STATES = frozenset("iUFWt")
+
+# linux-image-generic 같은 메타 패키지는 버전으로 시작하지 않는다. 서명 여부만 다른 패키지는 같은 커널이다.
+_KERNEL_IMAGE = re.compile(r"linux-image-(?:unsigned-)?(\d.*?)(?:-unsigned)?")
+_DEBUG_SYMBOLS = ("-dbg", "-dbgsym")
+_KERNEL_NUMBERS = re.compile(r"\d[^-]*(?:-\d[^-]*)*-?")
 
 
-def _split(line: str, fields: int) -> list[str]:
-    parts = line.split("\t")
-    if len(parts) != fields:
-        raise ValueError(f"예상치 못한 dpkg-query 출력: {line!r}")
-    return parts
+def _is_installed(status: str) -> bool:
+    return status[1:2] in _INSTALLED_STATES  # 첫 문자는 보류 등 원하는 상태, 둘째 문자가 실제 상태다
 
 
 class DpkgSoftware(SoftwareCollector):
@@ -32,35 +36,17 @@ class DpkgSoftware(SoftwareCollector):
         return run_checked(self._runner, DPKG_LIST_CMD).stdout
 
     def _parse(self, raw: Any) -> list[PackageRecord]:
-        out: list[PackageRecord] = []
-        for line in raw.splitlines():
-            if not line.strip():
-                continue
-            fields = line.split("\t")
-            if len(fields) not in {4, 6}:
-                raise ValueError(f"예상치 못한 dpkg-query 출력: {line!r}")
-            name, version, arch, status = fields[:4]
-            source_name, source_version = fields[4:] if len(fields) == 6 else ("", "")
-            if status[1:2] != "i":  # 두 번째 문자가 실제 설치 상태다. 첫 문자는 보류 등 요청 상태다.
-                continue
-            out.append(PackageRecord(self.source, name, version, arch, source_name, source_version,
-                                     package_type="os", dependency_scope="unknown"))
-        return out
+        return [PackageRecord(self.source, name, version, arch, source_name, source_version, package_type="os", dependency_scope="unknown")
+                for name, version, arch, status, source_name, source_version in tabbed_rows(raw, 6) if _is_installed(status)]
 
 
 class DebianKernel(LinuxKernelCollector):
-    def _list_installed(self) -> list[str]:
-        res = self._runner.run(DPKG_KERNEL_CMD)
-        if res.returncode == 1 and "no packages found" in (res.stderr + res.stdout):
-            return []  # 컨테이너 등 linux-image 패키지가 없는 환경: 실패가 아니다
-        if res.returncode != 0:
-            raise CommandError(f"dpkg-query exited {res.returncode}: {(res.stderr or res.stdout).strip()}")
-        out: list[str] = []
-        for line in res.stdout.splitlines():
-            if not line.strip():
-                continue
-            name, _version, status = _split(line, 3)
-            m = _KERNEL_PKG.match(name)
-            if m and status[1:2] == "i":
-                out.append(m.group(1))
-        return out
+    def _query_packages(self) -> str:
+        return run_checked(self._runner, DPKG_KERNEL_CMD, accept=(0, _NOT_FOUND)).stdout
+
+    def _parse_packages(self, output: str) -> Iterator[InstalledKernel]:
+        for name, status in tabbed_rows(output, 2):
+            image = _KERNEL_IMAGE.fullmatch(name)
+            if image and _is_installed(status) and not name.endswith(_DEBUG_SYMBOLS):
+                release = image[1]
+                yield InstalledKernel(release, _KERNEL_NUMBERS.sub("", release, count=1))
