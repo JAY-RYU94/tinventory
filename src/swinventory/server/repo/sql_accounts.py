@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any, Collection
 
 from sqlalchemy import ColumnElement, Select, and_, delete, insert, or_, select, update
@@ -10,6 +11,7 @@ from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
 from swinventory.server.repo.accounts import AccountRepository
 from swinventory.server.repo.sql_base import SqlMethods
+from swinventory.server.timeutil import normalize_ts
 
 
 class SqlAccountMethods(SqlMethods, AccountRepository):
@@ -95,6 +97,12 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
     def touch_token(self, token_id: str, at: str, key_id: str) -> None:
         with self._conn(write=True) as c:
             c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at, key_id=key_id))
+
+    def delete_ended_tokens(self, kind: str, before: datetime) -> int:
+        t = S.access_tokens
+        ended = or_(t.c.expires_at < int(before.timestamp()), t.c.revoked_at < normalize_ts(before))
+        with self._conn(write=True) as c:
+            return c.execute(delete(t).where(t.c.kind == kind, ended)).rowcount
 
     def revoke_tokens(self, at: str, *, ids: Collection[str] = (), enrolled_with: str | None = None) -> list[dict[str, Any]]:
         t = S.access_tokens

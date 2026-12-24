@@ -20,6 +20,7 @@ from swinventory.server.timeutil import normalize_ts
 ISSUER, AUDIENCE = "swinventory", "swinventory-api"
 ENV_TOKEN = "env"  # DB 에 행이 없는 환경변수 토큰을 가리키는 번호
 SESSION_HOURS = 8
+SESSION_KEPT = timedelta(days=30)  # 끝난 로그인의 접속 주소와 브라우저를 남겨 두는 기간
 USE_RECORD_INTERVAL = {"api": timedelta(minutes=30), "session": timedelta(minutes=5)}  # 마지막 사용 시각을 다시 적는 간격
 # 사용자의 역할마다 그 사람의 토큰이 가질 수 있는 역할. 요청자는 지정된 서버만 보므로 조회 토큰을 가질 수 없다
 ROLES_WITHIN = {"admin": {"admin", "read"}, "read": {"read"}, "request": {"request"}}
@@ -79,6 +80,8 @@ class TokenRegistry(AccountPart):
                     expires_at=expires_at, role=role)
 
     def start_session(self, user: dict[str, Any], origin: Origin) -> dict[str, Any]:
+        """새 로그인. 끝난 지 오래된 로그인은 여기서 지워, 정리 작업을 돌리지 않는 서버에서도 쌓이지 않는다."""
+        self.repo.delete_ended_tokens("session", self.clock() - SESSION_KEPT)
         return self.issue(user, user["role"], "session", origin.browser, SESSION_HOURS, address=origin.address[:64], last_used_at=self.at())
 
     def sessions(self, user_id: str) -> list[dict[str, Any]]:

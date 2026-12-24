@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import Any, Collection
 
 from swinventory.server.repo.lookups import AccountLookup
@@ -49,6 +50,10 @@ class AccountRepository(AccountLookup, ABC):
     @abstractmethod
     def touch_token(self, token_id: str, at: str, key_id: str) -> None:
         """마지막 사용 시각과 서명한 키를 남긴다."""
+
+    @abstractmethod
+    def delete_ended_tokens(self, kind: str, before: datetime) -> int:
+        """before 보다 먼저 만료되거나 회수된 토큰(kind 는 api 나 session)의 행을 지우고 그 수를 준다."""
 
     @abstractmethod
     def revoke_tokens(self, at: str, *, ids: Collection[str] = (), enrolled_with: str | None = None) -> list[dict[str, Any]]:
