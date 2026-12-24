@@ -212,7 +212,8 @@ def test_running_out_of_memory_fails_the_collection():
     class Exhausted(FakeDirectoryScanner):
         def read_bytes(self, path, limit):
             raise MemoryError
-    assert not collect(Exhausted({"/srv/a/requirements.txt": pinned("django")})).ok
+    result = collect(Exhausted({"/srv/a/requirements.txt": pinned("django")}))
+    assert not result.ok and "메모리" in result.error and "SWINV_PROJECT_SCAN_ROOTS" in result.error
 
 
 def test_reasons_are_joined_in_a_fixed_order():

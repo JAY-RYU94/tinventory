@@ -57,7 +57,7 @@ _Key = Tuple[str, str, str, str]  # PackageRecord.instance_key
 
 
 class ProjectScanError(RuntimeError):
-    """폴더를 하나도 읽지 못했다. 0건으로 알리면 서버가 전부 제거된 것으로 본다."""
+    """폴더를 하나도 읽지 못했거나 끝까지 훑지 못했다. 성공으로 알리면 서버는 빠진 의존성을 제거된 것으로 본다."""
 
 
 class _Skipped:
@@ -196,7 +196,7 @@ class _ProjectScan:
         except OSError:
             self.skipped.add(UNREADABLE_FILE, file.path)
         except MemoryError:
-            raise  # 이 파일 탓이 아니다. 넘어가면 남은 프로젝트가 모두 제거된 것으로 보인다
+            raise  # 이 파일 탓이 아니다. 아래의 Exception 에 걸리면 남은 파일도 모두 같은 이유로 건너뛴다
         except Exception:  # noqa: BLE001 - 파일 하나가 나머지 프로젝트의 수집을 막지 않는다
             self.skipped.add(UNPARSABLE, file.path)
         else:
@@ -243,7 +243,11 @@ class ProjectDependencyCollector(SoftwareCollector):
 
     def _run(self) -> _ProjectScan:
         scan = _ProjectScan(self._scanner, self._clock)
-        scan.run(self._roots)
+        try:
+            scan.run(self._roots)
+        except MemoryError:
+            raise ProjectScanError("메모리가 모자라 프로젝트 폴더를 끝까지 훑지 못했습니다. 서버의 여유 메모리를 확인하거나 "
+                                   "SWINV_PROJECT_SCAN_ROOTS 로 훑을 경로를 줄이세요.") from None
         return scan
 
     def _parse(self, raw: _ProjectScan) -> list[PackageRecord] | Partial[list[PackageRecord]]:
