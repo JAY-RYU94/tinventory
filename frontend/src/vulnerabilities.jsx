@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { assetLink, assetOwnerCell, hostColumn } from "./cells";
 import { EditorDialog, FormField, FormMessage } from "./form-controls";
 import { impactLabel } from "./labels";
+import { FilterChip } from "./list-controls";
 import { enc } from "./navigation";
 import { api, errMsg, isAdminSession } from "./session";
 import { compactKstTime, timeEl } from "./time";
@@ -12,6 +13,21 @@ export const vulnerabilityOptions = {
   fixed: true, pinFirst: true, wrapClass: "vulnerability-grid", tableClass: "vulnerability-table",
   ariaLabel: "CVE 영향 현황", caption: "CVE 영향 현황",
 };
+
+// 목록과 상세가 함께 쓰는 조회 범위. 주소의 이름 → 설치 행의 필드다. 값이 null 이면 좁히지 않고, 빈 문자열은 '값이 없는 설치'만 뜻한다.
+const SCOPE_FIELDS = { host: "host_id", product_source: "source", product_name: "name", product_arch: "arch", product_version: "version" };
+export const PRODUCT_SCOPE = ["product_source", "product_name", "product_arch", "product_version"];
+export const scopeFrom = (q) => ({ host: q.get("host") || null, ...Object.fromEntries(PRODUCT_SCOPE.map((key) => [key, q.get(key)])) });
+
+export function ScopeChips({ scope, hostLabel, impact, clear }) {
+  const product = PRODUCT_SCOPE.some((key) => scope[key] !== null) && [
+    scope.product_name, scope.product_version === "" ? "버전 미기록" : scope.product_version, scope.product_source, scope.product_arch,
+  ].filter(Boolean).join(" · ");
+  return [["호스트", scope.host && hostLabel, ["host"]], ["제품", product, PRODUCT_SCOPE], ["영향 판정", impact, ["impact"]]]
+    .filter(([, value]) => value)
+    .map(([label, value, keys]) => <FilterChip key={label} text={`${label}: ${value}`} label={label}
+      onRemove={() => clear(Object.fromEntries(keys.map((key) => [key, null])))} />);
+}
 
 // 판정마다 호스트 수를 보여 주는 열: 판정, 열의 CSS 이름, 호스트 수
 const impactCounts = [
@@ -222,21 +238,22 @@ export function VulnerabilityExpansion({ cveId, detailHref }) {
   </div>;
 }
 
-export function VulnerabilityDetail({ cveId, initial, back, scope, searchProducts, saveMatch }) {
+export function VulnerabilityDetail({ cveId, initial, back, scope, impact, clearScope, searchProducts, saveMatch }) {
   const [item, setItem] = useState(initial);
   const [editor, setEditor] = useState(null);
   const matches = item.matches || [];
   const references = item.references || [];
   const kev = item.kev;
   const admin = isAdminSession();
-  const scopeFields = { host: "host_id", product_source: "source", product_name: "name", product_arch: "arch", product_version: "version" };
-  const installations = matches.flatMap((record) => {
+  const observed = matches.flatMap((record) => {
     const rows = Array.isArray(record.observed_installations) ? record.observed_installations : record.installations || [];
     return rows.map((row) => ({ ...row, name: row.name || record.name, source: row.source || record.source, arch: row.arch || record.arch,
       impact_status: row.impact_status || fallbackStatus[record.status] || "needs_review", evidence: row.evidence || record.evidence }));
-  }).filter((row) => (!scope.get("impact") || (scope.get("impact") === "affected"
-      ? ["confirmed", "needs_review"].includes(row.impact_status) : row.impact_status === scope.get("impact"))) &&
-    Object.entries(scopeFields).every(([query, key]) => !scope.has(query) || String(row[key] ?? "") === scope.get(query)));
+  });
+  const narrowed = Boolean(impact) || Object.values(scope).some((value) => value !== null);
+  const installations = observed.filter((row) =>
+    (!impact || (impact === "affected" ? ["confirmed", "needs_review"].includes(row.impact_status) : row.impact_status === impact))
+    && Object.entries(SCOPE_FIELDS).every(([key, field]) => scope[key] === null || String(row[field] ?? "") === scope[key]));
   const columns = [
     hostColumn,
     { title: "자산번호", render: (row) => row.asset_no ? installationAsset(row) : "미등록" },
@@ -292,12 +309,12 @@ export function VulnerabilityDetail({ cveId, initial, back, scope, searchProduct
     </div>
     <section className="panel">
       <SortableGrid frame={{ title: <>설치 호스트 영향 판정 ({installations.length})</>, icon: "hosts", count: null }}
-        columns={columns} rows={installations} emptyMessage={scope.get("impact") ? "선택한 판정의 설치행이 없습니다." : "이 CVE와 연결된 관측 설치행이 없습니다."} />
-      {(scope.has("host") || scope.has("product_name")) && <p className="muted">{[
-        scope.has("host") ? `호스트 ${scope.get("host")}` : "",
-        scope.has("product_name") ? `제품 ${scope.get("product_name")} ${scope.get("product_version") || "(버전 미기록)"}` : "",
-        scope.get("impact") ? impactLabel(scope.get("impact")) : "",
-      ].filter(Boolean).join(" · ")}</p>}
+        columns={columns} rows={installations} toolbar={narrowed && <>
+          <ScopeChips scope={scope} hostLabel={observed.find((row) => row.host_id === scope.host)?.hostname || scope.host}
+            impact={impact && impactLabel(impact)} clear={clearScope} />
+          <span className="table-toolbar-result" role="status">설치 {observed.length}건 가운데 {installations.length}건 표시</span>
+        </>}
+        emptyMessage={observed.length ? "이 범위에 맞는 설치가 없습니다. 범위를 해제하면 모든 설치를 볼 수 있습니다." : "이 CVE와 연결된 관측 설치행이 없습니다."} />
       <p className="table-note">자동 확정은 OSV 배포판 공지와 정확한 설치 버전이 일치한 경우에만 표시합니다. 배포판 결과가 다르거나 버전을 연결하지 못하면 확인 필요로 둡니다.</p>
     </section>
     <SortableGrid frame={{ title: "피드 상태", icon: "cves" }} columns={feeds} rows={item.feed_status || []}

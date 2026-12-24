@@ -57,7 +57,7 @@ function softwareColumns(hostId, onPreapproved) {
         const state = row.impact_status === "confirmed" ? " is-confirmed" : "";
         if (!(row.impact_cve_count > 0)) return <span className={`workflow-impact${state}`}>{label}</span>;
         const params = new URLSearchParams({
-          host: hostId, product_source: row.source || "", product_name: row.name || "",
+          impact: "all", host: hostId, product_source: row.source || "", product_name: row.name || "",
           product_arch: row.arch || "", product_version: row.version || "",
         });
         const count = `연결된 CVE ${row.impact_cve_count}건`;

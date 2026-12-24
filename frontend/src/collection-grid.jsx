@@ -101,11 +101,11 @@ export function CollectionGrid({
       {actions}
       {download && <button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>}
     </> };
-  const resolvedColumns = typeof columns === "function" ? columns(refresh, criteria, notify) : columns;
+  const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
   const errorView = error ? <div className="error" role="alert">{error}</div> : null;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
-    {typeof before === "function" ? before(criteria, apply) : before}
+    {before}
     {title && <div className="page-heading"><h1 className={titleClass}><Icon name={frame.icon} />{title}</h1></div>}
     {tabs}
     {summary}
