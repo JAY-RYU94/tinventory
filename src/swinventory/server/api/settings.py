@@ -20,7 +20,7 @@ class PolicyIn(BaseModel):
 def _secret_changes(body: AiSettingsIn) -> dict[str, Any]:
     """값을 드러내지 않고, 비밀값을 새로 넣었다는 사실만 감사 기록에 남긴다."""
     changes: dict[str, Any] = {}
-    if body.api_key and body.api_key.strip():
+    if body.api_key:
         changes["api_key"] = "새 값 입력"
     if replaced := [h.name for h in body.extra_headers or () if h.value is not None]:
         changes["header_values"] = replaced
@@ -66,6 +66,7 @@ def build_router(repo: InventoryRepository, access: Access, policy_store: Kernel
 
     @router.post("/ai/test", dependencies=admin)
     def test_ai() -> dict:
+        """저장된 설정으로 예시 리포트를 만들어 본다. 인벤토리는 보내지 않는다. 답이 끝까지 왔는지 알 수 없으면 warning 에 적는다."""
         return reports.test_connection()
 
     return router

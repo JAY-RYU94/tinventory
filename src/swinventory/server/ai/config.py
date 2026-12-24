@@ -2,23 +2,21 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
 from datetime import datetime, timezone
-from typing import Callable, Literal, Mapping
-from urllib.parse import parse_qsl, urlparse
+from typing import Annotated, Callable, Iterable, Literal, Mapping
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, field_validator, model_validator
 
+from swinventory.server.ai.endpoint import AiConfigError, Endpoint, Origin, canonical_host
 from swinventory.server.ai.llm import AiConfig
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.secrets import SecretBox, SecretError
 from swinventory.server.timeutil import normalize_ts
 
 SETTING_KEY = "ai_config"
-OFFICIAL_HOSTS = {"api.openai.com"}                 # 공식 엔드포인트는 external 로 고정
 BLOCKED_HOSTS = {"metadata.google.internal"}        # 클라우드 메타데이터는 어떤 설정으로도 호출하지 않는다
-_SECRET_PARAM = re.compile(r"(key|token|secret|passw|auth|credential)", re.I)
+_API_KEY = re.compile(r"[!-~]*")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 _RESERVED_HEADERS = {
     "accept", "connection", "content-length", "content-type", "expect", "host", "keep-alive",
@@ -26,14 +24,11 @@ _RESERVED_HEADERS = {
     "transfer-encoding", "upgrade",
 }
 _MAX_HEADER_TOTAL = 16_384
-
-
-class AiConfigError(ValueError):
-    pass
+Trimmed = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 class AiNotConfigured(RuntimeError):
-    pass
+    """AI 를 부를 수 있는 설정이 없다. 메시지는 UI 에 그대로 보인다."""
 
 
 class AiHeaderIn(BaseModel):
@@ -45,9 +40,9 @@ class AiHeaderIn(BaseModel):
     @classmethod
     def _header_name(cls, value: str) -> str:
         if not _HEADER_NAME.fullmatch(value):
-            raise ValueError("헤더 이름은 HTTP token 문자만 사용할 수 있다")
+            raise ValueError("헤더 이름에는 HTTP token 문자만 쓸 수 있습니다")
         if value.casefold() in _RESERVED_HEADERS:
-            raise ValueError("HTTP 요청 제어에 쓰이는 헤더는 추가할 수 없다")
+            raise ValueError("HTTP 요청 제어에 쓰이는 헤더는 추가할 수 없습니다")
         return value
 
     @field_validator("value")
@@ -57,39 +52,44 @@ class AiHeaderIn(BaseModel):
             return None
         # HTAB is valid HTTP field whitespace. Reject all other C0 controls, DEL, CR/LF and NUL.
         if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7f for ch in value):
-            raise ValueError("헤더 값에 제어문자를 넣을 수 없다")
+            raise ValueError("헤더 값에 제어문자를 넣을 수 없습니다")
         try:
             value.encode("latin-1")
         except UnicodeEncodeError:
-            raise ValueError("헤더 값은 HTTP Latin-1 문자 범위여야 한다") from None
+            raise ValueError("헤더 값에는 Latin-1 문자만 쓸 수 있습니다") from None
         return value
 
 
-class AiSettingsIn(BaseModel):
-    base_url: str = Field(min_length=1, max_length=500)
-    model: str = Field(min_length=1, max_length=128)
-    trust_zone: Literal["internal", "external"]
-    api_key: str | None = Field(default=None, max_length=500, description="쓰기 전용. 비우면 기존 값 유지")
-    clear_api_key: bool = False
-    verify_ssl: bool | None = None
-    ca_file: str | None = Field(default=None, max_length=500)
-    timeout: float = Field(default=120.0, gt=0, le=600)
-    max_tokens: int = Field(default=4000, ge=256, le=16000)
-    extra_headers: list[AiHeaderIn] | None = Field(default=None, max_length=32)
-    auth_header: str | None = Field(default=None, max_length=128)
+class AiConnection(BaseModel):
+    """비밀이 아닌 값. 화면에 그대로 보여 준다."""
 
-    @field_validator("base_url", "model", "api_key", "ca_file")
+    base_url: Trimmed = Field(description="/chat/completions 앞까지의 주소. 예: https://llm.corp.example/v1")
+    model: Trimmed = Field(min_length=1, max_length=128)
+    trust_zone: Literal["internal", "external"]
+    verify_ssl: bool | None = None
+    ca_file: Trimmed | None = Field(default=None, max_length=500)
+    timeout: float = Field(default=120.0, gt=0, le=600, description="답을 다 받을 때까지의 시간(초)")
+    max_tokens: int = Field(default=4000, ge=256, le=128_000)
+
+    @field_validator("model", "ca_file")
     @classmethod
     def _no_control_chars(cls, value: str | None) -> str | None:
         if value is not None and re.search(r"[\x00-\x1f\x7f]", value):
-            raise ValueError("제어문자를 넣을 수 없다")
+            raise ValueError("제어문자를 넣을 수 없습니다")
         return value
+
+
+class AiSettingsIn(AiConnection):
+    api_key: Trimmed | None = Field(default=None, max_length=500, description="쓰기 전용. 비우면 기존 값 유지. base_url 의 scheme·호스트·포트가 바뀌면 다시 입력해야 한다")
+    clear_api_key: bool = False
+    extra_headers: list[AiHeaderIn] | None = Field(default=None, max_length=32)
+    auth_header: str | None = Field(default=None, max_length=128)
 
     @field_validator("auth_header")
     @classmethod
     def _auth_header_name(cls, value: str | None) -> str | None:
         if value is not None and not _HEADER_NAME.fullmatch(value):
-            raise ValueError("사용자 인증 헤더는 유효한 HTTP 헤더 이름이어야 한다")
+            raise ValueError("사용자 인증 헤더는 올바른 HTTP 헤더 이름이어야 합니다")
         return value
 
     @model_validator(mode="after")
@@ -101,89 +101,58 @@ class AiSettingsIn(BaseModel):
         for item in self.extra_headers:
             key = item.name.casefold()
             if key in seen:
-                raise ValueError("헤더 이름은 대소문자를 구분하지 않고 중복될 수 없다")
+                raise ValueError("헤더 이름은 대소문자를 구분하지 않고 중복될 수 없습니다")
             seen.add(key)
             total += len(item.name) + (len(item.value) if item.value is not None else 0)
         if total > _MAX_HEADER_TOTAL:
-            raise ValueError("추가 헤더 전체 크기는 16 KiB 이하여야 한다")
+            raise ValueError("추가 헤더 전체 크기는 16 KiB 이하여야 합니다")
         return self
 
 
-def validate_endpoint(s: AiSettingsIn, allowlist: tuple[str, ...]) -> None:
+class _SavedHeader(BaseModel):
+    name: str
+    value_enc: str
+
+
+class _Saved(AiConnection):
+    """DB 에 저장하는 문서. 비밀값은 암호문이다."""
+
+    api_key_enc: str | None = None
+    extra_headers: list[_SavedHeader] = []
+    auth_header: str | None = None
+
+
+def allowed_endpoint(s: AiConnection, allowlist: tuple[str, ...]) -> Endpoint:
+    """호출해도 되는 주소. 저장할 때와 부르기 직전에 모두 거친다."""
+    endpoint = Endpoint.parse(s.base_url)
+    scheme, host, _ = endpoint.origin
     try:
-        url = urlparse(s.base_url.strip())
-        port = url.port
-    except ValueError:
-        raise AiConfigError("base_url 주소가 올바르지 않다") from None
-    host = _canonical_host(url.hostname or "")
-    if url.scheme not in ("http", "https") or not host:
-        raise AiConfigError("base_url 은 http(s)://호스트/... 형식이어야 한다")
-    if url.username or url.password:
-        raise AiConfigError("base_url 에 자격증명(user:pw@)을 넣을 수 없다 — API 키 항목을 사용한다")
-    if port is not None and not 1 <= port <= 65535:
-        raise AiConfigError("base_url 포트는 1~65535 범위여야 한다")
-    if any(_SECRET_PARAM.search(k) for k, _ in parse_qsl(url.query, keep_blank_values=True)):
-        raise AiConfigError("base_url 쿼리에 key/token/password 같은 자격증명을 넣을 수 없다")
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:  # IP 가 아니라 호스트명
-        ip = None
-    # 주의: AiConfigError 는 ValueError 의 하위 클래스라 위 try 안에서 던지면 except 에 삼켜진다 — 밖에서 검사한다
-    if ip is not None and ip.is_link_local:
-        raise AiConfigError("링크 로컬(169.254.x.x) 주소는 허용하지 않는다(클라우드 메타데이터)")
-    if host in BLOCKED_HOSTS:
-        raise AiConfigError("클라우드 메타데이터 호스트는 허용하지 않는다")
-    allowed_hosts = {normalized for item in allowlist if (normalized := _canonical_host(item))}
-    # Only the fixed official API may be selected without deployment-level approval.
-    # A configurable hostname can receive the saved API key and custom secret headers,
-    # so an empty allowlist must fail closed.
-    if host not in OFFICIAL_HOSTS and host not in allowed_hosts:
-        raise AiConfigError(f"허용된 엔드포인트 호스트가 아니다(SWINV_AI_ENDPOINT_ALLOWLIST에 추가 필요): {host}")
-    if host in OFFICIAL_HOSTS and s.trust_zone != "external":
-        raise AiConfigError("공식 OpenAI 엔드포인트는 trust_zone 이 external 이어야 한다")
-    if s.trust_zone == "external" and url.scheme != "https":
-        raise AiConfigError("external 엔드포인트는 https 여야 한다")
+        link_local = ipaddress.ip_address(host).is_link_local
+    except ValueError:  # IP 가 아니라 호스트 이름
+        link_local = False
+    if link_local or host in BLOCKED_HOSTS:
+        raise AiConfigError("클라우드 메타데이터 주소(169.254.x.x, metadata.google.internal)는 사용할 수 없습니다. AI 서버의 주소를 입력하세요.")
+    # 이 호스트는 저장된 API 키와 비밀 헤더를 받는다. 배포하는 사람이 허용한 곳만 고를 수 있고, 목록이 비면 공식 API 만 남는다.
+    if not endpoint.origin.official and host not in {canonical_host(item) for item in allowlist}:
+        raise AiConfigError(f"허용된 AI 서버가 아닙니다: {host}. 서버의 환경변수 SWINV_AI_ENDPOINT_ALLOWLIST 에 추가하고 다시 시작하세요.")
+    if endpoint.origin.official and s.trust_zone != "external":
+        raise AiConfigError("공식 OpenAI API 는 외부 서비스입니다. 신뢰 영역을 external 로 바꾸세요.")
+    if s.trust_zone == "external" and scheme != "https":
+        raise AiConfigError("신뢰 영역이 external 이면 https 주소만 사용할 수 있습니다.")
     if s.verify_ssl is False and s.trust_zone != "internal":
-        raise AiConfigError("TLS 검증 비활성화는 internal 엔드포인트에서만 허용한다(가능하면 ca_file 사용)")
+        raise AiConfigError("TLS 검증은 신뢰 영역이 internal 일 때만 끌 수 있습니다. 사내에서 발급한 인증서라면 사설 CA 파일을 지정하세요.")
+    return endpoint
 
 
-def _canonical_host(value: str) -> str | None:
-    """Normalize an exact allowlist hostname or IP without accepting URL syntax."""
-    value = value.strip().rstrip(".")
-    if not value or any(ch in value for ch in "/?#@%"):
-        return None
-    try:
-        return ipaddress.ip_address(value).compressed
-    except ValueError:
-        pass
-    if ":" in value:  # a colon is valid here only for an IPv6 literal
-        return None
-    try:
-        ascii_host = value.encode("idna").decode("ascii").casefold()
-    except UnicodeError:
-        return None
-    if len(ascii_host) > 253:
-        return None
-    labels = ascii_host.split(".")
-    if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
-           for label in labels):
-        return None
-    return ascii_host
+def _checked_key(value: str) -> str:
+    if not _API_KEY.fullmatch(value):
+        raise AiConfigError("API 키에 공백이나 한글처럼 보낼 수 없는 글자가 있습니다. 설정이나 환경변수 OPENAI_API_KEY 에 발급받은 값을 그대로 입력하세요.")
+    return value
 
 
-def _origin(base_url: str | None) -> tuple[str, str, int | None] | None:
-    """scheme/host/effective-port. 경로가 바뀌어도 origin 이 같으면 비밀 헤더를 유지한다."""
-    if not base_url:
-        return None
-    try:
-        url = urlparse(base_url.strip())
-        host, port = (url.hostname or "").casefold(), url.port
-    except ValueError:
-        return None
-    if not host:
-        return None
-    effective_port = port if port is not None else {"http": 80, "https": 443}.get(url.scheme.casefold())
-    return url.scheme.casefold(), host, effective_port
+def _reject_two_credentials(key: str | None, headers: Iterable[str]) -> None:
+    if key and "authorization" in {name.casefold() for name in headers}:
+        raise AiConfigError("추가 Authorization 헤더는 API 키와 함께 쓸 수 없습니다. 저장된 API 키나 서버의 환경변수 OPENAI_API_KEY 를 지우거나 다른 헤더 이름을 사용하세요.")
 
 
 class AiConfigStore:
@@ -191,134 +160,89 @@ class AiConfigStore:
                  allowlist: tuple[str, ...] = (), clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self._repo, self._box, self._env, self._allowlist, self._clock = repo, box, env, allowlist, clock
 
-    def _load(self) -> dict | None:
+    def _load(self) -> _Saved | None:
+        """손상된 설정은 없는 것으로 본다. 화면에서 다시 저장하면 된다."""
         raw = self._repo.get_setting(SETTING_KEY)
         try:
-            return json.loads(raw) if raw else None
-        except ValueError:
+            return _Saved.model_validate_json(raw) if raw else None
+        except ValidationError:
             return None
 
-    def _key_source(self, stored: dict | None) -> str | None:
-        if stored and stored.get("api_key_enc"):
-            return "settings"
-        return "env" if self._env.get("OPENAI_API_KEY") else None
+    def _env_key(self, origin: Origin | None) -> str:
+        """OPENAI_API_KEY 는 OpenAI 의 키다. 다른 서버로는 보내지 않는다."""
+        return self._env.get("OPENAI_API_KEY", "").strip() if origin and origin.official else ""
 
     def public(self) -> dict:
         """API 응답용. 키 자체는 절대 싣지 않고 존재 여부와 출처만 알려준다."""
-        stored = self._load()
-        source = self._key_source(stored)
-        base = {"has_api_key": source is not None, "api_key_source": source}
-        if not stored:
-            return {"configured": False, **base, "extra_headers": [], "auth_header": None}
-        return {"configured": True, **base, **{k: stored.get(k) for k in
-                ("base_url", "model", "trust_zone", "verify_ssl", "ca_file", "timeout", "max_tokens")},
-                "extra_headers": [{"name": h.get("name", ""), "has_value": h.get("value_enc") is not None}
-                                  for h in stored.get("extra_headers", []) if isinstance(h, dict)],
-                "auth_header": stored.get("auth_header")}
+        saved = self._load()
+        if saved is None:
+            return {"configured": False, "has_api_key": False, "api_key_source": None, "extra_headers": [], "auth_header": None}
+        source = "settings" if saved.api_key_enc else "env" if self._env_key(Origin.of(saved.base_url)) else None
+        return {"configured": True, "has_api_key": source is not None, "api_key_source": source,
+                **saved.model_dump(include=set(AiConnection.model_fields)),
+                "extra_headers": [{"name": h.name, "has_value": True} for h in saved.extra_headers], "auth_header": saved.auth_header}
 
     def update(self, s: AiSettingsIn) -> dict:
-        validate_endpoint(s, self._allowlist)
-        stored = self._load() or {}
-        enc = stored.get("api_key_enc")
-        supplied_key = s.api_key.strip() if s.api_key and s.api_key.strip() else ""
-        if supplied_key:
-            enc = self._box().encrypt(supplied_key)
-        elif s.clear_api_key:
-            enc = None
-        headers_in = s.extra_headers if "extra_headers" in s.model_fields_set else None
-        old_headers = [h for h in stored.get("extra_headers", []) if isinstance(h, dict)]
-        old_by_name = {str(h.get("name", "")).casefold(): h for h in old_headers}
-        if headers_in is None:
-            final_headers = old_headers
-        else:
-            final_headers = []
-            for item in headers_in:
-                previous = old_by_name.get(item.name.casefold())
-                if item.value is None and previous:
-                    value_enc = previous.get("value_enc")
-                else:
-                    # SecretBox.encrypt 는 enc:v1: 접두사를 기존 암호문으로 보므로 사용자 입력은 항상 새로 암호화한다.
-                    value_enc = self._box().encrypt_literal(item.value or "")
-                final_headers.append({"name": item.name, "value_enc": value_enc})
+        endpoint = allowed_endpoint(s, self._allowlist)
+        saved = self._load()
+        kept = []  # 새로 받지 않아 저장된 값을 그대로 쓰는 비밀값의 이름
+        enc = None
+        if s.api_key:
+            # SecretBox.encrypt 는 enc:v1: 접두사를 기존 암호문으로 보므로 사용자 입력은 항상 새로 암호화한다.
+            enc = self._box().encrypt_literal(_checked_key(s.api_key))
+        elif saved and saved.api_key_enc and not s.clear_api_key:
+            enc = saved.api_key_enc
+            kept.append("API 키")
 
-        total_header_size = 0
+        old = {h.name.casefold(): h for h in saved.extra_headers} if saved else {}
+        wanted = [AiHeaderIn(name=h.name) for h in old.values()] if s.extra_headers is None else s.extra_headers
+        headers = []
+        for item in wanted:
+            if item.value is None and item.name.casefold() in old:
+                value_enc = old[item.name.casefold()].value_enc
+                kept.append(item.name)
+            else:
+                value_enc = self._box().encrypt_literal(item.value or "")
+            headers.append(_SavedHeader(name=item.name, value_enc=value_enc))
+        if kept and Origin.of(saved.base_url) != endpoint.origin:
+            raise AiConfigError(f"새 엔드포인트로 바꿀 때는 저장된 비밀값을 그대로 쓸 수 없습니다. 새 값을 입력하거나 삭제하세요: {', '.join(kept)}")
         try:
-            for header in final_headers:
-                value_enc = header.get("value_enc")
-                value = self._box().decrypt(value_enc) if value_enc is not None else ""
-                total_header_size += len(header["name"]) + len(value)
+            total = sum(len(h.name) + len(self._box().decrypt(h.value_enc)) for h in headers)
         except SecretError:
-            raise AiConfigError("저장된 추가 헤더를 읽지 못했다 — 설정에서 값을 다시 입력한다") from None
-        if total_header_size > _MAX_HEADER_TOTAL:
-            raise AiConfigError("추가 헤더 전체 크기는 16 KiB 이하여야 한다")
+            raise AiConfigError("저장된 추가 HTTP 헤더를 읽지 못했습니다. 헤더 값을 다시 입력하세요.") from None
+        if total > _MAX_HEADER_TOTAL:
+            raise AiConfigError("추가 HTTP 헤더의 이름과 값은 모두 합해 16 KiB 이하여야 합니다. 값을 줄이거나 필요 없는 헤더를 삭제하세요.")
 
-        old_origin, new_origin = _origin(stored.get("base_url")), _origin(s.base_url)
-        if old_headers and old_origin != new_origin:
-            if headers_in is None or any(
-                    item.value is None and item.name.casefold() in old_by_name for item in headers_in):
-                raise AiConfigError("새 엔드포인트로 바꿀 때는 기존 추가 헤더 값을 새로 입력하거나 해당 헤더를 삭제해야 한다")
-
-        if "auth_header" in s.model_fields_set:
-            auth_header = s.auth_header
-        else:
-            auth_header = stored.get("auth_header")
-        headers_by_name = {h["name"].casefold(): h for h in final_headers}
+        names = {h.name.casefold(): h.name for h in headers}
+        auth_header = s.auth_header if saved is None or "auth_header" in s.model_fields_set else saved.auth_header
         if auth_header is not None:
-            matching = headers_by_name.get(auth_header.casefold())
-            if matching is None:
-                raise AiConfigError("사용자 인증 헤더로 선택한 이름이 추가 헤더 목록에 없다")
-            auth_header = matching["name"]
+            if auth_header.casefold() not in names:
+                raise AiConfigError("사용자 인증 헤더로 고른 이름이 추가 HTTP 헤더에 없습니다. 헤더를 추가하거나 다른 이름을 고르세요.")
+            auth_header = names[auth_header.casefold()]
+        _reject_two_credentials(enc or self._env_key(endpoint.origin), names)
 
-        has_api_key = bool(enc or self._env.get("OPENAI_API_KEY"))
-        if has_api_key and "authorization" in headers_by_name:
-            raise AiConfigError("추가 Authorization 헤더와 API 키의 Bearer Authorization 을 함께 설정할 수 없다. API 키를 지우거나 다른 헤더 이름을 사용한다")
-
-        doc = {"base_url": s.base_url.strip(), "model": s.model.strip(), "trust_zone": s.trust_zone,
-               "verify_ssl": s.verify_ssl, "ca_file": (s.ca_file or "").strip() or None,
-               "timeout": s.timeout, "max_tokens": s.max_tokens, "api_key_enc": enc,
-               "extra_headers": final_headers, "auth_header": auth_header}
-        self._repo.set_setting(SETTING_KEY, json.dumps(doc), normalize_ts(self._clock()))
+        doc = _Saved(**{**s.model_dump(include=set(AiConnection.model_fields)), "base_url": str(endpoint), "ca_file": s.ca_file or None},
+                     api_key_enc=enc, extra_headers=headers, auth_header=auth_header)
+        self._repo.set_setting(SETTING_KEY, doc.model_dump_json(), normalize_ts(self._clock()))
         return self.public()
 
     def resolve(self) -> AiConfig:
-        """실행용 설정(복호화된 키 포함). 미설정이면 AiNotConfigured."""
-        stored = self._load()
-        if not stored:
-            raise AiNotConfigured("AI 연결이 설정되지 않았다 — 설정 화면에서 엔드포인트와 모델을 입력한다")
-        # Revalidate persisted values before decrypting any secret. This also protects
-        # connection tests and report generation from legacy or directly altered rows.
+        """실행용 설정(복호화된 키 포함). 쓸 수 있는 설정이 없으면 AiNotConfigured."""
+        saved = self._load()
+        if saved is None:
+            raise AiNotConfigured("AI 연결이 설정되지 않았습니다. 설정 화면에서 엔드포인트와 모델을 입력하세요.")
+        # 저장된 값도 다시 검사한다. 저장한 뒤에 허용 목록이나 환경변수가 바뀌었을 수 있다.
         try:
-            endpoint_settings = AiSettingsIn.model_validate({
-                key: stored.get(key) for key in ("base_url", "model", "trust_zone", "verify_ssl", "ca_file", "timeout", "max_tokens")
-            })
-            validate_endpoint(endpoint_settings, self._allowlist)
-        except (ValueError, TypeError):
-            raise AiNotConfigured("저장된 AI 엔드포인트가 올바르지 않거나 허용되지 않는다 — 엔드포인트 허용 목록과 설정을 확인한다") from None
-        key = ""
-        if stored.get("api_key_enc"):
-            try:
-                key = self._box().decrypt(stored["api_key_enc"])
-            except SecretError:
-                raise AiNotConfigured("저장된 API 키를 읽지 못했다 — 설정에서 API 키를 다시 입력한다") from None
-        key = key or self._env.get("OPENAI_API_KEY", "")
-        headers = []
-        for header in stored.get("extra_headers", []):
-            name, encrypted = header.get("name", ""), header.get("value_enc")
-            if encrypted is None:
-                value = ""
-            else:
-                try:
-                    value = self._box().decrypt(encrypted)
-                except SecretError:
-                    raise AiNotConfigured("저장된 추가 헤더를 읽지 못했다 — 설정에서 값을 다시 입력한다") from None
-            headers.append((name, value))
-        if any(name.casefold() == "authorization" for name, _ in headers) and key:
-            raise AiNotConfigured("추가 Authorization 헤더와 API 키 Bearer 가 충돌한다 — 하나만 설정한다")
-        auth_name = stored.get("auth_header")
-        custom_auth = next((value for name, value in headers if auth_name and name.casefold() == auth_name.casefold()), "")
-        if stored["trust_zone"] == "external" and not key and not custom_auth.strip():
-            raise AiNotConfigured("외부 엔드포인트는 API 키 또는 사용자 인증 헤더가 필요하다 — API 키를 입력하거나 추가 헤더를 인증용으로 지정한다")
-        return AiConfig(base_url=stored["base_url"], model=stored["model"], trust_zone=stored["trust_zone"], api_key=key,
-                        verify_ssl=stored.get("verify_ssl"), ca_file=stored.get("ca_file"),
-                        timeout=float(stored.get("timeout") or 120), max_tokens=int(stored.get("max_tokens") or 4000),
-                        extra_headers=tuple(headers))
+            endpoint = allowed_endpoint(saved, self._allowlist)
+            key = _checked_key(self._box().decrypt(saved.api_key_enc) if saved.api_key_enc else self._env_key(endpoint.origin))
+            # HTTP 는 값 앞뒤의 공백을 값으로 보지 않는다.
+            headers = {h.name: self._box().decrypt(h.value_enc).strip(" \t") for h in saved.extra_headers}
+            _reject_two_credentials(key, headers)
+        except AiConfigError as exc:
+            raise AiNotConfigured(f"저장된 AI 설정을 쓸 수 없습니다. {exc}") from None
+        except SecretError:
+            raise AiNotConfigured("저장된 AI 설정을 쓸 수 없습니다. 암호화 키가 바뀌어 API 키나 추가 HTTP 헤더를 읽지 못했습니다. 설정에서 다시 입력하세요.") from None
+        if saved.trust_zone == "external" and not key and not headers.get(saved.auth_header):
+            raise AiNotConfigured("외부 AI 서비스에는 API 키나 사용자 인증 헤더가 필요합니다. 설정에서 입력하세요. 환경변수 OPENAI_API_KEY 는 api.openai.com 에만 보냅니다.")
+        return AiConfig(base_url=str(endpoint), model=saved.model, trust_zone=saved.trust_zone, api_key=key, verify_ssl=saved.verify_ssl,
+                        ca_file=saved.ca_file, timeout=saved.timeout, max_tokens=saved.max_tokens, extra_headers=tuple(headers.items()))

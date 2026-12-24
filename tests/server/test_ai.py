@@ -4,38 +4,15 @@ import shutil
 import ssl
 import subprocess
 import threading
-from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from cryptography.fernet import Fernet
-from fastapi.testclient import TestClient
 
-from swinventory.server.ai.llm import (
-    AiConfig, AiHttp, LlmError, LlmResult, OpenAICompatClient, UrllibAiHttp,
-)
-from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.ai.llm import AiConfig, AiHttp, LlmError, OpenAICompatClient, UrllibAiHttp
 from swinventory.server.secrets import SecretBox
-from tests.server.conftest import T0, dpkg, iface, make_snapshot, port
-
-ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
-GOOD = {"base_url": "https://llm.corp.example/v1", "model": "gpt-oss", "trust_zone": "internal",
-        "api_key": "sk-very-secret-key"}
-
-
-class FakeLlm:
-    def __init__(self, text="# 리포트\n\n- 요약", fail=None):
-        self.text, self.fail, self.calls = text, fail, []
-
-    def __call__(self, config):
-        self.config = config
-        return self
-
-    def complete(self, system, user):
-        self.calls.append((system, user))
-        if self.fail:
-            raise self.fail
-        return LlmResult(self.text, self.config.model, 11, 22)
+from tests.server.ai import AD, GOOD, RD, FakeLlm, configure, make_client, push
+from tests.server.conftest import dpkg, iface, port
 
 
 @pytest.fixture
@@ -48,24 +25,9 @@ def box():
     return SecretBox(Fernet.generate_key())
 
 
-def make_client(repo, clock, llm, box, *, env=None, allowlist=("llm.corp.example",)):
-    s = ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("adm",), ai_endpoint_allowlist=allowlist)
-    return TestClient(create_app(repo, s, clock=clock, secret_box=box, llm_factory=llm, env=env or {}))
-
-
 @pytest.fixture
 def client(repo, clock, llm, box):
     return make_client(repo, clock, llm, box)
-
-
-def push(client, **kw):
-    assert client.post("/v1/ingest", json=make_snapshot(**kw).to_dict(), headers=ING).status_code == 200
-
-
-def configure(client, **override):
-    r = client.put("/v1/settings/ai", json={**GOOD, **override}, headers=AD)
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 # --- 설정: tclient 규약 -----------------------------------------------------
@@ -142,16 +104,6 @@ def test_connection_test_endpoint(client, llm):
     llm.fail = LlmError("인증 실패(401)")
     r = client.post("/v1/settings/ai/test", headers=AD).json()
     assert r == {"ok": False, "error": "인증 실패(401)"}
-
-
-def test_env_openai_api_key_is_fallback_when_db_has_no_key(repo, clock, llm, box):
-    c = make_client(repo, clock, llm, box, env={"OPENAI_API_KEY": "sk-from-env"})
-    configure_no_key = {k: v for k, v in GOOD.items() if k != "api_key"}
-    assert c.put("/v1/settings/ai", json={**configure_no_key, "trust_zone": "external"}, headers=AD).status_code == 200
-    assert c.post("/v1/settings/ai/test", headers=AD).json()["ok"] is True
-    assert llm.config.api_key == "sk-from-env"
-    shown = c.get("/v1/settings/ai", headers=AD).json()
-    assert shown["has_api_key"] is True and shown["api_key_source"] == "env"
 
 
 def test_external_endpoint_requires_a_key(repo, clock, llm, box):
