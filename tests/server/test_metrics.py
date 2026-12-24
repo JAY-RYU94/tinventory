@@ -46,10 +46,14 @@ def parsed(text: str) -> dict[str, float]:
     return found
 
 
+def client_of(repo, clock, key="k"):
+    settings = ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("ad",))
+    return TestClient(create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": key * 40}), raise_server_exceptions=False)
+
+
 @pytest.fixture
 def client(repo, clock):
-    settings = ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("ad",))
-    return TestClient(create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": "k" * 40}), raise_server_exceptions=False)
+    return client_of(repo, clock)
 
 
 def test_only_the_read_role_sees_the_metrics(client):
@@ -66,11 +70,24 @@ class _Job(Job):
         return JobResult(self.state)
 
 
+def issue(client, host_id, hours):
+    issued = client.post("/v1/tokens", headers=bearer("ad"), json={"name": "t", "role": "ingest", "host_id": host_id, "expires_hours": hours})
+    assert issued.status_code == 201, issued.text
+
+
 def test_fleet_values_are_those_of_the_overview(client, service, repo, clock):
+    """수를 모두 다르게 만든다. 같은 수가 있으면 두 지표가 서로 바뀌어 나가도 모른다."""
     service.ingest(make_snapshot(host_id="gone", packages=[dpkg("bash", "1")]))
+    for host_id in ("h1", "h2"):
+        issue(client, host_id, 1)
     clock.advance(days=10)
-    now = T0 + timedelta(days=10)
-    for host_id, extra in (("ok", {}), ("failing", {"errors": {"software.dpkg": "읽지 못함"}}), ("old", {})):
+    for host_id in ("h1", "h2", "h3"):
+        issue(client, host_id, 24)
+    issue(client_of(repo, clock, key="z"), "h1", None)
+    for n in range(5):
+        TestClient(client.app, client=(f"192.0.2.{n}", 1)).post("/v1/ingest", headers=bearer("no-such-token"), json={})
+    now, waiting, failed, new = T0 + timedelta(days=10), {"reboot": True}, {"errors": {"software.dpkg": "읽지 못함"}}, {"kernel": "100.0"}
+    for host_id, extra in (("h1", waiting | failed), ("h2", waiting | failed), ("h3", waiting), ("h4", new), ("h5", new), ("h6", new)):
         service.ingest(make_snapshot(host_id=host_id, at=now, packages=[dpkg("bash", "1")], **extra))
     client.put("/v1/settings/kernel-policy", headers=bearer("ad"), json={"rules": [{"os_family": "*", "min_kernel": "99.0"}]})
     repo.record_vulnerability_feed("nvd", "ok", "2026-11-14T00:00:00.000000Z", "2026-11-14T00:00:00.000000Z", "", "v", 1)
@@ -78,16 +95,13 @@ def test_fleet_values_are_those_of_the_overview(client, service, repo, clock):
     JobRunner(repo, clock).run(_Job("ok"), "x")
     clock.advance(hours=1)
     JobRunner(repo, clock).run(_Job("failed"), "x")
-    client.post("/v1/tokens", headers=bearer("ad"), json={"name": "t", "role": "ingest", "host_id": "ok", "expires_hours": 24})
-    client.post("/v1/ingest", headers=bearer("no-such-token"), json={})
 
     seen, overview = scrape(client), client.get("/v1/overview", headers=READ).json()
-    assert (seen["swinventory_hosts"], seen["swinventory_hosts_stale"], seen["swinventory_hosts_failing"]) == (4, 1, 1)
-    for metric, key in (("hosts", "host_count"), ("hosts_stale", "stale_count"), ("hosts_failing", "error_count"),
-                        ("hosts_reboot_required", "reboot_required_count"), ("hosts_noncompliant", "noncompliant_count"), ("refused_agents", "refused_agent_count")):
-        assert seen[f"swinventory_{metric}"] == overview[key], metric
-    assert seen["swinventory_hosts_noncompliant"] == 4 and seen["swinventory_refused_agents"] == 1
-    assert {state: seen[f"swinventory_tokens_{state}"] for state in overview["tokens"]} == overview["tokens"] == {"expiring": 1, "expired": 0, "key_changed": 0}
+    for metric, key, count in (("hosts", "host_count", 7), ("hosts_stale", "stale_count", 1), ("hosts_failing", "error_count", 2),
+                               ("hosts_reboot_required", "reboot_required_count", 3), ("hosts_noncompliant", "noncompliant_count", 4),
+                               ("refused_agents", "refused_agent_count", 5)):
+        assert seen[f"swinventory_{metric}"] == overview[key] == count, metric
+    assert {state: seen[f"swinventory_tokens_{state}"] for state in overview["tokens"]} == overview["tokens"] == {"expiring": 3, "expired": 2, "key_changed": 1}
     assert seen['swinventory_feed_age_seconds{feed="nvd"}'] == 25 * 3600 == overview["feeds"][0]["age_seconds"]
     assert 'swinventory_feed_age_seconds{feed="osv"}' not in seen, "받은 적이 없으면 나이도 없다"
     assert (seen['swinventory_feed_problem{feed="nvd"}'], seen['swinventory_feed_problem{feed="osv"}']) == (0, 1)
