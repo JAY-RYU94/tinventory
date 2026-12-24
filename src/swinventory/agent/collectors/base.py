@@ -14,6 +14,15 @@ class CollectorResult(Generic[T]):
     ok: bool
     value: T | None = None
     error: str | None = None
+    warning: str | None = None  # 성공했지만 일부를 건너뛴 이유(부분 수집)
+
+
+@dataclass(frozen=True)
+class Partial(Generic[T]):
+    """_parse 가 일부를 건너뛰고도 쓸 수 있는 값을 얻었을 때 돌려준다."""
+
+    value: T
+    reason: str
 
 
 class BaseCollector(ABC, Generic[T]):
@@ -28,6 +37,8 @@ class BaseCollector(ABC, Generic[T]):
             value = self._parse(self._run())
         except Exception as exc:  # noqa: BLE001 - 수집기 격리가 목적
             return CollectorResult(self.name, False, None, f"{type(exc).__name__}: {exc}")
+        if isinstance(value, Partial):
+            return CollectorResult(self.name, True, value.value, warning=value.reason)
         return CollectorResult(self.name, True, value)
 
     @abstractmethod
@@ -35,5 +46,5 @@ class BaseCollector(ABC, Generic[T]):
         """외부 접근(명령·파일·레지스트리)만 수행하고 원본을 돌려준다."""
 
     @abstractmethod
-    def _parse(self, raw: Any) -> T:
-        """원본 → 모델. 부수효과 없음."""
+    def _parse(self, raw: Any) -> T | Partial[T]:
+        """원본 → 모델. 부수효과 없음. 일부를 건너뛰었으면 Partial 로 감싸 이유를 알린다."""

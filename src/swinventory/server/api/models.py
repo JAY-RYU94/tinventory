@@ -69,7 +69,7 @@ class OsIn(_Sanitized):
 class KernelIn(_Sanitized):
     running: str = Field(min_length=1, max_length=128)
     installed: list[str] = Field(max_length=256)
-    reboot_required: bool
+    reboot_required: bool | None = Field(default=None, description="null 이면 판정 불가(실행 중 커널이 설치 목록에 없음)")
 
 
 _MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
@@ -231,6 +231,8 @@ class IngestSnapshot(_Sanitized):
     k8s: K8sIn | None = Field(default=None, description="이 호스트가 쿠버네티스 노드일 때의 식별 정보")
     collected: list[str] = Field(default_factory=list, description="성공한 수집기 이름")
     errors: dict[str, str] = Field(default_factory=dict, description="실패한 수집기 이름 → 사유")
+    warnings: dict[str, str] = Field(default_factory=dict, description="성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집)")
+    disabled: list[str] = Field(default_factory=list, description="꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 비운다")
 
     @model_validator(mode="before")
     @classmethod

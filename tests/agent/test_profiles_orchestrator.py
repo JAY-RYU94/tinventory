@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from swinventory.agent.collectors.base import BaseCollector
+from swinventory.agent.collectors.base import BaseCollector, Partial
 from swinventory.agent.collectors.debian import DPKG_KERNEL_CMD, DPKG_LIST_CMD
 from swinventory.agent.collectors.kernel import KernelCollector
 from swinventory.agent.collectors.software import SoftwareCollector
@@ -204,3 +204,53 @@ def test_both_linux_profiles_include_the_container_collector():
         fs = FakeFileReader({"/etc/os-release": _osrel(ID=os_id, ID_LIKE=like, VERSION_ID="1", PRETTY_NAME="x"), "/etc/machine-id": "m\n"})
         profile = detect_profile(fs=fs, runner=FakeCommandRunner({}))
         assert any(isinstance(c, HelperContainers) for c in profile.collectors()), os_id
+
+
+# --- 부분 수집·꺼진 수집기 ---------------------------------------------------
+
+class _PartialSoftware(_OkSoftware):
+    source = "fake_partial"
+
+    def _parse(self, raw):
+        return Partial(super()._parse(raw), "읽지 못한 폴더 2개")
+
+
+class _OptionalMissing(BaseCollector):
+    optional = True
+
+    @property
+    def name(self) -> str:
+        return "containers"
+
+    def _run(self):
+        return None
+
+    def _parse(self, raw):
+        return None
+
+
+def test_partial_result_is_collected_and_carries_a_warning():
+    snap = SnapshotOrchestrator(_FakeProfile([_PartialSoftware(), _OkSoftware()]), clock=lambda: NOW).collect()
+    assert snap.collected == ["software.fake_partial", "software.fake_ok"] and snap.errors == {}
+    assert snap.warnings == {"software.fake_partial": "읽지 못한 폴더 2개"}
+    assert len(snap.packages) == 2
+
+
+def test_collectors_that_are_turned_off_are_reported_as_disabled():
+    """설정으로 끈 수집기와 이 서버에 해당하지 않는 수집기를 알린다. 서버는 그때 옛 데이터를 비운다."""
+    class Off(_FakeProfile):
+        def disabled_collectors(self):
+            return ["software.project_dependencies"]
+
+    snap = SnapshotOrchestrator(Off([_OkSoftware(), _OptionalMissing()]), clock=lambda: NOW).collect()
+    assert snap.disabled == ["software.project_dependencies", "containers"]
+    assert "containers" not in snap.collected and "containers" not in snap.errors
+
+
+@pytest.mark.parametrize("roots, disabled", [([], ["software.project_dependencies"]), (["/srv"], []), (None, [])])
+@pytest.mark.parametrize("distro", ["debian", "rocky"])
+def test_linux_profile_reports_project_scan_as_disabled_only_when_turned_off(distro, roots, disabled):
+    fs = FakeFileReader({"/etc/os-release": _osrel(ID=distro, ID_LIKE="rhel" if distro == "rocky" else "")})
+    profile = detect_profile(fs=fs, runner=FakeCommandRunner(), project_scan_roots=roots)
+    assert profile.disabled_collectors() == disabled
+    assert ("software.project_dependencies" in [c.name for c in profile.collectors()]) is (not disabled)

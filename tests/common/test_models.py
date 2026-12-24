@@ -61,3 +61,26 @@ def test_bind_exposure_and_ip_helpers():
     assert [bind_exposure(b) for b in ("0.0.0.0", "::", "127.0.0.1", "::1", "10.0.0.5", "2001:db8::1", "*", "junk")] == [
         "any", "any", "loopback", "loopback", "specific", "specific", "any", "specific"]
     assert ip_of("10.0.0.5/24") == "10.0.0.5" and ip_of("2001:db8::5/64") == "2001:db8::5" and ip_of("10.0.0.5") == "10.0.0.5"
+
+
+# --- 부분 수집·꺼진 수집기·판정 불가 ------------------------------------------
+
+def test_snapshot_carries_disabled_collectors_and_partial_warnings():
+    snap = Snapshot(host_id="h", hostname="n", collected_at="t", agent_version="v",
+                    collected=["software.project_dependencies"], disabled=["containers"],
+                    warnings={"software.project_dependencies": "읽지 못한 폴더 2개"})
+    assert snap.to_dict()["disabled"] == ["containers"]
+    assert snap.to_dict()["warnings"] == {"software.project_dependencies": "읽지 못한 폴더 2개"}
+    assert Snapshot.from_dict(snap.to_dict()) == snap
+
+
+def test_snapshot_without_the_new_sections_still_loads():
+    old = Snapshot.from_dict({"host_id": "h", "hostname": "n", "collected_at": "t", "agent_version": "v"})
+    assert old.disabled == [] and old.warnings == {}
+
+
+def test_reboot_required_can_be_undetermined():
+    """실행 중 커널을 설치 목록에서 찾지 못하면 '필요 없음'이 아니라 판정 불가(None)다."""
+    kernel = KernelInfo("6.1.0-custom", ("5.14.0-427",), None)
+    assert KernelInfo.from_dict(kernel.to_dict()) == kernel
+    assert KernelInfo.from_dict({"running": "1", "installed": ["1"], "reboot_required": False}).reboot_required is False

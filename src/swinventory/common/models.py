@@ -66,7 +66,7 @@ class OsInfo:
 class KernelInfo:
     running: str
     installed: tuple[str, ...]
-    reboot_required: bool
+    reboot_required: bool | None  # None: 판정 불가(실행 중 커널이 설치 목록에 없음). False 와 구분한다
 
     def to_dict(self) -> dict[str, Any]:
         return {"running": self.running, "installed": list(self.installed),
@@ -74,8 +74,9 @@ class KernelInfo:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "KernelInfo":
+        reboot = d.get("reboot_required")
         return cls(running=d["running"], installed=tuple(d["installed"]),
-                   reboot_required=bool(d["reboot_required"]))
+                   reboot_required=None if reboot is None else bool(reboot))
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,8 @@ class Snapshot:
 
     collected: 성공한 수집기 이름. 서버는 이 source 만 동기화한다(실패 source 는 건드리지 않음).
     errors: 실패한 수집기 이름 → 사유.
+    warnings: 성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집). collected 에도 들어 있다.
+    disabled: 꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 현재 상태에서 비운다.
     """
 
     host_id: str
@@ -205,6 +208,8 @@ class Snapshot:
     k8s: K8sNodeInfo | None = None
     collected: list[str] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
+    warnings: dict[str, str] = field(default_factory=dict)
+    disabled: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -222,6 +227,8 @@ class Snapshot:
             "k8s": self.k8s.to_dict() if self.k8s else None,
             "collected": list(self.collected),
             "errors": dict(self.errors),
+            "warnings": dict(self.warnings),
+            "disabled": list(self.disabled),
         }
 
     @classmethod
@@ -241,6 +248,8 @@ class Snapshot:
             k8s=K8sNodeInfo.from_dict(d["k8s"]) if d.get("k8s") else None,
             collected=list(d.get("collected", [])),
             errors=dict(d.get("errors", {})),
+            warnings=dict(d.get("warnings", {})),
+            disabled=list(d.get("disabled", [])),
         )
 
 

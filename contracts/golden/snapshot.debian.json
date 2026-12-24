@@ -21,13 +21,31 @@
       "source": "dpkg",
       "name": "bash",
       "version": "5.1-6ubuntu1",
-      "arch": "amd64"
+      "arch": "amd64",
+      "source_name": "bash",
+      "source_version": "5.1-6ubuntu1",
+      "package_type": "os",
+      "dependency_scope": "unknown"
     },
     {
       "source": "dpkg",
       "name": "openssl",
       "version": "3.0.2-0ubuntu1.15",
-      "arch": "amd64"
+      "arch": "amd64",
+      "source_name": "openssl",
+      "source_version": "3.0.2-0ubuntu1.15",
+      "package_type": "os",
+      "dependency_scope": "unknown"
+    },
+    {
+      "source": "npm",
+      "name": "express",
+      "version": "4.19.2",
+      "arch": "",
+      "source_name": "",
+      "source_version": "",
+      "package_type": "library",
+      "dependency_scope": "runtime"
     }
   ],
   "interfaces": [
@@ -67,6 +85,7 @@
     "os",
     "kernel",
     "software.dpkg",
+    "software.project_dependencies",
     "network.interfaces",
     "network.ports",
     "hardware"
@@ -80,5 +99,11 @@
     "serial": "VMware-56 4d 5c 7e",
     "fqdn": "web01.corp.example.com",
     "domain": "corp.example.com"
-  }
+  },
+  "warnings": {
+    "software.project_dependencies": "읽지 못한 폴더 1개"
+  },
+  "disabled": [
+    "containers"
+  ]
 }

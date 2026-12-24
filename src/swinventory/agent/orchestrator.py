@@ -39,6 +39,7 @@ class SnapshotOrchestrator:
             hostname=self._hostname_fn(),
             collected_at=self._clock().astimezone(timezone.utc).isoformat(),
             agent_version=self._agent_version,
+            disabled=self._profile.disabled_collectors(),
         )
         for collector in self._profile.collectors():
             result = collector.collect()
@@ -46,8 +47,11 @@ class SnapshotOrchestrator:
                 snap.errors[result.name] = result.error or "unknown error"
                 continue
             if result.value is None and getattr(collector, "optional", False):
-                continue                                      # 적용 대상 아님(예: 컨테이너 헬퍼 미설치) — 성공도 실패도 아니다
+                snap.disabled.append(result.name)             # 적용 대상 아님(예: 컨테이너 헬퍼 미설치) — 성공도 실패도 아니다
+                continue
             snap.collected.append(result.name)
+            if result.warning:
+                snap.warnings[result.name] = result.warning
             if isinstance(collector, SoftwareCollector):
                 snap.packages.extend(result.value)
             elif isinstance(collector, KernelCollector):

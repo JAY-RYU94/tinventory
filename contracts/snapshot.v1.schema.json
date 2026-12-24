@@ -202,8 +202,17 @@
           "type": "array"
         },
         "reboot_required": {
-          "title": "Reboot Required",
-          "type": "boolean"
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "null 이면 판정 불가(실행 중 커널이 설치 목록에 없음)",
+          "title": "Reboot Required"
         },
         "running": {
           "maxLength": 128,
@@ -214,8 +223,7 @@
       },
       "required": [
         "running",
-        "installed",
-        "reboot_required"
+        "installed"
       ],
       "title": "KernelIn",
       "type": "object"
@@ -361,6 +369,14 @@
       "title": "Containers",
       "type": "array"
     },
+    "disabled": {
+      "description": "꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 비운다",
+      "items": {
+        "type": "string"
+      },
+      "title": "Disabled",
+      "type": "array"
+    },
     "errors": {
       "additionalProperties": {
         "type": "string"
@@ -452,6 +468,14 @@
       "maxItems": 20000,
       "title": "Ports",
       "type": "array"
+    },
+    "warnings": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집)",
+      "title": "Warnings",
+      "type": "object"
     }
   },
   "required": [
