@@ -194,7 +194,7 @@
       "properties": {
         "api_server": {
           "default": "",
-          "description": "표시용. 자격증명이 섞인 주소는 버린다",
+          "description": "표시용. http(s)://호스트[:포트][/경로] 가 아니면 비운다",
           "maxLength": 255,
           "pattern": "^[^\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]*$",
           "title": "Api Server",

@@ -2,6 +2,7 @@
 import json
 import random
 from datetime import timedelta
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -303,12 +304,21 @@ def test_long_agent_version_is_cut(client):
 
 # --- 신원은 엄격하다 ---
 
-@pytest.mark.parametrize("field, value", [("host_id", ""), ("host_id", "h" * 129), ("host_id", LONE_SURROGATE), ("host_id", 5), ("hostname", "h" * 256),
+@pytest.mark.parametrize("field, value", [("host_id", ""), ("host_id", "h" * 129), ("host_id", LONE_SURROGATE), ("host_id", 5), ("host_id", "site/web01"),
+                                          ("host_id", "."), ("host_id", ".."), ("hostname", "h" * 256),
                                           ("hostname", LONE_SURROGATE), ("hostname", None), ("collected_at", "yesterday"), ("collected_at", None),
                                           ("collected_at", "0001-01-01T00:00:00+09:00"), ("collected_at", "9999-12-31T23:59:59-09:00")])
 def test_a_wrong_identity_is_rejected(client, repo, field, value):
     assert send(client, {**body_of(), field: value}).status_code == 422
     assert repo.list_hosts() == []
+
+
+@pytest.mark.parametrize("host_id", ["web 01", "100%", "서버-1", "a?b=c#d", "a\\b", "..a", "x" * 128])
+def test_every_accepted_host_can_be_opened_and_deleted(client, host_id):
+    accepted(client, {**body_of(), "host_id": host_id})
+    path = f"/v1/hosts/{quote(host_id, safe='')}"
+    assert client.get(path, headers=READ).json()["host"]["host_id"] == host_id
+    assert client.delete(path, headers=ADMIN).status_code == 200
 
 
 def test_a_deeply_nested_name_is_a_422_not_a_500(client):
@@ -318,7 +328,7 @@ def test_a_deeply_nested_name_is_a_422_not_a_500(client):
 
 # --- 저장할 수 없는 문자 ---
 
-@pytest.mark.parametrize("field, value, fix", [("host_id", " secret-name", "앞뒤 공백"), ("collected_at", "secret-name", "ISO-8601"),
+@pytest.mark.parametrize("field, value, fix", [("host_id", " secret-name", "앞뒤 공백"), ("host_id", "secret/name", "'/'"), ("collected_at", "secret-name", "ISO-8601"),
                                                ("collected_at", "0001-01-01T00:00:00+14:00", "ISO-8601")])
 def test_a_rejected_identity_says_what_to_fix_without_repeating_the_value(client, field, value, fix):
     """에이전트는 이 문구를 그대로 로그에 남긴다."""

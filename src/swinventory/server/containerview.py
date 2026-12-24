@@ -5,13 +5,26 @@
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any, Iterable
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from swinventory.common.containers import split_image
 
 UNKNOWN_CLUSTER = "(클러스터 미확인)"
+_HOST = re.compile(r"[\w.:-]+")  # 호스트명, IPv4, IPv6
+
+
+def api_host(server: str) -> str:
+    """API 서버 주소의 호스트. http(s)://호스트[:포트][/경로] 가 아니면 빈 문자열(사용자 정보와 쿼리에는 비밀이 섞일 수 있어 받지 않는다)."""
+    try:
+        url = urlsplit(server)
+        host, _ = url.hostname or "", url.port  # 포트는 읽을 때에야 검사된다
+    except ValueError:
+        return ""
+    plain = url.scheme in ("http", "https") and not ("@" in url.netloc or url.query or url.fragment)
+    return host if plain and _HOST.fullmatch(host) else ""
 
 
 def is_active(row: dict[str, Any]) -> bool:
@@ -49,7 +62,7 @@ def image_distribution(rows: Iterable[dict[str, Any]], active_only: bool = True)
 def _default_name(cluster_id: str, api_servers: list[str]) -> str:
     if not cluster_id:
         return UNKNOWN_CLUSTER
-    host = urlparse(api_servers[0]).hostname if api_servers else ""
+    host = next(filter(None, map(api_host, api_servers)), "")
     return f"{cluster_id[:8]} ({host})" if host else cluster_id[:8]
 
 

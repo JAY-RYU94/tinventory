@@ -83,6 +83,31 @@ def test_input_is_sanitized_not_rejected(client):
     assert d["k8s"]["cluster_id"] == "" and d["k8s"]["api_server"] == "" and "\x00" not in d["k8s"]["version"] and len(d["k8s"]["runtime"]) <= 32
 
 
+@pytest.mark.parametrize("address", ["https://[bad", "https://[bad]:6443", "https://10.0.0.1:port", "https://10.0.0.1:99999", "ftp://10.0.0.1", "10.0.0.1:6443",
+                                     "https://", "https://10.0.0.1 x", "https://10.0.0.1/?token=abc", "https://admin:pw@10.0.0.1:6443"])
+def test_a_server_address_that_cannot_be_used_is_emptied_and_reported(client, address):
+    push(client, make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")], k8s=k8s(CA, api=address)))
+    d = get(client, "/v1/hosts/n1")
+    assert (d["k8s"]["cluster_id"], d["k8s"]["api_server"]) == (CA, "") and d["host"]["warnings"] == {"containers": "길이나 형식이 맞지 않는 값 1건을 줄이거나 비웠습니다."}
+
+
+@pytest.mark.parametrize("address, name", [("https://k8s.example.com:6443", "k8s.example.com"), ("https://[fd00::1]:6443", "fd00::1"),
+                                           ("https://rancher.example.com/k8s/clusters/c-m-1", "rancher.example.com"), ("", "")])
+def test_usable_server_addresses_are_kept_and_name_the_cluster(client, address, name):
+    push(client, make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")], k8s=k8s(CA, api=address)))
+    (cluster,) = get(client, "/v1/k8s/clusters")
+    assert cluster["api_servers"] == [address] * bool(address) and cluster["name"] == ("aaaaaaaa" + f" ({name})" * bool(name))
+    assert get(client, "/v1/hosts/n1")["host"]["warnings"] == {}
+
+
+def test_an_unreadable_address_already_stored_does_not_hide_the_clusters(client, repo):
+    seed(client)
+    for host_id, cluster, address in (("n2", CA, "ftp://a"), ("n3", CB, "https://[bad")):
+        repo.save_k8s(host_id, k8s(cluster, api=address), "2026-11-05T00:00:00.000000Z")
+    assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")} == {CA: "aaaaaaaa (10.0.0.1)", CB: "bbbbbbbb", "": "(클러스터 미확인)"}
+    assert get(client, f"/v1/k8s/clusters/{CA}")["node_count"] == 2 and get(client, f"/v1/k8s/clusters/{CB}")["name"] == "bbbbbbbb"
+
+
 def test_more_than_5000_containers_are_capped_without_failing_the_host(client):
     body = make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")]).to_dict()
     body["containers"] = [{"container_id": f"{i:012x}", "name": f"c{i}", "image": "x:1", "state": "running"} for i in range(5100)]
