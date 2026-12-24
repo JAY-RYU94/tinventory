@@ -143,11 +143,12 @@ function Revoke-HostToken {
 # --- Windows 의 명령으로 본 이 컴퓨터 ---------------------------------------------
 
 # 켜져 있고 IPv4 주소가 있는 어댑터의 MAC 과 주소. 주소가 없는 것은 다른 어댑터의 밑에서만 쓰인다(Azure 의 Mellanox 가상 어댑터 등).
+# 이름은 견주지 않는다. Docker 가 만든 어댑터를 Get-NetAdapter 는 'Ethernet 4', .NET 은 'vEthernet (nat)' 라고 부른다.
 function Get-Adapter {
     foreach ($adapter in Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }) {
         $addresses = @(Get-NetIPAddress -InterfaceIndex $adapter.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
                 Where-Object { $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
-        if ($addresses) { @("$($adapter.MacAddress)".Replace('-', ':').ToLowerInvariant()) + $addresses | Where-Object { $_ } | ForEach-Object { "$($adapter.Name) $_" } }
+        if ($addresses) { @("$($adapter.MacAddress)".Replace('-', ':').ToLowerInvariant()) + $addresses | Where-Object { $_ } }
     }
 }
 
@@ -384,8 +385,9 @@ try {
         Check-Sent '설치된 핫픽스가 모두 서버에 있다' @(Get-HotFix | ForEach-Object { $_.HotFixID } | Where-Object { $_ } | Sort-Object -Unique) `
             @($view.packages | Where-Object { $_.source -eq 'win_hotfix' } | ForEach-Object { $_.name })
         Check-Sent '프로젝트 폴더의 의존성이 모두 서버에 있다' @('django 4.2.1', 'flask 3.0.2') @($view.packages | Where-Object { $_.source -eq 'pypi' } | ForEach-Object { "$($_.name) $($_.version)" })
-        $adapters = @(foreach ($interface in $view.interfaces) { @($interface.mac) + $interface.addresses | ForEach-Object { "$($interface.name) $_" } })
-        Check-Sent "켜진 어댑터의 MAC 과 IPv4 가 모두 서버에 있다: $($adapters -join ', ')" @(Get-Adapter) $adapters
+        Check-Sent '켜진 어댑터의 MAC 과 IPv4 가 모두 서버에 있다' @(Get-Adapter) @($view.interfaces | ForEach-Object { @($_.mac) + $_.addresses })
+        $names = @($view.interfaces | ForEach-Object { $_.name })
+        Check "어댑터에 붙은 필터 드라이버는 세지 않는다: $($names -join ', ')" ($names -and -not ($names -match '-\d{4}$'))
         Check-Sent '열린 TCP 포트가 모두 서버에 있다' $open @($view.ports | Where-Object { $_.proto -eq 'tcp' } | ForEach-Object { "$($_.bind) $($_.port)" })
         $pending = Test-RebootPending
         Check "재부팅이 필요한지가 같다($pending)" ($view.kernel.reboot_required -eq $pending) "서버의 값 '$($view.kernel.reboot_required)'"
