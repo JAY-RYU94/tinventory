@@ -106,15 +106,20 @@ def host():
 CONTAINERD, CRI_DOCKERD, DOCKERD = "containerd/containerd.sock", "cri-dockerd.sock", "docker.sock"
 
 
+def container_id(name: str) -> str:
+    """에이전트는 앞 12자로 컨테이너를 구별하므로 앞부분부터 달라야 한다."""
+    return f"{name.encode().hex():0<64}"
+
+
 def docker_answers(*names: str, image: str = "nginx:1.25") -> dict[str, str]:
-    rows = [{"id": f"{n:0>64}", "name": f"/{n}", "image": image, "image_id": "sha256:" + "a" * 64, "state": "running",
+    rows = [{"id": container_id(n), "name": f"/{n}", "image": image, "image_id": "sha256:" + "a" * 64, "state": "running",
              "created": "2026-12-01T00:00:00.123456789Z"} for n in names]
     return {"ps": "".join(f"{r['id']}\n" for r in rows), "inspect": "".join(json.dumps(r) + "\n" for r in rows),
             "images": json.dumps({"repository": "nginx", "tag": "1.25", "digest": "<none>", "id": "sha256:" + "a" * 64}) + "\n"}
 
 
 def crictl_answers(*names: str) -> dict[str, str]:
-    rows = [{"id": f"{n:0>64}", "metadata": {"name": n}, "image": {"userSpecifiedImage": "registry.k8s.io/pause:3.10"}, "imageRef": "sha256:" + "b" * 64,
+    rows = [{"id": container_id(n), "metadata": {"name": n}, "image": {"userSpecifiedImage": "registry.k8s.io/pause:3.10"}, "imageRef": "sha256:" + "b" * 64,
              "state": "CONTAINER_RUNNING", "createdAt": "1700000000000000000"} for n in names]
     return {"ps": json.dumps({"containers": rows}), "images": '{"images":[]}', "version": "RuntimeName:  containerd\n"}
 
