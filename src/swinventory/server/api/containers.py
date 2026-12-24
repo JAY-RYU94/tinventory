@@ -21,6 +21,7 @@ from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 NAMES_KEY = "k8s_cluster_names"
+_NO_CLUSTER = "클러스터를 찾을 수 없습니다. 목록에서 다시 고르세요."
 _STATE = Query(None, pattern="^(running|exited|created|paused|unknown)$")
 _ACTIVE = Query(True, description="false 면 종료된 컨테이너까지 센다")
 _CLUSTER = Query(None, max_length=64, description="이 클러스터 노드의 컨테이너만. 클러스터를 알아내지 못한 노드는 unknown")
@@ -77,7 +78,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     def image_detail(repo_name: str, active: bool = _ACTIVE, cluster: str | None = _CLUSTER) -> dict:
         mine = V.select(everything(repo.list_k8s_nodes()), active=active, image=repo_name, cluster=cluster_key(cluster))
         if not mine:
-            raise HTTPException(404, "image not found")
+            raise HTTPException(404, "이 이미지로 도는 컨테이너를 찾을 수 없습니다. 목록에서 다시 고르세요.")
         return {**V.image_distribution(mine)[0], "containers": assets.annotate(mine)}
 
     @router.get("/k8s/clusters", dependencies=read)
@@ -93,7 +94,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         cid, book = cluster_key(cluster_id), assets.book()
         nodes = [n for n in repo.list_k8s_nodes() if n["cluster_id"] == cid]
         if not nodes:
-            raise HTTPException(404, "cluster not found")
+            raise HTTPException(404, _NO_CLUSTER)
         mine = V.select(everything(nodes), active=True, cluster=cid)
         (found,) = V.clusters(nodes, mine, names(repo.get_setting(NAMES_KEY)))
         assets.annotate(found["nodes"], book)
@@ -103,7 +104,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     def set_cluster_name(cluster_id: str, body: ClusterNameIn, record: Recorder = Depends(access.audited)) -> dict:
         cid = cluster_key(cluster_id)
         if not any(n["cluster_id"] == cid for n in repo.list_k8s_nodes()):
-            raise HTTPException(404, "cluster not found")
+            raise HTTPException(404, _NO_CLUSTER)
         with repo.transaction():
             current = names(saved := repo.get_setting(NAMES_KEY))
             previous = current.pop(cid, "")
