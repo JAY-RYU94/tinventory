@@ -258,9 +258,9 @@ def test_collectors_that_are_turned_off_are_reported_as_disabled():
 
 
 @pytest.mark.parametrize("roots, disabled", [([], ["software.project_dependencies"]), (["/srv"], []), (None, [])])
-@pytest.mark.parametrize("distro", ["debian", "rocky"])
-def test_linux_profile_reports_project_scan_as_disabled_only_when_turned_off(distro, roots, disabled):
-    fs = FakeFileReader({"/etc/os-release": _osrel(ID=distro, ID_LIKE="rhel" if distro == "rocky" else "")})
-    profile = _detect(fs, project_scan_roots=roots)
-    assert profile.disabled_collectors() == disabled
+@pytest.mark.parametrize("platform", ["debian", "rhel", "windows"])
+def test_project_scan_is_reported_as_disabled_only_when_turned_off(platform, roots, disabled):
+    where = {"registry": FakeRegistry(), "system": "Windows"} if platform == "windows" else {"fs": FakeFileReader({"/etc/os-release": _osrel(ID=platform)})}
+    profile = _detect(project_scan_roots=roots, **where)
+    assert profile.family == platform and profile.disabled_collectors() == disabled
     assert ("software.project_dependencies" in [c.name for c in profile.collectors()]) is (not disabled)
