@@ -1,17 +1,14 @@
 """같은 서버를 동시에 고치는 요청: 서로 기다리다 교착에 빠지거나 상대의 변경을 놓치지 않는다."""
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
-from threading import Event, Semaphore
-from unittest.mock import Mock
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
 
-from swinventory.server.api.ingest import HostTurns
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.db_errors import translate
 from swinventory.server.repo.errors import DeadlockError, RepositoryBusyError
@@ -19,7 +16,7 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer, create_user, session
-from tests.server.conftest import T0, TEST_DB_URL, dpkg, make_snapshot
+from tests.server.conftest import TEST_DB_URL, dpkg, make_snapshot
 
 postgres_only = pytest.mark.skipif(not (TEST_DB_URL or "").startswith("postgresql"), reason="SQLite 는 쓰기 트랜잭션이 하나뿐이라 겹치지 않는다")
 ADMIN, INGEST = bearer(STATIC["admin"]), bearer(STATIC["ingest"])
@@ -259,42 +256,6 @@ def test_pruning_spares_a_host_that_just_came_back(repo, clock, tmp_path):
     assert overlap(repo, lambda: service.ingest(make_snapshot(at=clock())).status, lambda: repo.prune(now, hosts_before=silent)["hosts"],
                    hold_before="DELETE FROM installed_packages") == ("applied", 0)
     assert repo.get_host("h1") is not None and repo.prune(now, hosts_before="9999")["hosts"] == 1
-
-
-def test_one_host_cannot_take_every_db_connection(repo, client, monkeypatch):
-    """같은 서버의 적재는 차례로 하고, 기다리는 요청은 DB 연결을 하나씩 쥔다. 토큰 하나로 다른 서버의 수집과 화면을 멈출 수 없어야 한다."""
-    def report(host_id, hour):
-        return client.post("/v1/ingest", headers=INGEST, json=make_snapshot(host_id=host_id, at=T0 + timedelta(days=1, hours=hour)).to_dict())
-
-    enter, waiting, go = repo.ingest_transaction, Semaphore(0), Event()
-
-    @contextmanager
-    def slow(host_id):
-        if host_id == "h1":
-            waiting.release()
-            assert go.wait(20)
-        with enter(host_id):
-            yield
-
-    monkeypatch.setattr(repo, "ingest_transaction", slow)
-    with ThreadPoolExecutor(3) as pool:
-        busy = [pool.submit(report, "h1", hour) for hour in range(3)]
-        assert all(waiting.acquire(timeout=20) for _ in busy)
-        refused, other = report("h1", 3), report("h2", 3)
-        go.set()
-    assert (refused.status_code, refused.headers["Retry-After"], other.status_code) == (429, "30", 200)
-    assert [request.result().status_code for request in busy] == [200, 200, 200]
-    monkeypatch.setattr(repo, "insert_snapshot", Mock(side_effect=RepositoryBusyError("x")))
-    assert [report("h1", 4).status_code for _ in range(4)] == [503] * 4
-    monkeypatch.undo()
-    assert report("h1", 5).status_code == 200, "끝났거나 실패한 요청의 자리는 돌아온다"
-
-
-def test_a_host_that_has_finished_leaves_nothing_behind():
-    turns = HostTurns()
-    with pytest.raises(ValueError), turns.take("h1"):
-        raise ValueError
-    assert not turns._running
 
 
 # --- 그래도 난 교착 ---

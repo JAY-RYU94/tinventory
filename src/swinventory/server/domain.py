@@ -38,6 +38,7 @@ class EventType(str, Enum):
     COLLECTOR_DISABLED = "collector_disabled"
     HOSTNAME_CHANGED = "hostname_changed"
     IDENTITY_CONFLICT = "identity_conflict"
+    EVENTS_OMITTED = "events_omitted"
 
 
 @dataclass(frozen=True)

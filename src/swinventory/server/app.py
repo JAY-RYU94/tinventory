@@ -67,6 +67,7 @@ from swinventory.server.refusals import RefusedReports
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
 from swinventory.server.scheduler import Schedule, Scheduler
 from swinventory.server.secrets import SecretBox, SecretError
+from swinventory.server.sender_limits import SenderLimits
 from swinventory.server.services.approval_overview import ApprovalSection
 from swinventory.server.services.assets import AssetLedgerService
 from swinventory.server.services.ingest import IngestService
@@ -188,7 +189,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
 
     app.add_exception_handler(CodedError, coded_error_handler)
     # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 응답으로 바꾼다. 그 바깥에서 던지면 모두 500 이 된다.
-    app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes))
+    app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes), senders=SenderLimits(clock))
     app.add_middleware(RejectNulMiddleware)
     app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, CodedError: coded_error_handler, RepositoryError: repository_error})
     app.add_middleware(TrustedProxyMiddleware, trusted_hosts=list(settings.trusted_proxies))

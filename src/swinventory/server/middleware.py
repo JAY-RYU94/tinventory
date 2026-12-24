@@ -9,8 +9,9 @@ import logging
 import re
 import time
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Collection, Mapping
+from typing import Collection, Mapping
 from uuid import uuid4
 
 import anyio
@@ -21,8 +22,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-if TYPE_CHECKING:
-    from swinventory.server.auth import Authenticator
+from swinventory.server.auth import Authenticator, client_address
+from swinventory.server.sender_limits import SenderLimits, refuse_dense
 
 log = logging.getLogger("swinventory.server")
 KIB, MIB = 1024, 1024 * 1024
@@ -52,6 +53,11 @@ def _has_broken_text(body: bytes) -> bool:
     except (ValueError, RecursionError):
         return False  # JSON 이 아니다. 라우트가 거절한다
     return b"\x00" in body  # UTF-16·32 로 적은 JSON 이다. 받으면 위의 검사를 비켜 간다
+
+
+def _refuse_broken_text(body: bytes) -> None:
+    if _has_broken_text(body):
+        raise HTTPException(422, BROKEN_TEXT)
 
 
 def _headers_of(message: Message) -> MutableHeaders:
@@ -185,7 +191,7 @@ class BodyRule:
     limit: int
     roles: tuple[str, ...] | None = ("ingest", "read", "request", "admin")  # None 이면 토큰 없이도 받는다
     seconds: float = 120.0  # 이 시간 안에 모두 도착해야 한다
-    mends_text: bool = False  # 깨진 문자를 라우트가 고쳐서 받는다
+    from_agent: bool = False  # 토큰마다 몫을 정해 받고, 깨진 문자는 라우트가 고친다
 
     def too_large(self) -> HTTPException:
         return HTTPException(413, f"요청 본문이 너무 큽니다. {self.limit:,}바이트 이하로 줄여 다시 보내세요.")
@@ -200,7 +206,7 @@ def body_rules(ingest_limit: int) -> dict[str, BodyRule]:
     mcp = BodyRule(256 * KIB)
     return {
         "/v1/auth/login": PUBLIC_BODY,
-        "/v1/ingest": BodyRule(ingest_limit, roles=("ingest",), mends_text=True),
+        "/v1/ingest": BodyRule(ingest_limit, roles=("ingest",), from_agent=True),
         "/v1/assets/import": BodyRule(8 * MIB, roles=("admin",)),
         "/mcp": mcp, "/mcp/": mcp,
     }
@@ -211,10 +217,11 @@ class BodyGateMiddleware(HttpMiddleware):
 
     FastAPI 는 권한 의존성보다 먼저 본문 전체를 읽고 JSON 으로 푼다. 맡겨 두면 토큰 없는 요청도 메모리와 이벤트 루프를 쓴다."""
 
-    def __init__(self, app: ASGIApp, auth: Authenticator, rules: Mapping[str, BodyRule]):
+    def __init__(self, app: ASGIApp, auth: Authenticator, rules: Mapping[str, BodyRule], senders: SenderLimits):
         super().__init__(app)
         self._auth = auth
         self._rules = rules
+        self._senders = senders
 
     async def handle(self, request: Request, receive: Receive, send: Send) -> None:
         if not _may_have_body(request):
@@ -226,20 +233,21 @@ class BodyGateMiddleware(HttpMiddleware):
         caller = await run_in_threadpool(self._auth.may_send_body, request, rule.roles) if rule.roles else None
         if declared > rule.limit:
             raise rule.too_large()
-        started = time.monotonic()
-        body = await self._read(receive, rule)
-        if body is None:
-            return
-        if not rule.mends_text and await run_in_threadpool(_has_broken_text, body):
-            raise HTTPException(422, BROKEN_TEXT)
-        if time.monotonic() - started < CALLER_MAX_AGE:  # 오래 받는 사이에 회수됐을 수 있다. 그때는 라우트가 다시 확인한다
-            request.state.caller = caller
-        replay = iter([{"type": "http.request", "body": body, "more_body": False}])
+        with self._senders.turn(request.state.sender.token_id, client_address(request)) if rule.from_agent else nullcontext():
+            started = time.monotonic()
+            body = await self._read(receive, rule)
+            if body is None:
+                return
+            await run_in_threadpool(refuse_dense if rule.from_agent else _refuse_broken_text, body)
+            if time.monotonic() - started < CALLER_MAX_AGE:  # 오래 받는 사이에 회수됐을 수 있다. 그때는 라우트가 다시 확인한다
+                request.state.caller = caller
+            replay = iter([{"type": "http.request", "body": body, "more_body": False}])
 
-        async def receive_again() -> Message:
-            return next(replay, None) or await receive()
+            async def receive_again() -> Message:
+                return next(replay, None) or await receive()
 
-        await self.app(request.scope, receive_again, send)
+            await self.app(request.scope, receive_again, send)
+
 
     @staticmethod
     def _declared_length(request: Request) -> int:

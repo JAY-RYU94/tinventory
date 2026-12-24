@@ -276,3 +276,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 "event_type": e.event_type.value, "subject_type": e.subject_type,
                 "subject_key": e.subject_key, "old_value": e.old_value, "new_value": e.new_value,
                 "detail": json.dumps(e.detail, sort_keys=True)} for e in events])
+
+    def events_received_since(self, host_id: str, since: str) -> int:
+        e, s = S.change_events, S.snapshots
+        with self._conn() as c:
+            return c.scalar(select(func.count()).select_from(s.join(e, e.c.snapshot_id == s.c.id)).where(s.c.host_id == host_id, s.c.received_at >= since)) or 0
