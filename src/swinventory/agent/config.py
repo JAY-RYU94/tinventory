@@ -29,8 +29,13 @@ def _is_plain(text: str) -> bool:
     return text.isprintable() and " " not in text
 
 
-def parse_token(text: str, source: str) -> str:
+def parse_token(text: str | bytes, source: str) -> str:
     """토큰 한 줄. BOM 과 앞뒤 공백·줄바꿈은 없앤다. 오류에는 값을 싣지 않고 어디(source)를 고칠지만 적는다."""
+    if isinstance(text, bytes):
+        try:
+            text = text.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ConfigError(f"{source}이 UTF-8 텍스트가 아닙니다. 토큰 한 줄을 UTF-8 로 다시 저장하세요.") from None
     token = text.strip().lstrip("\ufeff").strip()
     if not token:
         raise ConfigError(f"{source}에 토큰이 없습니다. 토큰 한 줄을 넣으세요.")
@@ -145,9 +150,7 @@ class AgentConfig:
         if not self.token_file:
             raise ConfigError("토큰이 없습니다. token_file 에 토큰 파일의 경로를 정하세요.")
         try:
-            text = Path(self.token_file).read_text(encoding="utf-8")
+            text = Path(self.token_file).read_bytes()
         except OSError as exc:
             raise ConfigError(f"토큰 파일을 읽지 못했습니다: {exc}") from exc
-        except UnicodeDecodeError:
-            raise ConfigError(f"토큰 파일({self.token_file})이 UTF-8 텍스트가 아닙니다. 토큰 한 줄을 UTF-8 로 다시 저장하세요.") from None
         return parse_token(text, f"토큰 파일({self.token_file})")

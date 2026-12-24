@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import socket
+import ssl
 
 import pytest
 
@@ -27,7 +28,7 @@ def enroll(tmp_path, monkeypatch, capsys, caplog):
     caplog.set_level(logging.DEBUG)
 
     def run(*answers, received="received-token\n", stored=None, env=None, **settings):
-        monkeypatch.setattr("sys.stdin", io.StringIO(received))
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(received if isinstance(received, bytes) else received.encode()), encoding="utf-8"))
         if stored is not None:
             (tmp_path / "token").write_text(stored)
         config = write_config(tmp_path, **{"server_url": "https://inv.example.com", "token_file": str(tmp_path / "token"),
@@ -74,7 +75,7 @@ def test_a_broken_token_file_is_replaced(enroll, caplog):
     (answer(409, detail="이미 등록된 서버입니다. 관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤 다시 실행하세요."), 4, "수집 토큰을 회수한 뒤 다시 실행하세요"),
     (answer(422, detail="형식이 올바르지 않습니다."), 4, "형식이 올바르지 않습니다"),
     (answer(401, detail="유효하지 않은 토큰"), 6, "새 등록 토큰"), (answer(403, detail="다른 서버의 토큰입니다."), 6, "다른 서버의 토큰입니다"),
-    (ConnectionRefusedError("refused"), 3, "refused"), (TimeoutError("timed out"), 3, "timed out"), (HttpResponse(502, b"<html>bad gateway"), 3, "HTTP 502"),
+    (ConnectionRefusedError("refused"), 3, "refused"), (ssl.SSLCertVerificationError("unable to get local issuer certificate"), 3, "ca_file"), (HttpResponse(502, b"<html>bad gateway"), 3, "HTTP 502"),
     (HttpResponse(503), 3, "HTTP 503"), (HttpResponse(429), 3, "HTTP 429"), (HttpResponse(404), 3, "server_url"), (HttpResponse(302), 3, "server_url"),
 ], ids=lambda value: str(getattr(value, "status", None) or type(value).__name__) if not isinstance(value, (int, str)) else None)
 def test_each_failure_has_its_own_code_and_prints_no_token(enroll, caplog, reply, code, message):
@@ -94,7 +95,7 @@ def test_the_server_must_be_reachable_even_with_a_stored_token(enroll):
     assert enroll(ConnectionRefusedError("refused"), stored="stored-token") == (3, "", [CHECK])
 
 
-@pytest.mark.parametrize("received", ["", "one-token\ntwo-token\n"])
+@pytest.mark.parametrize("received", ["", "one-token\ntwo-token\n", "받은-token", "received-token\n".encode("utf-16")])
 def test_a_bad_token_on_stdin_is_reported_before_asking_the_server(enroll, caplog, received):
     assert enroll(ISSUED, received=received) == (2, "", []) and "표준 입력" in caplog.text
 

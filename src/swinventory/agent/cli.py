@@ -123,7 +123,7 @@ class _Agent:
     def enroll(self) -> int:
         """표준 출력에는 쓸 토큰만 낸다. 저장은 부른 쪽(설치 스크립트)이 한다."""
         self.cfg.validate(need_server=True)
-        received = parse_token(sys.stdin.read(), "표준 입력")
+        received = parse_token(sys.stdin.buffer.read(), "표준 입력")
         host_id = self.profile().host_id()
         try:
             token = self._stored_token(host_id) or exchange(received, host_id, socket.gethostname(), self._connect(received))
@@ -134,7 +134,7 @@ class _Agent:
             log.error("등록하지 못했습니다. %s", exc)
             return EXIT_REJECTED
         except TransportError as exc:
-            log.error("등록하지 못했습니다. 서버 주소와 네트워크를 확인하고 다시 실행하세요. 이유: %s", exc)
+            log.error("등록하지 못했습니다. 서버 주소와 네트워크, 사설 CA 를 쓰면 ca_file 설정을 확인하고 다시 실행하세요. 이유: %s", exc)
             return EXIT_UNREACHABLE
         print(token, flush=True)
         return EXIT_OK

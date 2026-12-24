@@ -146,9 +146,8 @@ def test_one_snapshot_the_server_cannot_process_does_not_block_the_rest(tmp_path
             return super().request(method, url, headers, body, timeout)
 
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
-    server, hours = Server(200), iter(range(24))
-    for _ in range(4):
-        hour = next(hours)
+    server = Server(200)
+    for hour in range(4):
         assert main(["collect", "--config", cfg], http=server, clock=lambda: datetime(2026, 12, 24, hour, tzinfo=timezone.utc), **debian_env()) == 0
     delivered = [r.json()["collected_at"][11:13] for r in server.requests if not r.json()["collected_at"].startswith("2026-12-24T00")]
     spool = SqliteSpool(tmp_path / "spool.db")

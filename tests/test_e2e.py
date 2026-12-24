@@ -64,7 +64,7 @@ class Site:
         config = write_config(folder, server_url="https://inv.example.com", token_file=str(folder / "token"), spool_path=str(folder / "spool.db"))
         env = debian_env()
         env["fs"].files["/etc/machine-id"] = f"{machine}\n"
-        self.monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+        self.monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
         code = main([*command, "--config", config], http=AsgiHttpClient(self.client), clock=lambda: self.now, **env)
         return code, self.capsys.readouterr().out
 
