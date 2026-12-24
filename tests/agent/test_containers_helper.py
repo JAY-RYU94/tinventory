@@ -227,7 +227,7 @@ def test_the_journal_says_how_to_drop_a_runtime_that_is_no_longer_used(docker_ho
 
 
 def test_a_hanging_runtime_is_asked_only_once(docker_host):
-    """명령마다 시간 제한을 다 쓰면 서비스의 시간 제한(120초)을 넘겨 다른 런타임의 결과까지 버려진다."""
+    """명령마다 시간 제한을 다 쓰면 서비스의 시간 제한을 넘겨 다른 런타임의 결과까지 버려진다."""
     _daemon_hanging(docker_host)
     calls = docker_host.bin / "docker.calls"
     calls.write_text("", encoding="utf-8")
