@@ -57,12 +57,7 @@ says "  이유를 알린다" "swinv_server_url 에 https:// 로 시작하는 서
 exits 2 "처음 설치하는 서버에 등록 토큰이 없으면 멈춘다" deploy -e swinv_ingest_token=
 says "  할 일을 알린다" "swinv_ingest_token 에 서버 등록 화면에서 받은 등록 토큰을 지정하세요"
 quiet docker run -d --name "$RUN-empty" --network "$NET" -e SWINV_AGENT_DIR=/nowhere -e SWINV_READ_TOKENS="$READ_TOKEN" "$RUN-server"
-quiet on empty python -c "
-import time, urllib.request
-for _ in range(60):
-    try: urllib.request.urlopen('http://127.0.0.1:8000/healthz'); break
-    except OSError: time.sleep(0.5)
-else: raise SystemExit('서버가 뜨지 않는다')"
+quiet within 300 on empty python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"
 exits 2 "서버에 에이전트 파일이 없으면 멈춘다" deploy -e "swinv_server_url=http://$RUN-empty:8000" -e swinv_allow_insecure_http=true
 says "  할 일을 알린다" "서버에 Linux 에이전트(swinventory-agent.pyz)가 없습니다"
 

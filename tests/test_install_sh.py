@@ -25,6 +25,7 @@ GOOD = hashlib.sha256(PAYLOAD).hexdigest()
 ENROLL_TOKEN = "shared-enrollment-token"
 HOST_TOKEN = "token-of-this-host"
 URL = "https://inventory.example.com"
+HANG = 300                          # 초. 멈춘 것만 끊는다. 바쁜 컴퓨터에서는 설치 한 번이 1분 가까이 걸린다
 
 
 # --- 내려받기 ------------------------------------------------------------------
@@ -72,7 +73,7 @@ def run(*args, env=None, path=None):
     e = {**os.environ, **(env or {})}
     if path is not None:
         e["PATH"] = path
-    return subprocess.run(["/bin/sh", str(SCRIPT), *args], capture_output=True, text=True, env=e, timeout=60)
+    return subprocess.run(["/bin/sh", str(SCRIPT), *args], capture_output=True, text=True, env=e, timeout=HANG)
 
 
 def download(server, sha=GOOD, **kw):
@@ -143,7 +144,7 @@ def test_download_needs_only_python_besides_basic_tools(server, tmp_path):
     for sha, code in ((GOOD, 0), ("f" * 64, 1)):
         out = tmp_path / sha
         r = subprocess.run(["/bin/sh", script, "--download-only", "--agent-url", f"{server}/agent.pyz", "--sha256", sha, "--allow-insecure-http", "--out", out],
-                           capture_output=True, text=True, env={"PATH": str(bindir), "TMPDIR": str(tmp_path)}, timeout=60)
+                           capture_output=True, text=True, env={"PATH": str(bindir), "TMPDIR": str(tmp_path)}, timeout=HANG)
         assert r.returncode == code and out.exists() == (code == 0), r.stderr
 
 
@@ -301,7 +302,7 @@ class Box:
         self.dmi = self.root / "sys/class/dmi/id/product_serial"
 
     def run(self, *args, shell=("/bin/sh",), stdin=None, **env):
-        return subprocess.run([*shell, str(self.script), *map(str, args)], capture_output=True, text=True, input=stdin, timeout=60, cwd=self.path,
+        return subprocess.run([*shell, str(self.script), *map(str, args)], capture_output=True, text=True, input=stdin, timeout=HANG, cwd=self.path,
                               env={"PATH": f"{self.bin}:{Path(sys.base_prefix) / 'bin'}:{SYSTEM_PATH}", "BOX": str(self.path), **env})
 
     def file(self, name: str, text: str) -> Path:
@@ -729,7 +730,7 @@ def test_an_interrupted_install_removes_its_temporary_copies(box, server):
             time.sleep(0.02)
         assert list((box.root / "run").glob("swinventory.*"))
         os.killpg(process.pid, signal.SIGHUP)            # SSH 연결이 끊겼을 때
-        process.communicate(timeout=20)
+        process.communicate(timeout=HANG)
     finally:
         process.poll() is None and os.killpg(process.pid, signal.SIGKILL)
     assert process.returncode == 1 and not list((box.root / "run").glob("swinventory.*")) and not box.agent.exists()

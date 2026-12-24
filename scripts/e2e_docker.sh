@@ -19,12 +19,7 @@ spooled() { on "$1" runuser -u swinventory -- python3 -c "import sqlite3; print(
 events() { get "/v1/events?limit=1000&type=$1" | field "sorted(((e['hostname'], e['subject_key'], e['old_value'], e['new_value']) for e in d), key=str)"; }
 listen() {   # 이름 포트 주소   받을 준비가 될 때까지 기다린다
   docker exec -d "$RUN-$1" sh -c "echo \$\$ >/run/port-$2; exec python3 -m http.server $2 --bind $3"
-  quiet on "$1" python3 -c "
-import socket, time
-for _ in range(100):
-    if socket.socket().connect_ex(('127.0.0.1', $2)) == 0: break
-    time.sleep(0.1)
-else: raise SystemExit('포트 $2 가 열리지 않는다')"
+  quiet within 300 on "$1" python3 -c "import socket; socket.create_connection(('127.0.0.1', $2)).close()"
 }
 
 echo "서버 이미지를 만들고 서버를 띄웁니다. 처음에는 몇 분 걸립니다."
