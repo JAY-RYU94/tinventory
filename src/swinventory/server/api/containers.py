@@ -39,8 +39,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     router = APIRouter(prefix="/v1")
     read = [Depends(access.read)]
 
-    def names() -> dict[str, str]:
-        raw = repo.get_setting(NAMES_KEY)
+    def names(raw: str | None) -> dict[str, str]:
         try:
             data = json.loads(raw) if raw else {}
         except ValueError:
@@ -84,7 +83,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     @router.get("/k8s/clusters", dependencies=read)
     def list_clusters() -> list[dict]:
         nodes, book = repo.list_k8s_nodes(), assets.book()
-        out = V.clusters(nodes, everything(nodes), names())
+        out = V.clusters(nodes, everything(nodes), names(repo.get_setting(NAMES_KEY)))
         for c in out:
             assets.annotate(c["nodes"], book)
         return out
@@ -96,7 +95,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         if not nodes:
             raise HTTPException(404, "cluster not found")
         mine = V.select(everything(nodes), active=True, cluster=cid)
-        (found,) = V.clusters(nodes, mine, names())
+        (found,) = V.clusters(nodes, mine, names(repo.get_setting(NAMES_KEY)))
         assets.annotate(found["nodes"], book)
         return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine, book)}
 
@@ -106,11 +105,12 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         if not any(n["cluster_id"] == cid for n in repo.list_k8s_nodes()):
             raise HTTPException(404, "cluster not found")
         with repo.transaction():
-            current = names()
+            current = names(saved := repo.get_setting(NAMES_KEY))
             previous = current.pop(cid, "")
             if body.name:
                 current[cid] = body.name
-            repo.set_setting(NAMES_KEY, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock()))
+            if not repo.replace_setting(NAMES_KEY, saved, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock())):
+                raise HTTPException(409, "다른 관리자가 방금 클러스터 이름을 바꿨습니다. 다시 저장하세요.")
             record("cluster.rename", "cluster", cid, before={"name": previous}, after={"name": body.name})
         return {"cluster_id": cid, "name": body.name}
 

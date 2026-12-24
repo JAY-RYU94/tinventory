@@ -2,6 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from swinventory.server.api.containers import NAMES_KEY
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.conftest import T0, ctr, dpkg, hw, k8s, make_snapshot
 
@@ -236,6 +237,22 @@ def test_cluster_names_are_set_by_admins_only(client):
     assert client.put("/v1/k8s/clusters/" + "f" * 64 + "/name", json={"name": "x"}, headers=AD).status_code == 404
     assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": ""}, headers=AD).status_code == 200            # 비우면 기본 이름으로
     assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA].startswith("aaaaaaaa")
+
+
+def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch):
+    """이름은 한 설정에 함께 들어 있다. 읽고 저장하는 사이에 다른 관리자가 저장한 이름을 지우지 않는다."""
+    seed(client)
+    rename = lambda cluster, name: client.put(f"/v1/k8s/clusters/{cluster}/name", json={"name": name}, headers=AD)
+    for theirs, mine in (("개발", "운영"), ("개발 2", "운영 2")):  # 처음 저장할 때와 고쳐 저장할 때
+        before = repo.get_setting(NAMES_KEY)
+        assert rename(CB, theirs).status_code == 200
+        with monkeypatch.context() as patch:
+            patch.setattr(repo, "get_setting", lambda key: before)
+            late = rename(CA, mine)
+        assert late.status_code == 409 and "다시 저장하세요" in late.json()["detail"]
+        assert rename(CA, mine).status_code == 200
+        names = {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}
+        assert (names[CA], names[CB]) == (mine, theirs)
 
 
 def test_read_endpoints_need_a_read_token(client):
