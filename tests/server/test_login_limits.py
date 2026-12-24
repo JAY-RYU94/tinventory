@@ -7,11 +7,14 @@ from contextlib import contextmanager
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event, update
 
 from swinventory.server.accounts import passwords
+from swinventory.server.accounts.limits import LoginLimits
 from swinventory.server.api import accounts as accounts_api
 from swinventory.server.app import ApiSettings, create_app
-from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
+from swinventory.server.repo import schema as S
+from tests.server.access import PASSWORD, STATIC, bearer, change_password, create_user, session
 from tests.server.kdf import slow_kdf
 from tests.server.live import live_server
 
@@ -71,6 +74,16 @@ def test_attack_from_many_addresses_only_slows_the_account_down(app, pauses):
         fail(at(app, f"203.0.113.{n}"), 1)
     assert pauses == [1, 2, 4, 8, 8, 8, 8], "다섯 번까지는 기다리지 않고, 그 뒤로 늘어나되 끝이 있다"
     assert login(at(app, OFFICE)).status_code == 200
+
+
+def test_the_owner_gets_in_no_matter_how_often_others_fail(app, repo, pauses):
+    """IPv6 회선 하나로도 주소를 바꿔 가며 한 ID 로 천 번 넘게 틀릴 수 있다."""
+    for n in range(6):
+        fail(at(app, f"203.0.113.{n}"), 1)
+    with repo._conn(write=True) as c:  # 주소마다 센 것은 모두 1이고 ID 전체만 6이다
+        c.execute(update(S.login_attempts).where(S.login_attempts.c.count == 6).values(count=5_000))
+    pauses.clear()
+    assert login(at(app, OFFICE)).status_code == 200 and pauses == [8]
 
 
 def test_account_failures_are_forgotten_after_the_window(app, clock, pauses):
@@ -133,20 +146,25 @@ def test_refusal_tells_when_to_try_again(app, clock, pauses):
     clock.advance(minutes=10, seconds=30)
     refused = login(client)
     assert refused.status_code == 429 and refused.headers["retry-after"] == "270"
-    assert "5분 뒤" in refused.json()["detail"]
+    assert "5분 뒤" in refused.json()["detail"] and pauses == [], "막힌 주소의 요청을 붙잡아 두지 않는다"
     clock.advance(seconds=270)
     assert login(client).status_code == 200
 
 
-def test_reset_password_opens_every_address(app, pauses):
+@pytest.mark.parametrize("by", ["admin", "owner"])
+def test_a_new_password_opens_every_address(app, pauses, by):
     client = TestClient(app)
+    alice = session(client, "alice")
     places = [HOME, OFFICE, "203.0.113.5"]
     for address in places:
         fail(at(app, address), 5)
         assert login(at(app, address)).status_code == 429
     fail(at(app, HOME), 5, "nobody")
-    (user,) = client.get("/v1/users", headers=ADMIN).json()
-    assert client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": NEW_PASSWORD}).status_code == 200
+    if by == "admin":
+        (user,) = client.get("/v1/users", headers=ADMIN).json()
+        assert client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": NEW_PASSWORD}).status_code == 200
+    else:
+        change_password(client, alice, PASSWORD, NEW_PASSWORD)
     pauses.clear()
     assert [login(at(app, address), password=NEW_PASSWORD).status_code for address in places] == [200, 200, 200]
     assert pauses == [], "ID 전체의 대기도 함께 풀린다"
@@ -178,6 +196,21 @@ def test_expired_counts_do_not_pile_up(repo):
     repo.add_login_failure("new", "", 1_000, 100)
     repo.add_login_failure("new", "", 1_500, 600)
     assert repo.login_failures(["old", "new"], 0) == {"new": (1_000, 2)}
+
+
+def test_recording_a_failure_does_not_read_every_count(repo, clock):
+    """계정 잠금을 쥔 채 적는다. 전체를 훑으면 여러 주소에서 틀린 로그인이 쏟아질 때 토큰 발급과 승인까지 느려진다."""
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("행이 없어도 색인을 쓰는지는 SQLite 의 실행 계획으로만 알 수 있다")
+    ran = []
+    event.listen(repo._engine, "before_cursor_execute", lambda conn, cursor, statement, parameters, *_: ran.append((statement, parameters)))
+    limits = LoginLimits(repo, clock)
+    limits.failed("alice", HOME)
+    limits.forgive("alice")
+    with repo._engine.connect() as c:
+        plans = [str(c.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters).all())
+                 for statement, parameters in list(ran) if "login_attempts" in statement and not statement.startswith("INSERT")]
+    assert len(plans) >= 6 and not [plan for plan in plans if "SCAN" in plan]
 
 
 def test_a_stolen_session_cannot_guess_the_password(app, clock, pauses):
@@ -238,6 +271,19 @@ def test_waiting_too_long_for_a_turn_is_told_to_come_back(busy_app, monkeypatch)
         assert "잠시 뒤" in refused.json()["detail"] and kdf.running == passwords.WORKERS
         kdf.release()
         assert {job.result(20).status_code for job in running} == {200}, "시작한 계산은 기다린 시간과 관계없이 끝까지 간다"
+
+
+@pytest.mark.parametrize("change", [{"active": False}, {"role": "request"}])
+def test_an_account_can_be_blocked_while_logins_take_every_turn(busy_app, monkeypatch, change):
+    """비밀번호를 계산하지 않는 변경까지 차례를 기다리면, 로그인이 몰리는 동안 관리자가 계정을 막지 못한다."""
+    monkeypatch.setattr(passwords, "QUEUE_SECONDS", 0.3)
+    bob = create_user(TestClient(busy_app), "bob", "read")
+    with real_client(busy_app) as client, slow_kdf(monkeypatch) as (kdf, send):
+        for _ in range(passwords.WORKERS):
+            send(login, client, "bob")
+        for _ in range(passwords.WORKERS):
+            kdf.wait_until_started()
+        assert client.patch(f"/v1/users/{bob['id']}", headers=ADMIN, json=change).status_code == 200
 
 
 @pytest.mark.parametrize("action, status", [("login", 200), ("unknown login", 401), ("change password", 200), ("create user", 201), ("reset password", 200)])

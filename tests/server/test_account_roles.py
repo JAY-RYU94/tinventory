@@ -79,6 +79,18 @@ def test_leaving_the_requester_role_empties_the_assigned_hosts(client, repo, peo
     assert assigned["new_host_ids"] == ["h1"], "비운 것도 이력에 남아 이전 범위를 보고 다시 지정할 수 있다"
 
 
+def test_hosts_cannot_be_assigned_to_someone_who_just_stopped_being_a_requester(client, repo, people, pending_request, monkeypatch):
+    asker, find = people["asker"], repo.get_host
+
+    def role_changes_meanwhile(host_id):
+        assert change(client, asker, role="read").status_code == 200
+        return find(host_id)
+
+    monkeypatch.setattr(repo, "get_host", role_changes_meanwhile)
+    late = client.put(f"/v1/software-request-scopes/{asker}", headers=session(client, "admin-a"), json={"host_ids": ["h2"]})
+    assert late.status_code == 404 and repo.get_software_request_scope(asker) == []
+
+
 def test_emptied_scope_is_audited_with_the_role_change(client, people, pending_request):
     assert change(client, people["asker"], role="read").status_code == 200
     scope, role = client.get("/v1/audit", headers=ADMIN).json()["items"][:2]

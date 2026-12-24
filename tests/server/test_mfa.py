@@ -246,17 +246,21 @@ def test_someone_with_the_password_cannot_try_codes_from_many_addresses(client, 
 
 @pytest.mark.parametrize("change", ["password", "mfa"])
 def test_an_admin_reset_lets_a_locked_user_in(client, clock, alice, change):
-    phone, _ = turn_on(client, session(client, "alice"), clock)
+    phone, _ = turn_on(client, headers := session(client, "alice"), clock)
     for address in (OFFICE, HOME) * 5:
         login(at(client.app, address), phone.wrong())
-    assert login(client, phone.code()).status_code == 429
+        disable(client, headers, phone.wrong())
+    assert login(client, phone.code()).status_code == disable(client, headers, phone.code()).status_code == 429
     if change == "password":
         client.patch(f"/v1/users/{alice['id']}", headers=ADMIN, json={"password": TEMPORARY})
         assert outcome(login(client, password=TEMPORARY)) == (401, "mfa_required"), "비밀번호를 초기화해도 다중 인증은 남는다"
-        assert login(client, phone.code(), password=TEMPORARY).json()["pending"] == "password_change_required"
+        entered = login(client, phone.code(), password=TEMPORARY).json()
+        assert entered["pending"] == "password_change_required"
+        change_password(client, bearer(entered["access_token"]), TEMPORARY, "another-long-password")
     else:
         client.delete(f"/v1/users/{alice['id']}/mfa", headers=ADMIN)
-        assert login(client).status_code == 200
+        phone, _ = turn_on(client, session(client, "alice"), clock)
+        assert login(client, phone.code()).status_code == 200, "새 기기로 바로 다시 켤 수 있다"
 
 
 def test_changing_the_password_keeps_it_on(client, clock, alice):
@@ -323,6 +327,17 @@ def test_a_stolen_login_cannot_keep_guessing_codes(client, clock, alice, stage):
     assert [act(client, headers, phone.wrong()).status_code for _ in range(6)] == [400] * 5 + [429]
     assert act(client, headers, phone.code()).status_code == 429
     assert mfa_of(client, headers)["enabled"] is (stage == "disable")
+
+
+def test_changing_the_password_gives_no_more_codes_to_try(client, clock, alice):
+    """비밀번호와 로그인을 함께 훔친 사람이 비밀번호를 바꿔 가며 코드를 끝없이 시험할 수 없다."""
+    phone, _ = turn_on(client, headers := session(client, "alice"), clock)
+    for n in range(10):
+        login(at(client.app, f"203.0.113.{n}"), phone.wrong())
+    assert {disable(client, headers, phone.wrong()).status_code for _ in range(4)} == {400}
+    renewed = change_password(client, headers, PASSWORD, new := "another-long-password")
+    assert login(client, phone.code(), password=new).status_code == 429
+    assert [disable(client, renewed, phone.wrong(), new).status_code for _ in range(2)] == [400, 429]
 
 
 def test_admin_resets_a_lost_device(client, clock, alice):

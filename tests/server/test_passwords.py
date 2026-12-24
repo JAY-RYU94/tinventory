@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from swinventory.server.accounts import service
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.main import create_app_from_env
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -124,7 +125,7 @@ GUESSABLE = {
         "Welcome_2019!", "Summer2026!!", "letmein12345", "test-password-1234", "korea1234567", "qlalfqjsgh1234", "비밀번호123456789",
         # 이어지는 숫자·글자·자판
         "123456789012", "098765432109", "abcdefghijkl", "qwertyuiopas", "lkjhgfdsapoi", "1q2w3e4r5t6y", "1qaz2wsx3edc", "qwer1234!@#$", "qwer1234asdf",
-        "112233445566", "010-1234-5678", "가나다라마바사아자차카타",
+        "q1w2e3r4t5y6", "a1b2c3d4e5f6", "147258369147", "159753159753", "112233445566", "010-1234-5678", "가나다라마바사아자차카타",
         # 되풀이
         "aaaaaaaaaaaa", "abababababab", "ab!ab!ab!ab!", "7k7k7k7k7k7k7k", "1111222233331", "000000000001",
     ],
@@ -207,10 +208,14 @@ def test_refused_new_passwords_do_not_use_up_the_attempts(client):
 
 # --- 최초 관리자 --------------------------------------------------------------
 
+def first_admin(tmp_path, password=TEMPORARY):
+    return {"SWINV_DB_URL": f"sqlite:///{tmp_path}/first.db", "SWINV_JWT_SECRET": "k" * 40, "SWINV_ADMIN_USERNAME": "root", "SWINV_ADMIN_PASSWORD": password}
+
+
 def test_a_guessable_first_password_stops_the_start_with_a_clear_reason(tmp_path, capsys):
     from swinventory.server.cli import main
 
-    env = {"SWINV_DB_URL": f"sqlite:///{tmp_path}/first.db", "SWINV_JWT_SECRET": "k" * 40, "SWINV_ADMIN_USERNAME": "root", "SWINV_ADMIN_PASSWORD": "password1234"}
+    env = first_admin(tmp_path, "password1234")
     assert main(["serve"], env=env, run=lambda app, **options: pytest.fail("기동하면 안 된다")) == 2
     error = capsys.readouterr().err
     assert "SWINV_ADMIN_PASSWORD" in error and "쉽게 맞힐" in error and "password1234" not in error
@@ -219,7 +224,21 @@ def test_a_guessable_first_password_stops_the_start_with_a_clear_reason(tmp_path
 
 def test_a_leftover_first_password_does_not_stop_later_starts(tmp_path):
     """계정을 만든 뒤에는 쓰지 않는 값이다. 규칙이 엄격해졌다고 잘 돌던 서버가 뜨지 않으면 안 된다."""
-    env = {"SWINV_DB_URL": f"sqlite:///{tmp_path}/first.db", "SWINV_JWT_SECRET": "k" * 40, "SWINV_ADMIN_USERNAME": "root", "SWINV_ADMIN_PASSWORD": TEMPORARY}
-    create_app_from_env(env)
-    again = TestClient(create_app_from_env({**env, "SWINV_ADMIN_PASSWORD": "password1234"}))
+    create_app_from_env(first_admin(tmp_path))
+    again = TestClient(create_app_from_env(first_admin(tmp_path, "password1234")))
     assert login(again, "root").status_code == 200
+
+
+def test_servers_starting_together_create_one_first_admin(tmp_path, monkeypatch):
+    """비밀번호를 계산하는 사이 다른 프로세스가 관리자를 먼저 만들었어도 둘 다 떠야 한다."""
+    compute, others = service.password_hash, []
+
+    def while_another_starts(password):
+        if not others:
+            others.append("starting")
+            others[0] = create_app_from_env(first_admin(tmp_path))
+        return compute(password)
+
+    monkeypatch.setattr(service, "password_hash", while_another_starts)
+    app = create_app_from_env(first_admin(tmp_path))
+    assert [login(TestClient(each), "root").status_code for each in (app, *others)] == [200, 200]

@@ -3,6 +3,7 @@ from typing import Literal
 
 from anyio import sleep
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from swinventory.server.accounts import Accounts, Origin, compute
@@ -172,7 +173,9 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
             raise HTTPException(422, "값을 비워서 변경할 수 없습니다.")
         if body.password is not None:
             values["password"] = body.password.get_secret_value()
-        return await compute(accounts.update_user, bearer(authorization), user_id, values, record)
+        # 계산할 비밀번호가 없는 변경은 차례를 기다리지 않는다. 로그인이 몰리는 동안에도 계정을 막을 수 있어야 한다
+        run = compute if "password" in values else run_in_threadpool
+        return await run(accounts.update_user, bearer(authorization), user_id, values, record)
 
     @router.delete("/users/{user_id}/sessions", dependencies=admin)
     def end_user_sessions(user_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):

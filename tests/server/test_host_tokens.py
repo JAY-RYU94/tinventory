@@ -145,6 +145,13 @@ def test_host_id_belongs_to_collection_tokens_only(client):
     assert client.post("/v1/tokens", headers=ADMIN, json={"name": "조회", "role": "read", "user_id": viewer["id"], "host_id": "h1"}).status_code == 422
 
 
+def test_collection_tokens_have_no_owner(client):
+    """주인을 붙여 발급하면 주인의 권한에 없는 역할이라 처음부터 받지 않는 토큰이 된다."""
+    viewer = create_user(client, "viewer", "read")
+    refused = client.post("/v1/tokens", headers=ADMIN, json={"name": "수집", "role": "ingest", "user_id": viewer["id"], "host_id": "h1"})
+    assert refused.status_code == 422 and "사용자 없이" in refused.json()["detail"]
+
+
 def test_identity_tells_what_the_token_is_for(client):
     ask = lambda headers: client.get("/v1/ingest/identity", headers=headers).json()  # noqa: E731
     assert ask(SHARED) == {"host_id": None, "enrollment": True, "expires_at": None, "scoped_required": True}

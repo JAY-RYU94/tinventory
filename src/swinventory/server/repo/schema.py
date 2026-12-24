@@ -281,6 +281,8 @@ Index("ix_access_tokens_host", access_tokens.c.host_id)
 login_attempts = Table("login_attempts", metadata,
     Column("key", String(64), primary_key=True), Column("subject", String(64), nullable=False, default=""),
     Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+Index("ix_login_attempts_started", login_attempts.c.started_at)
+Index("ix_login_attempts_subject", login_attempts.c.subject)
 
 # 관리자가 지정한 업무용 분류가 자동 수집된 패키지 유형보다 우선한다.
 software_preapprovals = Table("software_preapprovals", metadata,
