@@ -38,6 +38,9 @@ def test_single_requests_are_in_the_queue_the_search_and_the_overdue_list(site):
     assert queued(site, scope="overdue") == []
     site.clock.advance(days=2)
     assert queued(site, scope="overdue") == [("app1", 1, "reviewing")]
+    assert site.act("alice", request["id"], "reject", reason="필요하지 않습니다.").status_code == 200
+    [batch] = site.get("alice", QUEUE)["items"]
+    assert (batch["status"], batch["due_at"]) == ("rejected", None) and queued(site, scope="overdue") == []
 
 
 def test_a_request_for_several_servers_is_handled_per_server(site):
@@ -166,3 +169,23 @@ def test_a_stored_request_for_several_servers_is_split_with_its_history_and_appr
     state = {host_id: {row["name"]: row["approval_status"] for row in site.get("alice", f"/v1/hosts/{host_id}/software-summary")["items"]}
              for host_id in split}
     assert (state["app1"]["CorpDesk"], state["app2"]["CorpDesk"]) == ("active", "not_active")
+
+
+def test_twice_the_requests_take_twice_the_work(site):
+    """SQLite 가 실행한 연산 수로 잰다. 시간과 달리 실행할 때마다 같다. 묶음마다 모든 신청을 다시 훑으면 네 배가 된다."""
+    if site.repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 의 연산 수로 잰다.")
+
+    def work_with_more_requests():
+        for _ in range(100):
+            store_without_batch(site, ["app1"], "withdrawn")
+        upgrade(site)
+        steps = []
+        with site.repo._engine.connect() as c:
+            c.connection.driver_connection.set_progress_handler(lambda: steps.append(1), 100)
+            assert site.get("alice", QUEUE)["total"] % 100 == 0
+            c.connection.driver_connection.set_progress_handler(None, 0)
+        return len(steps)
+
+    before, after = work_with_more_requests(), work_with_more_requests()
+    assert after < before * 2.5, (before, after)
