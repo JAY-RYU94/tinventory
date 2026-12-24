@@ -17,9 +17,10 @@ from swinventory.agent.runtime.fs import FileReader
 from swinventory.common.models import ListeningPort, NetworkInterface
 
 IP_ADDR_CMD = ("ip", "-j", "addr", "show")
-# 컨테이너나 가상 머신이 뜨고 질 때마다 생겼다 사라지는 호스트 쪽 장치: Docker 등(veth), Calico, Cilium, AWS VPC CNI, 가상 머신(tap, libvirt 의 vnet).
+# 컨테이너나 가상 머신이 뜨고 질 때마다 생겼다 사라지는 호스트 쪽 장치: Docker 등(veth), Calico, Cilium, AWS VPC CNI,
+# 가상 머신(tap, libvirt 의 vnet, Proxmox 의 fwbr·fwln·fwpr, OpenStack 의 qbr·qvb·qvo, Xen 의 vif).
 # AWS 의 실제 NIC 은 eth0·ens5·enp39s0·enX0 이라 eni 와 겹치지 않는다. lxcbr0 은 LXC 의 브리지다.
-_GUEST_DEVICE = re.compile(r"veth|cali|lxc(?!br)|eni|tap|vnet")
+_GUEST_DEVICE = re.compile(r"veth|cali|lxc(?!br)|eni|tap|vnet|fw(?:br|ln|pr)\d|q(?:br|vb|vo)[0-9a-f]|vif\d")
 EPHEMERAL_RANGE_PATH = "/proc/sys/net/ipv4/ip_local_port_range"
 DEFAULT_EPHEMERAL = (32768, 60999)
 LISTEN_FILES = (("tcp", "/proc/net/tcp", False), ("tcp", "/proc/net/tcp6", True),
