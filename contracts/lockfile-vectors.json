@@ -1,0 +1,306 @@
+{
+ "_comment": [
+  "프로젝트 잠금 파일 해석의 공유 벡터. Python(agent/collectors/lockfiles.py)과 C#(Collectors.cs)이 각자 실행한다. 한쪽만 규칙을 바꾸면 이 파일로 드러난다.",
+  "files: 스캔 경로 아래의 상대 경로 → 내용. 내용은 문자열(그대로, UTF-8), 줄 목록(줄마다 \\n 을 붙인다), {\"json\": 값}(그 값의 JSON 텍스트), {\"base64\": 바이트} 중 하나다.",
+  "packages: [source, name, version, dependency_scope] 를 정렬한 목록. warning: 부분 수집 사유(전부 읽었으면 null). 두 에이전트가 같은 문구를 보낸다.",
+  "folders: 훑지 않는 폴더 이름과 훑는 폴더 이름."
+ ],
+ "folders": {
+  "skipped": ["node_modules", "Node_Modules", "vendor", "site-packages", "dist-packages", "venv", "env", "dist", "build", "target", "bin", "obj", "__pycache__", "lost+found", "containerd", "AppData", "Program Files (x86)", ".git", ".venv", ".cargo", ".vscode-server"],
+  "scanned": ["src", "my-app", "releases", "2026-12", "한글 폴더", "environment", "builder"]
+ },
+ "cases": [
+  {
+   "name": "npm v3: 중첩·범위 이름·별칭을 읽고 package.json 으로 직접 의존성의 범위를 정한다",
+   "files": {
+    "package.json": {"json": {"name": "app", "dependencies": {"left-pad": "^1.3.0", "short": "npm:@scope/real@2.0.0", "ms": "^3.0.0"}, "optionalDependencies": {"fsevents": "^2.3.3"}, "devDependencies": {"mocha": "^10.0.0"}}},
+    "package-lock.json": {"json": {"name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": {
+     "": {"name": "app", "version": "1.0.0"},
+     "node_modules/fsevents": {"version": "2.3.3", "optional": true},
+     "node_modules/left-pad": {"version": "1.3.0"},
+     "node_modules/mocha": {"version": "10.7.3", "dev": true},
+     "node_modules/mocha/node_modules/ms": {"version": "2.1.3", "dev": true},
+     "node_modules/ms": {"version": "3.0.0"},
+     "node_modules/short": {"name": "@scope/real", "version": "2.0.0"},
+     "node_modules/@babel/core": {"version": "7.25.2"}
+    }}}
+   },
+   "packages": [["npm", "@babel/core", "7.25.2", "unknown"], ["npm", "@scope/real", "2.0.0", "runtime"], ["npm", "fsevents", "2.3.3", "runtime"], ["npm", "left-pad", "1.3.0", "runtime"], ["npm", "mocha", "10.7.3", "development"], ["npm", "ms", "2.1.3", "development"], ["npm", "ms", "3.0.0", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "npm v2: 옛 npm 을 위해 함께 적힌 dependencies 는 읽지 않는다",
+   "files": {
+    "package-lock.json": {"json": {"name": "app", "lockfileVersion": 2, "packages": {
+     "": {"name": "app"},
+     "node_modules/short": {"name": "@scope/real", "version": "2.0.0"}
+    }, "dependencies": {
+     "short": {"version": "npm:@scope/real@2.0.0"}
+    }}}
+   },
+   "packages": [["npm", "@scope/real", "2.0.0", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "npm v3 워크스페이스: 저장소 안의 패키지와 file: 패키지는 외부 라이브러리가 아니다",
+   "files": {
+    "package-lock.json": {"json": {"name": "corp-root", "version": "9.9.9", "lockfileVersion": 3, "packages": {
+     "": {"name": "corp-root", "version": "9.9.9", "workspaces": ["packages/*"]},
+     "node_modules/@corp/billing-core": {"resolved": "packages/billing", "link": true},
+     "packages/billing": {"name": "@corp/billing-core", "version": "3.1.0"},
+     "packages/billing/node_modules/ms": {"version": "2.1.3"},
+     "my_node_modules/tool": {"name": "@corp/tool", "version": "1.0.0"},
+     "node_modules/corp-tarball": {"version": "1.2.0", "resolved": "file:vendor/corp-tarball-1.2.0.tgz"},
+     "node_modules/left-pad": {"version": "1.3.0", "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}
+    }}}
+   },
+   "packages": [["npm", "left-pad", "1.3.0", "unknown"], ["npm", "ms", "2.1.3", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "npm v1: 중첩 의존성을 읽고 file: 은 빼고 버전이 없는 git 의존성은 센다",
+   "files": {
+    "npm-shrinkwrap.json": {"json": {"name": "app", "lockfileVersion": 1, "requires": true, "dependencies": {
+     "@corp/billing-core": {"version": "file:packages/billing", "dependencies": {"ms": {"version": "2.1.3", "dev": false}}},
+     "mocha": {"version": "10.7.3", "dev": true, "dependencies": {"debug": {"version": "4.3.6"}}},
+     "forked": {"version": "git+ssh://git@example.com/forked.git#0a1b2c3"}
+    }}}
+   },
+   "packages": [["npm", "debug", "4.3.6", "development"], ["npm", "mocha", "10.7.3", "development"], ["npm", "ms", "2.1.3", "runtime"]],
+   "warning": "이름이나 버전을 확인하지 못한 항목 1개"
+  },
+  {
+   "name": "빈 package.json 은 잠금 파일 해석을 막지 않는다",
+   "files": {
+    "package.json": "",
+    "package-lock.json": {"json": {"lockfileVersion": 3, "packages": {"node_modules/left-pad": {"version": "1.3.0"}}}}
+   },
+   "packages": [["npm", "left-pad", "1.3.0", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "package.json 이 객체가 아니어도 잠금 파일 해석을 막지 않는다",
+   "files": {
+    "package.json": "[]",
+    "package-lock.json": {"json": {"lockfileVersion": 3, "packages": {"node_modules/left-pad": {"version": "1.3.0", "dev": false}}}}
+   },
+   "packages": [["npm", "left-pad", "1.3.0", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "깨진 파일은 그 파일만 건너뛴다",
+   "files": {
+    "broken/package-lock.json": ["{", "<<<<<<< HEAD", "  \"lockfileVersion\": 3,", "=======", "  \"lockfileVersion\": 2,", ">>>>>>> main", "}"],
+    "list/composer.lock": "[]",
+    "wrong/packages.lock.json": {"json": {"version": 1, "dependencies": ["net8.0"]}},
+    "merge/poetry.lock": ["[[package]]", "name = \"urllib3\"", "<<<<<<< HEAD", "version = \"2.2.1\"", "=======", "version = \"2.2.2\"", ">>>>>>> main"],
+    "page/Cargo.lock": ["<!DOCTYPE html>", "<title>404</title>"],
+    "text/Gemfile.lock": "잠금 파일이 아니다",
+    "ok/package-lock.json": {"json": {"lockfileVersion": 3, "packages": {"node_modules/left-pad": {"version": "1.3.0"}}}}
+   },
+   "packages": [["npm", "left-pad", "1.3.0", "unknown"]],
+   "warning": "해석하지 못한 잠금 파일 6개"
+  },
+  {
+   "name": "이름과 버전의 문자와 형식이 틀린 항목만 버린다",
+   "files": {
+    "package-lock.json": {"json": {"lockfileVersion": 3, "packages": {
+     "node_modules/left-pad": {"version": "1.3.0"},
+     "node_modules/broken-\ud800": {"version": "1.0.0"},
+     "node_modules/zero\u0000byte": {"version": "1.0.0"},
+     "node_modules/with space": {"version": "1.0.0"},
+     "node_modules/한글": {"version": "1.0.0"},
+     "node_modules/quo\"te": {"version": "1.0.0"},
+     "node_modules/back\\slash": {"version": "1.0.0"},
+     "node_modules/bad-version": {"version": "1.0.\ud800"},
+     "node_modules/no-version": {"optional": true},
+     "node_modules/number": {"version": 1},
+     "node_modules/range": {"version": "^1.0.0"},
+     "node_modules/kelvin": {"version": "1.0-\u212a"},
+     "node_modules/alias": {"name": ["x"], "version": "1.0.0"}
+    }}}
+   },
+   "packages": [["npm", "left-pad", "1.3.0", "unknown"]],
+   "warning": "이름이나 버전을 확인하지 못한 항목 12개"
+  },
+  {
+   "name": "Pipfile.lock: 로컬 경로 패키지는 빼고 이름을 PEP 503 으로 맞춘다",
+   "files": {
+    "Pipfile.lock": {"json": {"_meta": {"pipfile-spec": 6}, "default": {
+     "Django": {"version": "==4.2.1", "markers": "python_version >= '3.8'"},
+     "corp-billing": {"editable": true, "path": "./billing"},
+     "corp-lib": {"editable": true, "file": "."},
+     "corp-wheel": {"file": "file:///srv/wheels/corp-1.0-py3-none-any.whl"},
+     "remote-wheel": {"file": "https://example.com/remote.whl"}
+    }, "develop": {"pytest_cov": {"version": "==5.0.0"}}}}
+   },
+   "packages": [["pypi", "django", "4.2.1", "runtime"], ["pypi", "pytest-cov", "5.0.0", "development"]],
+   "warning": "이름이나 버전을 확인하지 못한 항목 1개"
+  },
+  {
+   "name": "poetry.lock: 그룹·옛 category 로 범위를 정하고 directory·file 패키지는 뺀다",
+   "files": {
+    "poetry.lock": [
+     "# This file is automatically @generated by Poetry 2.4.3 and should not be changed by hand.", "",
+     "[[package]]", "name = \"Typing_Extensions\"", "version = \"4.12.2\"", "description = \"name = \\\"fake\\\"\"", "optional = false", "groups = [\"main\", \"dev\"]", "files = [", "    {file = \"typing_extensions-4.12.2.tar.gz\", hash = \"sha256:0\"},", "]", "",
+     "[package.dependencies]", "name = \"9.9.9\"", "version = \"9.9.9\"", "",
+     "[[package]]", "name = \"pytest\"", "version = \"8.3.2\"", "groups = [\"dev\", \"test\"]", "",
+     "[[package]]", "name = \"old-main\"", "version = \"1.0.0\"", "category = \"main\"", "",
+     "[[package]]", "name = \"old-dev\"", "version = \"1.1.0\"", "category = \"dev\"", "",
+     "[[package]]", "name = \"custom\"", "version = \"1.2.0\"", "groups = [\"ops\"]", "",
+     "[[package]]", "name = \"custom-dev\"", "version = \"1.3.0\"", "groups = [\"dev\", \"ops\"]", "",
+     "[[package]]", "name = \"corp-billing\"", "version = \"3.1.0\"", "groups = [\"main\"]", "develop = true", "",
+     "[package.source]", "type = \"directory\"", "url = \"lib\"", "",
+     "[[package]]", "name = \"corp-wheel\"", "version = \"3.2.0\"", "", "[package.source]", "type = \"file\"", "url = \"corp.whl\"", "",
+     "[[package]]", "name = \"internal-index\"", "version = \"3.3.0\"", "", "[package.source]", "type = \"legacy\"", "url = \"https://pypi.example.com/simple\"", "",
+     "[metadata]", "lock-version = \"2.1\"", "content-hash = \"0\""
+    ]
+   },
+   "packages": [["pypi", "custom", "1.2.0", "unknown"], ["pypi", "custom-dev", "1.3.0", "unknown"], ["pypi", "internal-index", "3.3.0", "unknown"], ["pypi", "old-dev", "1.1.0", "development"], ["pypi", "old-main", "1.0.0", "runtime"], ["pypi", "pytest", "8.3.2", "development"], ["pypi", "typing-extensions", "4.12.2", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "의존성이 없는 정상 파일은 성공 0건이다",
+   "files": {
+    "poetry/poetry.lock": ["package = []", "", "[metadata]", "lock-version = \"2.1\""],
+    "poetry-blank/poetry.lock": "",
+    "cargo/Cargo.lock": ["# This file is automatically @generated by Cargo.", "version = 4"],
+    "cargo-old/Cargo.lock": ["# This file is automatically @generated by Cargo.", "# It is not intended for manual editing."],
+    "gem/Gemfile.lock": ["GEM", "  remote: https://rubygems.org/", "  specs:", "", "PLATFORMS", "  ruby", "", "DEPENDENCIES", "", "BUNDLED WITH", "  4.0.18"],
+    "npm1/package-lock.json": {"json": {"name": "empty", "lockfileVersion": 1, "requires": true}},
+    "npm3/package-lock.json": {"json": {"name": "empty", "lockfileVersion": 3, "packages": {"": {"name": "empty", "version": "1.0.0"}}}},
+    "composer/composer.lock": {"json": {"packages": [], "packages-dev": []}},
+    "nuget/packages.lock.json": {"json": {"version": 1, "dependencies": {"net8.0": {}}}},
+    "pipenv/Pipfile.lock": {"json": {"default": {}, "develop": {}}},
+    "gradle/gradle.lockfile": ["# This is a Gradle generated file for dependency locking.", "empty=compileClasspath,runtimeClasspath"],
+    "pip/requirements.txt": ["# 비어 있다", ""]
+   },
+   "packages": [],
+   "warning": null
+  },
+  {
+   "name": "Cargo.lock: source 가 없는 워크스페이스·경로 크레이트는 뺀다",
+   "files": {
+    "Cargo.lock": ["version = 4", "", "[[package]]", "name = \"corp-member\"", "version = \"3.1.0\"", "dependencies = [", " \"serde\",", "]", "", "[[package]]", "name = \"serde\"", "version = \"1.0.210\"", "source = \"registry+https://github.com/rust-lang/crates.io-index\"", "checksum = \"0\"", "", "[[package]]", "name = \"wasi\"", "version = \"0.13.3+wasi-0.2.2\"", "source = \"git+https://example.com/wasi#0a1b2c3\""]
+   },
+   "packages": [["cargo", "serde", "1.0.210", "unknown"], ["cargo", "wasi", "0.13.3+wasi-0.2.2", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "composer.lock: path 저장소 패키지는 빼고 가지 이름 버전은 센다",
+   "files": {
+    "composer.lock": {"json": {"packages": [
+     {"name": "Monolog/Monolog", "version": "v3.7.0", "dist": {"type": "zip"}},
+     {"name": "corp/billing", "version": "3.1.0", "dist": {"type": "path", "url": "packages/billing"}},
+     {"name": "acme/branch", "version": "dev-main"},
+     "잘못된 항목"
+    ], "packages-dev": [{"name": "phpunit/phpunit", "version": "11.3.1"}]}}
+   },
+   "packages": [["composer", "monolog/monolog", "v3.7.0", "runtime"], ["composer", "phpunit/phpunit", "11.3.1", "development"]],
+   "warning": "이름이나 버전을 확인하지 못한 항목 2개"
+  },
+  {
+   "name": "packages.lock.json: 솔루션 안의 프로젝트 참조는 뺀다",
+   "files": {
+    "packages.lock.json": {"json": {"version": 1, "dependencies": {
+     "net8.0": {"Newtonsoft.Json": {"type": "Direct", "requested": "[13.0.3, )", "resolved": "13.0.3"}, "corp.billing": {"type": "Project"}},
+     "net8.0/win-x64": {"Newtonsoft.Json": {"type": "Direct", "resolved": "13.0.3"}}
+    }}}
+   },
+   "packages": [["nuget", "newtonsoft.json", "13.0.3", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "Gemfile.lock: CRLF 를 읽고 PATH 의 젬은 빼고 하위 의존성 줄은 세지 않는다",
+   "files": {
+    "Gemfile.lock": "PATH\r\n  remote: mygem\r\n  specs:\r\n    corp-billing (3.1.0)\r\n      rake\r\n\r\nGIT\r\n  remote: https://example.com/fork.git\r\n  revision: 0a1b2c3\r\n  specs:\r\n    forked (0.9.0)\r\n\r\nGEM\r\n  remote: https://rubygems.org/\r\n  specs:\r\n    nokogiri (1.16.7-x86_64-linux)\r\n      racc (~> 1.4)\r\n    Rake (13.2.1)\r\n\r\nPLATFORMS\r\n  x86_64-linux\r\n\r\nDEPENDENCIES\r\n  corp-billing!\r\n  rake (~> 13.0)\r\n\r\nCHECKSUMS\r\n  rake (13.2.1) sha256=0\r\n\r\nBUNDLED WITH\r\n   2.5.17\r\n"
+   },
+   "packages": [["rubygems", "forked", "0.9.0", "unknown"], ["rubygems", "nokogiri", "1.16.7-x86_64-linux", "unknown"], ["rubygems", "rake", "13.2.1", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "requirements: CR 로만 줄을 나눈 옛 파일과 CRLF 로 줄을 이은 파일",
+   "files": {
+    "cr/requirements.txt": "django==4.2.1\rflask==2.0.0\r",
+    "crlf/requirements.txt": "tzdata==2024.1 \\\r\n    ; sys_platform == \"win32\"\r\n"
+   },
+   "packages": [["pypi", "django", "4.2.1", "runtime"], ["pypi", "flask", "2.0.0", "runtime"], ["pypi", "tzdata", "2024.1", "unknown"]],
+   "warning": null
+  },
+  {
+   "name": "TOML 잠금 파일의 CRLF 와 BOM",
+   "files": {
+    "a/poetry.lock": "\ufeff[[package]]\r\nname = \"urllib3\"\r\nversion = \"2.2.1\"\r\ngroups = [\"main\"]\r\n",
+    "b/Cargo.lock": "version = 4\r\n\r\n[[package]]\r\nname = \"serde\"\r\nversion = \"1.0.210\"\r\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\r\n",
+    "c/package-lock.json": "\ufeff{\"lockfileVersion\": 3, \"packages\": {\"node_modules/left-pad\": {\"version\": \"1.3.0\"}}}\r\n"
+   },
+   "packages": [["cargo", "serde", "1.0.210", "unknown"], ["npm", "left-pad", "1.3.0", "unknown"], ["pypi", "urllib3", "2.2.1", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "gradle.lockfile: 구성 이름으로 범위를 정한다",
+   "files": {
+    "gradle.lockfile": ["# This is a Gradle generated file for dependency locking.", "com.google.guava:guava:33.2.1-jre=compileClasspath,runtimeClasspath,testRuntimeClasspath", "org.junit:junit-bom:5.10.3=testCompileClasspath,testRuntimeClasspath", "org.example:other:1.0=custom", "empty=annotationProcessor", "guava:33.2.1-jre=compileClasspath", "이상한 줄"]
+   },
+   "packages": [["maven", "com.google.guava:guava", "33.2.1-jre", "runtime"], ["maven", "org.example:other", "1.0", "unknown"], ["maven", "org.junit:junit-bom", "5.10.3", "development"]],
+   "warning": "이름이나 버전을 확인하지 못한 항목 2개"
+  },
+  {
+   "name": "requirements: 조건식이 붙은 줄은 버전을 읽고 범위를 unknown 으로 둔다",
+   "files": {
+    "requirements.txt": ["django==4.2.1 ; python_version >= \"3.10\" and python_version < \"4.0\"", "asgiref==3.8.1; sys_platform == 'linux'", "sqlparse==0.5.1"]
+   },
+   "packages": [["pypi", "asgiref", "3.8.1", "unknown"], ["pypi", "django", "4.2.1", "unknown"], ["pypi", "sqlparse", "0.5.1", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "requirements: 해시·extras·줄 이음·주석·옵션을 읽는다",
+   "files": {
+    "requirements.txt": [
+     "--index-url https://pypi.example.com/simple", "-r requirements-base.txt", "-e ./billing", "",
+     "Django==4.2.1 \\", "    --hash=sha256:aaaa \\", "    --hash=sha256:bbbb",
+     "uvicorn[standard, watch] == 0.30.6   # 서버; 운영용",
+     "zope.interface===7.0.1 --hash=sha256:cccc",
+     "tzdata==2024.1 \\", "    ; sys_platform == \"win32\" \\", "    --hash=sha256:dddd",
+     "./local-package", "../shared", "file:///opt/wheels/corp.whl", "# flask==3.0.0 \\", "idna==3.7"
+    ],
+    "requirements-dev.txt": ["pytest==8.3.2"]
+   },
+   "packages": [["pypi", "django", "4.2.1", "runtime"], ["pypi", "idna", "3.7", "runtime"], ["pypi", "pytest", "8.3.2", "development"], ["pypi", "tzdata", "2024.1", "unknown"], ["pypi", "uvicorn", "0.30.6", "runtime"], ["pypi", "zope-interface", "7.0.1", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "requirements: 버전이 고정되지 않은 줄은 추측하지 않고 센다",
+   "files": {
+    "requirements.txt": ["requests>=2.0", "flask", "numpy==1.26.*", "celery==5.4.0,<6", "git+https://example.com/tool.git#egg=tool", "attrs @ https://example.com/attrs.whl", "urllib3==2.2.1"]
+   },
+   "packages": [["pypi", "urllib3", "2.2.1", "runtime"]],
+   "warning": "이름이나 버전을 확인하지 못한 항목 6개"
+  },
+  {
+   "name": "requirements: UTF-8 이 아닌 주석이 있어도 읽는다(CP949)",
+   "files": {"requirements.txt": {"base64": "IyC757O7ILnoxve/6wpEamFuZ289PTQuMi4xCg=="}},
+   "packages": [["pypi", "django", "4.2.1", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "requirements: Windows PowerShell 이 만든 UTF-16 을 읽는다",
+   "files": {
+    "requirements.txt": {"base64": "//5EAGoAYQBuAGcAbwA9AD0ANAAuADIALgAxAA0ACgB1AHIAbABsAGkAYgAzAD0APQAyAC4AMgAuADEADQAKAA=="},
+    "sub/requirements.txt": {"base64": "/v8ARABqAGEAbgBnAG8APQA9ADQALgAyAC4AMQAK"}
+   },
+   "packages": [["pypi", "django", "4.2.1", "runtime"], ["pypi", "urllib3", "2.2.1", "runtime"]],
+   "warning": null
+  },
+  {
+   "name": "여러 프로젝트가 같은 버전을 쓰면 실행 범위가 이긴다",
+   "files": {
+    "a/requirements-dev.txt": ["attrs==24.2.0", "ruff==0.6.4"],
+    "b/requirements.txt": ["attrs==24.2.0"],
+    "c/requirements.txt": ["ruff==0.6.4 ; python_version < \"3.13\""]
+   },
+   "packages": [["pypi", "attrs", "24.2.0", "runtime"], ["pypi", "ruff", "0.6.4", "development"]],
+   "warning": null
+  }
+ ]
+}

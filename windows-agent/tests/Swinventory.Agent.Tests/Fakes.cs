@@ -14,6 +14,12 @@ internal sealed class WindowsFactAttribute : FactAttribute
     public WindowsFactAttribute() => Skip = OperatingSystem.IsWindows() ? null : "Windows 에서만 확인할 수 있다";
 }
 
+/// <summary>파일 권한에 막히는 것을 보는 시험. Linux 의 root 는 권한 검사를 받지 않는다.</summary>
+internal sealed class PermissionFactAttribute : FactAttribute
+{
+    public PermissionFactAttribute() => Skip = OperatingSystem.IsWindows() || !Environment.IsPrivilegedProcess ? null : "root 가 아닌 사용자로 돌려야 한다";
+}
+
 /// <summary>등록되지 않은 명령은 실제 환경처럼 FileNotFoundException.</summary>
 internal sealed class FakeCommandRunner : ICommandRunner
 {
@@ -88,6 +94,53 @@ internal sealed class FakeRegistry : IRegistryReader
     }
 }
 
+/// <summary>폴더는 파일의 경로로 추론하고 빈 폴더는 folders 로 더한다. 실제 구현처럼 이름순을 보장하지 않으려고 이름의 역순으로 낸다.</summary>
+internal class FakeDirectoryScanner : IDirectoryScanner
+{
+    private readonly Dictionary<string, SortedSet<string>> _children = new();
+    public Dictionary<string, byte[]> Files { get; }
+    public HashSet<string> Unreadable { get; }
+    public List<string> Listed { get; } = new();
+    public List<string> Read { get; } = new();
+
+    public FakeDirectoryScanner(Dictionary<string, string>? files = null, IEnumerable<string>? folders = null, IEnumerable<string>? unreadable = null)
+    {
+        Files = (files ?? new()).ToDictionary(file => file.Key, file => Encoding.UTF8.GetBytes(file.Value));
+        Unreadable = (unreadable ?? []).ToHashSet();
+        foreach (var folder in (folders ?? []).Concat(Unreadable).Where(path => !Files.ContainsKey(path))) _children.TryAdd(folder, new(StringComparer.Ordinal));
+        foreach (var start in Files.Keys.Concat(_children.Keys).ToArray())
+            for (var path = start; path.LastIndexOf('/') is >= 0 and var at && path != "/"; path = at == 0 ? "/" : path[..at])
+            {
+                var parent = at == 0 ? "/" : path[..at];
+                if (!_children.TryGetValue(parent, out var children)) _children[parent] = children = new(StringComparer.Ordinal);
+                children.Add(path);
+            }
+    }
+
+    public string? Resolve(string root) => _children.ContainsKey(root) ? root : null;
+
+    public virtual IEnumerable<DirectoryEntry> Entries(string directory)
+    {
+        Listed.Add(directory);
+        Check(directory);
+        return (_children.GetValueOrDefault(directory) ?? throw new DirectoryNotFoundException(directory)).Reverse()
+            .Select(path => new DirectoryEntry(path[(path.LastIndexOf('/') + 1)..], path, _children.ContainsKey(path)));
+    }
+
+    public virtual byte[]? ReadBytes(string path, int limit)
+    {
+        Read.Add(path);
+        Check(path);
+        var body = Files.GetValueOrDefault(path) ?? throw new FileNotFoundException(path);
+        return body.Length > limit ? throw new FileTooLargeException(path) : body;
+    }
+
+    private void Check(string path)
+    {
+        if (Unreadable.Contains(path)) throw new UnauthorizedAccessException(path);
+    }
+}
+
 internal sealed class FakeProbe : INetworkProbe
 {
     public List<ProbeInterface> InterfaceList { get; } = new();
@@ -142,6 +195,7 @@ internal sealed class AgentHost : IDisposable
     public FakeRegistry Registry { get; } = new();
     public ICommandRunner Runner { get; set; } = new FakeCommandRunner().Add(WindowsCommands.Hotfix, 0, "[{\"HotFixID\":\"KB1\"}]");
     public FakeProbe Probe { get; } = new();
+    public IDirectoryScanner Directories { get; set; } = new LocalDirectoryScanner();
     public IHttpClient? Http { get; set; }
     public bool IsWindows { get; set; } = true;
     public Dictionary<string, string> Env { get; } = new();
@@ -172,7 +226,7 @@ internal sealed class AgentHost : IDisposable
     public int Run(params string[] args)
     {
         var (o, e) = (new StringWriter(), new StringWriter());
-        var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe,
+        var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe, Directories,
             cfg => Http ?? new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation),
             IsWindows, duration => { Sleeps.Add(duration); Sleep(duration); }, Env, new StringReader(Stdin), o, e, LogFile, () => Now, Hostname, new[] { Path.Combine(Dir, "projects") }));
         (Out, Err) = (o.ToString(), e.ToString());

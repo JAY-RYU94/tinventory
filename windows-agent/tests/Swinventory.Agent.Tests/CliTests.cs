@@ -38,6 +38,22 @@ public class CliTests : IDisposable
     }
 
     [Fact]
+    public void Verbose_names_the_skipped_paths_only_in_the_local_log()
+    {
+        var broken = Path.GetFullPath(Path.Combine(_host.Dir, "projects", "poetry.lock"));
+        File.WriteAllText(broken, "<html>");
+        Assert.Equal(0, _host.Run("print"));
+        Assert.Contains("해석하지 못한 잠금 파일 1개", _host.Out);
+        Assert.DoesNotContain("poetry.lock", _host.Out + _host.Log);
+        foreach (var flag in new[] { "-v", "--verbose" })
+        {
+            Assert.Equal(0, _host.Run("print", flag));
+            Assert.Contains($"DEBUG 프로젝트 스캔: 해석하지 못한 잠금 파일(1) '{broken}'", _host.Err);
+            Assert.DoesNotContain("poetry.lock", _host.Out);
+        }
+    }
+
+    [Fact]
     public void Collect_over_https_uses_the_token_file_and_default_endpoint()
     {
         var http = new FakeHttp();
@@ -273,7 +289,7 @@ public class CliTests : IDisposable
         Assert.Equal(1, Cli.Run(new[] { "collect", "--config", _host.ServerConfig() }, Broken()));
     }
 
-    private static CliRuntime Broken() => new(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe(), _ => throw new InvalidOperationException("뜻밖의 상태"),
+    private static CliRuntime Broken() => new(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe(), new FakeDirectoryScanner(), _ => throw new InvalidOperationException("뜻밖의 상태"),
         true, _ => { }, new Dictionary<string, string>(), TextReader.Null, TextWriter.Null, TextWriter.Null, null, () => Fx.Now, () => "h", Array.Empty<string>());
 
     [Fact]

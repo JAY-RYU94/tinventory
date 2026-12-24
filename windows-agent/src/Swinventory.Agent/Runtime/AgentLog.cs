@@ -60,6 +60,12 @@ public sealed class AgentLog(Func<DateTimeOffset> clock, params ILogSink[] sinks
     private const int MaxLength = 2000;
 
     public Redactor Redactor { get; } = new();
+    public bool Verbose { get; init; }
+
+    public void Debug(string message)
+    {
+        if (Verbose) Write("DEBUG", message);
+    }
 
     public void Info(string message) => Write("INFO", message);
     public void Warning(string message) => Write("WARNING", message);

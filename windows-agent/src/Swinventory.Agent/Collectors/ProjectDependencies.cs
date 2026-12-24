@@ -1,391 +1,248 @@
-using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
+using System.Diagnostics;
 using Swinventory.Agent.Models;
+using Swinventory.Agent.Runtime;
 
 namespace Swinventory.Agent.Collectors;
 
-/// <summary>Bounded lockfile scanner. It sends package names, exact versions and scope, never project paths or file contents.</summary>
-public sealed class ProjectDependencySoftware(IReadOnlyList<string>? roots, IReadOnlyList<string> defaultRoots) : SoftwareCollector<object>
+internal sealed record ScanLimits
+{
+    public int Depth { get; init; } = 20;
+    public int Directories { get; init; } = 50_000;
+    public int Listing { get; init; } = 1_000_000;   // 폴더 하나에서 볼 항목 수
+    public int Lockfiles { get; init; } = 2_000;
+    public int FileBytes { get; init; } = 8 * 1024 * 1024;
+    public int Packages { get; init; } = 50_000;
+    public TimeSpan Time { get; init; } = TimeSpan.FromSeconds(60);
+    // 구역 하나가 이만큼 쓰면 나머지가 끝난 뒤에 이어서 훑는다
+    public int AreaLockfiles { get; init; } = 200;
+    public TimeSpan AreaTime { get; init; } = TimeSpan.FromSeconds(10);
+}
+
+/// <summary>프로젝트 폴더를 훑어 잠금 파일에 고정된 외부 라이브러리를 수집한다. 파일 내용과 경로는 보내지 않는다.
+/// 읽지 못한 폴더나 깨진 파일은 건너뛰고 그 수를 부분 수집 사유로 알린다.</summary>
+/// <param name="roots">관리자가 정한 경로. null 이면 defaultRoots 를 훑는다.</param>
+/// <param name="trace">건너뛴 경로를 남길 곳. 경로는 서버로 보내지 않는다.</param>
+internal sealed class ProjectDependencySoftware(IDirectoryScanner scanner, IReadOnlyList<string>? roots, IReadOnlyList<string> defaultRoots,
+    Action<string>? trace = null, Func<TimeSpan>? clock = null, ScanLimits? limits = null) : SoftwareCollector<Parsed<List<(Dependency Package, string Scope)>>>
 {
     public const string CollectorName = "software.project_dependencies";
     protected override string Source => "project_dependencies";
-    private const int MaxDepth = 8, MaxDirectories = 6000, MaxLockFiles = 2000, MaxFileBytes = 8 * 1024 * 1024, MaxPackages = 50000;
-    private static readonly HashSet<string> Skip = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".git", ".hg", ".svn", "node_modules", "vendor", ".venv", "venv", "env", ".tox", ".cache",
-        "__pycache__", ".pytest_cache", ".mypy_cache", "dist", "build", "target", "bin", "obj", "AppData",
-        "Windows", "Program Files", "Program Files (x86)",
-    };
-    private static readonly Regex Version = new(@"^v?\d+(?:\.\d+)*(?:(?:a|b|rc|alpha|beta|post|dev)\d*|[-+._][0-9A-Za-z][0-9A-Za-z.+_-]*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex Requirement = new(@"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^]]+\])?\s*==\s*([^\s;#]+)", RegexOptions.CultureInvariant);
-    private static readonly Regex Pep503 = new(@"[-_.]+", RegexOptions.CultureInvariant);
 
     public static IReadOnlyList<string> DefaultRoots()
     {
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return new[] { user, @"C:\src", @"C:\workspace", @"C:\workspaces", @"C:\inetpub\wwwroot" }
-            .Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return new[] { user, @"C:\src", @"C:\workspace", @"C:\workspaces", @"C:\inetpub\wwwroot" }.Where(path => path.Length > 0).ToArray();
     }
 
-    protected override object Run()
+    protected override Parsed<List<(Dependency Package, string Scope)>> Run()
     {
-        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "package-lock.json", "npm-shrinkwrap.json", "Pipfile.lock", "poetry.lock",
-              "Cargo.lock", "composer.lock", "packages.lock.json", "Gemfile.lock", "gradle.lockfile" };
-        var found = new List<string>();
-        var visited = 0;
-        foreach (var rawRoot in roots ?? defaultRoots)
+        var watch = Stopwatch.StartNew();
+        var scan = new ProjectScan(scanner, clock ?? (() => watch.Elapsed), limits ?? new ScanLimits(), trace);
+        try { return scan.Run(roots ?? defaultRoots, configured: roots is not null); }
+        catch (OutOfMemoryException)
         {
-            if (!Directory.Exists(rawRoot))
+            throw new InvalidOperationException("메모리가 모자라 프로젝트 폴더를 끝까지 훑지 못했습니다. 서버의 여유 메모리를 확인하거나 " +
+                                                "SWINV_PROJECT_SCAN_ROOTS 로 훑을 경로를 줄이세요.");
+        }
+    }
+
+    protected override Parsed<List<PackageRecord>> Parse(Parsed<List<(Dependency Package, string Scope)>> found) =>
+        new(found.Value.Select(item => new PackageRecord(item.Package.Source, item.Package.Name, item.Package.Version, "", "library", item.Scope)).ToList(), found.Warning);
+}
+
+/// <summary>잠금 파일을 찾는 대로 해석해 의존성만 모은다. 원문을 모아 두면 잠금 파일 전부가 메모리에 올라간다.
+/// 훑는 경로에는 다른 사용자가 무엇이든 놓을 수 있다. 한 사람이 시간·메모리·한도를 다 써서 남의 프로젝트를 밀어내지 못하게 한다.</summary>
+internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> clock, ScanLimits limits, Action<string>? trace)
+{
+    private const string MissingRoot = "찾지 못한 경로", UnreadableDirectory = "읽지 못한 폴더", TooDeep = "너무 깊은 폴더", TooManyEntries = "항목이 너무 많은 폴더",
+        UnreadableFile = "읽지 못한 잠금 파일", TooLarge = "너무 큰 잠금 파일", Unparsable = "해석하지 못한 잠금 파일", Unverified = "이름이나 버전을 확인하지 못한 항목";
+
+    // 설치된 패키지·빌드 산출물·OS 폴더. 그 안의 잠금 파일은 이 서버의 프로젝트가 쓰는 의존성이 아니다.
+    // 마지막 줄은 드라이브마다 있고 관리자만 읽어, 빼지 않으면 드라이브 전체를 훑는 서버가 늘 부분 수집이 된다.
+    private static readonly HashSet<string> SkippedFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules", "vendor", "site-packages", "dist-packages", "venv", "env", "__pycache__",
+        "dist", "build", "target", "bin", "obj", "lost+found", "containerd",
+        "AppData", "Windows", "Program Files", "Program Files (x86)",
+        "$Recycle.Bin", "System Volume Information",
+    };
+
+    private static readonly Comparer<DirectoryEntry> FilesFirst = Comparer<DirectoryEntry>.Create((a, b) =>
+        a.IsDirectory == b.IsDirectory ? string.CompareOrdinal(a.Name, b.Name) : a.IsDirectory.CompareTo(b.IsDirectory));
+
+    /// <summary>경로 바로 아래의 폴더 하나(대개 한 사용자나 한 서비스). 한도를 고르게 나눠 쓰는 단위다.</summary>
+    private sealed class Area(string root, DirectoryEntry start, int depth)
+    {
+        public string Root => root;
+        public Queue<(DirectoryEntry Entry, int Depth)> Pending { get; } = new([(start, depth)]);   // 열어 볼 폴더와 읽을 잠금 파일. 얕은 것부터
+        public HashSet<Dependency> Found { get; } = new();
+        public int Lockfiles { get; set; }
+        public TimeSpan Time { get; set; }
+    }
+
+    private readonly List<Area> _areas = new();
+    private readonly Dictionary<Dependency, string> _scopes = new();
+    private readonly Skipped _skipped = new(MissingRoot, UnreadableDirectory, TooDeep, TooManyEntries, UnreadableFile, TooLarge, Unparsable, Unverified);
+    private bool _readable;
+
+    public Parsed<List<(Dependency Package, string Scope)>> Run(IReadOnlyList<string> roots, bool configured)
+    {
+        Walk(Resolved(roots, configured));
+        if (!_readable && _skipped.Summary() is { } reason)
+            throw new InvalidOperationException($"프로젝트 폴더를 하나도 읽지 못했습니다({reason}). 에이전트 계정의 읽기 권한이나 SWINV_PROJECT_SCAN_ROOTS 의 경로를 확인하세요.");
+        var tooMany = _scopes.Count > limits.Packages;
+        if (tooMany) _skipped.Stop($"의존성 수 한도({limits.Packages}개)");
+        return new((tooMany ? FairShare() : _scopes.Keys).Order().Select(package => (package, _scopes[package])).ToList(), _skipped.Summary());
+    }
+
+    private void Skip(string reason, string where, int count = 1)
+    {
+        _skipped.Add(reason, count);
+        trace?.Invoke($"프로젝트 스캔: {reason}({count}) '{where}'");
+    }
+
+    private HashSet<string> Resolved(IReadOnlyList<string> roots, bool configured)
+    {
+        var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var root in roots)
+            try
             {
-                if (roots is not null) throw new InvalidOperationException("설정한 프로젝트 스캔 경로를 찾지 못했습니다.");
-                continue;
+                if (scanner.Resolve(root) is { } path) resolved.Add(path);
+                else if (configured) Skip(MissingRoot, root);   // 기본 경로는 없는 서버가 많다
             }
-            if (visited >= MaxDirectories) throw new InvalidOperationException("프로젝트 스캔 디렉터리 한도에 도달했습니다.");
-            var pending = new Stack<(string Path, int Depth)>();
-            pending.Push((rawRoot, 0));
-            while (pending.Count > 0 && visited < MaxDirectories)
+            catch (Exception ex) when (AccessFailure.Is(ex)) { Skip(UnreadableDirectory, root); }
+        return resolved;
+    }
+
+    /// <summary>경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다. 이름순이라 한도에 걸려도 회차마다 결과가 같다.</summary>
+    private void Walk(HashSet<string> roots)
+    {
+        var now = clock();
+        var deadline = now + limits.Time;
+        int opened = 0, read = 0;
+        var turns = new Queue<Queue<Area>>(roots.Select(root => new Queue<Area>([NewArea(root, new DirectoryEntry(root, root, true), 0)])));
+        var late = new Queue<Queue<Area>>();
+        while (turns.Count > 0 || late.Count > 0)
+        {
+            if (now >= deadline)
             {
-                var (directory, depth) = pending.Pop();
-                visited++;
-                try
+                _skipped.Stop($"시간 한도({limits.Time.TotalSeconds}초)");
+                return;
+            }
+            var queue = turns.Count > 0 ? turns : late;
+            var areas = queue.Dequeue();
+            var area = areas.Dequeue();
+            var (entry, depth) = area.Pending.Dequeue();
+            if (!entry.IsDirectory)
+            {
+                if (read++ == limits.Lockfiles)
                 {
-                    foreach (var file in Directory.EnumerateFiles(directory))
-                    {
-                        var name = Path.GetFileName(file);
-                        if (wanted.Contains(name) || (name.StartsWith("requirements", StringComparison.OrdinalIgnoreCase)
-                            && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)))
-                            try
-                            {
-                                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0)
-                                {
-                                    if (found.Count >= MaxLockFiles)
-                                        throw new InvalidOperationException("프로젝트 잠금 파일 수 한도에 도달했습니다.");
-                                    found.Add(file);
-                                }
-                            }
-                            catch (InvalidOperationException) { throw; }
-                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                            { throw new InvalidOperationException("프로젝트 스캔 경로를 완전히 읽지 못했습니다."); }
-                    }
-                    if (depth >= MaxDepth)
-                    {
-                        if (Directory.EnumerateDirectories(directory).Any(child => !Skip.Contains(Path.GetFileName(child))
-                            && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0))
-                            throw new InvalidOperationException("프로젝트 스캔 깊이 한도에 도달했습니다.");
-                        continue;
-                    }
-                    foreach (var child in Directory.EnumerateDirectories(directory))
-                    {
-                        var name = Path.GetFileName(child);
-                        try
-                        {
-                            if (!Skip.Contains(name) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
-                                pending.Push((child, depth + 1));
-                        }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                        { throw new InvalidOperationException("프로젝트 스캔 경로를 완전히 읽지 못했습니다."); }
-                    }
+                    _skipped.Stop($"잠금 파일 수 한도({limits.Lockfiles}개)");
+                    return;
                 }
-                catch (InvalidOperationException) { throw; }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                { throw new InvalidOperationException("프로젝트 스캔 경로를 완전히 읽지 못했습니다."); }
+                area.Lockfiles++;
+                Read(area, entry);
             }
-            if (pending.Count > 0) throw new InvalidOperationException("프로젝트 스캔 디렉터리 한도에 도달했습니다.");
-        }
-        return found;
-    }
-
-    private static string? ReadSmall(string path)
-    {
-        try
-        {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
-            if (new FileInfo(path).Length > MaxFileBytes)
-                throw new InvalidOperationException("프로젝트 잠금 파일이 크기 제한을 초과했습니다.");
-            return File.ReadAllText(path);
-        }
-        catch (InvalidOperationException) { throw; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
-        { throw new InvalidOperationException("프로젝트 잠금 파일을 읽지 못했습니다."); }
-    }
-
-    private static string ExactVersion(string? value) =>
-        value is not null && Version.IsMatch(value.Trim()) ? value.Trim() : "";
-
-    private static void Add(Dictionary<(string Source, string Name, string Version), string> rows,
-        string source, string name, string version, string scope)
-    {
-        if (name.Length == 0 || version.Length == 0) return;
-        var key = (source, name, version);
-        if (!rows.TryGetValue(key, out var old) || (old != "runtime" && scope == "runtime"))
-            rows[key] = scope;
-        else if (old != "runtime" && scope == "development")
-            rows[key] = "development";
-    }
-
-    protected override Parsed<List<PackageRecord>> Parse(object raw)
-    {
-        var rows = new Dictionary<(string Source, string Name, string Version), string>();
-        foreach (var path in (List<string>)raw)
-        {
-            var name = Path.GetFileName(path);
-            if (name.Equals("package-lock.json", StringComparison.OrdinalIgnoreCase)
-                || name.Equals("npm-shrinkwrap.json", StringComparison.OrdinalIgnoreCase))
-                ParseNpm(path, rows);
-            else if (name.Equals("Pipfile.lock", StringComparison.OrdinalIgnoreCase))
-                ParsePipfile(path, rows);
-            else if (name.Equals("poetry.lock", StringComparison.OrdinalIgnoreCase))
-                ParsePoetry(path, rows);
-            else if (name.Equals("Cargo.lock", StringComparison.OrdinalIgnoreCase))
-                ParseCargo(path, rows);
-            else if (name.Equals("composer.lock", StringComparison.OrdinalIgnoreCase))
-                ParseComposer(path, rows);
-            else if (name.Equals("packages.lock.json", StringComparison.OrdinalIgnoreCase))
-                ParseNuget(path, rows);
-            else if (name.Equals("Gemfile.lock", StringComparison.OrdinalIgnoreCase))
-                ParseRuby(path, rows);
-            else if (name.Equals("gradle.lockfile", StringComparison.OrdinalIgnoreCase))
-                ParseGradle(path, rows);
+            else if (opened == limits.Directories) _skipped.Stop($"폴더 수 한도({limits.Directories}개)");   // 이미 찾은 잠금 파일은 마저 읽는다
             else
-                ParseRequirements(path, rows);
-            if (rows.Count > MaxPackages)
-                throw new InvalidOperationException("프로젝트 의존성 수 한도에 도달했습니다.");
+            {
+                opened++;
+                foreach (var child in Open(area, entry.Path, depth, roots)) areas.Enqueue(child);
+            }
+            var started = now;
+            now = clock();
+            area.Time += now - started;
+            if (area.Pending.Count > 0 && area.Found.Count <= limits.Packages)   // 이 구역만으로 한도를 넘었으면 더 볼 것이 없다
+            {
+                if (area.Lockfiles > limits.AreaLockfiles || area.Time > limits.AreaTime) late.Enqueue(new Queue<Area>([area]));
+                else areas.Enqueue(area);
+            }
+            if (areas.Count > 0) queue.Enqueue(areas);
         }
-        return rows.OrderBy(x => x.Key.Source).ThenBy(x => x.Key.Name).ThenBy(x => x.Key.Version)
-            .Select(x => new PackageRecord(x.Key.Source, x.Key.Name, x.Key.Version, "", "library", x.Value)).ToList();
     }
 
-    private static void ParseNpm(string path, Dictionary<(string Source, string Name, string Version), string> rows)
+    private Area NewArea(string root, DirectoryEntry start, int depth)
     {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
+        var area = new Area(root, start, depth);
+        _areas.Add(area);
+        return area;
+    }
+
+    /// <summary>폴더 안의 것을 구역의 차례에 올린다. 경로 바로 아래의 폴더는 새 구역으로 돌려준다.</summary>
+    private IEnumerable<Area> Open(Area area, string directory, int depth, HashSet<string> roots)
+    {
+        var entries = List(directory, room: limits.Directories + limits.Lockfiles - area.Pending.Count);   // 그 뒤의 것은 한도에 걸려 차례가 오지 않는다
+        foreach (var file in entries.Where(entry => !entry.IsDirectory)) area.Pending.Enqueue((file, depth));
+        // 훑을 경로가 다른 경로 안에 있어도 두 번 훑지 않는다
+        var folders = entries.Where(entry => entry.IsDirectory && !roots.Contains(entry.Path)).ToArray();
+        if (depth == 0) return folders.Select(folder => NewArea(area.Root, folder, 1)).ToArray();
+        if (depth < limits.Depth)
+            foreach (var folder in folders) area.Pending.Enqueue((folder, depth + 1));
+        else if (folders.Length > 0) Skip(TooDeep, directory, folders.Length);
+        return [];
+    }
+
+    /// <summary>훑을 하위 폴더와 잠금 파일을 앞에서부터 room 개. 읽다가 실패하면 그때까지 읽은 것을 쓴다.</summary>
+    private SortedSet<DirectoryEntry> List(string directory, int room)
+    {
+        var entries = new SortedSet<DirectoryEntry>(FilesFirst);
         try
         {
-            using var doc = JsonDocument.Parse(raw);
-            var rootScopes = new Dictionary<string, string>(StringComparer.Ordinal);
-            var manifestPath = Path.Combine(Path.GetDirectoryName(path)!, "package.json");
-            var manifest = File.Exists(manifestPath) ? ReadSmall(manifestPath) : null;
-            if (manifest is not null)
+            var count = 0;
+            foreach (var entry in scanner.Entries(directory))
             {
-                using var package = JsonDocument.Parse(manifest);
-                foreach (var (field, scope) in new[] { ("dependencies", "runtime"), ("optionalDependencies", "runtime"), ("devDependencies", "development") })
-                    if (package.RootElement.TryGetProperty(field, out var deps) && deps.ValueKind == JsonValueKind.Object)
-                        foreach (var dep in deps.EnumerateObject())
-                            if (scope == "runtime" || !rootScopes.ContainsKey(dep.Name)) rootScopes[dep.Name] = scope;
-            }
-            if (doc.RootElement.TryGetProperty("packages", out var packages) && packages.ValueKind == JsonValueKind.Object
-                && packages.EnumerateObject().Any())
-            {
-                foreach (var entry in packages.EnumerateObject())
+                if (count++ == limits.Listing)
                 {
-                    if (entry.Name.Length == 0 || !entry.Value.TryGetProperty("version", out var versionNode)) continue;
-                    var version = ExactVersion(versionNode.GetString());
-                    if (version.Length == 0) continue;
-                    string packageName = entry.Value.TryGetProperty("name", out var nameNode) ? nameNode.GetString() ?? "" : "";
-                    if (packageName.Length == 0)
-                    {
-                        var marker = "/node_modules/";
-                        var normalized = entry.Name.Replace('\\', '/');
-                        packageName = normalized.StartsWith("node_modules/", StringComparison.Ordinal)
-                            ? normalized["node_modules/".Length..]
-                            : normalized.LastIndexOf(marker, StringComparison.Ordinal) >= 0
-                                ? normalized[(normalized.LastIndexOf(marker, StringComparison.Ordinal) + marker.Length)..] : "";
-                    }
-                    var topLevel = entry.Name.StartsWith("node_modules/", StringComparison.Ordinal)
-                        && !entry.Name.Contains("/node_modules/", StringComparison.Ordinal);
-                    var scope = topLevel && rootScopes.TryGetValue(packageName, out var direct) ? direct
-                        : entry.Value.TryGetProperty("dev", out var dev) && dev.ValueKind == JsonValueKind.True ? "development"
-                        : entry.Value.TryGetProperty("dev", out dev) && dev.ValueKind == JsonValueKind.False ? "runtime" : "unknown";
-                    Add(rows, "npm", packageName, version, scope);
+                    Skip(TooManyEntries, directory);
+                    break;
                 }
+                // 점으로 시작하는 폴더는 도구의 설정·캐시다(.git, .venv, .cargo, .vscode-server …)
+                if (entry.IsDirectory ? entry.Name.StartsWith('.') || SkippedFolders.Contains(entry.Name) : !Lockfiles.IsLockfile(entry.Name)) continue;
+                entries.Add(entry);
+                if (entries.Count > room) entries.Remove(entries.Max!);
             }
-            else if (doc.RootElement.TryGetProperty("dependencies", out var deps))
-                VisitNpm(deps, false, rootScopes, rows, true);
+            _readable = true;
         }
-        catch (JsonException ex) { throw new InvalidOperationException("프로젝트 잠금 파일을 해석하지 못했습니다.", ex); }
+        catch (Exception ex) when (AccessFailure.Is(ex)) { Skip(UnreadableDirectory, directory); }
+        return entries;
     }
 
-    private static void VisitNpm(JsonElement deps, bool inheritedDev, Dictionary<string, string> rootScopes,
-        Dictionary<(string Source, string Name, string Version), string> rows, bool topLevel)
+    private void Read(Area area, DirectoryEntry file)
     {
-        if (deps.ValueKind != JsonValueKind.Object) return;
-        foreach (var entry in deps.EnumerateObject())
-        {
-            var item = entry.Value;
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            var version = item.TryGetProperty("version", out var v) ? ExactVersion(v.GetString()) : "";
-            var isDev = item.TryGetProperty("dev", out var dev) && dev.ValueKind == JsonValueKind.True;
-            var scope = topLevel && rootScopes.TryGetValue(entry.Name, out var direct) ? direct
-                : isDev || inheritedDev ? "development"
-                : item.TryGetProperty("dev", out dev) && dev.ValueKind == JsonValueKind.False ? "runtime" : "unknown";
-            Add(rows, "npm", entry.Name, version, scope);
-            if (item.TryGetProperty("dependencies", out var nested))
-                VisitNpm(nested, inheritedDev || isDev, rootScopes, rows, false);
-        }
-    }
-
-    private static void ParsePipfile(string path, Dictionary<(string Source, string Name, string Version), string> rows)
-    {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
         try
         {
-            using var doc = JsonDocument.Parse(raw);
-            foreach (var (section, scope) in new[] { ("default", "runtime"), ("develop", "development") })
-                if (doc.RootElement.TryGetProperty(section, out var packages) && packages.ValueKind == JsonValueKind.Object)
-                    foreach (var package in packages.EnumerateObject())
-                    {
-                        var pinned = package.Value.ValueKind == JsonValueKind.Object
-                            && package.Value.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
-                        var version = ExactVersion(pinned.StartsWith("==", StringComparison.Ordinal) ? pinned[2..] : "");
-                        Add(rows, "pypi", Pep503.Replace(package.Name, "-").ToLowerInvariant(), version, scope);
-                    }
+            if (scanner.ReadBytes(file.Path, limits.FileBytes) is not { } content) return;
+            var (packages, rejected) = Lockfiles.Parse(new Lockfile(file.Name, Lockfiles.Decode(content), Manifest(file)));
+            if (rejected > 0) Skip(Unverified, file.Path, rejected);
+            foreach (var (package, scope) in packages) Add(area, package, scope);
         }
-        catch (JsonException ex) { throw new InvalidOperationException("Python 잠금 파일을 해석하지 못했습니다.", ex); }
+        catch (FileTooLargeException) { Skip(TooLarge, file.Path); }
+        catch (Exception ex) when (AccessFailure.Is(ex)) { Skip(UnreadableFile, file.Path); }
+        // 파일 하나가 나머지 프로젝트의 수집을 막지 않는다. 메모리 부족은 이 파일 탓이 아니라서, 넘기면 남은 파일도 모두 같은 이유로 건너뛴다
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Skip(Unparsable, file.Path); }
     }
 
-    private static void ParsePoetry(string path, Dictionary<(string Source, string Name, string Version), string> rows)
+    private string Manifest(DirectoryEntry file)
     {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        var blocks = Regex.Split(raw, @"(?m)^\[\[package\]\]\s*$").Skip(1).ToList();
-        if (blocks.Count == 0) throw new InvalidOperationException("Poetry 잠금 파일을 해석하지 못했습니다.");
-        foreach (var block in blocks)
-        {
-            var name = Regex.Match(block, "(?m)^name\\s*=\\s*[\"']([^\"']+)[\"']\\s*$");
-            var version = Regex.Match(block, "(?m)^version\\s*=\\s*[\"']([^\"']+)[\"']\\s*$");
-            if (!name.Success || !version.Success)
-                throw new InvalidOperationException("Poetry 잠금 파일에 패키지 이름 또는 버전이 없습니다.");
-            var groups = Regex.Match(block, "(?m)^groups\\s*=\\s*\\[([^]]*)\\]");
-            var oldCategory = Regex.Match(block, "(?m)^category\\s*=\\s*[\"']([^\"']+)[\"']");
-            var groupNames = groups.Success ? Regex.Matches(groups.Groups[1].Value, "[\"']([^\"']+)[\"']")
-                .Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal) : new HashSet<string>();
-            var scope = groupNames.Contains("main") || oldCategory.Success && oldCategory.Groups[1].Value == "main" ? "runtime"
-                : groupNames.Count > 0 && groupNames.IsSubsetOf(new[] { "dev", "test", "docs", "lint" }.ToHashSet()) ? "development" : "unknown";
-            Add(rows, "pypi", Pep503.Replace(name.Groups[1].Value, "-").ToLowerInvariant(),
-                ExactVersion(version.Groups[1].Value), scope);
-        }
+        if (!Lockfiles.HasManifest(file.Name)) return "";
+        try { return Lockfiles.Decode(scanner.ReadBytes(file.Path[..^file.Name.Length] + "package.json", limits.FileBytes)); }
+        catch (Exception ex) when (AccessFailure.Is(ex)) { return ""; }   // 의존성의 범위만 덜 정확해진다
     }
 
-    private static void ParseRequirements(string path, Dictionary<(string Source, string Name, string Version), string> rows)
+    private void Add(Area area, Dependency package, string scope)
     {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        var stem = Path.GetFileNameWithoutExtension(path);
-        var scope = Regex.IsMatch(stem, @"(?:^|[-_.])(dev|test|lint|docs|ci)(?:$|[-_.])", RegexOptions.IgnoreCase)
-            ? "development" : "runtime";
-        foreach (var line in raw.Split('\n'))
-        {
-            if (line.Contains(';')) continue;  // 환경 조건은 현재 호스트에서 평가할 수 없다.
-            var match = Requirement.Match(line);
-            if (match.Success)
-                Add(rows, "pypi", Pep503.Replace(match.Groups[1].Value, "-").ToLowerInvariant(),
-                    ExactVersion(match.Groups[2].Value), scope);
-        }
+        area.Found.Add(package);
+        // 여러 프로젝트가 같은 버전을 쓰면 실행 범위가 이긴다
+        if (!_scopes.TryAdd(package, scope) && Priority(scope) > Priority(_scopes[package])) _scopes[package] = scope;
     }
 
-    private static void ParseCargo(string path, Dictionary<(string Source, string Name, string Version), string> rows)
-    {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        var blocks = Regex.Split(raw, @"(?m)^\[\[package\]\]\s*$").Skip(1).ToList();
-        if (blocks.Count == 0) throw new InvalidOperationException("Cargo 잠금 파일을 해석하지 못했습니다.");
-        foreach (var block in blocks)
-        {
-            var name = Regex.Match(block, "(?m)^name\\s*=\\s*[\"']([^\"']+)[\"']\\s*$");
-            var version = Regex.Match(block, "(?m)^version\\s*=\\s*[\"']([^\"']+)[\"']\\s*$");
-            var source = Regex.Match(block, "(?m)^source\\s*=\\s*[\"']([^\"']+)[\"']\\s*$");
-            if (source.Success && name.Success && version.Success)
-                Add(rows, "cargo", name.Groups[1].Value, ExactVersion(version.Groups[1].Value), "unknown");
-        }
-    }
+    private static int Priority(string scope) => scope switch { Lockfiles.Runtime => 2, Lockfiles.Development => 1, _ => 0 };
 
-    private static void ParseComposer(string path, Dictionary<(string Source, string Name, string Version), string> rows)
-    {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        try
-        {
-            using var doc = JsonDocument.Parse(raw);
-            foreach (var (section, scope) in new[] { ("packages", "runtime"), ("packages-dev", "development") })
-                if (doc.RootElement.TryGetProperty(section, out var packages) && packages.ValueKind == JsonValueKind.Array)
-                    foreach (var package in packages.EnumerateArray())
-                    {
-                        var name = package.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                        var version = package.TryGetProperty("version", out var v) ? v.GetString() : null;
-                        Add(rows, "composer", name.ToLowerInvariant(), ExactVersion(version), scope);
-                    }
-        }
-        catch (JsonException ex) { throw new InvalidOperationException("Composer 잠금 파일을 해석하지 못했습니다.", ex); }
-    }
+    /// <summary>의존성 수 한도만큼 고른다. 훑을 때처럼 경로끼리, 한 경로 안에서는 구역끼리 번갈아 이름순으로 하나씩 담는다.</summary>
+    private IEnumerable<Dependency> FairShare() =>
+        InTurns(_areas.GroupBy(area => area.Root).Select(root => InTurns(root.Select(area => area.Found.Order())))).Distinct().Take(limits.Packages);
 
-    private static void ParseNuget(string path, Dictionary<(string Source, string Name, string Version), string> rows)
-    {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        try
-        {
-            using var doc = JsonDocument.Parse(raw);
-            if (!doc.RootElement.TryGetProperty("dependencies", out var frameworks)
-                || frameworks.ValueKind != JsonValueKind.Object) return;
-            foreach (var framework in frameworks.EnumerateObject())
-            {
-                if (framework.Value.ValueKind != JsonValueKind.Object) continue;
-                foreach (var package in framework.Value.EnumerateObject())
-                {
-                    var entry = package.Value;
-                    if (entry.ValueKind != JsonValueKind.Object) continue;
-                    var version = entry.TryGetProperty("resolved", out var resolved) ? resolved.GetString()
-                        : entry.TryGetProperty("resolvedVersion", out resolved) ? resolved.GetString() : null;
-                    Add(rows, "nuget", package.Name.ToLowerInvariant(), ExactVersion(version), "unknown");
-                }
-            }
-        }
-        catch (JsonException ex) { throw new InvalidOperationException("NuGet 잠금 파일을 해석하지 못했습니다.", ex); }
-    }
-
-    private static void ParseRuby(string path, Dictionary<(string Source, string Name, string Version), string> rows)
-    {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        var inSpecs = false;
-        var foundSpecs = false;
-        foreach (var line in raw.Split('\n'))
-        {
-            if (line == "  specs:") { inSpecs = true; foundSpecs = true; continue; }
-            if (inSpecs && line.Length > 0 && !line.StartsWith("    ", StringComparison.Ordinal)) inSpecs = false;
-            if (!inSpecs) continue;
-            var match = Regex.Match(line, @"^    ([A-Za-z0-9][A-Za-z0-9_.-]*) \(([^)]+)\)$");
-            if (match.Success)
-                Add(rows, "rubygems", match.Groups[1].Value.ToLowerInvariant(), ExactVersion(match.Groups[2].Value), "unknown");
-        }
-        if (!foundSpecs) throw new InvalidOperationException("Gem 잠금 파일을 해석하지 못했습니다.");
-    }
-
-    private static void ParseGradle(string path, Dictionary<(string Source, string Name, string Version), string> rows)
-    {
-        var raw = ReadSmall(path);
-        if (raw is null) return;
-        foreach (var original in raw.Split('\n'))
-        {
-            var line = original.Trim();
-            if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal) || !line.Contains('=')) continue;
-            var pair = line.Split('=', 2);
-            var coordinate = pair[0].Split(':');
-            if (coordinate.Length < 3) continue;
-            var packageName = string.Join(":", coordinate[..^1]);
-            var version = ExactVersion(coordinate[^1]);
-            var scopes = pair[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(value => value.ToLowerInvariant()).ToArray();
-            var devOnly = scopes.Length > 0 && scopes.All(value =>
-                value.StartsWith("test", StringComparison.Ordinal) || value.StartsWith("dev", StringComparison.Ordinal)
-                || value.StartsWith("development", StringComparison.Ordinal) || value.StartsWith("androidtest", StringComparison.Ordinal));
-            var runtime = scopes.Any(value => value.Contains("runtimeclasspath", StringComparison.Ordinal)
-                || value.Contains("compileclasspath", StringComparison.Ordinal) || value.Contains("runtimeonly", StringComparison.Ordinal)
-                || value.Contains("implementation", StringComparison.Ordinal) || value.Contains("api", StringComparison.Ordinal));
-            Add(rows, "maven", packageName, version, devOnly ? "development" : runtime ? "runtime" : "unknown");
-        }
-    }
+    /// <summary>묶음마다 첫째 것을 먼저, 그다음 둘째 것을 늘어놓는다.</summary>
+    private static IEnumerable<Dependency> InTurns(IEnumerable<IEnumerable<Dependency>> groups) =>
+        groups.SelectMany(group => group.Select((package, rank) => (rank, package))).OrderBy(turn => turn.rank).ThenBy(turn => turn.package).Select(turn => turn.package);
 }

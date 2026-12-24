@@ -16,8 +16,9 @@ public interface IPlatformProfile
 }
 
 /// <param name="projectScanRoots">관리자가 정한 프로젝트 스캔 경로. null 이면 defaultScanRoots 를 훑고, 빈 목록이면 스캔을 끈다.</param>
-public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runner, INetworkProbe probe,
-    IReadOnlyList<string>? projectScanRoots, IReadOnlyList<string> defaultScanRoots) : IPlatformProfile
+/// <param name="trace">수집하며 건너뛴 경로를 남길 곳.</param>
+public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runner, INetworkProbe probe, IDirectoryScanner directories,
+    IReadOnlyList<string>? projectScanRoots, IReadOnlyList<string> defaultScanRoots, Action<string>? trace = null) : IPlatformProfile
 {
     private readonly bool _scansProjects = projectScanRoots is not { Count: 0 };
 
@@ -35,7 +36,7 @@ public sealed class WindowsProfile(IRegistryReader registry, ICommandRunner runn
             new WinRegistrySoftware(registry), new WinHotfixSoftware(runner),
             new WinInterfaces(probe), new WinPorts(probe), new WinHardware(runner),
         };
-        if (_scansProjects) collectors.Add(new ProjectDependencySoftware(projectScanRoots, defaultScanRoots));
+        if (_scansProjects) collectors.Add(new ProjectDependencySoftware(directories, projectScanRoots, defaultScanRoots, trace));
         return collectors;
     }
 

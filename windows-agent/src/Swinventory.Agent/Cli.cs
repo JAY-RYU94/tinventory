@@ -10,12 +10,12 @@ namespace Swinventory.Agent;
 
 /// <summary>모든 외부 접근(레지스트리·명령·네트워크·HTTP·시계·입출력)을 주입할 수 있다(테스트용).</summary>
 public sealed record CliRuntime(
-    IRegistryReader Registry, ICommandRunner Runner, INetworkProbe Probe, Func<AgentConfig, IHttpClient> Http, bool IsWindows,
+    IRegistryReader Registry, ICommandRunner Runner, INetworkProbe Probe, IDirectoryScanner Directories, Func<AgentConfig, IHttpClient> Http, bool IsWindows,
     Action<TimeSpan> Sleep, IReadOnlyDictionary<string, string> Env, TextReader In, TextWriter Out, TextWriter Err, string? LogFile,
     Func<DateTimeOffset> Clock, Func<string> Hostname, IReadOnlyList<string> DefaultScanRoots)
 {
     public static CliRuntime Default() => new(
-        new WindowsRegistryReader(), new ProcessCommandRunner(), new SystemNetworkProbe(),
+        new WindowsRegistryReader(), new ProcessCommandRunner(), new SystemNetworkProbe(), new LocalDirectoryScanner(),
         cfg => new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation), OperatingSystem.IsWindows(),
         Thread.Sleep, Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
             .Where(e => e.Key is string s && s.StartsWith("SWINV_", StringComparison.Ordinal))
@@ -25,7 +25,8 @@ public sealed record CliRuntime(
         () => DateTimeOffset.UtcNow, Dns.GetHostName,   // Environment.MachineName 은 15자에서 잘린 NetBIOS 이름이다
         ProjectDependencySoftware.DefaultRoots());
 
-    public WindowsProfile Profile(IReadOnlyList<string>? scanRoots = null) => new(Registry, Runner, Probe, scanRoots, DefaultScanRoots);
+    public WindowsProfile Profile(IReadOnlyList<string>? scanRoots = null, Action<string>? trace = null) =>
+        new(Registry, Runner, Probe, Directories, scanRoots, DefaultScanRoots, trace);
 
     public ServerApi Connect(AgentConfig cfg, AgentLog log) => new(cfg.RequireServer(), Http(cfg), cfg.Timeout, Clock, log.Redactor);
 }
@@ -48,8 +49,9 @@ public static class Cli
           enroll    --token-stdin 으로 받은 등록 토큰을 이 서버 전용 토큰으로 바꿔 stdout 에 출력(설치 스크립트가 쓴다)
 
         옵션: --config <파일>  --server-url <URL>  --json-dir <디렉터리>  --spool-path <디렉터리>
-              --interval <초>  --max-runs <횟수>  --token-stdin  -v  --help
+              --interval <초>  --max-runs <횟수>  --token-stdin  --help
               --require-delivery   collect 에서 서버에 닿지 않아 스풀에만 보관했으면 5 로 끝낸다
+              -v, --verbose        프로젝트 스캔이 건너뛴 경로도 로그에 남긴다(서버로 보내지는 않는다)
         종료 코드: 0 성공(스풀 보관 포함) · 1 실패 · 2 설정 오류 · 3 미지원 플랫폼·등록 중 서버 연결 실패
                    4 서버 거절·이미 등록된 서버 · 5 보내지 못한 스냅샷이 남음 · 6 토큰 거부
         """;
@@ -63,6 +65,7 @@ public static class Cli
         public int? MaxRuns;
         public bool TokenStdin;
         public bool RequireDelivery;
+        public bool Verbose;
         public bool Help;
     }
 
@@ -82,7 +85,7 @@ public static class Cli
                 case "--max-runs": options.MaxRuns = (int)Number(args[i], Next(), 1, int.MaxValue); break;
                 case "--token-stdin": options.TokenStdin = true; break;
                 case "--require-delivery": options.RequireDelivery = true; break;
-                case "-v": case "--verbose": break;
+                case "-v": case "--verbose": options.Verbose = true; break;
                 case "-h": case "--help": options.Help = true; break;
                 case "collect": case "print": case "flush": case "run": case "doctor": case "enroll":
                     if (options.Command is not null) throw new ArgumentException("명령은 하나만 지정합니다");
@@ -116,7 +119,7 @@ public static class Cli
         var sinks = new List<ILogSink>();
         if (options.Command != "doctor") sinks.Add(new ConsoleSink(rt.Err));   // doctor 는 결과를 표로 보여 준다
         if (rt.LogFile is { } file) sinks.Add(new RotatingFileSink(file));
-        var log = new AgentLog(rt.Clock, sinks.ToArray());
+        var log = new AgentLog(rt.Clock, sinks.ToArray()) { Verbose = options.Verbose };
         return ExitCode(() => Execute(options, rt, log), log);
     }
 
@@ -204,7 +207,7 @@ public static class Cli
     private static Snapshot Take(AgentConfig cfg, CliRuntime rt, AgentLog log)
     {
         var version = typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0";
-        var snapshot = new SnapshotOrchestrator(rt.Profile(cfg.ProjectScanRoots), rt.Clock, rt.Hostname, version).Collect();
+        var snapshot = new SnapshotOrchestrator(rt.Profile(cfg.ProjectScanRoots, log.Debug), rt.Clock, rt.Hostname, version).Collect();
         foreach (var (name, error) in snapshot.Errors) log.Warning($"수집기 실패(계속 진행): {name}: {error}");
         foreach (var (name, reason) in snapshot.Warnings) log.Warning($"일부만 수집함(계속 진행): {name}: {reason}");
         return snapshot;
