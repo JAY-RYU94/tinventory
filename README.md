@@ -442,6 +442,14 @@ e2e 는 실제로 패키지를 설치/제거한 뒤 재수집해 이벤트를 �
 
 GitHub Actions는 푸시와 PR에서 에이전트와 수집 계약, SQLite·PostgreSQL 서버, 프런트엔드 번들, Chromium 화면을 검증한다. 로컬 화면 테스트에는 `ui-test` 의존성을 설치하고 `python -m playwright install chromium`을 실행한 뒤 `python -m pytest tests/ui`를 사용한다.
 
+### 외부 의존성 올리기
+
+파이썬 패키지, 컨테이너 이미지, GitHub Actions 는 해시로 고정돼 있어 다시 빌드해도 같은 것이 들어간다. 저절로 올라가지 않으므로 주기적으로 직접 올린다.
+
+- 파이썬 패키지: `make lock UPGRADE=1`([uv](https://docs.astral.sh/uv/) 필요)로 `requirements/*.txt` 를 다시 만든다. `pyproject.toml` 의 최소 버전을 바꿨을 때는 `make lock` 만 실행한다.
+- 이미지: `docker buildx imagetools inspect <이미지:태그>` 의 다이제스트로 `Dockerfile`·`docker-compose.yml`·`windows-agent/build.sh` 등을 함께 바꾼다.
+- 고정이 풀리거나 서로 어긋나면 `tests/test_supply_chain.py` 가 실패한다.
+
 ## 디렉터리
 
 ```
