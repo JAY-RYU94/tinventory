@@ -666,7 +666,7 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # IP: 충돌만 + 검색 — 주소(URL)에 남고 새로 고쳐도 유지된다
     open_route(page, site.base, "#/network")
     page.get_by_label("IP·MAC 검색").fill("10.20")
-    page.get_by_label("충돌만").check()
+    page.get_by_label("충돌만").click()
     expect(page.get_by_text("IP 충돌", exact=False).first).to_be_visible()
     q = csv_query(page)
     assert q == {"q": ["10.20"], "conflicts": ["true"], "format": ["csv"]}, q
