@@ -122,6 +122,13 @@ def test_kernel_state_tracks_latest_installed_and_reboot(service, repo):
     assert [x["version"] for x in repo.host_detail("h1")["kernels"]] == ["5.15-100", "5.15-91"]
 
 
+def test_latest_installed_is_not_a_kernel_of_another_flavor(service, repo):
+    """Oracle Linux 는 번호를 따로 매기는 커널 둘을 함께 깐다. 섞어서 고르면 재부팅해도 바뀌지 않을 커널이 최신으로 보인다."""
+    rhck, uek = "5.14.0-427.el9.x86_64", "5.15.0-205.149.5.1.el9uek.x86_64"
+    service.ingest(make_snapshot(kernel=rhck, installed=[uek, rhck]))
+    assert repo.host_detail("h1")["kernel"]["latest_installed"] == rhck
+
+
 def test_ingest_normalizes_timestamps_and_updates_host(service, repo, clock):
     service.ingest(make_snapshot(hostname="old"))
     clock.advance(hours=3)

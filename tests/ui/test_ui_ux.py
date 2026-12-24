@@ -1637,7 +1637,7 @@ def test_kernels_policy_filters_are_disabled_with_a_link_when_no_policy_exists(s
     expect(page.get_by_role("option", name="하한선 준수만", exact=True)).to_be_disabled()
     link = page.get_by_role("link", name="설정에서 지정")
     expect(link).to_have_attribute("href", "#/settings")
-    call(site.base, "/v1/settings/kernel-policy", method="PUT", body={"rules": [{"os_family": "debian", "min_kernel": "5.15.0-100"}]})
+    call(site.base, "/v1/settings/kernel-policy", method="PUT", body={"rules": [{"os": "debian", "min_kernel": "5.15.0-100"}]})
     try:
         open_route(page, site.base, "#/kernels")
         grid_trigger(page, "하한선 준수 여부").click()

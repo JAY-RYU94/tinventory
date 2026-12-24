@@ -38,7 +38,7 @@ def build_facts(repo: InventoryRepository, policy: KernelPolicy, *, now: datetim
     os_counts: dict[str, int] = defaultdict(int)
     for h in hosts:
         status = "stale" if h["last_seen"] < cutoff else ("error" if h["last_errors"] else "ok")
-        minimum, compliant = policy.evaluate(h["os_family"], h["running"])
+        _, minimum, compliant = policy.evaluate(h)
         totals[status] += 1
         totals["reboot_required"] += bool(h["reboot_required"])
         team = by_team[team_of(h)]

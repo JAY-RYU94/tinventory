@@ -80,7 +80,7 @@ def test_csharp_second_snapshot_produces_exactly_the_expected_events(client):
 def test_csharp_snapshot_resent_unchanged_is_duplicate_and_kernel_policy_applies_to_windows(client):
     client.post("/v1/ingest", json=load(V1), headers=ING)
     assert client.post("/v1/ingest", json=load(V1), headers=ING).json()["status"] == "duplicate"
-    client.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "windows", "min_kernel": "10.0.20348.2500"}]},
+    client.put("/v1/settings/kernel-policy", json={"rules": [{"os": "windows", "min_kernel": "10.0.20348.2500"}]},
                headers={"Authorization": "Bearer adm"})
     rows = client.get("/v1/kernels/hosts", headers=RD).json()
     assert [(r["os_family"], r["min_kernel"], r["compliant"]) for r in rows] == [("windows", "10.0.20348.2500", False)]

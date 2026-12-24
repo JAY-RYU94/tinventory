@@ -352,7 +352,7 @@ def test_lone_surrogates_are_removed_from_collected_text(client):
     ("PUT", "/v1/hosts/h1/tags", {"team": LONE_SURROGATE}), ("PUT", "/v1/hosts/h1/tags", {LONE_SURROGATE: "x"}), ("PUT", "/v1/hosts/h1/tags", {LONE_SURROGATE: 5}),
     ("POST", "/v1/assets", {"asset_no": "A-1", "kind": LONE_SURROGATE}),
     ("PUT", "/v1/network/ip-ranges", {"ranges": [{"cidr": LONE_SURROGATE, "name": "x"}]}),
-    ("PUT", "/v1/settings/kernel-policy", {"rules": [{"os_family": LONE_SURROGATE, "min_kernel": "5"}]}),
+    ("PUT", "/v1/settings/kernel-policy", {"rules": [{"os": LONE_SURROGATE, "min_kernel": "5"}]}),
 ])
 def test_lone_surrogates_in_admin_input_are_a_422_not_a_500(client, method, path, body):
     accepted(client, body_of())

@@ -49,8 +49,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return host
 
     def with_compliance(row: dict[str, Any], policy: KernelPolicy) -> dict[str, Any]:
-        """커널 하한선 판정(실행 중 커널 기준). 정책이 없거나 커널 정보가 없으면 compliant 는 None."""
-        row["min_kernel"], row["compliant"] = policy.evaluate(row.get("os_family"), row.get("running"))
+        """커널 하한선 판정(실행 중 커널 기준). 맞는 규칙이 없거나 커널 정보가 없으면 compliant 는 None."""
+        row["kernel_rule"], row["min_kernel"], row["compliant"] = policy.evaluate(row)
         return row
 
     @router.get("/overview", dependencies=read)
@@ -68,7 +68,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             if ip is not None and ip not in h["ips"]:
                 continue
             with_status(h, cutoff)
-            h["min_kernel"], h["kernel_compliant"] = policy.evaluate(h["os_family"], h["running"])
+            h["kernel_rule"], h["min_kernel"], h["kernel_compliant"] = policy.evaluate(h)
             out.append(h)
         assets.annotate(out)
         needle = (q or "").strip().lower()   # 자산번호·도메인은 annotate 로 붙는 열이라 q·status 는 그 뒤에 거른다
@@ -89,8 +89,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         detail["ports"] = [annotate_port(p) for p in detail["ports"]]
         detail["asset"] = assets.book().host_view(host_id)
         if detail["kernel"]:
-            minimum, compliant = load_policy().evaluate(detail["host"]["os_family"], detail["kernel"]["running"])
-            detail["kernel"].update(min_kernel=minimum, compliant=compliant)
+            rule, minimum, compliant = load_policy().evaluate({**detail["host"], "running": detail["kernel"]["running"]})
+            detail["kernel"].update(kernel_rule=rule, min_kernel=minimum, compliant=compliant)
         return detail
 
     @router.get("/hosts/{host_id}/snapshots", dependencies=admin)
@@ -132,7 +132,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
 
     @router.get("/kernels/hosts", dependencies=read, response_model=None)
     def kernel_hosts(reboot_required: bool | Literal["unknown"] | None = Query(None, description="unknown=판정 불가(실행 중 커널이 설치 목록에 없음)"),
-                     running: str | None = None, compliant: bool | None = None,
+                     running: str | None = None,
+                     compliant: bool | Literal["unknown"] | None = Query(None, description="커널 하한선. unknown=판정 안 함(맞는 규칙이 없음)"),
                      platform: str | None = Query(None, pattern="^(windows|linux|unknown)$"),
                      distribution: str | None = Query(None, max_length=255),
                      tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·자산번호 부분 일치(대소문자 무시)"),
@@ -153,10 +154,10 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         needle = (q or "").strip().lower()
         if needle:  # 자산번호는 annotate 로 붙는 열이라 그 뒤에 거른다
             rows = [r for r in rows if _has_text(r, _KERNEL_SEARCH, needle)]
-        if compliant is not None:  # 판정 대상이 아닌 호스트(None)는 어느 쪽 필터에도 포함하지 않는다
-            rows = [r for r in rows if r["compliant"] is compliant]
+        if compliant is not None:
+            rows = [r for r in rows if r["compliant"] is (None if compliant == "unknown" else compliant)]
         if fmt == "csv":
-            return csv_response(rows, ["host_id", "hostname", "os_family", "running", "min_kernel", "compliant",
+            return csv_response(rows, ["host_id", "hostname", "os_family", "running", "kernel_rule", "min_kernel", "compliant",
                                        "latest_installed", "reboot_required", "asset_no", "kind", "domain", "tags"], "kernels-hosts.csv")
         return rows
 

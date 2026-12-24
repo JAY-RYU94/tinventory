@@ -48,6 +48,7 @@ class InventorySection(OverviewSection):
         data = repo.overview(normalize_ts(now - timedelta(hours=self._stale_after_hours)))
         self._assets.annotate(data["recent_events"], book)
         ports = [annotate_port(row) for row in repo.list_ports()]
+        kernels = [policy.evaluate(host).compliant for host in repo.list_hosts() if host["running"]] if policy.active else []
         return {
             **data,
             "stale_after_hours": self._stale_after_hours,
@@ -56,6 +57,6 @@ class InventorySection(OverviewSection):
             "policy_active": policy.active,
             "ip_conflict_count": len(ip_conflicts(repo.list_ips())),                         # 같은 IP 를 둘 이상의 호스트가 쓰는 IP 수
             "notable_exposed_host_count": len({row["host_id"] for row in ports if row["notable"]}),  # 주의 포트를 비루프백 주소로 연 호스트 수
-            "noncompliant_count": sum(1 for host in repo.list_hosts() if policy.evaluate(host["os_family"], host["running"])[1] is False)
-            if policy.active else 0,
+            "noncompliant_count": kernels.count(False),
+            "kernel_unjudged_count": kernels.count(None),                                    # 맞는 하한선 규칙이 없는 호스트 수
         }

@@ -297,7 +297,7 @@ def test_hosts_without_the_new_params_returns_every_host_as_before(seeded):
 
 
 def test_hosts_csv_has_exactly_the_documented_columns_and_values(editable):
-    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
+    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
     r = editable.get("/v1/hosts", params={"format": "csv"}, headers=RD)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert r.headers["content-disposition"] == 'attachment; filename="hosts.csv"'
@@ -361,12 +361,12 @@ def test_kernel_hosts_q_matches_hostname_host_id_and_asset_no(seeded, needle, ex
 
 def test_kernel_hosts_q_applies_to_csv_and_combines_with_other_filters(editable):
     header = editable.get("/v1/kernels/hosts", params={"format": "csv", "q": "web"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
-    assert header == "host_id,hostname,os_family,running,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
+    assert header == "host_id,hostname,os_family,running,kernel_rule,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="web")} == {"web01"}
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="ast-")} == {"web01", "db01"}
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="no-such-host")} == set()
     assert len(csv_rows(editable, "/v1/kernels/hosts")) == 4                           # q 가 없으면 커널 정보가 있는 4대 전부(bare01 은 커널 정보가 없다)
-    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
+    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
     assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="old")) == {"old01"}
     assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="cache")) == set()       # cache01 은 준수
     assert names(get(editable, "/v1/kernels/hosts", reboot_required="true", q="web")) == {"web01"}

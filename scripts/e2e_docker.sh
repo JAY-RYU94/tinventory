@@ -219,7 +219,9 @@ get "/v1/events?type=package_installed&host=$(hid e2e-ubuntu)" \
 
 # 커널 하한선 + AI 리포트 (실제 PostgreSQL, 서버 컨테이너 재생성 후에도 암호화된 키가 복호화되는지까지)
 adm() { curl -fsS -H "Authorization: Bearer e2e-admin" -H "Content-Type: application/json" "$@"; }
-adm -X PUT $API/v1/settings/kernel-policy -d '{"rules":[{"os_family":"debian","min_kernel":"99.0"}]}' >/dev/null
+# 컨테이너의 커널은 이 장비의 것이라 이름(-azure, -linuxkit …)이 장비마다 다르다. 그 이름까지 적은 규칙이라야 판정한다
+running=$(get /v1/kernels | jq_ "d[0]['version']")
+adm -X PUT $API/v1/settings/kernel-policy -d "{\"rules\":[{\"os\":\"debian\",\"min_kernel\":\"99.$running\"}]}" >/dev/null
 nc=$(get /v1/overview | jq_ "d['noncompliant_count']")
 [ "$nc" = "2" ] && pass "커널 하한선: debian 계열(ubuntu·debian) 2대만 미달, rocky 는 규칙 없어 제외" || bad "하한선 미달 수 $nc (2 기대)"
 get "/v1/kernels/hosts?compliant=false" | jq_ "sorted(h['hostname'] for h in d)" | grep -q "e2e-debian.*e2e-ubuntu" && pass "미달 필터 결과가 두 debian 계열 호스트" || bad "미달 필터"
