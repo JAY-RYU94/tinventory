@@ -187,12 +187,15 @@ internal sealed class FakeHttp : IHttpClient
     public void Dispose() => Disposed++;
 }
 
-/// <summary>대역을 빠뜨린 시험이나 결함을 넣은 코드가 바깥 서버에 접속하지 못하게 한다. 에이전트는 접속 실패를 견디므로 예외만으로는 드러나지 않아 outside 로 알린다.</summary>
+/// <summary>대역을 빠뜨린 시험이나 결함을 넣은 코드가 이 컴퓨터와 SWINV_E2E_SERVER 말고 다른 서버에 접속하지 못하게 한다.
+/// 에이전트는 접속 실패를 견디므로 예외만으로는 드러나지 않아 outside 로 알린다.</summary>
 internal sealed class LocalHttp(IHttpClient http, Action<Uri> outside) : IHttpClient
 {
     public HttpResult Request(HttpMethod method, Uri url, IReadOnlyDictionary<string, string> headers, byte[]? body, TimeSpan timeout)
     {
-        if (url.IsLoopback || url.Host == "host.docker.internal") return http.Request(method, url, headers, body, timeout);
+        var chosen = Environment.GetEnvironmentVariable("SWINV_E2E_SERVER");
+        if (url.IsLoopback || (Uri.TryCreate(chosen, UriKind.Absolute, out var server) && server.Authority == url.Authority))
+            return http.Request(method, url, headers, body, timeout);
         outside(url);
         throw new InvalidOperationException("바깥 서버에는 접속하지 않는다");
     }
