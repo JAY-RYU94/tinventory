@@ -1,17 +1,20 @@
+import { eventColumns } from "./cells";
+import { labelOptions, STATUS } from "./labels";
+import { enc } from "./navigation";
 import { SortableGrid } from "./ui-table";
 
 function CollectionHealth({ overview }) {
   const { host_count: total, healthy_count: healthy, error_count: errors, stale_count: stale } = overview;
   const share = (value) => total ? value / total * 100 : 0;
-  const states = [["ok", "정상", healthy], ["error", "수집 오류", errors], ["stale", "수집 끊김", stale]];
+  const counts = { ok: healthy, error: errors, stale };
   return <section className="collection-profile">
     <div className="section-heading"><h2>호스트 수집 상태</h2><span className="muted">총 {total}대</span></div>
     <div className={`health-ring${total ? "" : " no-hosts"}`}
       style={{ "--healthy-end": `${share(healthy)}%`, "--error-end": `${share(healthy + errors)}%` }}>
       <span>수집 정상률<strong>{total ? `${share(healthy).toFixed(1)}%` : "—"}</strong></span>
     </div>
-    <div className="health-legend">{states.map(([state, label, count]) =>
-      <a href={`#/hosts?status=${state}`} key={state}><i className={`health-${state}`} aria-hidden="true" />{label}<strong>{count}대</strong></a>
+    <div className="health-legend">{labelOptions(STATUS).map(([state, label]) =>
+      <a href={`#/hosts?status=${state}`} key={state}><i className={`health-${state}`} aria-hidden="true" />{label}<strong>{counts[state]}대</strong></a>
     )}</div>
   </section>;
 }
@@ -38,25 +41,6 @@ function AssetCoverage({ assets }) {
       </div>;
     })}
   </section>;
-}
-
-export function Distribution({ entries, labelOf, countOf, selected, change, canClick = () => true, mono }) {
-  const max = Math.max(1, ...entries.map(countOf));
-  return <div className="panel">
-    {!entries.length && <div className="empty">데이터가 없습니다.</div>}
-    <div className="bars">{entries.map((entry) => {
-      const label = labelOf(entry);
-      const count = countOf(entry);
-      const active = selected === label;
-      const content = <><span className={mono ? "name mono" : "name"} title={label}>{label}</span>
-        <span className="track" aria-hidden="true"><span className="fill" style={{ width: `${count / max * 100}%` }} /></span>
-        <span className="n">{count}</span></>;
-      return change && canClick(entry) ? <button className={`bar${active ? " active" : ""}`} key={label} type="button"
-        title={`${label} · ${count}호스트`} aria-pressed={selected === undefined ? undefined : active} onClick={() => change(entry)}>
-        {content}
-      </button> : <div className="bar" key={label}>{content}</div>;
-    })}</div>
-  </div>;
 }
 
 export function KernelDistribution({ entries, selected, change }) {
@@ -123,7 +107,7 @@ function VulnerabilityDistribution({ summary }) {
   </section>;
 }
 
-export function Overview({ overview, attention, eventColumns }) {
+export function Overview({ overview, attention }) {
   const columns = [
     { title: "항목", render: (row) => <a href={row.href} className="attention-link">{row.label}</a> },
     { title: "영향", render: (row) => row.detail },
@@ -152,11 +136,11 @@ export function Overview({ overview, attention, eventColumns }) {
       </div>
       <section className="overview-events">
         <SortableGrid frame={{ title: "최근 변경", icon: "events", actions: <a href="#/events" className="button-link">전체 변경 이력</a> }}
-          columns={eventColumns} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
+          columns={eventColumns()} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
       </section>
     </div>
     <VulnerabilityDistribution summary={overview.vulnerability_summary || {}} />
     <h2>실행 중 커널 분포</h2>
-    <KernelDistribution entries={overview.kernel_distribution} change={(version) => { location.hash = `#/kernels?running=${encodeURIComponent(version)}`; }} />
+    <KernelDistribution entries={overview.kernel_distribution} change={(version) => { location.hash = `#/kernels?running=${enc(version)}`; }} />
   </div>;
 }

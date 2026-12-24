@@ -308,6 +308,29 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         context.close(); browser.close()
 
 
+def test_each_impact_count_opens_only_the_hosts_with_that_judgment(app_site):
+    IngestService(app_site["repo"], clock=lambda: app_site["now"]).ingest(Snapshot(host_id="cd" * 16, hostname="patched.corp.example",
+        collected_at=app_site["now"].isoformat(), agent_version="test", os=OsInfo("debian", "Debian 12", "12"), kernel=None,
+        packages=[PackageRecord("dpkg", PRODUCT, "1.2.4", "amd64")], interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
+        collected=["os", "software.dpkg"], errors={}))
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
+        page = context.new_page()
+        for column, judgment, hostname in (("vulnerability-confirmed", "영향 확인", "ui01.corp.example"),
+                                           ("vulnerability-unmatched", "확정 일치 없음", "patched.corp.example")):
+            page.goto(f"{app_site['base']}/#/cves")
+            row = page.locator(".vulnerability-table tbody tr").filter(has_text=CVE_ID)
+            row.locator(f".{column}").get_by_role("link", name="1대", exact=True).click()
+            installed = page.get_by_role("region", name="표 데이터").filter(has_text="소프트웨어 · 설치 버전").locator("tbody tr")
+            expect(installed).to_have_count(1)
+            expect(installed).to_contain_text(judgment)
+            expect(installed.get_by_role("link", name=hostname, exact=True)).to_be_visible()
+        context.close()
+        browser.close()
+
+
 def test_requester_sees_only_the_screens_limited_to_assigned_hosts(app_site):
     IngestService(app_site["repo"], clock=lambda: app_site["now"]).ingest(Snapshot(host_id="cd" * 16, hostname="other.corp.example",
         collected_at=app_site["now"].isoformat(), agent_version="test", os=OsInfo("debian", "Debian 12", "12"), kernel=None, packages=[],

@@ -1,31 +1,28 @@
 import { useState } from "react";
+import { openHostRequest, pendingRequest, registerPreapproval, requestableSoftware } from "./approval-actions";
+import { IMPACT_STATUS, impactLabel, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
+import { enc, hashOf } from "./navigation";
+import { isAdminSession, session } from "./session";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
-const pending = (row) => ["submitted", "reviewing", "needs_changes"].includes(row.request_status);
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
-export const requestableSoftware = (row) => ["business_app", "needs_review"].includes(row.category)
-  && !!String(row.version || "").trim()
-  && ((row.category === "business_app" && row.approval_status === "not_active")
-    || (row.category === "needs_review" && row.approval_status === "classification_required"))
-  && !pending(row);
 
 const softwareOptions = {
   fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table",
   ariaLabel: "설치 소프트웨어 및 승인·취약점 상태", caption: "설치 소프트웨어",
 };
-const categories = {
-  business_app: "업무용 앱", os_package: "OS 패키지",
-  development_dependency: "개발 라이브러리·의존성", needs_review: "분류 확인 필요",
-};
 const approval = { active: "승인됨", not_active: "미승인", not_required: "대상 제외", classification_required: "분류 확인 필요" };
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
 const impacts = { confirmed: 0, needs_review: 1, not_assessed: 2, no_observed_match: 3, not_affected: 4 };
 
-export function softwareColumns({ hostId, role, detailHref, onPreapprove, requestLabel, impactLabel }) {
-  const statusAccess = role === "admin" || role === "request";
+const detailHref = (hostId, row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash });
+
+function softwareColumns(hostId, onPreapproved) {
+  const statusAccess = session.role === "admin" || session.role === "request";
+  const canPreapprove = isAdminSession();
   return [
     { title: "소프트웨어", cls: "software-name", sort: (row) => row.product_name || row.name,
-      render: (row) => <a className="workflow-primary-link" href={detailHref?.(row) || `#/software/${encodeURIComponent(row.name)}`}>
+      render: (row) => <a className="workflow-primary-link" href={detailHref(hostId, row)}>
         {row.product_name || row.name}
       </a> },
     { title: "설치 버전", cls: "software-version", sort: (row) => row.version, render: (row) => row.version || "버전 미기록" },
@@ -35,19 +32,19 @@ export function softwareColumns({ hostId, role, detailHref, onPreapprove, reques
     { title: "의존 범위", cls: "software-scope", sort: (row) => row.dependency_scope || "",
       render: (row) => row.package_type === "library" ? dependencyScopes[row.dependency_scope] || "범위 미확인" : "—" },
     { title: "분류", cls: "software-category",
-      render: (row) => row.category_label || categories[row.category] || row.category || "분류 확인 필요" },
+      render: (row) => row.category_label || productLabel(row.category) },
     { title: "사용 승인", cls: "software-approval", sort: (row) => row.approval_status,
       render: (row) => row.centrally_allowed ? <span className="central-permission">중앙 사전 허용</span> : <>
         {approval[row.approval_status] || "확인 필요"}
-        {onPreapprove && row.version && <button type="button" className="link inline-permission"
+        {canPreapprove && row.version && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
-          onClick={(event) => onPreapprove(row, event.currentTarget)}>사전 허용</button>}
+          onClick={(event) => registerPreapproval(event.currentTarget, onPreapproved, row)}>사전 허용</button>}
       </> },
     { title: "요청 상태", cls: "software-request-state", sort: (row) => row.request_status,
       render: (row) => {
         if (row.request_status) {
-          const href = row.batch_id ? `#/sw-requests/batches/${encodeURIComponent(row.batch_id)}`
-            : row.request_id ? `#/sw-requests/${encodeURIComponent(row.request_id)}` : "";
+          const href = row.batch_id ? `#/sw-requests/batches/${enc(row.batch_id)}`
+            : row.request_id ? `#/sw-requests/${enc(row.request_id)}` : "";
           return href ? <a className="workflow-state-link" href={href}>{requestLabel(row.request_status)}</a>
             : <span className={`workflow-state request-${row.request_status}`}>{requestLabel(row.request_status)}</span>;
         }
@@ -60,8 +57,8 @@ export function softwareColumns({ hostId, role, detailHref, onPreapprove, reques
         const state = row.impact_status === "confirmed" ? " is-confirmed" : "";
         if (!(row.impact_cve_count > 0)) return <span className={`workflow-impact${state}`}>{label}</span>;
         const params = new URLSearchParams({
-          ...(hostId ? { host: hostId } : {}), product_source: row.source || "",
-          product_name: row.name || "", product_arch: row.arch || "", product_version: row.version || "",
+          host: hostId, product_source: row.source || "", product_name: row.name || "",
+          product_arch: row.arch || "", product_version: row.version || "",
         });
         const count = `연결된 CVE ${row.impact_cve_count}건`;
         return <a className={`workflow-impact-link${state}`} href={`#/cves?${params}`} title={count} aria-label={`${label}, ${count}`}>{label}</a>;
@@ -70,8 +67,8 @@ export function softwareColumns({ hostId, role, detailHref, onPreapprove, reques
 }
 
 export function HostSoftware({
-  summary, summaryError, fallback, host, assetNo, hostId, role, requester, allowed, scopeMessage, admin,
-  initialQuery, initialFilter, setLocation, detailHref, onPreapprove, requestLabel, impactLabel, openRequest, searchRef, assetView,
+  summary, summaryError, fallback, hostId, host, assetNo, requester, allowed, scopeMessage,
+  initialQuery, initialFilter, setLocation, onPreapproved, searchRef, assetView,
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState(initialFilter);
@@ -114,12 +111,12 @@ export function HostSoftware({
     if (!["business_app", "needs_review"].includes(row.category)) return "제품 분류를 확인해야 요청할 수 있습니다.";
     if (!String(row.version || "").trim()) return "설치 버전이 확인된 항목만 요청할 수 있습니다.";
     if (row.approval_status === "active") return "현재 유효한 승인이 있습니다.";
-    if (pending(row)) return admin ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
+    if (pendingRequest(row)) return isAdminSession() ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
-  const columns = summary ? softwareColumns({ hostId, role, detailHref, onPreapprove, requestLabel, impactLabel }) : [
-    { title: "패키지", sort: (row) => row.name, render: (row) => <a href={detailHref(row)}>{row.name}</a> },
+  const columns = summary ? softwareColumns(hostId, onPreapproved) : [
+    { title: "패키지", sort: (row) => row.name, render: (row) => <a href={detailHref(hostId, row)}>{row.name}</a> },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version || "-" },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },
     { title: "출처", sort: (row) => row.source, render: (row) => row.source },
@@ -157,7 +154,7 @@ export function HostSoftware({
         }}>현재 화면에 보이는 항목 선택</button>
         <button type="button" data-batch-clear="" disabled={!allowed || !selected.size} onClick={clearSelection}>선택 해제</button>
         <button type="button" className="primary" data-batch-open-request="" disabled={!allowed || !selected.size}
-          onClick={(event) => openRequest([...selected.values()], event.currentTarget, clearSelection)}>선택 항목 승인 요청</button>
+          onClick={(event) => openHostRequest(hostId, host, assetNo, [...selected.values()], event.currentTarget, clearSelection)}>선택 항목 승인 요청</button>
       </div>
       <span className="batch-selection-limit" role="alert">{limitMessage}</span>
       <p className="batch-selection-note">여러 앱을 선택해 묶어서 또는 SW별로 신청할 수 있습니다. 중앙 사전 허용 항목은 자동으로 허용 목록에 표시됩니다.</p>
@@ -168,7 +165,7 @@ export function HostSoftware({
     <GridSelect label="사용 승인" ariaLabel="사용 승인 필터" value={facets.approval}
       options={[["", "모든 승인 상태"], ...Object.entries(approval)]} onChange={(value) => change(query, filter, { ...facets, approval: value })} />
     <GridSelect label="취약점 영향" ariaLabel="취약점 영향 필터" value={facets.impact}
-      options={assetView.impacts} onChange={(value) => change(query, filter, { ...facets, impact: value })} />
+      options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]} onChange={(value) => change(query, filter, { ...facets, impact: value })} />
     <button type="button" className="link table-filter-reset" onClick={() => {
       change("", "", { category: "", approval: "", impact: "" });
       searchRef.current.focus();
@@ -178,7 +175,7 @@ export function HostSoftware({
   return <>
     {!assetView && <p className="asset-context-strip">호스트: {host}{assetNo ? ` · 자산 ${assetNo}` : " · 자산 미등록"}</p>}
     {assetView && <nav className="view-tabs" aria-label="설치 소프트웨어 분류">
-      {[["", "전체"], ...Object.entries(categories)].map(([key, label]) =>
+      {[["", "전체"], ...Object.entries(PRODUCT_CATEGORIES)].map(([key, label]) =>
         <a key={key} href={assetView.href(query, { ...facets, category: key })} data-category={key}
           className={key === facets.category ? "active" : undefined} aria-current={key === facets.category ? "page" : undefined}
           onClick={(event) => { event.preventDefault(); change(query, filter, { ...facets, category: key }); }}>

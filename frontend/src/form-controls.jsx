@@ -1,4 +1,5 @@
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ADMIN_ONLY, errMsg, isAdmin } from "./session";
 
 export function FormField({ label, hint, error, children }) {
   const id = useId();
@@ -15,6 +16,9 @@ export function FormField({ label, hint, error, children }) {
   </>;
 }
 
+// 조회 전용이면 관리자 전용 컨트롤을 끄고 이유를 먼저 알린다 — 폼을 채우고 눌러 본 뒤에야 403 을 만나지 않게.
+export const AdminNote = () => isAdmin() ? null : <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {ADMIN_ONLY}.</p>;
+
 export function FormMessage({ message = {} }) {
   return <span className="msg">
     <span className={message.success ? "result-ok" : "muted"} role="status">{message.success || message.pending}</span>
@@ -22,7 +26,8 @@ export function FormMessage({ message = {} }) {
   </span>;
 }
 
-export function EditorDialog({ title, opener, onClose, busy, className = "", children }) {
+// canClose 는 취소·Escape 로 닫기 전에만 묻는다. 처리를 마친 close(값)은 묻지 않고 닫는다.
+export function EditorDialog({ title, opener, onClose, busy, canClose = () => true, className = "", children }) {
   const id = useId();
   const dialog = useRef(null);
   useLayoutEffect(() => {
@@ -30,9 +35,10 @@ export function EditorDialog({ title, opener, onClose, busy, className = "", chi
     return () => { if (opener?.isConnected) opener.focus(); };
   }, [opener]);
   return <dialog ref={dialog} className={`editor-dialog ${className}`} aria-labelledby={id}
-    onCancel={(event) => { if (busy) event.preventDefault(); }} onClose={(event) => onClose(event.currentTarget.returnValue)}>
+    onCancel={(event) => { if (busy || !canClose(event.currentTarget)) event.preventDefault(); }}
+    onClose={(event) => onClose(event.currentTarget.returnValue)}>
     <h2 id={id}>{title}</h2>
-    {children((value) => dialog.current?.close(value))}
+    {children((value) => { if (value || canClose(dialog.current)) dialog.current?.close(value); })}
   </dialog>;
 }
 
@@ -50,11 +56,11 @@ export function useFeedback() {
 }
 
 export function ActionFormDialog({
-  title, opener, onClose, submit, label, errorMessage, children, className, danger, canSubmit = true, clearPasswordOnError,
+  title, opener, onClose, submit, label, children, danger, canSubmit = true, clearPasswordOnError,
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
-  return <EditorDialog title={title} opener={opener} onClose={onClose} busy={busy} className={className}>
+  return <EditorDialog title={title} opener={opener} onClose={onClose} busy={busy}>
     {(close) => <form className="form" onSubmit={async (event) => {
       event.preventDefault();
       if (busy || !canSubmit) return;
@@ -66,7 +72,7 @@ export function ActionFormDialog({
         close("saved");
       } catch (error) {
         if (clearPasswordOnError) for (const input of form.querySelectorAll("input[type=password]")) input.value = "";
-        setMessage({ error: errorMessage(error) });
+        setMessage({ error: errMsg(error) });
       } finally { setBusy(false); }
     }}>
       {typeof children === "function" ? children(busy) : children}

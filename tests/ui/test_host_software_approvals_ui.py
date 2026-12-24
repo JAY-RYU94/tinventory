@@ -388,6 +388,38 @@ def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_
         browser.close()
 
 
+@pytest.mark.parametrize("screen", ["host", "asset"])
+def test_an_installed_version_is_preapproved_from_its_own_row(host_batch_server, screen):
+    """설치 목록의 행에서 연 창은 그 행의 값을 채우고, 저장하면 보던 목록이 허용 상태로 바뀐다."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(host_batch_server['admin_token'])})")
+        page = context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        if screen == "host":
+            page.goto(f"{host_batch_server['base']}/#/hosts/{HOST_ID}")
+            page.locator("#host-software > summary").click()
+        else:
+            page.goto(f"{host_batch_server['base']}/#/assets/{host_batch_server['asset_id']}?tab=software")
+
+        page.get_by_role("button", name="corp-tool 1.2.3 중앙 사전 허용", exact=True).click()
+        assert not errors, errors
+        form = page.get_by_role("dialog", name="중앙 사전 허용 등록")
+        for label, value in (("패키지명", "corp-tool"), ("출처", "dpkg"), ("아키텍처", "amd64"), ("버전", "1.2.3")):
+            playwright.expect(form.get_by_label(label, exact=True)).to_have_value(value)
+        form.get_by_role("button", name="사전 허용 등록").click()
+
+        table = page.locator(".software-table")
+        row = table.get_by_role("row").filter(has_text="Corp Tool")
+        playwright.expect(row.get_by_text("중앙 사전 허용", exact=True)).to_be_visible()
+        playwright.expect(row.get_by_role("button")).to_have_count(0)
+        assert not errors, errors
+        browser.close()
+
+
 def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_server):
     """호스트별 선택·요청·관리자 혼합 판정을 실제 브라우저/API에서 검증한다."""
     pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
@@ -709,7 +741,15 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             admin_page.get_by_role("button", name="Inventory Agent 반려", exact=True).click()
             reject_dialog = admin_page.locator("dialog.batch-action-dialog")
-            reject_dialog.get_by_label("반려 사유", exact=True).fill("이번 배포에서는 대체 도구를 사용합니다.")
+            reject_reason = reject_dialog.get_by_label("반려 사유", exact=True)
+            reject_reason.fill("이번 배포에서는 대체 도구를 사용합니다.")
+            for leave in (lambda: reject_reason.press("Escape"),
+                          reject_dialog.get_by_role("button", name="취소", exact=True).click):
+                confirmations.clear()
+                admin_page.once("dialog", keep_draft)
+                leave()
+                assert confirmations == ["작성한 사유를 지우고 닫을까요?"]
+                expect(reject_reason).to_have_value("이번 배포에서는 대체 도구를 사용합니다.")
             with admin_page.expect_response(lambda response: response.request.method == "POST"
                     and response.url.endswith(f"/v1/software-request-batches/{batch_id}/actions")) as reject_response:
                 reject_dialog.get_by_role("button", name="반려", exact=True).click()

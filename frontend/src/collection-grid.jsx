@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useFeedback } from "./form-controls";
 import { HostGroups, orderGroups } from "./host-groups";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
@@ -35,7 +35,7 @@ function Pagination({ page, size, total, navigate }) {
 
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
-  load, replace, navigate, search, download, emptyMessage, pageSize, sortMemory, sortControl, sortLabel, options,
+  load, replace, navigate, search, download, emptyMessage, pageSize, sortControl, sortLabel, options,
 }) {
   const [criteria, setCriteria] = useState(() => initialResult.page == null ? initial : { ...initial, page: initialResult.page });
   const [result, setResult] = useState(initialResult);
@@ -58,11 +58,12 @@ export function CollectionGrid({
     setQuery("");
     apply({ q: "", ...(pageSize ? { page: 1 } : {}), ...patch });
   };
+  const applySearch = useEffectEvent(() => apply({ q: trimmed, ...(pageSize ? { page: 1 } : {}) }));
   useEffect(() => {
     if (!search || trimmed === (criteria.q || "").trim()) return;
-    const timer = setTimeout(() => apply({ q: trimmed, ...(pageSize ? { page: 1 } : {}) }), 250);
+    const timer = setTimeout(applySearch, 250);
     return () => clearTimeout(timer);
-  }, [criteria, pageSize, search, trimmed]);
+  }, [criteria, search, trimmed]);
 
   useEffect(() => {
     if (lastLoaded.current.criteria === criteria && lastLoaded.current.revision === revision) return;
@@ -110,7 +111,7 @@ export function CollectionGrid({
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} /> :
-      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} sortMemory={sortMemory} options={options}
+      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyMessage} footer={pager} pageKey={criteria.q} status={errorView} />}
     {feedback}

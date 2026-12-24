@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { EditorDialog, FormField } from "./form-controls";
+import { saveFile } from "./save-file";
+import { errMsg } from "./session";
 import { SortableGrid } from "./ui-table";
 
 const MAX_CSV_BYTES = 5 * 1024 * 1024;
@@ -84,13 +86,7 @@ function parseAssetCsv(text) {
 
 function downloadTemplate() {
   const headers = ["asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_no", "host_id", "note", "primary_owner", "secondary_owner"];
-  const blob = new Blob([`\uFEFF${headers.join(",")}\r\n`], { type: "text/csv;charset=utf-8" });
-  const href = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = "assets-template.csv";
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  saveFile(new Blob([`\uFEFF${headers.join(",")}\r\n`], { type: "text/csv;charset=utf-8" }), "assets-template.csv");
 }
 
 const previewColumns = [
@@ -108,7 +104,7 @@ const resultColumns = [
   { title: "결과", sort: (row) => row.action, render: (row) => row.action === "inserted" ? "추가" : "수정" },
 ];
 
-export function AssetCsvImportDialog({ opener, onClose, submit, errorMessage }) {
+export function AssetCsvImportDialog({ opener, onClose, submit }) {
   const [mode, setMode] = useState("upsert");
   const [fileName, setFileName] = useState("");
   const [parsed, setParsed] = useState(null);
@@ -132,7 +128,7 @@ export function AssetCsvImportDialog({ opener, onClose, submit, errorMessage }) 
     try {
       const imported = await submit({ mode, rows: parsed.rows });
       setResult(imported);
-    } catch (error) { setSubmitError(errorMessage(error)); }
+    } catch (error) { setSubmitError(errMsg(error)); }
     finally { setBusy(false); }
   }
 
