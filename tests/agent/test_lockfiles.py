@@ -1,4 +1,6 @@
 """잠금 파일 해석. 규칙은 C# 에이전트와 함께 쓰는 contracts/lockfile-vectors.json 이 정한다."""
+from __future__ import annotations
+
 import base64
 import json
 import random

@@ -1,4 +1,6 @@
 """프로젝트 폴더 훑기. 읽지 못한 곳이 있어도 나머지를 수집하고 건너뛴 수를 알린다."""
+from __future__ import annotations
+
 import json
 import os
 import shutil
