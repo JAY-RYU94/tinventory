@@ -119,8 +119,8 @@ def test_each_request_is_one_line_with_who_asked_for_what(client, caplog):
     ("/v1/%ED%95%9C%EA%B8%80%E2%80%AE", "/v1/%ED%95%9C%EA%B8%80%E2%80%AE"),
 ])
 def test_path_cannot_pretend_to_be_other_fields(client, caplog, sent, shown):
-    client.get(sent)
-    assert [without_time(line) for line in lines_of(caplog)] == [f"GET {shown} 404 testclient -"]
+    status = client.get(sent).status_code
+    assert [without_time(line) for line in lines_of(caplog)] == [f"GET {shown} {status} testclient -"]
 
 
 def test_health_checks_are_shown_only_when_they_fail(client, caplog, repo, monkeypatch):

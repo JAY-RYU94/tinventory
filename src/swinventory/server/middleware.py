@@ -220,6 +220,8 @@ class RejectNulMiddleware(HttpMiddleware):
         target = request.scope.get("raw_path", b"") + b"?" + request.scope.get("query_string", b"")
         if b"\x00" in target or b"%00" in target:
             raise HTTPException(400, "주소에 NUL 문자(%00)를 넣을 수 없습니다. 주소를 확인하세요.")
+        if "\n" in request.scope["path"]:  # 옛 Starlette 의 라우터는 끝의 줄바꿈을 빼고 견준다. 경로로 찾는 본문 규칙과 어긋난다
+            raise HTTPException(400, "경로에 줄바꿈(%0A)을 넣을 수 없습니다. 주소를 확인하세요.")
         await self.app(request.scope, receive, send)
 
 
