@@ -189,12 +189,10 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         with self._conn(write=True) as c:
             c.execute(delete(S.host_addresses).where(S.host_addresses.c.host_id == host_id))
             c.execute(delete(S.host_interfaces).where(S.host_interfaces.c.host_id == host_id))
-            unique = {i.name: i for i in interfaces}  # 같은 이름이 중복되면 마지막 것
-            if unique:
-                c.execute(insert(S.host_interfaces), [{"host_id": host_id, "name": i.name, "mac": i.mac, "state": i.state}
-                                                      for i in unique.values()])
+            if interfaces:
+                c.execute(insert(S.host_interfaces), [{"host_id": host_id, "name": i.name, "mac": i.mac, "state": i.state} for i in interfaces])
             rows = [{"host_id": host_id, "interface": i.name, "address": a, "ip": a.split("/", 1)[0],
-                     "family": ipaddress.ip_interface(a).version} for i in unique.values() for a in dict.fromkeys(i.addresses)]
+                     "family": ipaddress.ip_interface(a).version} for i in interfaces for a in dict.fromkeys(i.addresses)]
             if rows:
                 c.execute(insert(S.host_addresses), rows)
 
@@ -235,14 +233,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         t = S.host_containers
         with self._conn(write=True) as c:
             c.execute(delete(t).where(t.c.host_id == host_id))
-            seen: set[str] = set()
-            rows = []
-            for rec in containers:                       # 같은 ID 가 둘이면 PK 충돌 — 뒤의 것을 버린다
-                if rec.container_id not in seen:
-                    seen.add(rec.container_id)
-                    rows.append({"host_id": host_id, **rec.to_dict()})
-            if rows:
-                c.execute(insert(t), rows)
+            if containers:
+                c.execute(insert(t), [{"host_id": host_id, **rec.to_dict()} for rec in containers])
 
     def get_k8s(self, host_id: str) -> K8sNodeInfo | None:
         with self._conn() as c:

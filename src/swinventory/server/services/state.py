@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from typing import AbstractSet, ClassVar, Iterable
+from typing import AbstractSet, ClassVar, Iterable, TypeVar
 
 from swinventory.common.models import OsInfo, PackageRecord, Snapshot
 from swinventory.common.versioning import latest_version
 from swinventory.server.diff import ImageDiffer, KernelDiffer, NetworkDiffer, OsDiffer, PackageDiffer
 from swinventory.server.domain import ChangeEvent, HostRecord, software_sources
 from swinventory.server.repo.ingest import IngestRepository
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -79,13 +81,18 @@ class SingleSource(StateSection):
         return (collector,) if collector == self.collector else ()
 
 
+def _one_per(key: str, items: Iterable[T]) -> list[T]:
+    """키가 겹친 항목은 마지막 것만 남긴다. 저장하는 것과 비교하는 것이 다르면 회차마다 같은 변경이 다시 나온다."""
+    return list({getattr(item, key): item for item in items}.values())
+
+
 class InterfaceSection(SingleSource):
     collector = "network.interfaces"
 
     def sync(self, ctx: SyncContext, sources: set[str]) -> list[ChangeEvent]:
-        before = self._repo.get_interfaces(ctx.snap.host_id)
-        self._repo.replace_interfaces(ctx.snap.host_id, ctx.snap.interfaces)
-        return NetworkDiffer().diff_interfaces(before, ctx.snap.interfaces) if self.collector in ctx.comparable else []
+        before, after = self._repo.get_interfaces(ctx.snap.host_id), _one_per("name", ctx.snap.interfaces)
+        self._repo.replace_interfaces(ctx.snap.host_id, after)
+        return NetworkDiffer().diff_interfaces(before, after) if self.collector in ctx.comparable else []
 
     def clear(self, ctx: SyncContext, sources: set[str]) -> None:
         self._repo.replace_interfaces(ctx.snap.host_id, [])
@@ -109,10 +116,10 @@ class ContainerSection(SingleSource):
     collector = "containers"
 
     def sync(self, ctx: SyncContext, sources: set[str]) -> list[ChangeEvent]:
-        before = self._repo.get_containers(ctx.snap.host_id)
-        self._repo.replace_containers(ctx.snap.host_id, ctx.snap.containers)
+        before, after = self._repo.get_containers(ctx.snap.host_id), _one_per("container_id", ctx.snap.containers)
+        self._repo.replace_containers(ctx.snap.host_id, after)
         self._repo.save_k8s(ctx.snap.host_id, ctx.snap.k8s, ctx.at)
-        return ImageDiffer().diff(before, ctx.snap.containers) if self.collector in ctx.comparable else []
+        return ImageDiffer().diff(before, after) if self.collector in ctx.comparable else []
 
     def clear(self, ctx: SyncContext, sources: set[str]) -> None:
         self._repo.replace_containers(ctx.snap.host_id, [])

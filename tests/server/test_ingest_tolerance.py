@@ -240,6 +240,8 @@ def test_packages_past_the_limit_do_not_look_removed(client, repo, monkeypatch):
     assert list(shown["host"]["last_errors"]) == ["software.rpm"]
     assert {e["event_type"] for e in repo.list_events()} <= {"package_installed", "package_removed"}
     assert "sudo" not in {e["subject_key"] for e in repo.list_events()}
+    accepted(client, {**body_of(2, **both), "packages": [package(source="rpm", name="sudo", version="9")]})
+    assert [e["old_value"] for e in repo.list_events() if e["subject_key"] == "sudo"] == ["8.5"], "이전 상태가 온전하므로 다음 회차와 비교한다"
 
 
 # --- 네트워크 항목 ---
@@ -256,6 +258,18 @@ def test_wrong_network_values_are_dropped_one_by_one(client):
         ("eth0", "02:42:ac:11:00:02", "up", ["10.0.0.5/24", "2001:db8::5/64"]), ("wg0", "", "unknown", [])]
     assert [(p["port"], p["bind"]) for p in shown["ports"]] == [(22, "0.0.0.0"), (443, "0.0.0.0")]
     assert warnings(client) == {"network.interfaces": "길이나 형식이 맞지 않는 항목 7건을 버렸습니다.", "network.ports": "길이나 형식이 맞지 않는 항목 3건을 버렸습니다."}
+
+
+def test_items_sharing_a_key_are_compared_as_the_one_that_is_stored(client, repo):
+    """cri-dockerd 를 쓰는 노드에서는 crictl 과 docker 가 같은 컨테이너를 각자의 이름으로 알린다. 매 회차 가짜 변경이 되면 안 된다."""
+    twice = dict(interfaces=[iface("eth0", "02:00:00:00:00:01", ("10.0.0.5/24",)), iface("eth0", "02:00:00:00:00:02", ("10.0.0.6/24",))],
+                 containers=[ctr("k8s_web_web-1_prod", "nginx:1.25", cid="c1"), ctr("web", "mirror/nginx:1.25", pod="web-1", namespace="prod", cid="c1")])
+    for hour in range(3):
+        accepted(client, body_of(hour, **twice))
+    assert repo.list_events() == []
+    shown = detail(client)
+    assert [(i["mac"], i["addresses"]) for i in shown["interfaces"]] == [("02:00:00:00:00:02", ["10.0.0.6/24"])]
+    assert [(c["name"], c["pod"]) for c in shown["containers"]] == [("web", "web-1")]
 
 
 # --- 수집기 이름과 사유 ---

@@ -90,8 +90,8 @@ class IngestService:
         results = {row["source"]: row for row in repo.source_freshness(host_id)}
         turned_off = [collector for collector in snap.disabled if results.get(collector, {}).get("state") != "disabled"]
         forgotten = self._silent_longest(snap, results)
-        gone, filled = [*turned_off, *forgotten], self._sources_of(snap.collected)
-        known, partial = repo.synced_sources(host_id), self._sources_of(truncated)
+        known, gone, filled = repo.synced_sources(host_id), [*turned_off, *forgotten], self._sources_of(snap.collected)
+        partial = self._sources_of(truncated) & filled  # 하나도 담지 못해 실패가 된 수집기는 이전 상태가 온전하다
         ctx = SyncContext(snap, host, known - partial, at)
         for section in self._sections:
             if sources := section.sources_of(gone) - filled:
