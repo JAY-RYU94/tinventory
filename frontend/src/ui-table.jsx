@@ -119,13 +119,14 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
   const enabled = limited.filter(({ option: [, , disabled] }) => !disabled);
   const safeActiveIndex = Math.min(activeIndex, Math.max(0, enabled.length - 1));
   const activeOption = enabled[safeActiveIndex];
+  const activeId = activeOption && `${id}-option-${activeOption.index}`;
 
   useEffect(() => {
     if (open) searchInput.current?.focus();
   }, [open]);
   useEffect(() => {
-    if (open) document.getElementById(activeOption ? `${id}-option-${activeOption.index}` : "")?.scrollIntoView({ block: "nearest" });
-  }, [open, id, activeOption?.index]);
+    if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [open, activeId]);
   useEffect(() => {
     if (!open) return undefined;
     const closeOutside = (event) => {
@@ -194,7 +195,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
           <Icon name="search" />
           <input ref={searchInput} type="search" role="combobox" aria-label={`${ariaLabel} 검색`}
             aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
-            aria-activedescendant={activeOption ? `${id}-option-${activeOption.index}` : undefined}
+            aria-activedescendant={activeId}
             autoComplete="off" placeholder={`${label} 검색`} value={query}
             onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }}
             onKeyDown={(event) => {

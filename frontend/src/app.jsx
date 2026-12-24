@@ -5,7 +5,7 @@ import { createSoftwareView } from "./software-routes";
 import { Distribution, Overview, KernelDistribution } from "./overview";
 import { createElement, createRef, useId, useState } from "react";
 import { InventoryList } from "./inventory-list";
-import { GridFrame, GridSelect, GridToggle, SortableGrid } from "./ui-table";
+import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 import { AccountGrid, PersonalAccount } from "./account-settings";
 import { IssueTokenDialog, RevokeTokenDialog, ScopeDialog, UserDialog } from "./account-dialogs";
 import { HostSoftware } from "./host-software";
@@ -37,7 +37,6 @@ export function startApp(workspace) {
 
   // 권한 부족(403)과 '관리자 전용 컨트롤을 끈 이유'는 이 문구 하나로 통일한다.
   const ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다";
-  const PAGE_ROWS = 200; // 표는 한 번에 이만큼만 그리고 '더 보기'로 늘린다
 
   const EVENT_LABELS = {
     package_installed: ["설치", "ok"], package_removed: ["삭제", "err"],
@@ -260,7 +259,7 @@ export function startApp(workspace) {
     // 헤더 값에는 ASCII 만 넣을 수 있다 — 한글 등이 섞이면 fetch 가 TypeError 를 던져 '서버 연결 실패'로 오해하게 된다. 서버에 보내기 전에 잘못된 토큰으로 판정한다.
     if (!/^[\x20-\x7e]+$/.test(candidate)) throw new ApiError(401, "invalid token");
     let res;
-    try { res = await fetch("/v1/whoami", { headers: { Authorization: `Bearer ${candidate}` } }); } catch (_) { throw new ApiError(0, NET_DOWN); }
+    try { res = await fetch("/v1/whoami", { headers: { Authorization: `Bearer ${candidate}` } }); } catch { throw new ApiError(0, NET_DOWN); }
     if (!res.ok) throw new ApiError(res.status, res.statusText);
     const identity = await res.json();
     const principalRes = await fetch("/v1/auth/me", { headers: { Authorization: `Bearer ${candidate}` } });
@@ -705,7 +704,7 @@ export function startApp(workspace) {
   async function viewAssets(rest, q, alive) {
     if (rest[0] === "new") return assetForm(null, q, alive);
     if (rest[0] && rest[1] === "edit") return assetForm(rest[0], q, alive);
-    if (rest[0]) return assetDetail(rest[0], q, alive);
+    if (rest[0]) return assetDetail(rest[0], q);
     const st = { kind: q.get("kind") || "", status: q.get("status") || "", q: q.get("q") || "" };
     const saved = q.get("saved") === "1";
     const imported = q.get("imported") === "1";
@@ -794,7 +793,7 @@ export function startApp(workspace) {
     });
   }
 
-  async function assetDetail(id, q, alive) {
+  async function assetDetail(id, q) {
     const detail = await api(`/v1/assets/${enc(id)}`);
     let hostDetail = null, hostError = null;
     if (detail.host_id) {
@@ -1685,7 +1684,7 @@ export function startApp(workspace) {
       try {
         const detail = await api(`/v1/hosts/${enc(initial.host)}`);
         return [detail.host?.hostname || initial.host, detail.asset?.asset_no ? `자산 ${detail.asset.asset_no}` : ""].filter(Boolean).join(" · ");
-      } catch (_) { return initial.host; }
+      } catch { return initial.host; }
     };
     const [initialResult, hostLabel] = await Promise.all([load(initial), hostScope()]);
     const actions = ({ refresh, notify }) => isAdminSession() &&

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useFeedback } from "./form-controls";
 import { HostGroups, orderGroups } from "./host-groups";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
@@ -58,11 +58,12 @@ export function CollectionGrid({
     setQuery("");
     apply({ q: "", ...(pageSize ? { page: 1 } : {}), ...patch });
   };
+  const applySearch = useEffectEvent(() => apply({ q: trimmed, ...(pageSize ? { page: 1 } : {}) }));
   useEffect(() => {
     if (!search || trimmed === (criteria.q || "").trim()) return;
-    const timer = setTimeout(() => apply({ q: trimmed, ...(pageSize ? { page: 1 } : {}) }), 250);
+    const timer = setTimeout(applySearch, 250);
     return () => clearTimeout(timer);
-  }, [criteria, pageSize, search, trimmed]);
+  }, [criteria, search, trimmed]);
 
   useEffect(() => {
     if (lastLoaded.current.criteria === criteria && lastLoaded.current.revision === revision) return;

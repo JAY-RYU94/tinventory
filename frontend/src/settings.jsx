@@ -60,7 +60,7 @@ const reserved = new Set(["accept", "connection", "content-length", "content-typ
 const normalized = (name) => name.trim().toLowerCase();
 
 function originOf(value) {
-  try { return new URL(value.trim()).origin; } catch (_) { return ""; }
+  try { return new URL(value.trim()).origin; } catch { return ""; }
 }
 
 function headerError(rows) {

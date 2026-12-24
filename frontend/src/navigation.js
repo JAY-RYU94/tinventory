@@ -8,7 +8,7 @@ export function currentReturn() {
   return s ? `${raw.slice(0, i)}?${s}` : raw.slice(0, i);
 }
 export const returnHash = (q) => { const r = q.get("return"); return r && /^#\//.test(r) ? r : null; };
-const safeDecode = (s) => { try { return decodeURIComponent(s); } catch (_) { return s; } };
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function parseHash() {
   const raw = location.hash || "#/overview";
   const i = raw.indexOf("?");

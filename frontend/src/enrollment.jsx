@@ -17,7 +17,7 @@ function AgentCard({ title, hint, agent, command }) {
     try {
       await navigator.clipboard.writeText(command);
       setCopy({ label: "복사됨", status: "명령을 클립보드에 복사했습니다." });
-    } catch (_) {
+    } catch {
       const range = document.createRange();
       range.selectNodeContents(commandRef.current);
       const selection = window.getSelection();
@@ -131,7 +131,7 @@ export function Enrollment({ initialHosts, load, getHosts, columns, disabledReas
       (data.ingest_token ? <div className="toolbar">
         <button type="button" onClick={async () => {
           try { await navigator.clipboard.writeText(data.ingest_token); setTokenMessage({ success: "공용 수집 토큰을 복사했습니다." }); }
-          catch (_) { setTokenMessage({ error: "클립보드를 사용할 수 없습니다. API 토큰에서 호스트별 토큰을 발급하세요." }); }
+          catch { setTokenMessage({ error: "클립보드를 사용할 수 없습니다. API 토큰에서 호스트별 토큰을 발급하세요." }); }
         }}>공용 수집 토큰 복사</button><FormMessage message={tokenMessage} />
       </div> : <div className="notice">이 서버에서 공용 수집 토큰을 사용할 수 없습니다.</div>)}
     {available && <><div className="enroll-grid">

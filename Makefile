@@ -1,4 +1,4 @@
-.PHONY: test test-pg web build-agent agents up down demo windows-test windows-publish windows-e2e pwsh-image ansible-e2e k8s-e2e
+.PHONY: test test-pg web web-lint build-agent agents up down demo windows-test windows-publish windows-e2e pwsh-image ansible-e2e k8s-e2e
 PY ?= .venv/bin/python
 DEMO_PORT ?= 8000
 
@@ -11,6 +11,10 @@ test-pg:         ## PostgreSQL 로 서버 테스트 (SWINV_TEST_DB_URL 필요, D
 web:             ## React 프런트엔드 빌드
 	npm --prefix frontend ci
 	npm --prefix frontend run build
+
+web-lint:        ## 화면 소스 검사: 정의하지 않은 이름·쓰지 않는 변수·React Hooks 규칙
+	npm --prefix frontend ci
+	npm --prefix frontend run lint
 
 build-agent:     ## dist/swinventory-agent.pyz (대상 서버에는 python3 만 있으면 된다)
 	$(PY) scripts/build_agent.py

@@ -122,7 +122,7 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
       <div className="dialog-actions full">
         <button className="primary" type="button" ref={copyButton} onClick={async () => {
           try { await navigator.clipboard.writeText(secret); setMessage({ success: "복사했습니다." }); }
-          catch (_) { secretField.current.focus(); secretField.current.select(); setMessage({ pending: "토큰을 선택했습니다. 직접 복사하세요." }); }
+          catch { secretField.current.focus(); secretField.current.select(); setMessage({ pending: "토큰을 선택했습니다. 직접 복사하세요." }); }
         }}>토큰 복사</button>
         <button type="button" onClick={() => close("saved")}>닫기</button>
       </div>
