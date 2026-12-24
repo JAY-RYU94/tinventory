@@ -143,6 +143,18 @@ def test_pod_churn_with_the_same_images_makes_no_events(client):
     assert not [e for e in events(client, "n1") if e["event_type"].startswith("container_image")]
 
 
+def test_a_tag_that_moved_to_another_image_is_not_a_change_of_the_running_container(client):
+    """컨테이너의 이미지는 만들 때 정해진다. 같은 태그로 새로 빌드하면 돌고 있던 컨테이너는 이름을 잃고 ID 로만 보인다."""
+    def collect(hour, *containers):
+        push(client, make_snapshot(host_id="d1", hostname="a", at=T0.replace(hour=hour), containers=containers))
+        return [(e["event_type"], e["subject_key"], e["old_value"], e["new_value"]) for e in events(client, "d1") if e["event_type"].startswith("container_image")]
+    built = "team/app@sha256:" + "a" * 64
+    collect(0, ctr("app", "team/app:latest", cid="aaaaaaaaaaaa"))
+    assert collect(1, ctr("app", built, cid="aaaaaaaaaaaa")) == [] and collect(2, ctr("app", built, cid="aaaaaaaaaaaa"), ctr("app2", built, cid="cccccccccccc")) == []
+    changed = ("container_image_changed", "team/app", "sha256:aaaaaaaaaaaa", "latest")
+    assert collect(3, ctr("app", "team/app:latest", cid="bbbbbbbbbbbb")) == [changed]       # 새로 띄운 때가 바뀐 때다
+
+
 def test_exited_containers_do_not_count_as_a_running_image(client):
     push(client, make_snapshot(host_id="d1", hostname="a", containers=[ctr("web", "nginx:1.25", runtime="docker")]))
     push(client, make_snapshot(host_id="d1", hostname="a", at=T0.replace(hour=1), containers=[ctr("web", "nginx:1.25", runtime="docker", state="exited")]))

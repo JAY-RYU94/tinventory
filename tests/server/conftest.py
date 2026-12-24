@@ -3,6 +3,7 @@ import threading
 import traceback
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 import pytest
 from sqlalchemy import event
@@ -219,7 +220,7 @@ def hw(kind="physical", serial="", fqdn="", virt="", vendor="Dell Inc.", model="
 
 
 def ctr(name="app", image="nginx:1.25", *, cid=None, state="running", pod="", namespace="", runtime="containerd", digest=""):
-    return ContainerRecord(runtime, cid or (name + "-" + image).replace(":", "")[:12].ljust(12, "0"), name, image,
+    return ContainerRecord(runtime, cid or sha256(f"{name} {image}".encode("utf-8", "surrogatepass")).hexdigest()[:12], name, image,
                            "sha256:" + "c" * 64, digest, state, "2026-11-06T10:00:00+00:00", pod, namespace)
 
 
