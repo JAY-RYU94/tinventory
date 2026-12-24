@@ -5,6 +5,7 @@ import pytest
 
 from swinventory.common.models import PackageRecord
 from tests.server.approvals import office, product
+from tests.server.conftest import dpkg
 
 DESK = product("CorpDesk")
 PURPOSE = "고객 문서를 작성합니다."
@@ -31,3 +32,80 @@ def test_an_administrator_classification_overrides_the_reported_type(site):
     site.install("lib1", PackageRecord("dpkg", "report-tool", "3.1", "amd64", package_type="library"))
     site.classify("report-tool")
     assert site.submit("alice", "lib1", product("report-tool", "3.1")).status_code == 201
+
+
+# --- 보완 요청과 재제출 ---
+
+@pytest.fixture
+def waiting(site):
+    """보완을 요청한 신청. 담당은 alice, 처리 기한은 하루 뒤다."""
+    request = site.requested("kim", "app1", DESK)
+    site.assign(request["id"], days=1)
+    assert site.act("alice", request["id"], "request_changes", reason="사용 목적을 더 적어 주세요.").status_code == 200
+    return request["id"]
+
+
+def test_reassigning_keeps_waiting_for_the_requester(site, waiting):
+    site.assign(waiting, to="bob")
+    request = site.request(waiting)
+    assert (request["status"], request["assignee_name"]) == ("needs_changes", "bob")
+    assert "approve" not in request["allowed_actions"] and site.approve("alice", waiting, 30).status_code == 409, "보완을 받기 전에는 승인할 수 없다"
+    resubmitted = site.act("kim", waiting, "resubmit", purpose=PURPOSE)
+    assert resubmitted.status_code == 200 and resubmitted.json()["status"] == "submitted"
+
+
+def test_assigning_a_whole_batch_starts_the_review_only_for_items_that_do_not_wait(site):
+    batch = site.submit("kim", "app1", DESK, product("CorpNotes", "2.0")).json()
+    first, second = (item["id"] for item in batch["items"])
+    assert site.act("alice", first, "request_changes", reason="사용 목적을 더 적어 주세요.").status_code == 200
+    assigned = site.post("alice", f"/v1/software-request-batches/{batch['id']}/actions", {
+        "action": "assign", "assignee_id": site.ids["bob"], "due_at": site.after(days=3),
+        "items": [{"request_id": first, "expected_revision": 2}, {"request_id": second, "expected_revision": 1}]})
+    assert [(item["status"], item["assignee_name"]) for item in assigned.json()["items"]] == [("needs_changes", "bob"), ("reviewing", "bob")]
+
+
+def _remove_scope(site):
+    site.allow_hosts("kim", "app2")
+
+
+def _uninstall(site):
+    site.install("app1", dpkg("CorpNotes", "2.0"))
+
+
+def _reclassify(site):
+    site.classify("CorpDesk", "development_dependency")
+
+
+def _allow_centrally(site):
+    assert site.post("alice", "/v1/software-preapprovals", DESK).status_code == 201
+
+
+@pytest.mark.parametrize("change, reason", [(_remove_scope, "범위"), (_uninstall, "설치되어"), (_reclassify, "개발 라이브러리"), (_allow_centrally, "사전 허용")])
+def test_a_resubmission_meets_the_conditions_of_a_new_request(site, waiting, change, reason):
+    change(site)
+    assert site.submit("kim", "app1", DESK).status_code in (403, 409, 422), "새로 신청해도 거절된다"
+    request = site.request(waiting, who="kim")
+    assert reason in request["blocked_actions"]["resubmit"] and "resubmit" not in request["allowed_actions"]
+    refused = site.act("kim", waiting, "resubmit", purpose=PURPOSE)
+    assert refused.status_code == 409 and reason in refused.json()["detail"]
+    assert site.request(waiting)["status"] == "needs_changes"
+    assert site.act("kim", waiting, "withdraw").status_code == 200
+
+
+def test_an_administrator_resubmits_without_a_host_scope(site):
+    request = site.requested("bob", "app1", DESK)
+    assert site.act("alice", request["id"], "request_changes", reason="사용 목적을 더 적어 주세요.").status_code == 200
+    assert site.act("bob", request["id"], "resubmit", purpose=PURPOSE).status_code == 200
+
+
+def test_a_resubmission_is_not_overdue_on_arrival(site, waiting):
+    site.clock.advance(days=2)
+    request = site.act("kim", waiting, "resubmit", purpose=PURPOSE).json()
+    assert request["due_at"] is None and request["history"][-1]["detail"]["due_at"] is None
+    assert site.get("alice", "/v1/software-request-batches", scope="overdue")["total"] == 0
+
+
+def test_a_resubmission_keeps_a_due_date_that_has_not_passed(site, waiting):
+    due_at = site.request(waiting)["due_at"]
+    request = site.act("kim", waiting, "resubmit", purpose=PURPOSE).json()
+    assert request["due_at"] == due_at and "due_at" not in request["history"][-1]["detail"]

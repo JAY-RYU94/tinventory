@@ -71,6 +71,11 @@ def _timestamp(value: str | None, label: str, now: str) -> str:
     return result
 
 
+def _host_id(item: dict) -> str:
+    [host] = item["hosts"]
+    return host["host_id"]
+
+
 def _approval_state(approval: dict, now: str) -> str:
     if approval["state"] == "revoked" or approval["ended_at"] is not None:
         return "revoked"
@@ -96,6 +101,7 @@ class SoftwareApprovalService:
         return batch_id
 
     def _refusal(self, target: ApprovalTarget, host_id: str, requester_id: str) -> ApprovalError | None:
+        """새 신청과 재제출이 함께 지키는 조건."""
         requester = self._repo.get_user(requester_id)
         if requester["role"] == "request" and host_id not in self._repo.get_software_request_scope(requester_id):
             return OutOfScope("요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
@@ -109,12 +115,8 @@ class SoftwareApprovalService:
             return DecisionConflict("유효한 승인이 이미 있습니다.")
         return None
 
-    def _target(self, item: dict, now: str) -> ApprovalTarget:
-        [host] = item["hosts"]
-        return self._repo.approval_target(item, host["host_id"], now)
-
-    @staticmethod
-    def _blocker(action: str, item: dict, target: ApprovalTarget, now: str) -> str | None:
+    def _blocker(self, action: str, item: dict, target: ApprovalTarget, now: str) -> str | None:
+        """상태는 맞지만 지금 이 동작을 할 수 없는 이유."""
         if action == "approve":
             if target.category != "business_app":
                 return "승인하려면 제품을 업무용 앱으로 분류하세요."
@@ -126,10 +128,12 @@ class SoftwareApprovalService:
             _approval_state(approval, now) == "active" for approval in item["approvals"]
         ):
             return "현재 유효한 승인이 없습니다."
+        if action == "resubmit" and (refusal := self._refusal(target, _host_id(item), item["requester_id"])):
+            return str(refusal)
         return None
 
     def describe(self, item: dict, access: ApprovalAccess, now: str) -> dict:
-        target = self._target(item, now)
+        target = self._repo.approval_target(item, _host_id(item), now)
         allowed: list[str] = []
         blocked: dict[str, str] = {}
         for action, states in _ACTION_STATES.items():
@@ -158,7 +162,7 @@ class SoftwareApprovalService:
             raise DecisionConflict("요청이 변경되었습니다. 새로고침 후 다시 시도하세요.")
         if item["status"] not in _ACTION_STATES[action]:
             raise DecisionConflict("현재 요청 상태에서 해당 작업을 할 수 없습니다.")
-        if blocked := self._blocker(action, item, self._target(item, now), now):
+        if blocked := self._blocker(action, item, self._repo.approval_target(item, _host_id(item), now), now):
             raise DecisionConflict(blocked)
 
         values: dict = {}
@@ -172,13 +176,17 @@ class SoftwareApprovalService:
             if not assignee or not assignee["active"] or assignee["role"] != "admin":
                 raise InvalidRequest("활성 관리자 계정을 선택하세요.")
             due = _timestamp(command.due_at, "처리 기한", now)
-            values.update(status="reviewing", assignee_id=command.assignee_id, due_at=due)
+            values.update(assignee_id=command.assignee_id, due_at=due)
+            if item["status"] != "needs_changes":  # 보완을 기다리는 신청은 신청자가 다시 내야 검토를 이어 간다
+                values["status"] = "reviewing"
             detail.update(assignee_id=command.assignee_id, due_at=due)
         elif action == "resubmit":
             if not command.purpose:
                 raise DecisionConflict("요청 사유를 입력하세요.")
             values.update(status="submitted", purpose=command.purpose, decision_reason="")
             detail.update(purpose=command.purpose)
+            if item["due_at"] and item["due_at"] <= now:  # 보완을 기다리는 동안 지난 기한이다. 담당자가 다시 정한다
+                values["due_at"] = detail["due_at"] = None
         elif action == "withdraw":
             values.update(status="withdrawn", decision_reason=reason or "요청자가 철회")
         else:
