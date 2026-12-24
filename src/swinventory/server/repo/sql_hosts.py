@@ -141,7 +141,6 @@ class SqlHostMethods(SqlMethods, HostRepository):
             pkgs = c.execute(select(p.c.source, p.c.name, p.c.version, p.c.arch)
                              .where(p.c.host_id == host_id).order_by(p.c.name, p.c.version)).mappings().all()
             tags = self._tags_for(c, [host_id]).get(host_id, {})
-            events = self.list_events(host_id=host_id, limit=50)
         hardware = self.get_hardware(host_id)
         k8s = self.get_k8s(host_id)
         return {
@@ -158,7 +157,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "packages": [dict(r) for r in pkgs],
             "source_freshness": self.source_freshness(host_id),
             "tags": tags,
-            "events": events,
+            "events": self.list_events(host_id=host_id, limit=50),
         }
 
     def list_snapshots(self, host_id: str, limit: int) -> list[dict[str, Any]]:
