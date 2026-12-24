@@ -79,7 +79,8 @@ def test_the_number_given_to_the_requester_finds_the_request(site):
     desk, notes = batch["items"]
     for term in (notes["request_no"], notes["request_no"].lower(), f" {batch['batch_no']} "):
         assert [row["id"] for row in site.get("alice", QUEUE, q=term)["items"]] == [batch["id"]], term
-    assert site.get("alice", QUEUE, q="SW-99999999999999999999")["total"] == site.get("alice", QUEUE, q="SWB-99999999999999999999")["total"] == 0
+    for term in ("SW-99999999999999999999", "SWB-99999999999999999999", f"x{notes['request_no']}"):
+        assert site.get("alice", QUEUE, q=term)["total"] == 0, term
 
     assert site.act("kim", desk["id"], "withdraw").status_code == 200
     assert site.get("alice", QUEUE, q=desk["request_no"], status="submitted")["total"] == 0, "번호와 상태는 같은 신청에서 본다"
@@ -141,6 +142,8 @@ def test_requests_stored_before_batches_appear_in_the_queue(site):
     for _ in range(2):  # 다시 기동해도 늘어나지 않는다
         upgrade(site)
         assert queued(site) == queued(site, scope="pending", q="kim") == [("app1", 1, "submitted")]
+    [batch] = site.get("alice", QUEUE)["items"]
+    assert (batch["purpose"], batch["created_at"], batch["requester_name"]) == ("예전에 낸 신청입니다.", STORED_AT, "kim")
     request = site.request(waiting)
     assert request["request_no"] == f"SW-{waiting:06d}" and [event["action"] for event in request["history"]] == ["submit"]
     site.assign(waiting)

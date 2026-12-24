@@ -103,6 +103,7 @@ def test_versions_are_compared_only_within_one_source(client):
         refused = client.get("/v1/software/redis", params={"below": "7.0", "format": fmt})
         assert refused.status_code == 422
         assert "dpkg, npm, pypi" in refused.json()["detail"] and "source" in refused.json()["detail"]
+    assert client.get("/v1/software/openssl", params={"below": "3.1"}).status_code == 422, "출처가 둘이어도 비교하지 않는다"
     assert get(client, "/v1/software/redis", below="7.0", source="dpkg")["hosts"] == [], "redis 서버는 7.0.15 라 7.0 미만이 아니다"
     assert found(get(client, "/v1/software/redis", below="5.0", source="npm")["hosts"], "host_id", "version") == [("app01", "4.6.7")]
     assert found(get(client, "/v1/software/redis", below="7.0", host="app02")["hosts"], "source") == [("pypi",)], "그 서버에는 한 출처만 있다"

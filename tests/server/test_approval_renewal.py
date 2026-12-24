@@ -60,6 +60,15 @@ def test_renewal_opens_thirty_days_before_the_expiry(site, seconds_before_window
         assert "30일 전부터" in response.json()["detail"]
 
 
+@pytest.mark.parametrize("change", [lambda site: site.classify("CorpDesk", "os_package"), lambda site: site.post("alice", "/v1/software-preapprovals", DESK)],
+                         ids=["reclassified", "centrally-allowed"])
+def test_an_approval_that_is_no_longer_needed_can_not_be_renewed(site, change):
+    site.approved("kim", "app1", DESK, days=10)
+    assert installed(site, "app1", "CorpDesk")["renewable"] is True
+    change(site)
+    assert installed(site, "app1", "CorpDesk")["renewable"] is False and site.submit("kim", "app1", DESK).status_code in (409, 422)
+
+
 def test_a_renewal_approved_after_the_expiry_starts_immediately(site):
     site.approved("kim", "app1", DESK, days=10)
     renewal = site.requested("kim", "app1", DESK)

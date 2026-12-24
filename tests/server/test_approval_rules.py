@@ -104,8 +104,9 @@ def test_an_administrator_resubmits_without_a_host_scope(site):
     assert site.act("bob", request["id"], "resubmit", purpose=PURPOSE).status_code == 200
 
 
-def test_a_resubmission_is_not_overdue_on_arrival(site, waiting):
-    site.clock.advance(days=2)
+@pytest.mark.parametrize("days", [1, 2])
+def test_a_resubmission_is_not_overdue_on_arrival(site, waiting, days):
+    site.clock.advance(days=days)
     request = site.act("kim", waiting, "resubmit", purpose=PURPOSE).json()
     assert request["due_at"] is None and request["history"][-1]["detail"]["due_at"] is None
     assert site.get("alice", "/v1/software-request-batches", scope="overdue")["total"] == 0

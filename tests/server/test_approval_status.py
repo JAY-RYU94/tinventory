@@ -22,9 +22,9 @@ def app(name, version):
     return PackageRecord("registry", name, version, "x64", package_type="application")
 
 
-def table(site, path, **params):
+def table(site, path, who="read", **params):
     """CSV 응답의 행."""
-    response = site.client.get(path, headers=site.headers("read"), params={**params, "format": "csv"})
+    response = site.client.get(path, headers=site.headers(who), params={**params, "format": "csv"})
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
     return list(csv.DictReader(io.StringIO(response.text.lstrip("\ufeff"))))
 
@@ -223,8 +223,10 @@ def test_request_details_are_limited_to_people_who_may_see_them(site):
 
 
 def test_expiring_approvals_are_exported_with_owners(site):
-    site.approved("kim", "app1", DESK, days=10)
+    approved = site.approved("kim", "app1", DESK, days=10)
     assert site.post("alice", "/v1/assets", {"asset_no": "IT-0001", "kind": "virtual", "host_id": "app1", "primary_owner": "홍길동"}).status_code == 201
     (row,) = table(site, EXPIRING)
     assert (row["hostname"], row["name"], row["asset_no"], row["primary_owner"]) == ("app1.example", "CorpDesk", "IT-0001", "홍길동")
-    assert row["approval_until"].startswith("2026-11-15T")
+    assert row["approval_until"].startswith("2026-11-15T") and "request_no" not in row
+    numbers = {who: [exported["request_no"] for exported in table(site, EXPIRING, who)] for who in ("alice", "kim", "lee")}
+    assert numbers == {"alice": [approved["request_no"]], "kim": [approved["request_no"]], "lee": [""]}
