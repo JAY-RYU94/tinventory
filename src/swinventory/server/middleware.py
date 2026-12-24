@@ -206,7 +206,7 @@ class TrustedProxyMiddleware(HttpMiddleware):
         elif forwarded and not self._unlisted_seen:
             self._unlisted_seen = True
             log.warning("%s 에서 X-Forwarded-For 머리글이 왔습니다. 이 주소가 프록시라면 SWINV_TRUSTED_PROXIES 에 적으세요. 적지 않으면 모든 사용자가 "
-                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", peer)
+                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", address or peer)
         if address is not None:
             scope["client"] = (str(address), 0)
         await self.app(scope, receive, send)

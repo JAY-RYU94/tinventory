@@ -200,6 +200,13 @@ def test_forwarded_address_from_an_unknown_proxy_is_pointed_out_once(client, cap
     assert len(warned) == 1 and "testclient" in warned[0] and "203.0.113.9" not in warned[0]
 
 
+def test_unknown_proxy_is_pointed_out_by_the_address_to_write_in_the_setting(client, caplog):
+    """IPv6 소켓으로 받으면 IPv4 주소가 이 모양으로 온다. 그대로 적으면 설정이 받지 않는다."""
+    TestClient(client.app, client=("::ffff:10.0.0.2", 1)).get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"})
+    warned = [r.getMessage() for r in caplog.records if "SWINV_TRUSTED_PROXIES" in r.getMessage()]
+    assert len(warned) == 1 and warned[0].startswith("10.0.0.2 에서")
+
+
 def test_trusted_proxy_is_not_pointed_out(repo, clock, caplog):
     app = create_app(repo, ApiSettings(read_tokens=("rd",), trusted_proxies=("10.0.0.1",)), clock=clock, env={"SWINV_JWT_SECRET": "k" * 40})
     TestClient(app, client=("10.0.0.1", 1)).get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"})
