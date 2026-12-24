@@ -10,8 +10,12 @@ from tests.server.access import STATIC, api_routes, bearer, create_user, session
 from tests.server.conftest import Clock, dpkg, iface, make_snapshot
 
 PUBLIC = {("GET", "/healthz"), ("POST", "/v1/auth/login"), ("GET", "/install/{name}"), ("GET", "/download/{name}")}
-INGEST = {("POST", "/v1/ingest")}
-SIGNED_IN = {("GET", "/v1/whoami"), ("GET", "/v1/auth/me"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password")}
+INGEST = {("POST", "/v1/ingest"), ("POST", "/v1/enroll"), ("GET", "/v1/ingest/identity")}
+SIGNED_IN = {
+    ("GET", "/v1/whoami"), ("GET", "/v1/auth/me"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password"),
+    ("GET", "/v1/auth/sessions"), ("DELETE", "/v1/auth/sessions"), ("DELETE", "/v1/auth/sessions/{session_id}"),
+    ("POST", "/v1/auth/mfa/setup"), ("POST", "/v1/auth/mfa/enable"), ("POST", "/v1/auth/mfa/disable"),
+}
 # 요청자가 쓰는 API. 호스트 정보를 담은 응답은 지정된 호스트로 제한된다(아래 범위 시험).
 REQUESTER = {
     ("GET", "/v1/hosts"), ("GET", "/v1/hosts/{host_id}"), ("GET", "/v1/hosts/{host_id}/software-summary"), ("GET", "/v1/events"),
@@ -20,6 +24,7 @@ REQUESTER = {
     ("GET", "/v1/software-request-batches"), ("GET", "/v1/software-request-batches/{batch_id}"),
     ("POST", "/v1/software-requests"), ("POST", "/v1/software-requests/{request_id}/actions"),
     ("POST", "/v1/software-request-batches"), ("POST", "/v1/software-request-batches/{batch_id}/actions"),
+    ("GET", "/v1/software-approvals/expiring"),
 }
 # 승인 업무는 요청자와 관리자만 쓴다(조회 역할은 403).
 APPROVAL = {r for r in REQUESTER if "software-request" in r[1]}
@@ -27,16 +32,19 @@ READ = {
     ("GET", "/v1/overview"), ("GET", "/v1/kernels"), ("GET", "/v1/kernels/hosts"), ("GET", "/v1/settings/kernel-policy"),
     ("GET", "/v1/software"), ("GET", "/v1/software-hosts"), ("GET", "/v1/software/{name:path}"), ("GET", "/v1/software-catalog"),
     ("GET", "/v1/software-versions"), ("GET", "/v1/software-installations"), ("GET", "/v1/software-products"),
+    ("GET", "/v1/software-approvals/unapproved"), ("GET", "/v1/software-approvals/unapproved/hosts"),
     ("GET", "/v1/software-classification-history"), ("GET", "/v1/network/ips"), ("GET", "/v1/network/ip-ranges"),
     ("GET", "/v1/network/ip-conflicts"), ("GET", "/v1/network/ports"), ("GET", "/v1/network/listening"),
     ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name:path}"), ("GET", "/v1/k8s/clusters"),
     ("GET", "/v1/k8s/clusters/{cluster_id}"), ("GET", "/v1/assets"), ("GET", "/v1/assets/summary"), ("GET", "/v1/assets/{asset_id}"),
     ("GET", "/v1/reports"), ("GET", "/v1/reports/facts"), ("GET", "/v1/reports/{report_id}"), ("GET", "/v1/vulnerability-feeds"),
-    ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"),
+    ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"), ("GET", "/metrics"),
 }
 ADMIN = {
     ("GET", "/v1/users"), ("POST", "/v1/users"), ("PATCH", "/v1/users/{user_id}"), ("GET", "/v1/tokens"), ("POST", "/v1/tokens"),
-    ("DELETE", "/v1/tokens/{token_id}"), ("GET", "/v1/audit"), ("PUT", "/v1/hosts/{host_id}/tags"), ("DELETE", "/v1/hosts/{host_id}"),
+    ("POST", "/v1/tokens/revoke"), ("GET", "/v1/ingest/refused"),
+    ("DELETE", "/v1/users/{user_id}/sessions"), ("DELETE", "/v1/users/{user_id}/mfa"),
+    ("DELETE", "/v1/tokens/{token_id}"), ("GET", "/v1/audit"), ("GET", "/v1/hosts/{host_id}/snapshots"), ("PUT", "/v1/hosts/{host_id}/tags"), ("DELETE", "/v1/hosts/{host_id}"),
     ("PUT", "/v1/settings/kernel-policy"), ("GET", "/v1/settings/ai"), ("PUT", "/v1/settings/ai"), ("POST", "/v1/settings/ai/test"),
     ("PUT", "/v1/network/ip-ranges"), ("PUT", "/v1/k8s/clusters/{cluster_id}/name"), ("POST", "/v1/assets"), ("POST", "/v1/assets/import"),
     ("PUT", "/v1/assets/{asset_id}"), ("DELETE", "/v1/assets/{asset_id}"), ("POST", "/v1/reports"), ("DELETE", "/v1/reports/{report_id}"),
@@ -45,7 +53,7 @@ ADMIN = {
     ("GET", "/v1/software-request-scopes/{user_id}/history"), ("POST", "/v1/vulnerabilities/sync"), ("PUT", "/v1/vulnerabilities/matches"),
     ("POST", "/v1/vulnerabilities/matches/revert"),
 }
-_SAMPLE = {"host_id": "h1", "user_id": "u", "token_id": "t", "cluster_id": "a" * 64, "asset_id": "1", "report_id": "1", "rule_id": "1",
+_SAMPLE = {"host_id": "h1", "user_id": "u", "token_id": "t", "session_id": "s", "cluster_id": "a" * 64, "asset_id": "1", "report_id": "1", "rule_id": "1",
            "batch_id": "1", "request_id": "1", "cve_id": "CVE-2026-0001", "name": "bash", "name:path": "bash", "repo_name:path": "nginx"}
 
 
@@ -99,7 +107,8 @@ def test_every_route_is_listed_with_its_role(site):
 def test_missing_and_unknown_tokens_are_refused(site, method, template):
     client, _ = site
     assert _call(client, method, template).status_code == 401
-    assert _call(client, method, template, bearer("wrong")).status_code == 401
+    stranger = TestClient(client.app, client=(f"{method} {template}", 1))  # 한 주소가 틀린 토큰을 계속 보내면 막힌다
+    assert _call(stranger, method, template, bearer("wrong")).status_code == 401
 
 
 @pytest.mark.parametrize("method, template", sorted(ADMIN))
@@ -134,9 +143,11 @@ def test_approval_routes_refuse_read_only_callers(site, method, template):
     assert _call(client, method, template, bearer(STATIC["read"])).status_code == 403
 
 
-def test_collector_route_refuses_everyone_else(client, requester):
-    for headers in (bearer(STATIC["read"]), requester, session(client, "admin-a")):
-        assert _call(client, "POST", "/v1/ingest", headers).status_code == 403
+@pytest.mark.parametrize("method, template", sorted(INGEST))
+def test_collector_routes_refuse_everyone_else(site, method, template):
+    client, requester = site
+    for headers in (bearer(STATIC["read"]), bearer(STATIC["admin"]), requester):
+        assert _call(client, method, template, headers).status_code == 403
 
 
 def test_requester_sees_only_the_assigned_hosts(client, requester, clock, service):

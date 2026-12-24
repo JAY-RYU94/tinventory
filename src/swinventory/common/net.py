@@ -1,6 +1,7 @@
 """IP·바인딩 주소 헬퍼(agent·server 공유, 표준 라이브러리만)."""
 from __future__ import annotations
 
+import functools
 import ipaddress
 
 
@@ -9,6 +10,7 @@ def ip_of(address: str) -> str:
     return address.split("/", 1)[0]
 
 
+@functools.lru_cache(maxsize=4096)  # 서버가 수만 대여도 바인딩 주소는 몇 가지뿐이라 다시 해석하지 않는다
 def bind_exposure(bind: str) -> str:
     """바인딩 주소 기준 노출 범위. any=모든 인터페이스(0.0.0.0/::/*), loopback=이 호스트에서만, specific=특정 주소.
 

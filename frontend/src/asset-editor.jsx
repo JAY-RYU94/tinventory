@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { EditorDialog, FormField, FormMessage } from "./form-controls";
+import { AdminNote, EditorDialog, FormField, FormMessage } from "./form-controls";
+import { kindLabel } from "./labels";
+import { adminOnlyReason, errMsg } from "./session";
 import { SortableGrid } from "./ui-table";
 
 const labels = {
@@ -27,7 +29,7 @@ function valuesOf(asset) {
   ]));
 }
 
-function AssetComparison({ data, current, original, change, kindLabel, disabledReason }) {
+function AssetComparison({ data, current, original, change, disabledReason }) {
   const hardware = data.hardware || {};
   const ips = [...new Set(data.interfaces.flatMap((item) => item.addresses.map((address) => address.split("/")[0])))]
     .sort((left, right) => Number(left.includes(":")) - Number(right.includes(":")));
@@ -103,13 +105,12 @@ function ConflictEditor({ conflict, opener, onClose, keepLatest, merge }) {
 }
 
 export function AssetEditor({
-  asset, title, back, backLabel, kindUnclear, hosts, physical, collected, kindLabel, summary, disabledReason,
-  save, getLatest, remove, registerDraft, errorMessage,
+  asset, kept, title, back, backLabel, kindUnclear, hosts, physical, collected, summary, save, getLatest, remove, registerDraft,
 }) {
-  const initial = useRef(valuesOf(asset));
-  const opened = useRef(initial.current);
-  const revision = useRef(asset.revision ?? null);
-  const [draft, setDraft] = useState(initial.current);
+  const disabledReason = adminOnlyReason();
+  const opened = useRef(kept?.opened ?? valuesOf(asset)); // 열었을 때의 값
+  const revision = useRef(kept ? kept.revision : asset.revision ?? null);
+  const [draft, setDraft] = useState(kept?.values ?? opened.current);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
   const [errors, setErrors] = useState({});
@@ -119,7 +120,10 @@ export function AssetEditor({
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
 
-  useLayoutEffect(() => registerDraft(() => JSON.stringify(valuesOf(latestDraft.current)) !== JSON.stringify(opened.current)), [registerDraft]);
+  useLayoutEffect(() => registerDraft({
+    isDirty: () => JSON.stringify(valuesOf(latestDraft.current)) !== JSON.stringify(opened.current),
+    draft: () => ({ opened: opened.current, revision: revision.current, values: latestDraft.current }),
+  }), [registerDraft]);
   function change(key, value) {
     setDraft((previous) => ({ ...previous, [key]: value, ...(key === "kind" && value !== "virtual" ? { parent_asset_id: null } : {}) }));
     if (errors[key]) setErrors((previous) => ({ ...previous, [key]: "" }));
@@ -155,14 +159,14 @@ export function AssetEditor({
         if (found && keys.includes(found[1])) problems[found[1]] = found[2];
       }
       if (Object.keys(problems).length) focusError(problems);
-      else setMessage({ error: errorMessage(failure) });
+      else setMessage({ error: errMsg(failure) });
     } finally { setBusy(false); }
   }
   async function deleteAsset() {
     if (!confirm(`자산 '${asset.asset_no}' 을(를) 대장에서 삭제합니다. 수집된 호스트와 이력은 그대로 남습니다. 계속할까요?`)) return;
     setBusy(true);
     try { await remove(); }
-    catch (failure) { setMessage({ error: errorMessage(failure) }); }
+    catch (failure) { setMessage({ error: errMsg(failure) }); }
     finally { setBusy(false); }
   }
   function rebase(values) {
@@ -177,11 +181,13 @@ export function AssetEditor({
   </FormField>;
   return <div data-title={title}>
     <div className="toolbar"><a href={back}>{backLabel}</a></div><h1>{title}</h1>
-    {disabledReason && <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {disabledReason}.</p>}
+    <AdminNote />
+    {kept && opened.current === kept.opened && <p className="notice" role="status">
+      로그인이 끊기기 전에 입력하던 내용을 되살렸습니다. 저장해야 대장에 반영됩니다.</p>}
     {kindUnclear && <div className="notice">이 호스트의 구분을 수집값으로 알 수 없습니다(컨테이너·미확인). 물리/VM 을 직접 선택하세요.</div>}
     {summary}
     {collected && <AssetComparison data={collected} current={valuesOf(draft)} original={opened.current} change={change}
-      kindLabel={kindLabel} disabledReason={disabledReason} />}
+      disabledReason={disabledReason} />}
     <h2>대장 정보</h2>
     <div className="panel">
       <form ref={form} className="form ledger-form" noValidate onSubmit={(event) => { event.preventDefault(); persist(); }}>

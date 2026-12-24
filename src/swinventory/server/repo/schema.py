@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from sqlalchemy import (
-    Boolean, Column, ForeignKey, Index, Integer, MetaData, PrimaryKeyConstraint,
+    BigInteger, Boolean, Column, ForeignKey, Index, Integer, MetaData, PrimaryKeyConstraint,
     String, Table, Text, UniqueConstraint,
 )
 
@@ -28,7 +28,10 @@ hosts = Table(
     Column("first_seen", _TS, nullable=False),
     Column("last_seen", _TS, nullable=False),
     Column("last_snapshot_at", _TS, nullable=False),
-    Column("last_errors", Text, nullable=False, default="{}"),  # 마지막 수집의 errors(JSON)
+    Column("last_errors", Text, nullable=False, default="{}"),    # 마지막 수집에서 실패한 수집기 → 사유(JSON)
+    Column("last_warnings", Text, nullable=False, default="{}"),  # 마지막 수집에서 일부만 모은 수집기 → 사유(JSON)
+    Column("clock_skew_seconds", BigInteger, nullable=True),      # 이 서버의 시계보다 앞선 초. 오차가 작거나 모르면 NULL
+    Column("identity_conflict", Text, nullable=True),             # 여러 서버가 이 host_id 를 쓰는 것으로 보이면 그 이름과 시각(JSON)
 )
 
 host_tags = Table(
@@ -48,7 +51,7 @@ host_sources = Table(
     PrimaryKeyConstraint("host_id", "source"),
 )
 
-# collector 단위 수집 신선도. 실패 시 last_success_at 과 현재 설치 인벤토리는 유지한다.
+# collector 단위 수집 신선도. state: ok | failed(현재 값과 last_success_at 을 유지) | disabled(현재 값을 비움)
 host_source_freshness = Table(
     "host_source_freshness", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
@@ -64,19 +67,24 @@ snapshots = Table(
     "snapshots", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
-    Column("collected_at", _TS, nullable=False),
-    Column("received_at", _TS, nullable=False),
+    Column("collected_at", _TS, nullable=False),  # 보낸 서버의 시계
+    Column("received_at", _TS, nullable=False),   # 이 서버의 시계
     Column("collected", Text, nullable=False, default="[]"),
     Column("errors", Text, nullable=False, default="{}"),
+    Column("hostname", String(255), nullable=False, default=""),
+    Column("address", String(64), nullable=False, default=""),
+    Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
+    sqlite_autoincrement=True,  # 등록 화면이 번호를 커서로 쓴다. SQLite 도 지운 번호를 다시 쓰지 않게 한다
 )
+Index("ix_snapshots_received", snapshots.c.received_at)
 
 host_kernel_state = Table(
     "host_kernel_state", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), primary_key=True),
     Column("running", String(128), nullable=False),
     Column("latest_installed", String(128), nullable=False),
-    Column("reboot_required", Boolean, nullable=False),
+    Column("reboot_required", Boolean, nullable=True),  # NULL: 판정 불가
     Column("updated_at", _TS, nullable=False),
 )
 Index("ix_kernel_state_running", host_kernel_state.c.running)
@@ -121,6 +129,8 @@ change_events = Table(
 Index("ix_events_host_time", change_events.c.host_id, change_events.c.occurred_at)
 Index("ix_events_type_time", change_events.c.event_type, change_events.c.occurred_at)
 Index("ix_events_subject", change_events.c.subject_key)
+Index("ix_events_time", change_events.c.occurred_at)
+Index("ix_events_snapshot", change_events.c.snapshot_id)
 
 # 관리자가 화면에서 바꾸는 설정(커널 하한선, AI 연결 등). 비밀은 SecretBox 로 암호화한 값만 저장한다.
 app_settings = Table(
@@ -247,18 +257,34 @@ users = Table("users", metadata,
     Column("id", String(32), primary_key=True), Column("username", String(64), nullable=False, unique=True),
     Column("password_hash", Text, nullable=False), Column("role", String(16), nullable=False),
     Column("active", Boolean, nullable=False), Column("generation", Integer, nullable=False),
-    Column("failed_logins", Integer, nullable=False), Column("locked_until", Integer, nullable=False),
+    Column("must_change_password", Boolean, nullable=False, default=False),  # 관리자가 정해 준 비밀번호를 아직 바꾸지 않았다
+    Column("previous_password_hash", Text),  # 본인이 바로 전에 쓰던 비밀번호
+    Column("mfa_secret", Text),              # 인증 앱과 나눈 비밀(암호문). mfa_enabled_at 이 비어 있으면 등록하는 중이다
+    Column("mfa_enabled_at", _TS),
+    Column("mfa_last_step", Integer, nullable=False, default=0),  # 마지막으로 쓴 코드의 시각 단계. 그때까지의 코드는 다시 받지 않는다
+    Column("mfa_recovery_codes", Text, nullable=False, default="[]"),  # 남은 복구 코드의 해시(JSON 목록)
     Column("created_at", _TS, nullable=False))
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=True),
     Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
-    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),
+    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),  # 로그인(session)이면 브라우저 이름
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
-    Column("created_at", _TS, nullable=False), Column("expires_at", Integer, nullable=False),
-    Column("revoked", Boolean, nullable=False))
+    Column("address", String(64), nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
+    Column("created_at", _TS, nullable=False),
+    Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
+    Column("revoked_at", _TS),  # NULL = 회수하지 않음
+    Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
+    Column("enrolled_with", String(32)),  # 그 등록 토큰의 번호. env = 환경변수의 토큰, NULL = 등록으로 받지 않았거나 기록하기 전
+    Column("last_used_at", _TS),
+    Column("key_id", String(16)))  # 서명한 키(accounts.keys). NULL = 기록하기 전에 발급하고 그 뒤로 쓰지 않은 토큰
+Index("ix_access_tokens_host", access_tokens.c.host_id)
+# 비밀번호 확인에 실패한 횟수. key 는 세는 단위(주소, 사용자와 주소 …)의 해시, subject 는 사용자 ID 의 해시(사용자와 무관하면 빈 값)다.
 login_attempts = Table("login_attempts", metadata,
-    Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+    Column("key", String(64), primary_key=True), Column("subject", String(64), nullable=False, default=""),
+    Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+Index("ix_login_attempts_started", login_attempts.c.started_at)
+Index("ix_login_attempts_subject", login_attempts.c.subject)
 
 # 관리자가 지정한 업무용 분류가 자동 수집된 패키지 유형보다 우선한다.
 software_preapprovals = Table("software_preapprovals", metadata,
@@ -306,6 +332,7 @@ software_request_host_scopes = Table("software_request_host_scopes", metadata,
     Column("granted_by", String(32), ForeignKey("users.id"), nullable=False), Column("granted_at", _TS, nullable=False),
     PrimaryKeyConstraint("user_id", "host_id"),
 )
+Index("ix_software_request_scopes_host", software_request_host_scopes.c.host_id)
 software_request_scope_events = Table("software_request_scope_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=False),
@@ -329,7 +356,7 @@ software_requests = Table("software_requests", metadata,
 )
 Index("ix_software_requests_status", software_requests.c.status, software_requests.c.due_at)
 Index("ix_software_requests_owner", software_requests.c.requester_id, software_requests.c.created_at)
-# A batch groups independent one-host request rows. Legacy multi-host requests remain unlinked.
+# 묶음은 서버 한 대에 대해 함께 낸 신청이다. 신청은 저마다 서버 하나를 가리키고 반드시 묶음 하나에 들어간다.
 software_request_batches = Table("software_request_batches", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("requester_id", String(32), ForeignKey("users.id"), nullable=False),
@@ -344,6 +371,7 @@ software_request_hosts = Table("software_request_hosts", metadata,
     Column("host_id", String(128), nullable=False),  # 호스트를 지워도 이력은 남는다(hosts 를 참조하지 않는다)
     PrimaryKeyConstraint("request_id", "host_id"),
 )
+Index("ix_software_request_hosts_host", software_request_hosts.c.host_id)
 software_request_events = Table("software_request_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),
@@ -461,6 +489,7 @@ job_runs = Table("job_runs", metadata,
     Column("started_at", _TS, nullable=False), Column("heartbeat_at", _TS, nullable=False),
     Column("finished_at", _TS, nullable=True), Column("last_success_at", _TS, nullable=True),
     Column("detail", Text, nullable=False, default="{}"), Column("error", String(500), nullable=False, default=""),
+    Column("failures", Integer, nullable=False, default=0),  # 마지막으로 성공한 뒤 끝까지 하지 못한 실행의 수
 )
 
 # 관리 변경의 감사 기록. 다른 테이블을 참조하지 않는다(사용자·호스트를 지워도 남아야 한다).

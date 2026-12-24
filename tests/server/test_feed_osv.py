@@ -698,8 +698,7 @@ def test_what_a_person_decided_is_left_alone(repo, osv, install, sync, clock):
     osv.put("DSA-1", ("Debian:12", "openssl", "3.0.11-1"), upstream=["CVE-2024-1000", "CVE-2024-2000"])
     sync()
     admin = "alice-id"
-    repo.create_user(dict(id=admin, username="alice", password_hash="-", role="admin", active=True, generation=1, failed_logins=0,
-                          locked_until=0, created_at=clock().isoformat()))
+    repo.create_user(dict(id=admin, username="alice", password_hash="-", role="admin", active=True, generation=1, created_at=clock().isoformat()))
     values = {"status": "not_affected", "evidence": "취약한 기능을 끔", "conditions": "", "affected_versions": []}
     product = ("CVE-2024-1000", "dpkg", "openssl", "amd64")
     repo.update_vulnerability_match(*product, values, admin, clock().isoformat(), repo.get_vulnerability_match(*product)["revision"])

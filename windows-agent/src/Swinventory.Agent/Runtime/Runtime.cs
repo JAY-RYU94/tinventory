@@ -21,6 +21,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
 {
     public CommandResult Run(IReadOnlyList<string> args, TimeSpan timeout)
     {
+        // 이름만 주면 Windows 는 시스템 폴더보다 현재 폴더를 먼저 찾는다
+        if (!Path.IsPathFullyQualified(args[0])) throw new ArgumentException($"실행 파일은 절대 경로로 지정해야 합니다: {args[0]}");
         var psi = new ProcessStartInfo(args[0])
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
@@ -75,7 +77,7 @@ public sealed class WindowsRegistryReader : IRegistryReader
         if (!OperatingSystem.IsWindows()) return null;
         using var key = Open(path, view);
         if (key is null) return null;
-        var values = new Dictionary<string, object?>();
+        var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);   // 레지스트리의 값 이름은 대소문자를 가리지 않는다
         foreach (var name in key.GetValueNames()) values[name] = key.GetValue(name);   // 람다 안에서는 분석기가 가드를 인식하지 못해 루프로 쓴다
         return values;
     }

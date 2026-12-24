@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import pytest
+from tests.server.access import TEMPORARY, first_login
 from tests.ui.browser import choose_grid_option, launch_chromium
 
 pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
@@ -29,8 +30,8 @@ from swinventory.server.services.ingest import IngestService  # noqa: E402
 
 ADMIN_TOKEN = "security-ui-admin-token"
 READ_TOKEN = "security-ui-read-token"
-ADMIN_PASSWORD = "Security-UI-Admin!234"
-REQUEST_PASSWORD = "Security-UI-Request!234"
+ADMIN_PASSWORD = "Review-Desk-River!234"
+REQUEST_PASSWORD = "Asking-Desk-River!234"
 HOST_ID = "ab" * 16
 PRODUCT = "corp-tool"
 CVE_ID = "CVE-2026-12345"
@@ -77,14 +78,14 @@ def app_site(tmp_path_factory):
     with TestClient(setup_app) as client:
         headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
         created_admin = client.post("/v1/users", headers=headers,
-            json={"username": "ui-admin", "password": ADMIN_PASSWORD, "role": "admin"})
+            json={"username": "ui-admin", "password": TEMPORARY, "role": "admin"})
         assert created_admin.status_code == 201, created_admin.text
         created_requester = client.post("/v1/users", headers=headers,
-            json={"username": "ui-requester", "password": REQUEST_PASSWORD, "role": "request"})
+            json={"username": "ui-requester", "password": TEMPORARY, "role": "request"})
         assert created_requester.status_code == 201, created_requester.text
-        admin_session = client.post("/v1/auth/login", json={"username": "ui-admin", "password": ADMIN_PASSWORD}).json()["access_token"]
-        request_session = client.post("/v1/auth/login", json={"username": "ui-requester", "password": REQUEST_PASSWORD}).json()["access_token"]
-        admin_headers = {"Authorization": f"Bearer {admin_session}"}
+        admin_headers = first_login(client, "ui-admin", ADMIN_PASSWORD)
+        admin_session = admin_headers["Authorization"].removeprefix("Bearer ")
+        request_session = first_login(client, "ui-requester", REQUEST_PASSWORD)["Authorization"].removeprefix("Bearer ")
         parent_asset = client.post("/v1/assets", headers=headers, json={"asset_no": "UI-PHYS-01", "kind": "physical", "hostname": "physical-ui"})
         assert parent_asset.status_code == 201, parent_asset.text
         vm_asset = client.post("/v1/assets", headers=headers, json={"asset_no": "UI-VM-01", "kind": "virtual", "hostname": "ui01.corp.example",
@@ -125,7 +126,7 @@ def app_site(tmp_path_factory):
     feed_sync = FakeFeedSync(repo, now)
     app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root, feed_sync=feed_sync)
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20
@@ -312,6 +313,29 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         expect(page.locator(".table-toolbar-result")).to_have_text("전체 1건")
         assert not errors, "브라우저 오류: " + "; ".join(errors)
         context.close(); browser.close()
+
+
+def test_each_impact_count_opens_only_the_hosts_with_that_judgment(app_site):
+    IngestService(app_site["repo"], clock=lambda: app_site["now"]).ingest(Snapshot(host_id="cd" * 16, hostname="patched.corp.example",
+        collected_at=app_site["now"].isoformat(), agent_version="test", os=OsInfo("debian", "Debian 12", "12"), kernel=None,
+        packages=[PackageRecord("dpkg", PRODUCT, "1.2.4", "amd64")], interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
+        collected=["os", "software.dpkg"], errors={}))
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
+        page = context.new_page()
+        for column, judgment, hostname in (("vulnerability-confirmed", "영향 확인", "ui01.corp.example"),
+                                           ("vulnerability-pending", "재판정 대기", "patched.corp.example")):
+            page.goto(f"{app_site['base']}/#/cves")
+            row = page.locator(".vulnerability-table tbody tr").filter(has_text=CVE_ID)
+            row.locator(f".{column}").get_by_role("link", name="1대", exact=True).click()
+            installed = page.get_by_role("region", name="표 데이터").filter(has_text="소프트웨어 · 설치 버전").locator("tbody tr")
+            expect(installed).to_have_count(1)
+            expect(installed).to_contain_text(judgment)
+            expect(installed.get_by_role("link", name=hostname, exact=True)).to_be_visible()
+        context.close()
+        browser.close()
 
 
 def test_requester_sees_only_the_screens_limited_to_assigned_hosts(app_site):

@@ -1,0 +1,75 @@
+{
+ "_comment": [
+  "Windows 레지스트리 값(HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion)에서 OS 이름과 커널 버전을 만드는 기준. Python 과 C# 에이전트가 같은 입력에 같은 결과를 내야 한다.",
+  "registry: 레지스트리 값(문자열은 REG_SZ, 숫자는 REG_DWORD). null 이면 키가 없다.",
+  "os: 보낼 이름과 버전. kernel: 보낼 실행 중 버전. null 이면 그 수집기는 실패로 알린다."
+ ],
+ "cases": [
+  {
+   "name": "Windows 11 의 ProductName 은 Windows 10 으로 적혀 있다",
+   "registry": {"CurrentVersion": "6.3", "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": "22631", "UBR": 3085, "ProductName": "Windows 10 Pro", "DisplayVersion": "23H2", "ReleaseId": "2009"},
+   "os": {"name": "Windows 11 Pro", "version": "23H2"},
+   "kernel": "10.0.22631.3085"
+  },
+  {
+   "name": "빌드 22000 부터 Windows 11 이다",
+   "registry": {"CurrentVersion": "6.3", "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": "22000", "UBR": 0, "ProductName": "Windows 10 Enterprise", "DisplayVersion": "21H2"},
+   "os": {"name": "Windows 11 Enterprise", "version": "21H2"},
+   "kernel": "10.0.22000.0"
+  },
+  {
+   "name": "Windows 10 은 그대로 둔다",
+   "registry": {"CurrentVersion": "6.3", "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": "19045", "UBR": 4170, "ProductName": "Windows 10 Pro", "DisplayVersion": "22H2"},
+   "os": {"name": "Windows 10 Pro", "version": "22H2"},
+   "kernel": "10.0.19045.4170"
+  },
+  {
+   "name": "Windows Server 2025 는 빌드가 22000 이상이어도 이름이 맞다",
+   "registry": {"CurrentVersion": "6.3", "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": "26100", "UBR": 2033, "ProductName": "Windows Server 2025 Datacenter", "DisplayVersion": "24H2"},
+   "os": {"name": "Windows Server 2025 Datacenter", "version": "24H2"},
+   "kernel": "10.0.26100.2033"
+  },
+  {
+   "name": "Windows Server 2016 에는 DisplayVersion 이 없다",
+   "registry": {"CurrentVersion": "6.3", "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": "14393", "UBR": 6796, "ProductName": "Windows Server 2016 Standard", "ReleaseId": "1607"},
+   "os": {"name": "Windows Server 2016 Standard", "version": "1607"},
+   "kernel": "10.0.14393.6796"
+  },
+  {
+   "name": "Windows Server 2012 R2 의 앞자리는 6.3 이고 주·부 번호 값이 없다",
+   "registry": {"CurrentVersion": "6.3", "CurrentBuildNumber": "9600", "UBR": 21620, "ProductName": "Windows Server 2012 R2 Standard"},
+   "os": {"name": "Windows Server 2012 R2 Standard", "version": "9600"},
+   "kernel": "6.3.9600.21620"
+  },
+  {
+   "name": "UBR 이 없으면 빌드까지만 보낸다. 0 으로 채우면 패치하지 않은 서버로 보인다",
+   "registry": {"CurrentVersion": "6.2", "CurrentBuildNumber": "9200", "ProductName": "Windows Server 2012 Standard"},
+   "os": {"name": "Windows Server 2012 Standard", "version": "9200"},
+   "kernel": "6.2.9200"
+  },
+  {
+   "name": "이름이 없어도 버전은 보낸다",
+   "registry": {"CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": "20348", "UBR": 2461},
+   "os": {"name": "Windows", "version": "20348"},
+   "kernel": "10.0.20348.2461"
+  },
+  {
+   "name": "빌드 번호가 없으면 커널 버전을 만들지 않는다",
+   "registry": {"CurrentVersion": "6.3", "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "UBR": 1, "ProductName": "Windows 10 Pro", "DisplayVersion": "22H2"},
+   "os": {"name": "Windows 10 Pro", "version": "22H2"},
+   "kernel": null
+  },
+  {
+   "name": "앞자리를 알 수 없으면 10.0 으로 추측하지 않는다",
+   "registry": {"CurrentBuildNumber": "9200", "UBR": 1, "ProductName": "Windows Server 2012 Standard"},
+   "os": {"name": "Windows Server 2012 Standard", "version": "9200"},
+   "kernel": null
+  },
+  {
+   "name": "키가 없으면 둘 다 실패다",
+   "registry": null,
+   "os": null,
+   "kernel": null
+  }
+ ]
+}

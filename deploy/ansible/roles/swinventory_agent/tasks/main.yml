@@ -1,14 +1,19 @@
 ---
 - name: 입력 변수 확인
   ansible.builtin.assert:
+    that: swinv_state in ['present', 'absent']
+    fail_msg: swinv_state 는 present(설치·갱신)나 absent(제거)여야 합니다.
+    quiet: true
+  tags: [always]
+
+- name: 설치에 필요한 서버 주소 확인
+  ansible.builtin.assert:
     that:
-      - swinv_state in ['present', 'absent']
       - swinv_server_url is match('^https?://[A-Za-z0-9._~:/?#@!%+=,\[\]-]+$')
       - swinv_server_url is match('^https://') or (swinv_allow_insecure_http | bool)
-      - swinv_state == 'absent' or (swinv_ingest_token | length > 0)
-    fail_msg: >-
-      swinv_server_url(https://…), swinv_ingest_token(설치 시) 이 필요하다. 평문 http 는 swinv_allow_insecure_http=true 일 때만 허용한다(실험실 전용).
+    fail_msg: swinv_server_url 에 https:// 로 시작하는 서버 주소를 지정하세요. http:// 는 실험실에서만 swinv_allow_insecure_http=true 와 함께 씁니다.
     quiet: true
+  when: swinv_state == 'present'
   tags: [always]
 
 - name: 독립 배포 키로 릴리스 승인 확인
@@ -64,5 +69,5 @@
 - name: 지원하지 않는 플랫폼
   ansible.builtin.fail:
     msg: >-
-      지원하지 않는 플랫폼이다: {{ ansible_facts['system'] | default('?') }} / {{ ansible_facts['os_family'] | default('?') }}
+      지원하지 않는 플랫폼입니다: {{ ansible_facts['system'] | default('?') }} / {{ ansible_facts['os_family'] | default('?') }}
   when: ansible_facts['system'] != 'Linux' and ansible_facts['os_family'] != 'Windows'

@@ -5,6 +5,7 @@ import argparse
 
 from swinventory.server.commands.base import OK, BaseCommand, CommandContext, CommandError
 from swinventory.server.config import ServerConfig
+from swinventory.server.logs import LEVELS
 
 
 class ServeCommand(BaseCommand):
@@ -16,8 +17,7 @@ class ServeCommand(BaseCommand):
         parser.add_argument("--port", type=int, help="기본 8000 (SWINV_PORT)")
         parser.add_argument("--ssl-certfile", help="TLS 인증서(PEM). 리버스 프록시 없이 직접 HTTPS 로 서빙할 때")
         parser.add_argument("--ssl-keyfile", help="TLS 개인키(PEM)")
-        parser.add_argument("--proxy-headers", action="store_true", help="리버스 프록시 뒤에서 X-Forwarded-* 를 신뢰")
-        parser.add_argument("--log-level", default="info")
+        parser.add_argument("--log-level", default="info", choices=LEVELS, help="warning 이면 접근 로그를 남기지 않는다")
 
     def run(self, args: argparse.Namespace, context: CommandContext) -> int:
         if bool(args.ssl_certfile) != bool(args.ssl_keyfile):
@@ -26,11 +26,13 @@ class ServeCommand(BaseCommand):
 
         try:
             app = create_app_from_env(context.env)
-        except SystemExit as exc:  # 인증 수단이 하나도 없다: 기본 계정으로 기동하지 않는다
+        except SystemExit as exc:  # 인증 수단이 하나도 없거나 최초 관리자를 만들 수 없다: 기본 계정으로 기동하지 않는다
             raise CommandError(str(exc)) from None
         config = ServerConfig.from_env(context.env)
+        # 프록시 뒤의 접속 주소는 앱이 SWINV_TRUSTED_PROXIES 로 정한다. uvicorn 의 해석을 켜 두면 127.0.0.1 을 늘 믿는다.
+        # 로그의 형식(logs.py)과 접근 로그도 앱이 맡는다. uvicorn 의 접근 로그는 쿼리까지 적는다.
         options = {"host": args.host or config.host, "port": args.port or config.port,
-                   "proxy_headers": args.proxy_headers, "log_level": args.log_level}
+                   "proxy_headers": False, "log_level": args.log_level, "log_config": None, "access_log": False}
         if args.ssl_certfile:
             options.update(ssl_certfile=args.ssl_certfile, ssl_keyfile=args.ssl_keyfile)
         context.run_server(app, **options)

@@ -1,8 +1,13 @@
 import os
+import threading
+import traceback
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 import pytest
+from sqlalchemy import event
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -36,6 +41,12 @@ class Clock:
 @pytest.fixture
 def clock():
     return Clock()
+
+
+@pytest.fixture
+def quick_passwords(monkeypatch):
+    """로그인이 많지만 비밀번호 계산은 주제가 아닌 시험의 시간을 줄인다. 실제 횟수는 test_accounts 가 지킨다."""
+    monkeypatch.setattr("swinventory.server.accounts.passwords.ITERATIONS", 1_000)
 
 
 TEST_DB_URL = os.environ.get("SWINV_TEST_DB_URL")  # 예: postgresql+psycopg://u:p@127.0.0.1:55432/swinv_test
@@ -84,11 +95,28 @@ def _empty_tables(engine, metadata) -> None:
         _clean_shape[:] = [c.execute(text(_SHAPE_SQL)).scalar_one()]
 
 
+@contextmanager
+def _one_connection_each(repo):
+    """연결을 쥔 채 또 하나를 구하는 자리를 지난 시험은 실패한다. 몰린 요청끼리 서로가 쥔 연결을 기다리며 서버가 멈추는 자리다."""
+    holding, twice = set(), []
+
+    def taken(*_):
+        if (thread := threading.get_ident()) in holding:
+            twice.append("".join(traceback.format_stack(limit=25)))
+        holding.add(thread)
+
+    event.listen(repo._engine, "checkout", taken)
+    event.listen(repo._engine, "checkin", lambda *_: holding.discard(threading.get_ident()))
+    yield repo
+    assert not twice, f"한 요청이 DB 연결을 둘 쥐었다:\n{twice[0]}"
+
+
 @pytest.fixture
 def repo():
     """기본은 SQLite 인메모리. SWINV_TEST_DB_URL 이 있으면 그 DB(PostgreSQL 등)로 같은 테스트를 돌린다."""
     if not TEST_DB_URL:
-        yield SqlInventoryRepository.from_url("sqlite://")
+        with _one_connection_each(SqlInventoryRepository.from_url("sqlite://")) as r:
+            yield r
         return
     from sqlalchemy.engine import make_url
 
@@ -99,7 +127,8 @@ def repo():
 
     r = SqlInventoryRepository.from_url(TEST_DB_URL)
     _empty_tables(r._engine, metadata)
-    yield r
+    with _one_connection_each(r):
+        yield r
     r._engine.dispose()
 
 
@@ -107,7 +136,8 @@ def repo():
 def shared_repo():
     """한 파일의 읽기 전용 테스트가 함께 쓰는 저장소. 데이터를 바꾸는 테스트는 repo 를 쓴다(서로 영향을 주지 않게)."""
     if not (TEST_DB_URL or "").startswith("postgresql"):
-        yield SqlInventoryRepository.from_url("sqlite://")
+        with _one_connection_each(SqlInventoryRepository.from_url("sqlite://")) as r:
+            yield r
         return
     from uuid import uuid4
 
@@ -121,7 +151,8 @@ def shared_repo():
     url = make_url(TEST_DB_URL).set(query={**query, "options": f"-csearch_path={name}"})
     repo = SqlInventoryRepository.from_url(url.render_as_string(hide_password=False))
     try:
-        yield repo
+        with _one_connection_each(repo):
+            yield repo
     finally:
         repo._engine.dispose()
         with admin.begin() as c:
@@ -177,7 +208,8 @@ def install(service, clock):
 
 def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel="5.15-91",
                   installed=None, reboot=False, errors=None, collected=None, os_=True,
-                  hostname="web01", os_family="debian", interfaces=None, ports=None, hardware=None, containers=None, k8s=None) -> Snapshot:
+                  hostname="web01", os_family="debian", interfaces=None, ports=None, hardware=None, containers=None, k8s=None,
+                  warnings=None, disabled=()) -> Snapshot:
     if collected is None:
         collected = ["os", "kernel", *[f"software.{s}" for s in sources]]
         # interfaces/ports 를 넘기면 그 수집기가 성공한 것으로 본다(빈 목록도 '성공, 없음'이다). None 이면 수집 안 함.
@@ -190,7 +222,7 @@ def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel
         os=OsInfo(os_family, "Ubuntu 22.04" if os_family == "debian" else "Rocky Linux 9.4", "22.04") if os_ else None,
         kernel=KernelInfo(kernel, inst, reboot) if kernel else None,
         packages=list(packages), interfaces=list(interfaces or []), ports=list(ports or []), hardware=hardware, containers=list(containers or []), k8s=k8s,
-        collected=list(collected), errors=dict(errors or {}),
+        collected=list(collected), errors=dict(errors or {}), warnings=dict(warnings or {}), disabled=list(disabled),
     )
 
 
@@ -216,7 +248,7 @@ def hw(kind="physical", serial="", fqdn="", virt="", vendor="Dell Inc.", model="
 
 
 def ctr(name="app", image="nginx:1.25", *, cid=None, state="running", pod="", namespace="", runtime="containerd", digest=""):
-    return ContainerRecord(runtime, cid or (name + "-" + image).replace(":", "")[:12].ljust(12, "0"), name, image,
+    return ContainerRecord(runtime, cid or sha256(f"{name} {image}".encode("utf-8", "surrogatepass")).hexdigest()[:12], name, image,
                            "sha256:" + "c" * 64, digest, state, "2026-11-06T10:00:00+00:00", pod, namespace)
 
 

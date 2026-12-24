@@ -1,15 +1,17 @@
-"""사용자·토큰·로그인 시도 SQL. 상태 변경은 auth_lock 안에서 직렬화한다."""
+"""사용자·토큰·로그인 실패 SQL. 상태 변경은 auth_lock 안에서 직렬화한다."""
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any
+from datetime import datetime
+from typing import Any, Collection
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import ColumnElement, Select, and_, delete, insert, or_, select, update
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
 from swinventory.server.repo.accounts import AccountRepository
 from swinventory.server.repo.sql_base import SqlMethods
+from swinventory.server.timeutil import normalize_ts
 
 
 class SqlAccountMethods(SqlMethods, AccountRepository):
@@ -29,8 +31,10 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
 
     def list_users(self) -> list[dict[str, Any]]:
         with self._conn() as c:
-            cols = [v for v in S.users.c if v.name not in {"password_hash", "failed_logins", "locked_until"}]
-            members = select(*cols).where(S.users.c.id != ADMIN_TOKEN_ACTOR_ID).order_by(S.users.c.username)
+            u = S.users.c
+            members = select(u.id, u.username, u.role, u.active, u.generation, u.must_change_password,
+                             u.mfa_enabled_at.is_not(None).label("mfa_enabled"), u.created_at)
+            members = members.where(u.id != ADMIN_TOKEN_ACTOR_ID).order_by(u.username)
             return [dict(row) for row in c.execute(members).mappings()]
 
     def create_user(self, values: dict[str, Any]) -> None:
@@ -45,44 +49,87 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         with self._conn(write=True) as c:
             c.execute(insert(S.access_tokens).values(**values))
 
-    def find_token(self, digest: str) -> dict[str, Any] | None:
-        with self._conn() as c:
-            # 계정의 세대·활성·역할도 동일한 SELECT 스냅샷에서 읽는다.
-            t, u = S.access_tokens, S.users
-            row = c.execute(select(t, u.c.active.label("user_active"), u.c.generation.label("user_generation"),
-                u.c.role.label("user_role"), u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
-                .where(t.c.token_hash == digest)).mappings().first()
-            return dict(row) if row else None
-
     @staticmethod
     def _token_columns() -> list[Any]:
         return [column for column in S.access_tokens.c if column.name != "token_hash"]
 
-    def list_tokens(self) -> list[dict[str, Any]]:
-        with self._conn() as c:
-            return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.kind == "api")
-                .order_by(S.access_tokens.c.created_at.desc())).mappings()]
+    def _owned_tokens(self) -> Select:
+        """토큰과 주인의 지금 상태. 같은 SELECT 에서 읽어 서로 다른 시점의 값이 섞이지 않는다."""
+        t, u = S.access_tokens, S.users
+        return select(*self._token_columns(), u.c.active.label("user_active"), u.c.generation.label("user_generation"),
+                      u.c.role.label("user_role"), u.c.must_change_password.label("user_must_change_password"),
+                      u.c.mfa_enabled_at.label("user_mfa_enabled_at"), u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
 
-    def revoke_token(self, token_id: str) -> dict[str, Any] | None:
-        token = S.access_tokens.c.id == token_id
-        with self.transaction(), self._conn(write=True) as c:
-            c.execute(update(S.access_tokens).where(token).values(revoked=True))
-            row = c.execute(select(*self._token_columns()).where(token)).mappings().first()
+    def find_token(self, digest: str) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute(self._owned_tokens().where(S.access_tokens.c.token_hash == digest)).mappings().first()
             return dict(row) if row else None
 
-    def login_attempt(self, key: str, now: int) -> int:
-        """해시된 IP/사용자 키의 15분 창을 센다. 만료 행은 같이 정리한다."""
-        with self._conn(write=True) as c:
-            c.execute(delete(S.login_attempts).where(S.login_attempts.c.started_at <= now - 900))
-            row = c.execute(select(S.login_attempts).where(S.login_attempts.c.key == key)).mappings().first()
-            if row:
-                count = row["count"] + 1
-                c.execute(update(S.login_attempts).where(S.login_attempts.c.key == key).values(count=count))
-            else:
-                count = 1
-                c.execute(insert(S.login_attempts).values(key=key, started_at=now, count=count))
-            return count
+    def _api_tokens(self, *conditions: ColumnElement[bool]) -> list[dict[str, Any]]:
+        t = S.access_tokens
+        stmt = self._owned_tokens().add_columns(S.hosts.c.hostname).outerjoin(S.hosts, S.hosts.c.host_id == t.c.host_id)
+        with self._conn() as c:
+            return [dict(row) for row in c.execute(stmt.where(t.c.kind == "api", *conditions).order_by(t.c.created_at.desc(), t.c.id)).mappings()]
 
-    def clear_login_attempt(self, key: str) -> None:
+    def list_tokens(self, *, role: str | None = None, host_id: str | None = None, enrolled_with: str | None = None) -> list[dict[str, Any]]:
+        wanted = {"role": role, "host_id": host_id, "enrolled_with": enrolled_with}
+        return self._api_tokens(*(S.access_tokens.c[name] == value for name, value in wanted.items() if value is not None))
+
+    def tokens_that_can_end(self, keys: Collection[str]) -> list[dict[str, Any]]:
+        t = S.access_tokens.c
+        return self._api_tokens(t.revoked_at.is_(None), or_(t.expires_at.is_not(None), t.key_id.not_in(keys)))
+
+    def list_sessions(self, user_id: str, now: int) -> list[dict[str, Any]]:
+        t = S.access_tokens.c
+        sessions = self._owned_tokens().where(t.user_id == user_id, t.kind == "session", t.revoked_at.is_(None), t.expires_at > now)
+        with self._conn() as c:
+            return [dict(row) for row in c.execute(sessions.order_by(t.created_at.desc(), t.id)).mappings()]
+
+    def get_token(self, token_id: str) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute(select(*self._token_columns()).where(S.access_tokens.c.id == token_id)).mappings().first()
+            return dict(row) if row else None
+
+    def host_tokens(self, host_id: str) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.host_id == host_id)).mappings()]
+
+    def touch_token(self, token_id: str, at: str, key_id: str) -> None:
+        with self._conn(write=True) as c:
+            c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at, key_id=key_id))
+
+    def delete_ended_tokens(self, kind: str, before: datetime) -> int:
+        t = S.access_tokens
+        ended = or_(t.c.expires_at < int(before.timestamp()), t.c.revoked_at < normalize_ts(before))
+        with self._conn(write=True) as c:
+            return c.execute(delete(t).where(t.c.kind == kind, ended)).rowcount
+
+    def revoke_tokens(self, at: str, *, ids: Collection[str] = (), enrolled_with: str | None = None) -> list[dict[str, Any]]:
+        t = S.access_tokens
+        chosen = t.c.id.in_(ids) if enrolled_with is None else or_(t.c.id.in_(ids), t.c.enrolled_with == enrolled_with)
+        live = and_(t.c.revoked_at.is_(None), chosen)
+        with self.transaction(), self._conn(write=True) as c:
+            found = [dict(row) for row in c.execute(select(*self._token_columns()).where(live)).mappings()]
+            c.execute(update(t).where(live).values(revoked_at=at))
+            return found
+
+    def login_failures(self, keys: Collection[str], since: int) -> dict[str, tuple[int, int]]:
+        t = S.login_attempts
+        with self._conn() as c:
+            rows = c.execute(select(t.c.key, t.c.started_at, t.c.count).where(t.c.key.in_(keys), t.c.started_at > since))
+            return {key: (started_at, count) for key, started_at, count in rows}
+
+    def add_login_failure(self, key: str, subject: str, now: int, since: int) -> None:
+        t = S.login_attempts
+        with self.transaction(), self._conn(write=True) as c:
+            c.execute(delete(t).where(t.c.started_at <= since))
+            if not c.execute(update(t).where(t.c.key == key).values(count=t.c.count + 1)).rowcount:
+                c.execute(insert(t).values(key=key, subject=subject, started_at=now, count=1))
+
+    def clear_login_failures(self, key: str) -> None:
         with self._conn(write=True) as c:
             c.execute(delete(S.login_attempts).where(S.login_attempts.c.key == key))
+
+    def clear_user_login_failures(self, subject: str) -> None:
+        with self._conn(write=True) as c:
+            c.execute(delete(S.login_attempts).where(S.login_attempts.c.subject == subject))

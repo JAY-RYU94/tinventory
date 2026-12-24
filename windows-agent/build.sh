@@ -4,10 +4,10 @@
 #   windows-agent/build.sh publish              # artifacts/win-x64/swinventory-agent.exe (self-contained 단일 파일)
 #   windows-agent/build.sh contract             # C# 가 만든 스냅샷을 artifacts/*.json 으로 내보낸다(Python 서버 계약 테스트 tests/test_csharp_contract.py 용)
 #   windows-agent/build.sh publish-linux        # 같은 코드의 Linux 트리밍 바이너리(doctor 로 실제 실행 검증용): artifacts/linux/
-#   SWINV_E2E_SERVER=http://host.docker.internal:8130 SWINV_E2E_TOKEN=… windows-agent/build.sh interop   # 실제 서버에 HTTP 로 업로드
+#   SWINV_E2E_SERVER=http://host.docker.internal:8130 SWINV_E2E_TOKEN=<공용 수집 토큰> windows-agent/build.sh interop   # 실제 서버에 등록하고 스냅샷을 보낸다
 set -euo pipefail
 cd "$(dirname "$0")"
-IMAGE=${DOTNET_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+IMAGE=${DOTNET_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e}
 run() { docker run --rm -v "$PWD/..:/repo" -v swinv-nuget:/root/.nuget/packages -w /repo/windows-agent \
   -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 "$@"; }
 case "${1:-test}" in

@@ -5,34 +5,48 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   sqlite:
     name: 수집 · 서버 · 화면 회귀
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       TZ: Asia/Seoul
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - uses: actions/setup-node@v7
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: python -m pip install -e '.[server,dev,ui-test]'
+      - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/dev.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: python -m ruff check src scripts
+      - run: shellcheck -x -S warning scripts/*.sh deploy/agent/*.sh windows-agent/*.sh
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run check
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends nginx-light
       - run: python -m playwright install --with-deps chromium
-      - run: python -m pytest -q tests/agent tests/common tests/server tests/ui tests/test_e2e.py
+      - run: python -m pytest -q -n auto --cov --cov-report=json
+      - run: python scripts/check_coverage.py coverage.json
+        if: ${{ !cancelled() }}
 
   postgres:
     name: PostgreSQL 서버 회귀
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     services:
       database:
-        image: postgres:16
+        image: postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_DB: swinv_test
           POSTGRES_USER: swinv
@@ -47,9 +61,97 @@ jobs:
     env:
       SWINV_TEST_DB_URL: postgresql+psycopg://swinv:swinv-ci@127.0.0.1:5432/swinv_test
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - run: python -m pip install -e '.[server,postgres,dev]'
-      - run: python -m pytest -q tests/server
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - run: python -m pip install --require-hashes -r requirements/dev.txt
+      - run: python -m pytest -q -n auto tests/server
+
+  lowest:
+    name: 선언한 최소 버전
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - run: python -m pip install --require-hashes -r requirements/lowest.txt
+      - run: python -m pytest -q -n auto tests/server tests/test_e2e.py
+
+  agent-python39:
+    name: 에이전트 (Python 3.9)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+      - run: python -m pip install --require-hashes -r requirements/agent.txt
+      - run: python -m pytest -q tests/agent tests/common
+      - run: python scripts/build_agent.py && python dist/swinventory-agent.pyz print > /dev/null
+
+  e2e:
+    name: 종단 검증 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [docker, ansible, k8s]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: PY=python3 scripts/e2e_${{ matrix.target }}.sh
+
+  windows-agent:
+    name: Windows 에이전트 (빌드 · 계약 · 설치 스크립트)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/dev.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: windows-agent/build.sh test
+      - run: windows-agent/build.sh contract
+      - run: make pwsh-image
+      - run: python -m pytest -q -rs -n auto --no-skips tests/test_csharp_contract.py tests/test_install_ps1.py tests/test_install_ps1_command.py tests/test_install_ps1_validation.py
+      - run: PY=python scripts/e2e_windows_agent.sh
+
+  windows:
+    name: 실제 Windows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.405
+      - run: dotnet test windows-agent/tests/Swinventory.Agent.Tests --nologo
+      - run: >-
+          dotnet publish windows-agent/src/Swinventory.Agent -c Release -r win-x64 --self-contained
+          -p:PublishSingleFile=true -p:PublishTrimmed=true -p:EnableCompressionInSingleFile=true
+          -o windows-agent/artifacts/win-x64
+      - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/server.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: scripts\e2e_windows_install.ps1
+        shell: powershell
