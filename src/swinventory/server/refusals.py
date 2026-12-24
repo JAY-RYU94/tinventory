@@ -43,6 +43,8 @@ def _reason(status: int, sender: Sender | None) -> str | None:
     """거절한 이유. 에이전트가 고칠 수 없는 실패(5xx)나 잠깐의 충돌(409)은 거절이 아니므로 None."""
     if status == 401:
         return _DEAD_TOKEN.get(sender.status, "쓸 수 없는 토큰") if sender else "이 서버가 모르는 토큰"
+    if status == 429 and sender:
+        return "너무 자주 보내는 서버"
     if status == 403 and sender:
         if "ingest" not in sender.roles:
             return "수집에 쓸 수 없는 토큰"

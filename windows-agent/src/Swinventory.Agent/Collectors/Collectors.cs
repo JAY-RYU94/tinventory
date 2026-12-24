@@ -295,7 +295,8 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
 
     /// <summary>Windows 는 어댑터에 붙은 필터 드라이버(WFP, QoS 등)도 "어댑터-필터 이름-0000" 이라는 장치로 함께 내준다. 어댑터 하나가 넷으로 보이고 MAC 이 바뀔 때 이벤트도 넷이 된다.</summary>
     private static bool IsFilterOn(ProbeInterface adapter, ProbeInterface pi) =>
-        pi.Name.StartsWith(adapter.Name + "-", StringComparison.Ordinal) && pi.Name[^5] == '-' && pi.Name[^4..].All(char.IsAsciiDigit) && NetUtil.Mac(pi.Mac) == NetUtil.Mac(adapter.Mac);
+        pi.Name.Length > adapter.Name.Length + "-".Length + "-0000".Length && pi.Name.StartsWith(adapter.Name + "-", StringComparison.Ordinal)
+        && pi.Name[^5] == '-' && pi.Name[^4..].All(char.IsAsciiDigit) && NetUtil.Mac(pi.Mac) == NetUtil.Mac(adapter.Mac);
 
     protected override Parsed<List<NetworkInterfaceInfo>> Parse(IReadOnlyList<ProbeInterface> raw)
     {

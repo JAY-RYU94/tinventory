@@ -325,9 +325,12 @@ public class WindowsCollectorTests
         // 이름만 닮은 어댑터는 남긴다
         Add("Ethernet 3-lab-0001", "7C:ED:8D:22:53:0A");
         Add("Ethernet 3-lab-0002", nic, A("10.9.0.1", 24));
-        Add("Ethernet 3-lab-spare", nic);
+        Add("Ethernet 3-lab-main", nic);
+        Add("Ethernet 3-0001", nic);
         Add("Ethernet 4-lab-0003", nic);
-        Assert.Equal(["Ethernet 3", "Ethernet 3-lab-0001", "Ethernet 3-lab-0002", "Ethernet 3-lab-spare", "Ethernet 4-lab-0003", "vEthernet (nat)"],
+        Add("L1", nat);
+        Add("L1-2", nat);
+        Assert.Equal(["Ethernet 3", "Ethernet 3-0001", "Ethernet 3-lab-0001", "Ethernet 3-lab-0002", "Ethernet 3-lab-main", "Ethernet 4-lab-0003", "L1", "L1-2", "vEthernet (nat)"],
             Run(new WinInterfaces(p)).Builder.Interfaces.Select(i => i.Name));
     }
 
