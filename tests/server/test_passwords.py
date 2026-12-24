@@ -124,7 +124,7 @@ GUESSABLE = {
         "Welcome_2019!", "Summer2026!!", "letmein12345", "test-password-1234", "korea1234567", "qlalfqjsgh1234", "비밀번호123456789",
         # 이어지는 숫자·글자·자판
         "123456789012", "098765432109", "abcdefghijkl", "qwertyuiopas", "lkjhgfdsapoi", "1q2w3e4r5t6y", "1qaz2wsx3edc", "qwer1234!@#$", "qwer1234asdf",
-        "112233445566", "010-1234-5678", "가나다라마바사아자차카타",
+        "q1w2e3r4t5y6", "a1b2c3d4e5f6", "147258369147", "159753159753", "112233445566", "010-1234-5678", "가나다라마바사아자차카타",
         # 되풀이
         "aaaaaaaaaaaa", "abababababab", "ab!ab!ab!ab!", "7k7k7k7k7k7k7k", "1111222233331", "000000000001",
     ],

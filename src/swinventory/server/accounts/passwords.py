@@ -66,6 +66,7 @@ _COMMON = """
     company office manager korea seoul spring summer autumn winter january february march april june july august
     september october november december
     비밀번호 관리자 안녕하세요 사랑해 대한민국 qlalfqjsgh rhksflwk dkssudgktpdy tkfkdgo eogksalsrnr
+    q1w2e3r4t5y6 q1w2e3r4 a1b2c3d4e5f6 a1b2c3d4 147258369 159753 159357
 """.split()
 _WORDS = re.compile("|".join([*sorted(_COMMON, key=len, reverse=True), "(?:19|20)[0-9]{2}"]))
 _LOOKALIKES = str.maketrans("@4310$5!7", "aaeiossit")
