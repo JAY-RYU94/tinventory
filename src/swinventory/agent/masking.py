@@ -16,8 +16,8 @@ class TokenMask:
             self.add(token)
 
     def add(self, token: str) -> None:
-        self._tokens.append(token)
-        self._tokens.sort(key=len, reverse=True)  # 다른 토큰의 앞부분과 같은 것을 먼저 바꾸면 나머지가 남는다
+        # 긴 것부터. 다른 토큰의 앞부분과 같은 것을 먼저 바꾸면 나머지가 남는다
+        self._tokens = sorted({*self._tokens, token}, key=len, reverse=True)
 
     def __call__(self, text: str) -> str:
         for token in self._tokens:

@@ -11,20 +11,23 @@ import os
 import platform
 import sys
 import time
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 
 from swinventory.agent.config import AgentConfig, ConfigError
 from swinventory.agent.masking import MaskingFormatter, TokenMask
 from swinventory.agent.orchestrator import SnapshotOrchestrator
-from swinventory.agent.profiles import UnsupportedPlatformError, detect_profile
+from swinventory.agent.profiles import PlatformProfile, UnsupportedPlatformError, detect_profile
 from swinventory.agent.runtime.command import CommandRunner, SubprocessRunner
 from swinventory.agent.runtime.fs import FileReader, LocalFileReader
 from swinventory.agent.runtime.registry import RegistryReader
 from swinventory.agent.transport import (
-    BaseTransport, HttpClient, HttpsTransport, JsonFileTransport, PermanentTransportError,
-    SendOutcome, ServerApi, SpoolingTransport, SqliteSpool, TransportError, UrllibClient, to_json,
+    HttpClient, HttpsTransport, JsonFileTransport, PermanentTransportError,
+    SendOutcome, ServerApi, SpoolError, SpoolingTransport, SqliteSpool, TransportError, UrllibClient, to_json,
 )
+from swinventory.common.models import Snapshot
 
 log = logging.getLogger("swinventory.agent")
 
@@ -58,15 +61,89 @@ def _start_logging(verbose: bool) -> TokenMask:
     return mask
 
 
-def _build_transport(cfg: AgentConfig, http: HttpClient | None, clock: Callable[[], datetime], mask: TokenMask) -> BaseTransport:
-    if not cfg.server_url:
-        return JsonFileTransport(cfg.json_dir)  # validate() 가 json_dir 존재를 보장
-    token = cfg.read_token()
-    mask.add(token)
-    if http is None:
-        http = UrllibClient(cfg.ca_file, cfg.client_cert, cfg.client_key)
-    api = ServerApi(cfg.server_url, token, http, cfg.timeout, clock)
-    return SpoolingTransport(HttpsTransport(api), SqliteSpool(cfg.spool_path, cfg.spool_max_items))
+@dataclass(frozen=True)
+class _Agent:
+    """명령마다 메서드 하나. 종료 코드를 돌려주고, 실패는 예외로 알려 _exit_code 가 바꾼다."""
+
+    cfg: AgentConfig
+    profile: Callable[[], PlatformProfile]
+    http: HttpClient | None
+    clock: Callable[[], datetime]
+    mask: TokenMask
+
+    def print(self) -> int:
+        print(to_json(self._snapshot().to_dict(), indent=2))
+        return EXIT_OK
+
+    def collect(self) -> int:
+        self.cfg.validate()
+        transport = self._server_transport() if self.cfg.server_url else JsonFileTransport(self.cfg.json_dir)
+        snapshot = self._snapshot()
+        outcome = transport.send(snapshot)
+        log.info("스냅샷 %s (host=%s, packages=%d, errors=%d)", "전송 완료" if outcome is SendOutcome.SENT else "스풀에 보관",
+                 snapshot.host_id, len(snapshot.packages), len(snapshot.errors))
+        return EXIT_OK
+
+    def flush(self) -> int:
+        self.cfg.validate(need_server=True)
+        try:
+            self._server_transport().flush()
+        except (TransportError, SpoolError) as exc:
+            log.error("스풀을 다 비우지 못했습니다: %s", exc)
+            return EXIT_FLUSH_INCOMPLETE
+        return EXIT_OK
+
+    def run(self, interval: float, max_runs: int | None, sleep: Callable[[float], None]) -> int:
+        """회차마다 설정한 토큰과 인증서를 다시 읽는다. 어떤 실패도 다음 회차를 막지 않는다."""
+        worst, runs = EXIT_OK, 0
+        with suppress(KeyboardInterrupt):
+            while max_runs is None or runs < max_runs:
+                if runs:
+                    sleep(interval)
+                code = _exit_code(self.collect)
+                if code == EXIT_CONFIG and not runs:
+                    return code  # 처음부터 틀린 설정은 바로 알린다
+                worst, runs = max(worst, code), runs + 1
+        return worst
+
+    def _snapshot(self) -> Snapshot:
+        snapshot = SnapshotOrchestrator(self.profile(), clock=self.clock).collect()
+        for name, error in snapshot.errors.items():
+            log.warning("수집기 실패(계속 진행): %s: %s", name, error)
+        return snapshot
+
+    def _server_transport(self) -> SpoolingTransport:
+        https = HttpsTransport(self._connect(self.cfg.read_token()))
+        return SpoolingTransport(https, SqliteSpool(self.cfg.spool_path, self.cfg.spool_max_items))
+
+    def _connect(self, token: str) -> ServerApi:
+        self.mask.add(token)
+        try:
+            client = self.http or UrllibClient(self.cfg.ca_file, self.cfg.client_cert, self.cfg.client_key)
+        except OSError as exc:  # ssl.SSLError 포함. 파일 이름이 없는 오류라 어느 설정인지 알려 준다
+            raise ConfigError(f"인증서를 읽지 못했습니다. ca_file, client_cert, client_key 를 확인하세요: {exc}") from exc
+        return ServerApi(self.cfg.server_url, token, client, self.cfg.timeout, self.clock)
+
+
+def _exit_code(command: Callable[[], int]) -> int:
+    """실패를 한 줄 로그와 종료 코드로 바꾼다. 예상하지 못한 예외의 역추적은 -v 로 본다."""
+    try:
+        return command()
+    except ConfigError as exc:
+        log.error("설정 오류: %s", exc)
+        return EXIT_CONFIG
+    except UnsupportedPlatformError as exc:
+        log.error("%s", exc)
+        return EXIT_UNSUPPORTED
+    except PermanentTransportError as exc:
+        log.error("서버가 스냅샷을 거절했습니다: %s", exc)
+        return EXIT_REJECTED
+    except TransportError as exc:
+        log.error("스냅샷을 보내지도 보관하지도 못했습니다: %s", exc)
+        return EXIT_FAIL
+    except Exception as exc:  # noqa: BLE001 - 식별자를 구하지 못함 등
+        log.error("실패했습니다(%s: %s)", type(exc).__name__, exc, exc_info=log.isEnabledFor(logging.DEBUG))
+        return EXIT_FAIL
 
 
 def main(
@@ -83,69 +160,22 @@ def main(
     args = _parser().parse_args(args_in)
     mask = _start_logging(args.verbose)
 
-    environ = os.environ if env is None else env
     system = system or platform.system()
     fs, runner = fs or LocalFileReader(), runner or SubprocessRunner()
     if registry is None and system.lower() == "windows":
         from swinventory.agent.runtime.registry import WinRegistryReader  # noqa: PLC0415
         registry = WinRegistryReader()
 
-    try:
-        cfg = AgentConfig.load(args.config, environ, {
+    def execute() -> int:
+        cfg = AgentConfig.load(args.config, os.environ if env is None else env, {
             "server_url": args.server_url, "json_dir": args.json_dir, "spool_path": args.spool_path})
-        if args.command != "print":
-            cfg.validate(need_server=args.command == "flush")
-        transport = _build_transport(cfg, http, clock, mask) if args.command != "print" else None
-    except (ConfigError, OSError) as exc:  # ssl.SSLError·인증서 파일 오류 포함
-        log.error("설정 오류: %s", exc)
-        return EXIT_CONFIG
+        agent = _Agent(cfg, lambda: detect_profile(fs=fs, runner=runner, registry=registry, system=system,
+                                                   project_scan_roots=cfg.project_scan_roots), http, clock, mask)
+        if args.command == "run":
+            return agent.run(args.interval, args.max_runs, sleep)
+        return {"collect": agent.collect, "print": agent.print, "flush": agent.flush}[args.command]()
 
-    def collect_once() -> int:
-        try:
-            profile = detect_profile(fs=fs, runner=runner, registry=registry, system=system,
-                                     project_scan_roots=cfg.project_scan_roots)
-        except UnsupportedPlatformError as exc:
-            log.error("%s", exc)
-            return EXIT_UNSUPPORTED
-        try:
-            snap = SnapshotOrchestrator(profile, clock=clock).collect()
-        except Exception as exc:  # noqa: BLE001 - host_id 조회 실패 등. run 루프를 죽이지 않는다
-            log.error("수집 실패: %s: %s", type(exc).__name__, exc)
-            return EXIT_FAIL
-        for name, err in snap.errors.items():
-            log.warning("수집기 실패(계속 진행): %s: %s", name, err)
-        if transport is None:
-            print(to_json(snap.to_dict(), indent=2))
-            return EXIT_OK
-        try:
-            outcome = transport.send(snap)
-        except PermanentTransportError as exc:
-            log.error("서버가 스냅샷을 거절했습니다: %s", exc)
-            return EXIT_REJECTED
-        except TransportError as exc:
-            log.error("전송 실패: %s", exc)
-            return EXIT_FAIL
-        log.info("스냅샷 %s (host=%s, packages=%d, errors=%d)",
-                 "전송 완료" if outcome is SendOutcome.SENT else "스풀에 보관", snap.host_id,
-                 len(snap.packages), len(snap.errors))
-        return EXIT_OK
-
-    if args.command == "flush":
-        assert isinstance(transport, SpoolingTransport)
-        return EXIT_OK if transport.flush() else EXIT_FLUSH_INCOMPLETE
-    if args.command != "run":
-        return collect_once()
-
-    worst, runs = EXIT_OK, 0
-    try:
-        while True:
-            worst = max(worst, collect_once())
-            runs += 1
-            if args.max_runs is not None and runs >= args.max_runs:
-                return worst
-            sleep(args.interval)
-    except KeyboardInterrupt:
-        return worst
+    return _exit_code(execute)
 
 
 if __name__ == "__main__":

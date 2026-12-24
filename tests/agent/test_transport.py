@@ -294,3 +294,13 @@ def test_json_file_transport_writes_atomically(tmp_path):
     assert len(files) == 2 and all(f.endswith(".json") for f in files)  # .tmp 잔여물 없음
     first = json.loads((tmp_path / "out" / files[0]).read_text())
     assert Snapshot.from_dict(first) == snap(1)
+
+
+def test_json_file_transport_leaves_no_partial_file(tmp_path, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("swinventory.agent.transport.jsonfile.os.replace", full)
+    with pytest.raises(TransportError, match="No space left"):
+        JsonFileTransport(tmp_path / "out").send(snap(1))
+    assert list((tmp_path / "out").iterdir()) == []

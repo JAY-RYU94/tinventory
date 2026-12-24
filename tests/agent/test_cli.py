@@ -1,8 +1,12 @@
+import contextlib
 import json
 import os
 import subprocess
 import sys
+from http import client as http_client
 from pathlib import Path
+
+import pytest
 
 import swinventory
 from swinventory.agent.cli import main
@@ -70,11 +74,76 @@ def test_server_down_spools_and_exits_zero_then_flush_delivers(tmp_path):
     assert len(good.requests) == 1
 
 
+def corrupt(path):
+    path.write_bytes(b"not a database" * 100)
+
+
+def occupied(path):
+    path.mkdir()
+
+
+@pytest.mark.parametrize("breaks", [corrupt, occupied])
+def test_a_broken_spool_does_not_stop_delivery(tmp_path, breaks):
+    breaks(tmp_path / "spool.db")
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    http = FakeHttpClient(200)
+    assert main(["collect", "--config", cfg], http=http, **debian_env()) == 0
+    assert [r.json()["host_id"] for r in http.requests] == ["mid-1"]
+
+
+def test_only_a_snapshot_neither_sent_nor_kept_is_a_failure(tmp_path, caplog):
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    occupied(tmp_path / "spool.db")
+    assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 1
+    assert "보내지도 보관하지도 못했습니다" in caplog.text
+    (tmp_path / "spool.db").rmdir()
+    corrupt(tmp_path / "spool.db")
+    assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 0  # 새로 만든 보관함에 넣었다
+    assert main(["flush", "--config", cfg], http=FakeHttpClient(200), **debian_env()) == 0
+
+
+@pytest.fixture
+def full_disk(tmp_path):
+    """실제로 가득 찬 디스크. 마운트할 권한이 없으면 건너뛴다."""
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    try:
+        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=64k", "swinv-test", str(disk)], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("tmpfs 를 마운트할 수 없다")
+    try:
+        yield disk
+    finally:
+        subprocess.run(["umount", str(disk)], check=True)
+
+
+def fill(disk):
+    with contextlib.suppress(OSError), open(disk / "filler", "ab", buffering=0) as f:
+        while True:
+            f.write(b"x" * 512)
+
+
+@pytest.mark.parametrize("already_used", [False, True])
+def test_a_full_disk_does_not_stop_delivery(tmp_path, full_disk, already_used):
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(full_disk / "spool.db"))
+    if already_used:
+        assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 0
+    fill(full_disk)
+    http = FakeHttpClient(200)
+    assert main(["collect", "--config", cfg], http=http, **debian_env()) == 0
+    sent = [r.json()["collected_at"] for r in http.requests]
+    assert sent and sent == sorted(sent)
+    assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 1
+
+
 def test_flush_exit_code_when_still_failing(tmp_path):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))
     main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env())
     assert main(["flush", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 5
+    (tmp_path / "spool.db").unlink()
+    occupied(tmp_path / "spool.db")
+    assert main(["flush", "--config", cfg], http=FakeHttpClient(200), **debian_env()) == 5
 
 
 def test_permanent_rejection_exits_4(tmp_path):
@@ -128,6 +197,18 @@ def test_print_works_without_a_token(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["host_id"] == "mid-1"
 
 
+def test_json_that_cannot_be_written_is_a_failure(tmp_path, caplog):
+    (tmp_path / "file").touch()
+    assert main(["collect", "--json-dir", str(tmp_path / "file")], **debian_env()) == 1
+    assert "파일로 쓰지 못했습니다" in caplog.text
+
+
+def test_unreadable_certificate_names_the_settings(tmp_path, caplog):
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", ca_file="/no/such/ca.pem", spool_path=str(tmp_path / "spool.db"))
+    assert main(["collect", "--config", cfg], **debian_env()) == 2
+    assert "ca_file" in caplog.text and not (tmp_path / "spool.db").exists()
+
+
 def test_unsupported_platform_exits_3():
     env = debian_env()
     env["fs"] = FakeFileReader({"/etc/os-release": "ID=arch\n"})
@@ -149,3 +230,25 @@ def test_run_loop_survives_a_failing_iteration(tmp_path):
     rc = main(["run", "--interval", "5", "--max-runs", "2", "--json-dir", str(tmp_path / "o")],
               sleep=sleeps.append, **env)
     assert rc == 1 and sleeps == [5]
+
+
+def test_run_loop_reports_a_wrong_setting_at_once_but_waits_for_one_that_broke_later(tmp_path):
+    token_file, sleeps = tmp_path / "token", []
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file=str(token_file), spool_path=str(tmp_path / "spool.db"))
+    http = FakeHttpClient(200)
+    run = ["run", "--interval", "5", "--max-runs", "3", "--config", cfg]
+    assert main(run, http=http, sleep=sleeps.append, **debian_env()) == 2 and sleeps == http.requests == []
+
+    contents = iter(["", "new-token"])
+    token_file.write_text("old-token")
+    assert main(run, http=http, sleep=lambda _: token_file.write_text(next(contents)), **debian_env()) == 2
+    assert [r.headers["Authorization"] for r in http.requests] == ["Bearer old-token", "Bearer new-token"]
+
+
+def test_run_loop_survives_any_exception(tmp_path, caplog):
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    http = FakeHttpClient(ZeroDivisionError("bug"), http_client.IncompleteRead(b"{"), 200)
+    sleeps = []
+    assert main(["run", "--interval", "5", "--max-runs", "3", "--config", cfg], http=http, sleep=sleeps.append, **debian_env()) == 1
+    assert sleeps == [5, 5] and "ZeroDivisionError: bug" in caplog.text
+    assert len(http.requests) == 4 and http.requests[2].json() == http.requests[1].json()  # 끊긴 회차의 스냅샷을 먼저 다시 보낸다
