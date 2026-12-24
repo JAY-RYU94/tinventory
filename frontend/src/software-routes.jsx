@@ -1,10 +1,11 @@
-import { assetCols, hostColumn } from "./cells";
+import { assetCols, hostColumn, softwareHref } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { ServerFilter } from "./list-controls";
 import { enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { api, download } from "./session";
 import { catalogCriteria, loadSoftwareCatalog, SoftwareInventory } from "./software-inventory";
-import { GridFrame, SortableGrid } from "./ui-table";
+import { GridSelect, SortableGrid } from "./ui-table";
+import { Icon } from "./workspace";
 
 export async function viewSoftware(rest, q) {
   if (rest[0]) return softwareDetail(rest.join("/"), q);
@@ -18,51 +19,82 @@ export async function viewSoftware(rest, q) {
     navigate={(criteria) => setQuery("#/software", urlCriteria(criteria))} />;
 }
 
+const backLink = (back) => <a className="back-link" href={back || "#/software"}>{back ? "← 이전 화면" : "← 소프트웨어 목록"}</a>;
+const params = (criteria) => new URLSearchParams(Object.entries(criteria).filter(([, value]) => value));
+// 버전을 정한 주소는 그 버전이 설치된 호스트를 연다. 정하지 않았으면 빈 문자열이다.
+const hostViewTitle = ({ version, below }) => version ? `버전 ${version} 설치 호스트` : below && `${below} 미만 설치 호스트`;
+
+// 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처 없이 온 주소는 하나뿐이면 그 출처로 열고, 여럿이면 고르게 한다.
 async function softwareDetail(name, q) {
-  const initial = { version: q.get("version") || "", below: (q.get("below") || "").trim(), host: q.get("host") || "" };
-  const explicitReturn = returnHash(q);
+  const base = `#/software/${enc(name)}`;
+  const back = returnHash(q);
+  const asked = { source: q.get("source") || "", version: q.get("version") || "", below: (q.get("below") || "").trim(), host: q.get("host") || "" };
+  if (asked.source && hostViewTitle(asked)) return softwareHosts(name, asked, back);
+  const load = async ({ source, host }) => {
+    const versions = await api(`/v1/software-versions?${params({ name, host })}`);
+    return { rows: versions.filter((row) => !source || row.source === source).map((row) => ({ ...row, host })),
+      sources: [...new Set(versions.map((row) => row.source))] };
+  };
+  if (!hostViewTitle(asked)) {
+    const [hosts, initialResult] = await Promise.all([api("/v1/hosts"), load(asked)]);
+    return versionList(name, { base, back, hosts, load, initialResult, initial: { source: asked.source, host: asked.host } });
+  }
+  const { rows, sources } = await load(asked);
+  if (sources.length < 2) return softwareHosts(name, { ...asked, source: sources[0] || "" }, back);
+  const columns = [
+    { title: "출처", render: (source) => <a className="record-link" href={softwareHref({ source, name }, { ...asked, source, return: back })}>{source}</a> },
+    { title: "버전 수", align: "right", render: (source) => rows.filter((row) => row.source === source).length.toLocaleString("ko-KR") },
+  ];
+  return <div className="list-workspace" data-title={name}>
+    {backLink(back)}
+    <div className="page-heading"><h1 className="mono"><Icon name="software" />{name}</h1></div>
+    <p className="hint">이름이 같은 소프트웨어가 여러 출처에 있습니다. 출처를 고르면 {hostViewTitle(asked)}를 보여 줍니다.</p>
+    <SortableGrid frame={{ title: "출처 선택", icon: "software" }} columns={columns} rows={sources} options={{ fixed: true, rowKey: (source) => source }} />
+  </div>;
+}
+
+function versionList(name, { base, back, ...collection }) {
+  const columns = [
+    { title: "버전", mono: true, sort: (row) => row.version,
+      render: (row) => row.version
+        ? <a className="record-link" href={softwareHref({ source: row.source, name }, { version: row.version, host: row.host, return: location.hash })}>{row.version}</a>
+        : <span className="muted">버전 미기록</span> },
+    { title: "출처", sort: (row) => row.source, render: (row) => row.source },
+    { title: "호스트 수", align: "right", sort: (row) => row.host_count,
+      render: (row) => row.host_count.toLocaleString("ko-KR") },
+  ];
+  return <CollectionGrid {...collection} documentTitle={name} title={name} titleClass="mono" before={backLink(back)}
+    summary={<p className="hint">버전을 선택하면 그 버전이 설치된 호스트를 볼 수 있습니다. 1:3.0.11처럼 epoch이 붙은 버전은 3.0.11만 적어도 비교합니다.</p>}
+    frame={{ title: "설치 버전", icon: "software", countUnit: "개" }} columns={columns}
+    replace={(criteria) => replaceQuery(base, { ...criteria, return: back })}
+    options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${name} 설치 버전`, rowKey: (row) => JSON.stringify([row.source, row.version]) }}
+    filters={(criteria, _go, apply, { sources }) => <>
+      <GridSelect label="출처" ariaLabel="출처 필터" value={criteria.source}
+        options={[["", "모든 출처"], ...sources.map((source) => [source, source])]} onChange={(source) => apply({ source })} />
+      <ServerFilter hosts={collection.hosts} value={criteria.host} onChange={(host) => apply({ host })} />
+      {criteria.source || sources.length < 2
+        ? <BelowForm open={(below) => setQuery(base, { source: criteria.source || sources[0], below, host: criteria.host, return: location.hash })} />
+        : <span className="hint">출처를 고르면 특정 버전 미만이 설치된 호스트를 찾을 수 있습니다.</span>}
+    </>}
+    emptyMessage="설치 버전 정보가 없습니다." />;
+}
+
+function BelowForm({ open }) {
+  return <form className="grid-inline-form" onSubmit={(event) => {
+    event.preventDefault();
+    const below = new FormData(event.currentTarget).get("below").trim();
+    if (below) open(below);
+  }}>
+    <label htmlFor="below-version">이 버전 미만 호스트 보기</label>
+    <input type="text" id="below-version" name="below" placeholder="예: 3.0.11" size={14} maxLength={256} />
+    <button type="submit">조회</button>
+  </form>;
+}
+
+async function softwareHosts(name, initial, back) {
   const path = `/v1/software/${enc(name)}`;
   const base = `#/software/${enc(name)}`;
-  const params = () => new URLSearchParams(Object.entries(initial).filter(([, value]) => value));
-  const softwareList = explicitReturn || `#/software${initial.host ? `?host=${enc(initial.host)}` : ""}`;
-  const versionList = hashOf(base, { host: initial.host, return: softwareList });
-  const navigate = (criteria) => setQuery(base, { ...criteria, ...(explicitReturn ? { return: explicitReturn } : {}) });
-  if (!initial.version && !initial.below) {
-    const versionParams = new URLSearchParams({ name });
-    if (initial.host) versionParams.set("host", initial.host);
-    const versions = await api(`/v1/software-versions?${versionParams}`);
-    const versionColumns = [
-      { title: "버전", mono: true, sort: (row) => row.version,
-        render: (row) => row.version
-          ? <a className="record-link" href={hashOf(base, {
-            version: row.version, host: initial.host, return: versionList,
-          })}>{row.version}</a>
-          : <span className="muted">버전 미기록</span> },
-      { title: "호스트 수", align: "right", sort: (row) => row.host_count,
-        render: (row) => row.host_count.toLocaleString("ko-KR") },
-    ];
-    return <div className="list-workspace" data-title={name}>
-      <a className="back-link" href={softwareList}>← 소프트웨어 목록</a>
-      <GridFrame as="h1" title={name} icon="software" count={versions.length} countUnit="개">
-        <p className="hint">버전별 설치 호스트 수입니다. 버전을 선택하면 해당 버전이 설치된 호스트를 확인할 수 있습니다.</p>
-        <form className="grid-inline-form" onSubmit={(event) => {
-          event.preventDefault();
-          const below = new FormData(event.currentTarget).get("below").trim();
-          if (below) setQuery(base, { below, host: initial.host, return: versionList });
-        }}>
-          <label htmlFor="below-version">이 버전 미만 호스트 보기</label>
-          <input type="text" id="below-version" name="below" placeholder="예: 3.0.11" size={14} />
-          <button type="submit">조회</button>
-        </form>
-        <SortableGrid columns={versionColumns} rows={versions}
-          options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${name} 설치 버전` }}
-          emptyMessage="설치 버전 정보가 없습니다." />
-      </GridFrame>
-    </div>;
-  }
-
-  const [detail, hosts] = await Promise.all([api(`${path}?${params()}`), api("/v1/hosts")]);
-  const back = explicitReturn || versionList;
+  const [detail, hosts] = await Promise.all([api(`${path}?${params(initial)}`), api("/v1/hosts")]);
   const columns = [
     hostColumn, ...assetCols,
     { title: "버전", mono: true, sort: (r) => r.version, render: (r) => r.version || "-" },
@@ -70,12 +102,13 @@ async function softwareDetail(name, q) {
     { title: "출처", sort: (r) => r.source, render: (r) => r.source },
   ];
   const hostCount = new Set(detail.hosts.map((host) => host.host_id)).size;
-  const hostViewTitle = initial.version ? `버전 ${initial.version} 설치 호스트` : `${initial.below} 미만 설치 호스트`;
-  return <CollectionGrid documentTitle={name} title={name} titleClass="mono" before={<a className="back-link" href={back}>← 이전 화면</a>}
-    frame={{ title: <>{hostViewTitle} <span className="list-count">({hostCount})</span></>, icon: "software", count: null }}
-    initial={initial} initialResult={{ rows: detail.hosts }} columns={columns} navigate={navigate}
+  return <CollectionGrid documentTitle={name} title={name} titleClass="mono"
+    before={<a className="back-link" href={back || hashOf(base, { source: initial.source, host: initial.host })}>← 이전 화면</a>}
+    frame={{ title: <>{hostViewTitle(initial)} <span className="list-count">({hostCount})</span></>, icon: "software", count: null }}
+    initial={initial} initialResult={{ rows: detail.hosts }} columns={columns}
+    navigate={(criteria) => setQuery(base, { ...criteria, return: back })}
     groups={{ label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
-    download={() => download(`${path}?${withFormat(params())}`, `${name}-hosts.csv`)}
-    summary={<p className="hint">선택한 버전이 설치된 호스트입니다. 호스트 행을 펼치면 설치 정보를 확인할 수 있습니다.</p>}
+    download={() => download(`${path}?${withFormat(params(initial))}`, `${name}-hosts.csv`)}
+    summary={<p className="hint">{initial.version ? "선택한" : `${initial.source} 출처에서 ${initial.below}보다 낮은`} 버전이 설치된 호스트입니다. 호스트 행을 펼치면 설치 정보를 확인할 수 있습니다.</p>}
     filters={(criteria, go) => <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />} />;
 }

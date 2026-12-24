@@ -7,6 +7,8 @@ export const hostLink = (row, cls) => link(row.hostname || row.host_id, `#/hosts
 export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
+// 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처를 빼면 열린 화면에서 다시 골라야 한다.
+export const softwareHref = ({ source, name }, scope) => hashOf(`#/software/${enc(name)}`, { source, ...scope });
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { openHostRequest, pendingRequest, registerPreapproval, requestableSoftware } from "./approval-actions";
+import { softwareHref } from "./cells";
 import { IMPACT_STATUS, impactLabel, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
-import { enc, hashOf } from "./navigation";
+import { enc } from "./navigation";
 import { isAdminSession, session } from "./session";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
@@ -15,7 +16,7 @@ const approval = { active: "승인됨", not_active: "미승인", not_required: "
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
 const impacts = { confirmed: 0, needs_review: 1, pending: 2, no_observed_match: 3, not_affected: 4, not_assessed: 5 };
 
-const detailHref = (hostId, row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash });
+const detailHref = (hostId, row) => softwareHref(row, { version: row.version, host: hostId, return: location.hash });
 
 function softwareColumns(hostId, onPreapproved) {
   const statusAccess = session.role === "admin" || session.role === "request";

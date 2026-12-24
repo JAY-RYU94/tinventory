@@ -76,6 +76,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .data-grid .row-expand-toggle {
   display: inline-flex; max-width: 100%; min-height: 30px; align-items: center; gap: 9px; padding: 0;
   border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 550; text-align: start; cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .data-grid .row-expand-toggle::before {
   content: ""; width: 6px; height: 6px; flex: none; border: solid var(--muted); border-width: 0 1.5px 1.5px 0;
@@ -130,6 +131,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .dataset-framed > .notice { margin: 0; border-width: 0 0 1px; border-radius: 0; }
 .dataset-framed > .error { margin: 8px 10px; }
 .grid-filters .spacer { flex: 1; }
+.grid-filters:empty { display: none; }
 .grid-stack > .list-dataset + .list-dataset { margin-top: 12px; }
 .grid-inline-form { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .grid-inline-form :is(input, button) { min-height: calc(var(--grid-controls-height) + 2px); padding: 2px 6px; font-size: 12px; }
@@ -206,6 +208,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .server-group[open] .server-name .icon { color: var(--accent); }
 .server-group:last-child:not([open]) > summary > .grid-cell { border-bottom: 0; }
 .server-groups .grid-cell { align-content: center; }
+.server-group > summary > .grid-value { height: auto; min-height: var(--grid-row-height); } /* 표의 칸과 달리 height 가 최소 높이가 아니라 두 줄인 담당자가 넘친다 */
 .server-groups .group-owners { min-width: 0; }
 .server-groups .group-owners .asset-owner-cell { width: auto; max-width: 100%; }
 .group-host { padding-inline-start: 30px; }
