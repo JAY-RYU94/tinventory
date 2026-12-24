@@ -7,9 +7,10 @@ from contextlib import contextmanager
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import event, update
 
 from swinventory.server.accounts import passwords
+from swinventory.server.accounts.limits import LoginLimits
 from swinventory.server.api import accounts as accounts_api
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo import schema as S
@@ -195,6 +196,21 @@ def test_expired_counts_do_not_pile_up(repo):
     repo.add_login_failure("new", "", 1_000, 100)
     repo.add_login_failure("new", "", 1_500, 600)
     assert repo.login_failures(["old", "new"], 0) == {"new": (1_000, 2)}
+
+
+def test_recording_a_failure_does_not_read_every_count(repo, clock):
+    """계정 잠금을 쥔 채 적는다. 전체를 훑으면 여러 주소에서 틀린 로그인이 쏟아질 때 토큰 발급과 승인까지 느려진다."""
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("행이 없어도 색인을 쓰는지는 SQLite 의 실행 계획으로만 알 수 있다")
+    ran = []
+    event.listen(repo._engine, "before_cursor_execute", lambda conn, cursor, statement, parameters, *_: ran.append((statement, parameters)))
+    limits = LoginLimits(repo, clock)
+    limits.failed("alice", HOME)
+    limits.forgive("alice")
+    with repo._engine.connect() as c:
+        plans = [str(c.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters).all())
+                 for statement, parameters in list(ran) if "login_attempts" in statement and not statement.startswith("INSERT")]
+    assert len(plans) >= 6 and not [plan for plan in plans if "SCAN" in plan]
 
 
 def test_a_stolen_session_cannot_guess_the_password(app, clock, pauses):
