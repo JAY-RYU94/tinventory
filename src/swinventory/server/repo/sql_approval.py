@@ -293,17 +293,12 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         hostname = _hostname(host)
         impact = self._batch_impact_columns(r)
         child = bi.join(r, r.c.id == bi.c.request_id)
-        status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
-        # 한 번에 모아 센다. 묶음마다 부질의로 세면 SQLite 는 그때마다 같은 상태의 신청을 모두 훑는다.
-        progress = (select(bi.c.batch_id, func.count().label("item_count"), func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
-                           *[func.count().filter(r.c.status == state).label(state) for state in status_values])
-                    .select_from(child).group_by(bi.c.batch_id).subquery())
         child_for_batch = lambda cond: exists(select(bi.c.request_id).select_from(child).where(
             and_(bi.c.batch_id == b.c.id, cond)).correlate(b))
         stmt = (select(b.c.id, b.c.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
                        b.c.requester_id, requester.c.username.label("requester_name"),
                        b.c.created_at, b.c.purpose)
-                .select_from(b.join(requester, requester.c.id == b.c.requester_id).outerjoin(progress, progress.c.batch_id == b.c.id)
+                .select_from(b.join(requester, requester.c.id == b.c.requester_id)
                     .outerjoin(host, host.c.host_id == b.c.host_id).outerjoin(gone, gone.c.host_id == b.c.host_id)))
         if requester_id:
             stmt = stmt.where(b.c.requester_id == requester_id)
@@ -333,6 +328,11 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 child_for_batch(and_(*child_filters, or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"),
                     func.lower(r.c.product_name).like(pattern, escape="\\"))))))
 
+        status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
+        # 한 번에 모아 센다. 묶음마다 부질의로 세면 SQLite 는 그때마다 같은 상태의 신청을 모두 훑는다.
+        progress = (select(bi.c.batch_id, func.count().label("item_count"), func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
+                           *[func.count().filter(r.c.status == state).label(state) for state in status_values])
+                    .select_from(child).group_by(bi.c.batch_id).subquery())
         status_counts = {state: func.coalesce(progress.c[state], 0) for state in status_values}
         impact_states = ("confirmed", "needs_review", "not_affected", "no_observed_match", "not_assessed")
         impact_counts = {state: (select(func.count()).select_from(child).where(and_(
@@ -343,7 +343,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         terminal_count = status_counts["approved"] + status_counts["rejected"] + status_counts["withdrawn"]
         batch_status = case(*( (status_counts[state] == item_count, state) for state in status_values), else_="mixed")
         impact_status_expr = case(*( (impact_counts[state] == item_count, state) for state in impact_states), else_="mixed")
-        stmt = stmt.add_columns(item_count.label("item_count"), pending_count.label("pending_count"),
+        stmt = stmt.outerjoin(progress, progress.c.batch_id == b.c.id).add_columns(item_count.label("item_count"), pending_count.label("pending_count"),
             open_count.label("open_count"), terminal_count.label("terminal_count"), progress.c.due_at,
             batch_status.label("status"), impact_status_expr.label("security_impact"),
             *[status_counts[state].label(f"status_{state}") for state in status_values],
