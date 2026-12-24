@@ -7,7 +7,7 @@
 #   SWINV_E2E_SERVER=http://host.docker.internal:8130 SWINV_E2E_TOKEN=… windows-agent/build.sh interop   # 실제 서버에 HTTP 로 업로드
 set -euo pipefail
 cd "$(dirname "$0")"
-IMAGE=${DOTNET_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0}
+IMAGE=${DOTNET_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e}
 run() { docker run --rm -v "$PWD/..:/repo" -v swinv-nuget:/root/.nuget/packages -w /repo/windows-agent \
   -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 "$@"; }
 case "${1:-test}" in

@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 docker run --rm -v "$PWD:/repo:ro" -v swinv-nuget:/root/.nuget/packages -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
-  mcr.microsoft.com/dotnet/sdk:10.0 bash -c '
+  mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e bash -c '
 set -u
 rm -rf /work && mkdir -p /work && cp -r /repo/windows-agent /work/ && mkdir -p /work/contracts && cp -r /repo/contracts/golden /work/contracts/ && cp /repo/contracts/hardware-vectors.json /work/contracts/
 cd /work/windows-agent

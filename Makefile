@@ -1,4 +1,4 @@
-.PHONY: test test-pg web build-agent agents up down demo windows-test windows-publish windows-e2e pwsh-image ansible-e2e k8s-e2e
+.PHONY: test test-pg lock web build-agent agents up down demo windows-test windows-publish windows-e2e pwsh-image ansible-e2e k8s-e2e
 PY ?= .venv/bin/python
 DEMO_PORT ?= 8000
 
@@ -7,6 +7,14 @@ test:            ## 전체 테스트(SQLite)
 
 test-pg:         ## PostgreSQL 로 서버 테스트 (SWINV_TEST_DB_URL 필요, DB 이름에 test 포함)
 	SWINV_TEST_DB_URL=$(SWINV_TEST_DB_URL) $(PY) -m pytest -q tests/server
+
+LOCK = uv pip compile --generate-hashes --no-emit-package swinventory --custom-compile-command "make lock" -q $(if $(UPGRADE),--upgrade)
+lock:            ## requirements/*.txt 갱신(uv 필요). 새 버전으로 올릴 때는 make lock UPGRADE=1
+	$(LOCK) --universal --python-version 3.14 pyproject.toml --extra server --extra postgres -o requirements/server.txt
+	$(LOCK) --universal --python-version 3.14 pyproject.toml --extra server --extra postgres --extra dev --extra ui-test -o requirements/dev.txt
+	$(LOCK) --universal --python-version 3.14 --resolution lowest-direct pyproject.toml --extra server --extra postgres --extra dev -o requirements/lowest.txt
+	echo 'setuptools>=80' | $(LOCK) --universal --python-version 3.14 - -o requirements/build.txt
+	echo pytest | $(LOCK) --python-version 3.9 - -o requirements/agent.txt
 
 web:             ## React 프런트엔드 빌드
 	npm --prefix frontend ci

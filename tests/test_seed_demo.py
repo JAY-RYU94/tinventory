@@ -27,10 +27,12 @@ def test_approval_demo_is_ready_for_scoped_requests_and_review(tmp_path):
         requester, admin = login("demo-request"), login("demo-policy")
         host_id = "design-workstation-01"
         assert client.get("/v1/software-request-scopes/me", headers=requester).json()["host_ids"] == [host_id]
-        for host in (host_id, "engineering-workstation-02"):
-            rows = client.get(f"/v1/hosts/{host}/software-summary", headers=requester).json()["items"]
+        other_host = "engineering-workstation-02"
+        for host, headers in ((host_id, requester), (host_id, admin), (other_host, admin)):
+            rows = client.get(f"/v1/hosts/{host}/software-summary", headers=headers).json()["items"]
             by_name = {row["name"]: row for row in rows}
             assert by_name["7-Zip"]["approval_status"] == "active"
+        assert client.get(f"/v1/hosts/{other_host}/software-summary", headers=requester).status_code == 404
         pending = client.get("/v1/software-request-batches", params={"scope": "pending"}, headers=admin).json()["items"]
         assert len(pending) == 1 and pending[0]["host"]["host_id"] == host_id
         batch_path = f"/v1/software-request-batches/{pending[0]['id']}"
