@@ -300,7 +300,9 @@ public class WindowsCollectorTests
         Assert.Equal(2, names.Distinct().Count());
         Assert.All(names, name => Assert.StartsWith("vEthernet (Broadcom NetXtreme E-Series Advanced", name));
         Assert.All(names, name => Assert.Equal(64, name.Length));
-        Assert.Equal(names, Names(ports));                     // 회차마다 이름이 달라지면 인터페이스가 바뀐 것으로 보인다
+        // 회차마다, 또는 Python 에이전트와 이름이 다르면 인터페이스가 바뀐 것으로 보인다
+        Assert.All(SharedVectors.Load("interface-vectors.json").GetProperty("windows").GetProperty("shortened").EnumerateObject(),
+            vector => Assert.Equal([vector.Value.GetString()!], Names(vector.Name)));
         Assert.Equal([new string('a', 64)], Names(new string('a', 64)));
     }
 

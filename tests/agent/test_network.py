@@ -196,6 +196,14 @@ def test_long_windows_interface_names_are_shortened_but_stay_distinct():
     assert [i.addresses for i in res.value if i.name != longest[:64] and i.addresses] == [("10.1.2.3/24",)]
 
 
+@pytest.mark.parametrize(("name", "sent"), INTERFACES["windows"]["shortened"].items())
+def test_shared_shortened_interface_names(name, sent):
+    """C# 에이전트와 다르게 줄이면 에이전트를 바꿀 때 다른 인터페이스가 된다."""
+    adapter = json.dumps({"InterfaceIndex": 1, "Name": name, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapter), ADDRS_CMD: CommandResult(0, "")})).collect()
+    assert [i.name for i in res.value] == [sent]
+
+
 def test_windows_single_object_json_is_normalized():
     adapters = json.dumps({"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
     addrs = json.dumps({"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24})
