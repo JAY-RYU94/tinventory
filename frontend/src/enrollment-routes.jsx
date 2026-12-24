@@ -1,19 +1,13 @@
 import { hostColumn } from "./cells";
 import { Enrollment } from "./enrollment";
-import { ADMIN_ONLY, api } from "./session";
-import { stamp, timeEl } from "./time";
+import { api } from "./session";
+
+const newcomers = (after) => api(`/v1/enrollment/hosts${after === undefined ? "" : `?after=${after}`}`);
+const loadCommands = (options) => api(`/v1/enrollment?${new URLSearchParams(options)}`);
+const columns = [hostColumn, { title: "OS", cls: "os", sort: (host) => host.os_name, render: (host) => host.os_name || "-" }];
 
 export async function viewEnroll() {
-  const getHosts = () => api("/v1/hosts");
-  const hosts = await getHosts().catch(() => null);
-  const known = hosts ? new Set(hosts.map((host) => host.host_id)) : null;
-  const columns = [
-    hostColumn,
-    { title: "OS", cls: "os", sort: (host) => host.os_name, render: (host) => host.os_name || "-" },
-    { title: "IP", mono: true, render: (host) => host.ips.slice(0, 2).join(", ") || "-" },
-    { title: "등록 시각", sort: (host) => stamp(host.first_seen), render: (host) => timeEl(host.first_seen) },
-  ];
-  return <Enrollment initialHosts={known} getHosts={getHosts} columns={columns}
-    load={(options) => api(`/v1/enrollment?${new URLSearchParams(options)}`)}
-    errorMessage={(err) => err.status === 403 ? `공용 수집 토큰을 조회하려면 ${ADMIN_ONLY}.` : `명령을 만들지 못했습니다: ${err.message}`} />;
+  // 여기서부터 처음 수집된 서버가 '방금 등록한 서버'다. 지금 답을 받지 못하면 화면이 나중에 다시 묻는다.
+  const opened = await newcomers().catch(() => null);
+  return <Enrollment openedAt={opened?.cursor} newcomers={newcomers} columns={columns} load={loadCommands} />;
 }

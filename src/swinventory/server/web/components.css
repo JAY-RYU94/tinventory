@@ -149,6 +149,14 @@ details > summary { margin: 12px 0 6px; color: var(--muted); cursor: pointer; }
 .tab.active { border-bottom: 2px solid var(--accent); background: transparent; color: var(--text); font-weight: 600; }
 .enroll-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .enroll-grid .panel h2 { margin: 0 0 6px; font-size: 15px; }
+.enroll-guide { margin-bottom: 14px; }
+.enroll-guide :is(ol, ul), .placeholders ul { margin: 0; padding-inline-start: 20px; }
+.enroll-guide li + li { margin-top: 6px; }
+.enroll-guide pre.cmd { margin: 6px 0; }
+pre.cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.enroll-grid pre.cmd { max-height: 15em; margin: 10px 0 6px; }
+pre.cmd mark { padding: 0 2px; border-radius: 3px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.placeholders { margin-bottom: 10px; }
 .pulse { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--ok); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
