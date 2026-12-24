@@ -175,7 +175,7 @@ class Target:
         return enroll(self.client, **params).json()["commands"]["linux"]
 
     def paste(self, command: str, **env) -> subprocess.CompletedProcess:
-        return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=60,
+        return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=300,
                               env={"PATH": str(self.bin), "TMPDIR": str(self.tmp), **env})
 
 

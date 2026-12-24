@@ -53,6 +53,16 @@ quiet() {
   return "$code"
 }
 
+# 성공할 때까지 되풀이하고, 끝내 안 되면 마지막 출력을 보여 준다. 바쁜 컴퓨터에서는 서버나 파드 하나가 뜨는 데 몇 분 걸리므로 넉넉히 준다
+within() {   # 초 명령…
+  local deadline=$((SECONDS + $1)) output
+  shift
+  until output=$("$@" 2>&1); do
+    [ "$SECONDS" -lt "$deadline" ] || { echo "$output"; return 1; }
+    sleep 1
+  done
+}
+
 # --- 서버 ---
 cat >"$TMP/compose.yml" <<YAML
 services:
@@ -77,11 +87,7 @@ up() {
   quiet compose up -d --wait --force-recreate proxy
   PORT=$(compose port server 443)
   PORT=${PORT##*:}
-  for _ in $(seq 1 30); do
-    if api /healthz -f >/dev/null 2>&1; then return; fi
-    sleep 1
-  done
-  quiet api /healthz -f
+  quiet within 300 api /healthz -f
 }
 
 api() { curl -sS --noproxy '*' --cacert "$TMP/ca.pem" --connect-to "${URL#https://}:443:127.0.0.1:$PORT" "${@:2}" "$URL$1"; }   # 경로 [curl 인자…]
@@ -114,10 +120,7 @@ CMD ["/sbin/init"]
 DOCKERFILE
   host "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp -e container=docker "$@" "$RUN-systemd:1"
   # shellcheck disable=SC2016  # $ 는 컨테이너의 셸이 푼다
-  quiet on "$name" sh -c 'for _ in $(seq 60); do
-    case "$(systemctl is-system-running)" in running|degraded) exit 0 ;; esac
-    sleep 1
-  done; systemctl list-jobs; exit 1'
+  quiet within 300 on "$name" sh -c 'case "$(systemctl is-system-running)" in running|degraded) ;; *) systemctl list-jobs; exit 1 ;; esac'
 }
 on() { docker exec "$RUN-$1" "${@:2}"; }   # 이름 명령…
 put() { docker exec -i "$RUN-$1" sh -c 'umask 077; mkdir -p "$(dirname "$1")"; cat >"$1"' sh "$2"; }   # 이름 경로 < 내용

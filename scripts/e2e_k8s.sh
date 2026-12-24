@@ -9,14 +9,6 @@
 
 K3S_IMAGE=${K3S_IMAGE:-rancher/k3s:v1.34.1-k3s1}
 
-within() {   # 초 명령…   성공할 때까지 3초마다 다시 해 본다
-  local deadline=$((SECONDS + $1))
-  shift
-  until "$@"; do
-    [ "$SECONDS" -lt "$deadline" ] || return 1
-    sleep 3
-  done
-}
 explain_pods() { on node sh -c 'kubectl get pods -A; kubectl get events -A --field-selector type=Warning | tail -5' 2>&1 | sed 's/^/    /'; }
 node() { field "$1" <"$TMP/node.json"; }   # 서버가 아는 노드 상세에서 꺼낸다
 
@@ -41,12 +33,12 @@ quiet on node sh -c '[ ! -f /sys/fs/cgroup/cgroup.controllers ] || {
 docker exec -d "$RUN-node" sh -c 'PATH=$PATH:/opt/k3s:/opt/k3s/aux exec k3s server --disable traefik --disable metrics-server --disable servicelb \
   "--kubelet-arg=eviction-hard=imagefs.available<1%,nodefs.available<1%" "--kubelet-arg=eviction-minimum-reclaim=imagefs.available=1%,nodefs.available=1%" >/root/k3s.log 2>&1'
 echo "k3s 가 뜨기를 기다립니다. 파드 이미지를 내려받느라 몇 분 걸릴 수 있습니다."
-if ! within 270 on node sh -c 'kubectl get nodes 2>/dev/null | grep -q " Ready"'; then
+if ! within 600 on node sh -c 'kubectl get nodes | grep " Ready"'; then
   on node tail -20 /root/k3s.log
   exit 1
 fi
 pass "k3s 노드가 준비됐다"
-if within 180 on node sh -c '[ "$(kubectl get pods -A --no-headers 2>/dev/null | grep -c " Running")" -ge 2 ]'; then
+if within 600 on node sh -c '[ "$(kubectl get pods -A --no-headers | grep -c " Running")" -ge 2 ]'; then
   pass "기본 파드 2개가 돈다"
 else
   bad "기본 파드 2개가 돈다"
@@ -74,7 +66,7 @@ exits 1 "헬퍼 결과에 kubeconfig 의 키와 토큰이 없다" on node grep -
 
 echo "--- 실제 변경과 이벤트"
 quiet on node kubectl run swinv-probe --image=rancher/mirrored-library-busybox:1.36.1 --restart=Never -- sleep 600
-within 120 on node sh -c 'crictl ps -o json 2>/dev/null | grep -q "\"swinv-probe\""' || explain_pods
+within 600 on node sh -c 'crictl ps -o json | grep "\"swinv-probe\""' || explain_pods
 check "다시 수집한다" collect node
 same "새 이미지를 쓰는 파드가 이벤트로 남는다" "['1.36.1']" \
   "$(get '/v1/events?type=container_image_added' | field "[e['new_value'] for e in d if e['subject_key'].endswith('mirrored-library-busybox')]")"
