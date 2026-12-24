@@ -30,27 +30,28 @@ public sealed record CliRuntime(
     public ServerApi Connect(AgentConfig cfg, AgentLog log) => new(cfg.RequireServer(), Http(cfg), cfg.Timeout, Clock, log.Redactor);
 }
 
-/// <summary>종료 코드: 0 성공(스풀 보관 포함) · 1 수집·전송·보관 실패 · 2 설정·인자 오류 · 3 지원하지 않는 플랫폼 ·
-/// 4 서버가 내용을 거절 · 5 보내지 못한 스냅샷이 남음(flush, collect --require-delivery) · 6 서버가 토큰을 거부</summary>
+/// <summary>종료 코드: 0 성공(스풀 보관 포함) · 1 수집·전송·보관 실패 · 2 설정·인자 오류 · 3 지원하지 않는 플랫폼(enroll 은 서버에 연결하지 못함도) ·
+/// 4 서버가 내용을 거절(enroll 은 이미 등록된 서버도) · 5 보내지 못한 스냅샷이 남음(flush, collect --require-delivery) · 6 서버가 토큰을 거부</summary>
 public static class Cli
 {
-    public const int Ok = 0, Failed = 1, ConfigError = 2, Unsupported = 3, Rejected = 4, Undelivered = 5, TokenRejected = 6;
+    public const int Ok = 0, Failed = 1, ConfigError = 2, Unsupported = 3, Unreachable = 3, Rejected = 4, Undelivered = 5, TokenRejected = 6;
 
     private const string Usage = """
         swinventory-agent (Windows) — 설치 소프트웨어·커널·IP·열린 포트 수집 에이전트
 
-        사용법: swinventory-agent [collect|print|flush|run|doctor] [옵션]
+        사용법: swinventory-agent [collect|print|flush|run|doctor|enroll] [옵션]
           collect   한 번 수집해 전송(기본)
           print     수집 결과를 stdout 에 JSON 으로 출력(전송 안 함)
           flush     스풀에 쌓인 항목만 재전송
           run       주기적으로 수집·전송(--interval 초, 기본 3600)  운영은 작업 스케줄러 권장
           doctor    진단: 레지스트리·PowerShell·네트워크 API·설정·TLS 파일·서버 연결/토큰을 항목별로 점검(서버에는 아무것도 저장하지 않음)
+          enroll    --token-stdin 으로 받은 등록 토큰을 이 서버 전용 토큰으로 바꿔 stdout 에 출력(설치 스크립트가 쓴다)
 
         옵션: --config <파일>  --server-url <URL>  --json-dir <디렉터리>  --spool-path <디렉터리>
-              --interval <초>  --max-runs <횟수>  -v  --help
+              --interval <초>  --max-runs <횟수>  --token-stdin  -v  --help
               --require-delivery   collect 에서 서버에 닿지 않아 스풀에만 보관했으면 5 로 끝낸다
-        종료 코드: 0 성공(스풀 보관 포함) · 1 실패 · 2 설정 오류 · 3 미지원 플랫폼
-                   4 서버 거절 · 5 보내지 못한 스냅샷이 남음 · 6 토큰 거부
+        종료 코드: 0 성공(스풀 보관 포함) · 1 실패 · 2 설정 오류 · 3 미지원 플랫폼·등록 중 서버 연결 실패
+                   4 서버 거절·이미 등록된 서버 · 5 보내지 못한 스냅샷이 남음 · 6 토큰 거부
         """;
 
     private sealed class Options
@@ -60,6 +61,7 @@ public static class Cli
         public readonly Dictionary<string, string?> Overrides = new();
         public double Interval = 3600;
         public int? MaxRuns;
+        public bool TokenStdin;
         public bool RequireDelivery;
         public bool Help;
     }
@@ -78,15 +80,18 @@ public static class Cli
                 case "--spool-path": options.Overrides["spool_path"] = Next(); break;
                 case "--interval": options.Interval = Number(args[i], Next(), 1, 604800); break;
                 case "--max-runs": options.MaxRuns = (int)Number(args[i], Next(), 1, int.MaxValue); break;
+                case "--token-stdin": options.TokenStdin = true; break;
                 case "--require-delivery": options.RequireDelivery = true; break;
                 case "-v": case "--verbose": break;
                 case "-h": case "--help": options.Help = true; break;
-                case "collect": case "print": case "flush": case "run": case "doctor":
+                case "collect": case "print": case "flush": case "run": case "doctor": case "enroll":
                     if (options.Command is not null) throw new ArgumentException("명령은 하나만 지정합니다");
                     options.Command = args[i]; break;
                 default: throw new ArgumentException($"알 수 없는 인자입니다: {args[i]}");
             }
         }
+        if (options.TokenStdin != (options.Command == "enroll"))
+            throw new ArgumentException("--token-stdin 은 enroll 명령과 함께 씁니다");
         if (options.RequireDelivery && options.Command is not (null or "collect"))
             throw new ArgumentException("--require-delivery 는 collect 명령과 함께 씁니다");
         return options;
@@ -123,6 +128,7 @@ public static class Cli
 
         var cfg = AgentConfig.Load(options.Config, rt.Env, options.Overrides);
         if (options.Command == "print") return Collect(options, cfg, null, rt, log);
+        if (options.Command == "enroll") return Enroll.Run(cfg, rt, log);
         if (cfg.ServerUrl is null && cfg.JsonDir is { } dir && options.Command != "flush") return Repeat(options, cfg, new JsonFileTransport(dir), rt, log);
 
         using var api = rt.Connect(cfg, log);

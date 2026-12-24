@@ -209,7 +209,7 @@ public class CliTests : IDisposable
     [Theory]
     [InlineData("--interval", "-5")] [InlineData("--interval", "0")] [InlineData("--interval", "99999999999")] [InlineData("--interval", "NaN")]
     [InlineData("--max-runs", "0")] [InlineData("--max-runs", "abc")] [InlineData("--interval")] [InlineData("bogus")] [InlineData("print")]
-    [InlineData("--require-delivery")]
+    [InlineData("--token-stdin")] [InlineData("--require-delivery")]
     public void Bad_arguments_print_usage_and_exit_2(params string[] args)
     {
         Assert.Equal(2, _host.Run(args.Prepend("run").ToArray()));
@@ -221,7 +221,7 @@ public class CliTests : IDisposable
     public void Help_lists_every_command_and_exit_code()
     {
         Assert.Equal(0, _host.Run("--help"));
-        foreach (var word in new[] { "collect", "print", "flush", "run", "doctor", "6 토큰 거부" }) Assert.Contains(word, _host.Out);
+        foreach (var word in new[] { "collect", "print", "flush", "run", "doctor", "enroll", "6 토큰 거부" }) Assert.Contains(word, _host.Out);
     }
 
     [Fact]
