@@ -37,7 +37,7 @@ def test_wrong_token_is_spooled_not_dropped(tmp_path):
     client = TestClient(create_app(repo, ApiSettings(ingest_tokens=("right",))))
     spool = tmp_path / "spool.db"
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="wrong", spool_path=str(spool))
-    assert main(["collect", "--config", cfg], http=AsgiHttpClient(client), **debian_env()) == 0
+    assert main(["collect", "--config", cfg], http=AsgiHttpClient(client), **debian_env()) == 6
     assert repo.list_hosts() == []  # 서버에는 안 들어갔지만
     from swinventory.agent.transport.spool import SqliteSpool
     assert SqliteSpool(spool, max_items=10).count() == 1  # 스풀에 보관돼 토큰 교정 후 재전송된다

@@ -103,4 +103,6 @@ class SpoolingTransport(BaseTransport):
                 raise cause
             return self._inner.send(snapshot)
         log.warning("전송 실패, 스풀에 보관: %s", cause)
+        if isinstance(cause, TokenRejectedError):
+            raise cause  # 기다려도 낫지 않으므로 보관했더라도 알린다
         return SendOutcome.SPOOLED

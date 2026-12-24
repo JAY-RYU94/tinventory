@@ -1,5 +1,4 @@
 """스풀(보내지 못한 스냅샷의 보관함)과 재전송 순서."""
-import contextlib
 import json
 import sqlite3
 from contextlib import closing
@@ -282,6 +281,14 @@ def test_the_current_snapshot_is_sent_directly_if_it_cannot_be_kept():
     assert inner.tried == [1, 3] and list(waiting(spool)) == [1, 2]
 
 
+def test_a_refused_token_is_raised_after_the_snapshot_is_kept():
+    for stored in ((), (1,)):
+        t, inner, spool = make(TokenRejectedError("401", 401), stored=stored)
+        with pytest.raises(TokenRejectedError):
+            t.send(snap(3))
+        assert list(waiting(spool)) == [*stored, 3] and len(inner.tried) == 1
+
+
 def test_failing_to_send_and_to_keep_is_an_error():
     for stored, tried in ((), [3]), ((1,), [1, 3]):
         t, inner, _ = make(TransportError("first"), TransportError("last"), stored=stored, broken=["put"])
@@ -415,6 +422,6 @@ def test_items_of_a_former_identity_are_set_aside():
 @pytest.mark.parametrize(("status", "stored_host"), [(401, "old"), (403, "new")])
 def test_a_refused_token_does_not_discard_other_items(status, stored_host):
     server, spool = PickyServer({1: TokenRejectedError("거부", status)}), FakeSpool(snap(1, stored_host))
-    with contextlib.suppress(TokenRejectedError):
+    with pytest.raises(TokenRejectedError):
         SpoolingTransport(server, spool).send(snap(2, "new"))
     assert waiting(spool) == {1: 0, 2: 0} and spool.rejected == [] and server.tried == [1]

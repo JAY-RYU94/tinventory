@@ -165,6 +165,46 @@ def test_flush_exit_code_when_still_failing(tmp_path):
     assert main(["flush", "--config", cfg], http=FakeHttpClient(200), **debian_env()) == 5
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_token_exits_6_and_keeps_the_snapshot(tmp_path, caplog, status):
+    """0 으로 끝나면 토큰이 회수된 서버가 이틀 뒤 "수집 끊김"이 될 때까지 정상으로 보인다."""
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    refusing = FakeHttpClient(status)
+    assert main(["collect", "--config", cfg], http=refusing, **debian_env()) == 6
+    assert "서버가 수집 토큰을 거부했습니다. 등록을 다시 하세요" in caplog.text and "API 토큰 화면" in caplog.text
+    assert main(["collect", "--config", cfg], http=refusing, **debian_env()) == 6
+    assert main(["flush", "--config", cfg], http=refusing, **debian_env()) == 6
+    assert main(["run", "--max-runs", "2", "--config", cfg], http=refusing, sleep=lambda _: None, **debian_env()) == 6
+    accepting = FakeHttpClient(200)
+    assert main(["collect", "--config", cfg], http=accepting, **debian_env()) == 0
+    assert len(accepting.requests) == 5 and SqliteSpool(tmp_path / "spool.db").count() == 0
+
+
+def test_a_refused_token_is_reported_even_if_the_snapshot_cannot_be_kept(tmp_path):
+    occupied(tmp_path / "spool.db")
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    assert main(["collect", "--config", cfg], http=FakeHttpClient(401), **debian_env()) == 6
+
+
+def test_require_delivery_tells_kept_from_sent(tmp_path):
+    """설치 스크립트가 첫 수집이 서버에 닿았는지 로그 문구가 아니라 종료 코드로 안다."""
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t", spool_path=str(tmp_path / "spool.db"))
+    collect = ["collect", "--require-delivery", "--config", cfg]
+    assert main(collect, http=FakeHttpClient(503), **debian_env()) == 5
+    assert main(collect, http=FakeHttpClient(ConnectionRefusedError()), **debian_env()) == 5
+    assert main(collect, http=FakeHttpClient(401), **debian_env()) == 6
+    delivered = FakeHttpClient(200)
+    assert main(collect, http=delivered, **debian_env()) == 0 and len(delivered.requests) == 4
+    assert main(["collect", "--require-delivery", "--json-dir", str(tmp_path / "out")], **debian_env()) == 0
+
+
+def test_help_lists_every_exit_code(capsys):
+    with pytest.raises(SystemExit) as done:
+        main(["--help"])
+    listed = [line.split()[0] for line in capsys.readouterr().out.split("종료 코드")[1].splitlines() if line.strip()[:1].isdigit()]
+    assert done.value.code == 0 and listed == list("0123456")
+
+
 def test_permanent_rejection_exits_4(tmp_path):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))

@@ -1,7 +1,13 @@
-"""swinventory-agent CLI.
+"""설치 소프트웨어·커널 버전을 수집해 서버로 보내는 에이전트.
 
-종료 코드: 0 성공(스풀 보관 포함) · 1 수집/실행 실패 · 2 설정 오류 · 3 지원하지 않는 플랫폼
-          4 서버가 영구 거절 · 5 flush 가 스풀을 다 비우지 못함
+종료 코드:
+  0  성공. 서버에 닿지 못해 스풀에 보관한 것도 성공이다
+  1  실패. 수집하지 못했거나, 보내지도 보관하지도 못했다
+  2  설정 오류
+  3  지원하지 않는 플랫폼
+  4  서버가 내용을 거절함(다시 보내지 않는다)
+  5  보내지 못한 스냅샷이 스풀에 남음(flush, collect --require-delivery)
+  6  서버가 토큰을 거부함. 등록을 다시 해야 한다
 """
 from __future__ import annotations
 
@@ -25,13 +31,13 @@ from swinventory.agent.runtime.fs import FileReader, LocalFileReader
 from swinventory.agent.runtime.registry import RegistryReader
 from swinventory.agent.transport import (
     HttpClient, HttpsTransport, JsonFileTransport, PermanentTransportError,
-    SendOutcome, ServerApi, SpoolError, SpoolingTransport, SqliteSpool, TransportError, UrllibClient, to_json,
+    SendOutcome, ServerApi, SpoolError, SpoolingTransport, SqliteSpool, TokenRejectedError, TransportError, UrllibClient, to_json,
 )
 from swinventory.common.models import Snapshot
 
 log = logging.getLogger("swinventory.agent")
 
-EXIT_OK, EXIT_FAIL, EXIT_CONFIG, EXIT_UNSUPPORTED, EXIT_REJECTED, EXIT_FLUSH_INCOMPLETE = 0, 1, 2, 3, 4, 5
+EXIT_OK, EXIT_FAIL, EXIT_CONFIG, EXIT_UNSUPPORTED, EXIT_REJECTED, EXIT_UNDELIVERED, EXIT_TOKEN = range(7)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -42,9 +48,10 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--spool-path")
     common.add_argument("-v", "--verbose", action="store_true")
 
-    p = argparse.ArgumentParser(prog="swinventory-agent", description="설치 소프트웨어·커널 버전 수집 에이전트")
+    p = argparse.ArgumentParser(prog="swinventory-agent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("collect", parents=[common], help="한 번 수집해 전송(기본)")
+    collect = sub.add_parser("collect", parents=[common], help="한 번 수집해 전송(기본)")
+    collect.add_argument("--require-delivery", action="store_true", help="서버에 닿지 못해 스풀에 보관했으면 5 로 끝낸다")
     sub.add_parser("print", parents=[common], help="수집 결과를 stdout 에 JSON 으로 출력(전송 안 함)")
     sub.add_parser("flush", parents=[common], help="스풀에 쌓인 항목만 재전송")
     run = sub.add_parser("run", parents=[common], help="주기적으로 수집·전송")
@@ -75,22 +82,24 @@ class _Agent:
         print(to_json(self._snapshot().to_dict(), indent=2))
         return EXIT_OK
 
-    def collect(self) -> int:
+    def collect(self, require_delivery: bool = False) -> int:
         self.cfg.validate()
         transport = self._server_transport() if self.cfg.server_url else JsonFileTransport(self.cfg.json_dir)
         snapshot = self._snapshot()
-        outcome = transport.send(snapshot)
-        log.info("스냅샷 %s (host=%s, packages=%d, errors=%d)", "전송 완료" if outcome is SendOutcome.SENT else "스풀에 보관",
+        delivered = transport.send(snapshot) is SendOutcome.SENT
+        log.info("스냅샷 %s (host=%s, packages=%d, errors=%d)", "전송 완료" if delivered else "스풀에 보관",
                  snapshot.host_id, len(snapshot.packages), len(snapshot.errors))
-        return EXIT_OK
+        return EXIT_OK if delivered or not require_delivery else EXIT_UNDELIVERED
 
     def flush(self) -> int:
         self.cfg.validate(need_server=True)
         try:
             self._server_transport().flush()
+        except TokenRejectedError:
+            raise
         except (TransportError, SpoolError) as exc:
             log.error("스풀을 다 비우지 못했습니다: %s", exc)
-            return EXIT_FLUSH_INCOMPLETE
+            return EXIT_UNDELIVERED
         return EXIT_OK
 
     def run(self, interval: float, max_runs: int | None, sleep: Callable[[float], None]) -> int:
@@ -135,6 +144,10 @@ def _exit_code(command: Callable[[], int]) -> int:
     except UnsupportedPlatformError as exc:
         log.error("%s", exc)
         return EXIT_UNSUPPORTED
+    except TokenRejectedError as exc:
+        log.error("서버가 수집 토큰을 거부했습니다. 등록을 다시 하세요. 관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤, "
+                  "서버 등록 화면의 설치 명령을 이 서버에서 다시 실행합니다. 이유: %s", exc)
+        return EXIT_TOKEN
     except PermanentTransportError as exc:
         log.error("서버가 스냅샷을 거절했습니다: %s", exc)
         return EXIT_REJECTED
@@ -171,9 +184,11 @@ def main(
             "server_url": args.server_url, "json_dir": args.json_dir, "spool_path": args.spool_path})
         agent = _Agent(cfg, lambda: detect_profile(fs=fs, runner=runner, registry=registry, system=system,
                                                    project_scan_roots=cfg.project_scan_roots), http, clock, mask)
+        if args.command == "collect":
+            return agent.collect(args.require_delivery)
         if args.command == "run":
             return agent.run(args.interval, args.max_runs, sleep)
-        return {"collect": agent.collect, "print": agent.print, "flush": agent.flush}[args.command]()
+        return {"print": agent.print, "flush": agent.flush}[args.command]()
 
     return _exit_code(execute)
 
