@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from swinventory.agent.collectors.containers import HELPER_DIR, HelperContainers
-from swinventory.common.models import ContainerRecord, K8sNodeInfo
+from swinventory.common.models import K8sNodeInfo
 from tests.fakes import FakeFileReader
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "containers"
@@ -25,6 +25,21 @@ def at(files: dict[str, str], *, age=timedelta(minutes=5)):
 
 def collect(files, **kw):
     return HelperContainers(FakeFileReader(files), at(files, **kw)).collect()
+
+
+def published(states: str, **files: str) -> dict[str, str]:
+    """헬퍼가 한 회차를 게시한 폴더. 파일 이름의 점은 밑줄 두 개로 쓴다."""
+    named = {name.replace("__", "."): text for name, text in files.items()}
+    return {f"{HELPER_DIR}/{name}": text for name, text in
+            {"collection_status.txt": f".tmp.Ab12Cd {states}\n", "collected_at.txt": "1700000100\n", **named}.items()}
+
+
+NO_IMAGES = '{"images": []}'
+CRI_VERSION = "Version:  0.1.0\nRuntimeName:  containerd\n"
+
+
+def crictl(ps: str, images: str = NO_IMAGES, version: str = CRI_VERSION, **files: str):
+    return collect(published("crictl=ok", crictl_ps__json=ps, crictl_images__json=images, crictl_version__txt=version, **files))
 
 
 # --- 진짜 k3s(containerd + crictl) ---
@@ -55,54 +70,166 @@ def test_labels_annotations_and_env_are_never_kept():
 
 
 # --- 진짜 Docker ---
+ALPINE = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+BUSYBOX = "sha256:8a45424ddf949bbe9bb3231b05f9032a45da5cd036eb4867b511b00734756d6f"
+
+
 def test_real_docker_helper_output():
-    files = load(DOCKER)
-    containers, k8s = collect(files).value
+    containers, k8s = collect(load(DOCKER)).value
     by_name = {c.name: c for c in containers}
-    assert set(by_name) == {"swinv-fix-a", "swinv-fix-b", "swinv-fix-c"}
-    a = by_name["swinv-fix-a"]
-    assert (a.runtime, a.state, a.image, a.pod, a.namespace) == ("docker", "running", "alpine:3.20", "", "")
-    assert a.image_digest == "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc" and a.image_id.startswith("sha256:")
-    assert (by_name["swinv-fix-b"].state, by_name["swinv-fix-c"].image) == ("exited", "hello-world:latest")
-    assert a.created_at == "2026-11-06T10:34:18+00:00"
+    assert set(by_name) == {"swinv-f1-a", "swinv-f1-b", "swinv-f1-moved", "swinv-f1-replaced", "swinv-f1-byid"}
+    a = by_name["swinv-f1-a"]
+    assert (a.runtime, a.container_id, a.state, a.image, a.pod, a.namespace) == ("docker", "2000594bb357", "running", "alpine:3.20", "", "")
+    assert (a.image_id, a.image_digest) == (ALPINE, ALPINE)          # 목록의 alpine 줄에는 다이제스트가 비어 있고 같은 ID 의 다른 줄에 있다
+    assert by_name["swinv-f1-b"].state == "exited"
+    assert a.created_at == "2026-12-24T09:24:17+00:00"
     assert k8s is None                                       # 쿠버네티스 흔적이 없는 일반 서버
 
 
+def test_a_moved_tag_does_not_change_a_running_docker_container():
+    """이 출력에서 swinv-f1-app:1.0 과 swinv-f1-own:1 은 컨테이너를 띄운 뒤 다른 이미지로 옮겨졌다."""
+    by_name = {c.name: c for c in collect(load(DOCKER)).value[0]}
+    moved, replaced = by_name["swinv-f1-moved"], by_name["swinv-f1-replaced"]
+    assert (moved.image, moved.image_id) == ("swinv-f1-app:1.0", ALPINE)
+    assert (replaced.image, replaced.image_id) == ("swinv-f1-own:1", "sha256:73cd7a0538148abf30f1117fbc8f8e00b5feb11a5e563cac0e9024512a936e46")
+    assert replaced.image_digest == ""                       # 옛 이미지는 목록에 없다 — 지금 그 태그가 가리키는 이미지의 값을 쓰지 않는다
+
+
+@pytest.mark.parametrize("given", ["8a45424ddf94", BUSYBOX, BUSYBOX.removeprefix("sha256:")])
+def test_a_container_started_by_image_id_gets_a_readable_name(given):
+    files = load(DOCKER)
+    files[f"{HELPER_DIR}/docker_ps.jsonl"] = files[f"{HELPER_DIR}/docker_ps.jsonl"].replace('"8a45424ddf94"', json.dumps(given))
+    (c,) = [c for c in collect(files).value[0] if c.name == "swinv-f1-byid"]
+    assert (c.image, c.image_id) == ("rancher/mirrored-library-busybox:1.36.1", BUSYBOX)
+    untagged = [json.dumps({"repository": repo, "tag": "<none>", "digest": "<none>", "id": BUSYBOX}) for repo in ("<none>", "busybox")]
+    files[f"{HELPER_DIR}/docker_images.jsonl"] = "\n".join(untagged)
+    (c,) = [c for c in collect(files).value[0] if c.name == "swinv-f1-byid"]
+    assert (c.image, c.image_id, c.image_digest) == (BUSYBOX, BUSYBOX, "")
+
+
+def test_the_order_of_the_image_list_does_not_change_the_result():
+    """docker images 는 부를 때마다 순서가 다르다. 이름이 여럿인 이미지를 ID 로 띄운 컨테이너가 회차마다 다른 이름이 되면 안 된다."""
+    files = load(DOCKER)
+    path = f"{HELPER_DIR}/docker_images.jsonl"
+    extra = json.dumps({"repository": "swinv-f1-second", "tag": "1", "digest": "sha256:" + "f" * 64, "id": BUSYBOX})
+    lines = [*files[path].splitlines(), extra]
+    results = [collect({**files, path: "\n".join(order)}).value for order in (lines, lines[::-1])]
+    assert results[0] == results[1]
+    (c,) = [c for c in results[0][0] if c.name == "swinv-f1-byid"]
+    assert (c.image, c.image_digest) == ("rancher/mirrored-library-busybox:1.36.1", BUSYBOX)
+
+
 def test_docker_secrets_in_labels_and_env_are_not_in_helper_output_or_result():
-    blob = json.dumps([c.to_dict() for c in collect(load(DOCKER)).value[0]])
-    assert "hunter2" not in blob and "sekrit" not in blob
+    """swinv-f1-a 는 환경변수 DB_PASSWORD=hunter2 와 라벨 token=sekrit 로 띄웠다."""
+    files = load(DOCKER)
+    for text in [*files.values(), json.dumps([c.to_dict() for c in collect(files).value[0]])]:
+        assert "hunter2" not in text and "sekrit" not in text
+
+
+def test_a_short_repository_name_is_not_mistaken_for_an_image_id():
+    row = json.dumps({"id": "a" * 64, "name": "/web", "image": "d9e8", "image_id": ALPINE, "state": "running", "created": ""})
+    images = json.dumps({"repository": "alpine", "tag": "3.20", "digest": "<none>", "id": ALPINE})
+    (c,), _ = collect(published("docker=ok", docker_ps__jsonl=row, docker_images__jsonl=images)).value
+    assert c.image == "d9e8:latest"
+
+
+@pytest.mark.parametrize("created, expected", [
+    ("2026-12-24T09:24:17.096705024Z", "2026-12-24T09:24:17+00:00"),
+    ("2026-12-24T18:24:17+09:00", "2026-12-24T09:24:17+00:00"),
+    ("0001-01-01T00:00:00+09:00", ""), ("", ""), ("어제", ""),
+])
+def test_docker_creation_time(created, expected):
+    row = json.dumps({"id": "a" * 64, "name": "/web", "image": "nginx:1.25", "image_id": ALPINE, "state": "running", "created": created})
+    (c,), _ = collect(published("docker=ok", docker_ps__jsonl=row, docker_images__jsonl="")).value
+    assert (c.name, c.image, c.created_at) == ("web", "nginx:1.25", expected)
 
 
 # --- 적용 대상 아님 / 오래됨 / 부분 ---
 def test_helper_not_installed_means_not_applicable_not_an_error():
-    res = HelperContainers(FakeFileReader({}), lambda: datetime.now(timezone.utc)).collect()
+    res = HelperContainers(FakeFileReader({})).collect()
     assert res.ok and res.value is None                      # 오케스트레이터는 이것을 collected 에 넣지 않는다
+
+
+def test_a_host_whose_runtimes_were_all_removed_is_not_applicable():
+    res = collect(published("none"))
+    assert res.ok and res.value is None
+    stale = collect(published("none"), age=timedelta(hours=4))
+    assert not stale.ok                                      # 헬퍼가 멈췄으면 지금도 없는지 알 수 없다
+
+
+def test_an_installed_helper_that_has_no_result_yet_is_an_error():
+    """설치되지 않은 것과 다르다: '적용 대상 아님'으로 보내면 서버가 현재 상태를 비운다."""
+    res = collect({f"{HELPER_DIR}/collected_at.txt": "1700000100\n"})
+    assert not res.ok and "마치지 못했습니다" in res.error
+
+
+def test_unreadable_helper_folder_is_an_error_not_uninstalled():
+    class Denied(FakeFileReader):
+        def read_text(self, path):
+            raise PermissionError(13, "Permission denied", path)
+
+    files = load(DOCKER)
+    res = HelperContainers(Denied(files), at(files)).collect()
+    assert not res.ok and "PermissionError" in res.error
 
 
 def test_stale_helper_result_is_an_error_not_current_truth():
     """타이머가 멈췄다면 마지막 값을 '현재 상태'로 서버에 보내 가짜 변경 없음을 만들면 안 된다."""
     res = collect(load(K3S), age=timedelta(hours=4))
-    assert not res.ok and "오래" in res.error
+    assert not res.ok and "4시간" in res.error and "swinventory-containers.timer" in res.error
+    assert collect(load(K3S), age=timedelta(hours=2, minutes=59)).ok
 
 
-def test_fresh_helper_without_any_runtime_files_is_an_error():
-    files = {f"{HELPER_DIR}/collected_at.txt": "1793961237\n"}
-    res = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1793961300, timezone.utc)).collect()
-    assert not res.ok and res.value is None
+def test_result_changing_while_it_is_read_is_an_error():
+    class Moving(FakeFileReader):
+        def read_text(self, path):
+            text = super().read_text(path)
+            self.files[f"{HELPER_DIR}/collection_status.txt"] = ".tmp.next00 updating\n"
+            return text
 
-
-def test_helper_does_not_send_a_partial_result_when_one_runtime_fails():
     files = load(DOCKER)
-    files[f"{HELPER_DIR}/collection_status.txt"] = "test failed\n"
+    res = HelperContainers(Moving(files), at(files)).collect()
+    assert not res.ok and "갱신" in res.error
+
+
+@pytest.mark.parametrize("states", ["updating", "", "crictl=ok docker=ok"])
+def test_an_unfinished_or_incomplete_round_is_an_error(states):
+    files = {**load(DOCKER), f"{HELPER_DIR}/collection_status.txt": f".tmp.Ab12Cd {states}\n"}
     res = collect(files)
     assert not res.ok and res.value is None
+    assert ("crictl_ps.json" in res.error) == ("crictl" in states)     # 성공했다는데 파일이 없으면 0개로 읽지 않는다
+
+
+def test_one_failing_runtime_does_not_hide_the_other():
+    """실패한 런타임의 파일은 헬퍼가 남겨 둔 지난 결과다. 빼고 보내면 서버가 그 컨테이너들을 제거된 것으로 본다."""
+    files = {**load(DOCKER), **load(K3S), f"{HELPER_DIR}/collection_status.txt": ".tmp.Ab12Cd crictl=ok docker=failed\n"}
+    res = collect(files)
+    assert res.ok and {c.runtime for c in res.value[0]} == {"docker", "containerd"}
+    assert "docker" in res.warning and "crictl" not in res.warning
+
+
+@pytest.mark.parametrize("lost", ["docker_ps.jsonl", "docker_images.jsonl", "crictl_version.txt"])
+def test_an_incomplete_last_result_of_a_failing_runtime_is_ignored(lost):
+    """게시하다 끊긴 다음 회차에 그 런타임이 실패하면 지난 결과의 일부만 남아 있다."""
+    failing, working = ("crictl", DOCKER) if lost.startswith("crictl") else ("docker", K3S)
+    files = {**load(DOCKER), **load(K3S), f"{HELPER_DIR}/collection_status.txt": ".tmp.Ab12Cd crictl=ok docker=ok\n".replace(f"{failing}=ok", f"{failing}=failed")}
+    del files[f"{HELPER_DIR}/{lost}"]
+    res = collect(files)
+    assert res.ok and res.value[0] == collect(load(working)).value[0]
+    assert failing in res.warning
+
+
+def test_every_runtime_failing_is_an_error():
+    files = {**load(DOCKER), f"{HELPER_DIR}/collection_status.txt": ".tmp.Ab12Cd crictl=failed docker=failed\n"}
+    res = collect(files)
+    assert not res.ok and "crictl·docker" in res.error
 
 
 def test_successful_empty_runtime_list_is_still_valid():
     files = load(DOCKER)
-    files[f"{HELPER_DIR}/collection_status.txt"] = "test ok docker\n"
     files[f"{HELPER_DIR}/docker_ps.jsonl"] = ""
-    assert collect(files).value == ([], None)
+    res = collect(files)
+    assert res.value == ([], None) and res.warning is None
 
 
 def test_corrupt_helper_file_fails_the_collector_without_partial_data():
@@ -113,7 +240,8 @@ def test_corrupt_helper_file_fails_the_collector_without_partial_data():
 
 def test_garbled_collected_at_is_an_error():
     files = load(K3S); files[f"{HELPER_DIR}/collected_at.txt"] = "yesterday\n"
-    assert not HelperContainers(FakeFileReader(files), lambda: datetime.now(timezone.utc)).collect().ok
+    res = HelperContainers(FakeFileReader(files), lambda: datetime.now(timezone.utc)).collect()
+    assert not res.ok and "수집 시각" in res.error and "yesterday" in res.error
 
 
 # --- 형식 변형(옛 containerd·cri-o) ---
@@ -123,31 +251,52 @@ def _cri(image, **extra):
 
 
 def test_old_containerd_puts_the_readable_ref_in_image_image():
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/crictl_ps.json": _cri({"image": "docker.io/library/nginx:1.25"}),
-             f"{HELPER_DIR}/crictl_version.txt": "RuntimeName:  cri-o\nRuntimeVersion:  1.29.1\n"}
-    (c,), _ = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1700000200, timezone.utc)).collect().value
+    (c,), _ = crictl(_cri({"image": "docker.io/library/nginx:1.25"}), version="RuntimeName:  cri-o\nRuntimeVersion:  1.29.1\n").value
     assert (c.image, c.runtime, c.state, c.pod, c.namespace, c.created_at) == ("nginx:1.25", "cri-o", "exited", "p", "ns", "2023-11-14T22:13:20+00:00")
 
 
+SHA, DIGEST = "sha256:" + "c" * 64, "sha256:" + "d" * 64
+
+
 def test_sha_only_image_is_resolved_through_the_image_list():
-    imgs = json.dumps({"images": [{"id": "sha256:" + "c" * 64, "repoTags": ["docker.io/team/app:2.0"], "repoDigests": ["docker.io/team/app@sha256:" + "d" * 64]}]})
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/crictl_ps.json": _cri({"image": "sha256:" + "c" * 64}),
-             f"{HELPER_DIR}/crictl_images.json": imgs}
-    (c,), _ = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1700000200, timezone.utc)).collect().value
-    assert (c.image, c.image_digest) == ("team/app:2.0", "sha256:" + "d" * 64)
+    imgs = json.dumps({"images": [{"id": SHA, "repoTags": ["docker.io/team/app:2.0"], "repoDigests": [f"docker.io/team/app@{DIGEST}"]}]})
+    (c,), _ = crictl(_cri({"image": SHA}), imgs).value
+    assert (c.image, c.image_id, c.image_digest) == ("team/app:2.0", SHA, DIGEST)
+
+
+def test_the_order_of_tags_and_digests_does_not_change_the_result():
+    names = ["docker.io/team/app:2.0", "docker.io/team/app:stable"], [f"docker.io/team/app@{DIGEST}", f"registry.local/app@sha256:{'e' * 64}"]
+    results = [crictl(_cri({"image": SHA}), json.dumps({"images": [{"id": SHA, "repoTags": tags, "repoDigests": digests}]})).value
+               for tags, digests in (names, [n[::-1] for n in names])]
+    assert results[0] == results[1]
+    assert (results[0][0][0].image, results[0][0][0].image_digest) == ("team/app:2.0", DIGEST)
+
+
+def test_sha_only_image_whose_tag_moved_keeps_its_repository():
+    """옛 kubelet 은 이미지를 ID 로만 넘긴다. 태그가 옮겨 가면 목록에는 다이제스트만 남는다."""
+    imgs = json.dumps({"images": [{"id": SHA, "repoTags": [], "repoDigests": [f"docker.io/team/app@{DIGEST}"]}]})
+    (c,), _ = crictl(_cri({"image": SHA}), imgs).value
+    assert (c.image, c.image_id, c.image_digest) == (f"team/app@{DIGEST}", SHA, DIGEST)
 
 
 def test_unresolvable_sha_image_is_kept_as_the_id_not_dropped():
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/crictl_ps.json": _cri({"image": "sha256:" + "c" * 64})}
-    (c,), _ = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1700000200, timezone.utc)).collect().value
-    assert c.image == "sha256:" + "c" * 64 and c.state == "exited"
+    (c,), _ = crictl(_cri({"image": SHA})).value
+    assert (c.image, c.image_id, c.image_digest, c.state) == (SHA, SHA, "", "exited")
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_reference_by_digest_is_not_reported_as_an_image_id(listed):
+    """CRI-O 는 imageRef 에 '저장소@다이제스트'를 적는다. 그대로 ID 로 보내면 길이 한도를 넘는다."""
+    ref = f"quay.io/openshift-release-dev/ocp-v4.0-art-dev@{DIGEST}"
+    other = f"mirror.local/ocp@sha256:{'a' * 64}"            # 같은 이미지를 다른 저장소에서도 받았다
+    imgs = json.dumps({"images": [{"id": "c" * 64, "repoTags": [], "repoDigests": [other, ref]}]}) if listed else NO_IMAGES
+    (c,), _ = crictl(_cri({"image": ref}, imageRef=ref), imgs).value
+    assert (c.image, c.image_id, c.image_digest) == (ref, "c" * 64 if listed else "", DIGEST)
 
 
 def test_node_with_version_and_a_successful_empty_runtime_is_still_a_k8s_node():
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/k8s_version.txt": "Kubernetes v1.29.3\n",
-             f"{HELPER_DIR}/crictl_ps.json": '{"containers":[]}'}
-    _, k8s = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1700000200, timezone.utc)).collect().value
-    assert k8s == K8sNodeInfo(cluster_id="", api_server="", version="v1.29.3", runtime="")
+    _, k8s = crictl('{"containers":[]}', k8s_version__txt="Kubernetes v1.29.3\n").value
+    assert k8s == K8sNodeInfo(cluster_id="", api_server="", version="v1.29.3", runtime="containerd")
 
 
 def test_api_server_with_credentials_is_dropped():
@@ -156,22 +305,17 @@ def test_api_server_with_credentials_is_dropped():
     assert k8s.api_server == ""
 
 
-def test_huge_container_list_is_capped():
-    items = [{"id": f"{i:064x}", "metadata": {"name": f"c{i}"}, "image": {"image": "x:1"}, "state": "CONTAINER_RUNNING", "createdAt": "1700000000000000000"} for i in range(6000)]
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/crictl_ps.json": json.dumps({"containers": items})}
-    (containers, _) = HelperContainers(FakeFileReader(files), lambda: datetime.fromtimestamp(1700000200, timezone.utc)).collect().value
-    assert len(containers) == 5000
+def test_huge_container_list_is_capped_and_says_so():
+    items = [{"id": f"{i:064x}", "metadata": {"name": f"c{i}"}, "image": {"image": "x:1"}, "state": "CONTAINER_RUNNING", "createdAt": "1700000000000000000"} for i in range(5001)]
+    res = crictl(json.dumps({"containers": items}))
+    assert len(res.value[0]) == 5000 and "5001개 가운데 5000개" in res.warning
+    res = crictl(json.dumps({"containers": items[:5000]}))
+    assert len(res.value[0]) == 5000 and res.warning is None
 
 
-def test_readable_image_comes_from_user_specified_image_even_without_the_image_list():
-    """이미지 목록 파일이 없거나(crictl images 실패) 목록에 없을 때도 읽을 수 있는 이름이 나와야 한다."""
+def test_readable_image_comes_from_user_specified_image_even_when_the_image_list_lacks_it():
     files = load(K3S)
-    del files[f"{HELPER_DIR}/crictl_images.json"]
+    files[f"{HELPER_DIR}/crictl_images.json"] = NO_IMAGES
     containers, _ = collect(files).value
-    assert {c.image for c in containers} == {"rancher/local-path-provisioner:v0.0.32", c_image(containers, "coredns")}
-    assert all(not c.image.startswith("sha256:") for c in containers)
-    assert all(c.image_digest == "" for c in containers)                      # 목록이 없으면 다이제스트는 모른다 — 지어내지 않는다
-
-
-def c_image(containers, name):
-    return next(c.image for c in containers if c.name == name)
+    assert {c.image for c in containers} == {"rancher/local-path-provisioner:v0.0.32", "rancher/mirrored-coredns-coredns:1.12.3"}
+    assert all(c.image_digest == "" for c in containers)                      # 목록에 없으면 다이제스트는 모른다 — 지어내지 않는다

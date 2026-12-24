@@ -184,7 +184,7 @@ def test_hardware_reaches_the_snapshot_for_linux_and_windows():
 
 
 def test_container_collector_not_applicable_is_silent_and_values_reach_the_snapshot():
-    """헬퍼가 없는 호스트는 collected 에도 errors 에도 containers 가 나타나면 안 된다(서버가 '전부 삭제'로 오해하거나 수집 오류가 쏟아진다).
+    """헬퍼가 없는 호스트는 collected 에도 errors 에도 containers 가 나타나면 안 되고 disabled 로 알린다. 설치된 헬퍼의 실패는 errors 다.
     값이 있으면 오케스트레이터가 스냅샷에 담아야 한다(담지 않으면 서버는 영영 못 받는다 — 부작위 결함)."""
     from datetime import datetime, timezone
 
@@ -193,8 +193,14 @@ def test_container_collector_not_applicable_is_silent_and_values_reach_the_snaps
     now = lambda: datetime.fromtimestamp(1700000200, timezone.utc)  # noqa: E731
     silent = _orch(_FakeProfile([_OkKernel(), HelperContainers(FakeFileReader({}), now)])).collect()
     assert "containers" not in silent.collected and "containers" not in silent.errors and silent.containers == [] and silent.k8s is None
-    files = {f"{HELPER_DIR}/collected_at.txt": "1700000100\n", f"{HELPER_DIR}/k8s_version.txt": "Kubernetes v1.29.3\n",
-             f"{HELPER_DIR}/docker_ps.jsonl": '{"id":"' + "a" * 64 + '","name":"web","image":"nginx:1.25","state":"running","created":"2026-11-06 10:34:18 +0000 UTC"}\n'}
+    assert silent.disabled == ["containers"]
+    failing = {f"{HELPER_DIR}/collection_status.txt": ".tmp.Ab12Cd docker=failed\n", f"{HELPER_DIR}/collected_at.txt": "1700000100\n"}
+    broken = _orch(_FakeProfile([HelperContainers(FakeFileReader(failing), now)])).collect()
+    assert list(broken.errors) == ["containers"] and broken.disabled == [] and broken.collected == []
+    files = {f"{HELPER_DIR}/collection_status.txt": ".tmp.Ab12Cd docker=ok\n", f"{HELPER_DIR}/collected_at.txt": "1700000100\n",
+             f"{HELPER_DIR}/k8s_version.txt": "Kubernetes v1.29.3\n", f"{HELPER_DIR}/docker_images.jsonl": "",
+             f"{HELPER_DIR}/docker_ps.jsonl": '{"id":"' + "a" * 64 + '","name":"/web","image":"nginx:1.25","image_id":"sha256:' + "b" * 64
+                                              + '","state":"running","created":"2026-11-06T10:34:18Z"}\n'}
     snap = _orch(_FakeProfile([HelperContainers(FakeFileReader(files), now)])).collect()
     assert snap.collected == ["containers"] and [(c.name, c.image, c.state) for c in snap.containers] == [("web", "nginx:1.25", "running")]
     assert snap.k8s is not None and snap.k8s.version == "v1.29.3"

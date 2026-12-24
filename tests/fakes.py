@@ -35,7 +35,7 @@ class FakeFileReader(FileReader):
         return self.files[path]
 
     def exists(self, path: str) -> bool:
-        return path in self.files
+        return path in self.files or any(name.startswith(f"{path}/") for name in self.files)
 
 
 class FakeDirectoryScanner(DirectoryScanner):
