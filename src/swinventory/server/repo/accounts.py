@@ -46,4 +46,8 @@ class AccountRepository(AccountLookup, ABC):
     def login_attempt(self, key: str, now: int) -> int: ...
 
     @abstractmethod
+    def forgive_login_attempt(self, key: str) -> None:
+        """이번 시도를 횟수에서 뺀다."""
+
+    @abstractmethod
     def clear_login_attempt(self, key: str) -> None: ...

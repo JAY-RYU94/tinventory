@@ -96,6 +96,11 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
                 c.execute(insert(S.login_attempts).values(key=key, started_at=now, count=count))
             return count
 
+    def forgive_login_attempt(self, key: str) -> None:
+        attempt = S.login_attempts
+        with self._conn(write=True) as c:
+            c.execute(update(attempt).where(attempt.c.key == key).values(count=attempt.c.count - 1))
+
     def clear_login_attempt(self, key: str) -> None:
         with self._conn(write=True) as c:
             c.execute(delete(S.login_attempts).where(S.login_attempts.c.key == key))

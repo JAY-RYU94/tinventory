@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.middleware.exceptions import ExceptionMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from swinventory.server.agents import AgentCatalog
 from swinventory.server.ai.config import AiConfigStore
@@ -128,6 +129,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes))
     app.add_middleware(RejectNulMiddleware)
     app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, RepositoryError: repository_error})
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxies))
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict:

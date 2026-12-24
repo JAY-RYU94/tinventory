@@ -123,11 +123,15 @@ class Accounts:
             self.repo.create_user(dict(id=ADMIN_TOKEN_ACTOR_ID, username="관리자 토큰", password_hash=self._dummy,
                 role="read", active=False, generation=1, failed_logins=0, locked_until=0, created_at=at))
 
+    @staticmethod
+    def _address_attempt_key(ip: str) -> str:
+        return hashlib.sha256(ip.encode()).hexdigest()
+
     def record_login_ip_attempt(self, ip: str) -> None:
         """Count requests before parsing their bodies so malformed payloads cannot bypass throttling."""
         with self.repo.auth_lock():
             now = int(self.clock().timestamp())
-            attempts = self.repo.login_attempt(hashlib.sha256(ip.encode()).hexdigest(), now)
+            attempts = self.repo.login_attempt(self._address_attempt_key(ip), now)
         if attempts > MAX_LOGIN_ATTEMPTS_PER_IP:
             raise HTTPException(429, "로그인 시도가 많습니다. 15분 후 다시 시도하세요.",
                                 headers={"Retry-After": str(LOGIN_ATTEMPT_WINDOW_SECONDS)})
@@ -160,7 +164,7 @@ class Accounts:
             now = int(self.clock().timestamp())
             attempts = None
             if not ip_attempt_recorded:
-                attempts = self.repo.login_attempt(hashlib.sha256(ip.encode()).hexdigest(), now)
+                attempts = self.repo.login_attempt(self._address_attempt_key(ip), now)
             username_key = self._username_attempt_key(username)
             username_attempts = self.repo.login_attempt(username_key, now)
             if attempts is not None and attempts > MAX_LOGIN_ATTEMPTS_PER_IP:
@@ -181,6 +185,8 @@ class Accounts:
                     error = HTTPException(401, "ID 또는 비밀번호가 올바르지 않습니다.")
                 else:
                     self.repo.clear_login_attempt(username_key)
+                    # 지우지 않고 이번 것만 뺀다. 지우면 계정 하나를 가진 사람이 남의 비밀번호를 시험한 횟수를 스스로 없앨 수 있다.
+                    self.repo.forgive_login_attempt(self._address_attempt_key(ip))
                     self.repo.update_user(user["id"], dict(failed_logins=0, locked_until=0))
                     result = self._issue(user, user["role"], "session", "웹 로그인", 8)
         # 실패 횟수의 트랜잭션을 먼저 커밋해야 예외가 롤백시키지 않는다.

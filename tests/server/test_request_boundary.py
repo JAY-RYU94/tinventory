@@ -1,4 +1,4 @@
-"""요청 경계: 본문을 받기 전에 하는 검사(길이 선언·토큰·크기)와 모든 응답에 붙는 머리글."""
+"""요청 경계: 본문을 받기 전에 하는 검사(길이 선언·토큰·크기), 프록시 뒤의 접속 주소, 모든 응답에 붙는 머리글."""
 from __future__ import annotations
 
 import asyncio
@@ -8,6 +8,7 @@ import socket
 import time
 from dataclasses import dataclass, field, replace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
@@ -16,7 +17,9 @@ from starlette.responses import Response
 from swinventory.agent.transport.http import UrllibPoster
 from swinventory.server import app as server_app
 from swinventory.server import middleware
+from swinventory.server.accounts import MAX_LOGIN_ATTEMPTS_PER_IP
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.cli import main
 from swinventory.server.repo.errors import RepositoryBusyError
 from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
 from tests.server.conftest import make_snapshot
@@ -255,6 +258,87 @@ def test_connection_is_reused_when_the_body_was_read(app):
             response.read()
             assert not response.will_close, path
         connection.close()
+
+
+# --- 프록시 뒤의 접속 주소 ------------------------------------------------
+
+def recorded_address(client, headers: dict[str, str]) -> str:
+    """서버가 감사 기록에 남긴 접속 주소."""
+    assert client.post("/v1/tokens", headers={**AD, **headers}, json={"name": "probe", "role": "ingest"}).status_code == 201
+    return client.get("/v1/audit", headers=AD).json()["items"][0]["address"]
+
+
+@pytest.mark.parametrize("peer, forwarded, address", [
+    ("10.0.0.2", "203.0.113.9", "203.0.113.9"),
+    ("10.0.0.2", "198.51.100.1, 203.0.113.9", "203.0.113.9"),                # 맨 왼쪽은 접속자가 지어낸 값일 수 있다
+    ("10.0.0.2", "198.51.100.1, 203.0.113.9, 10.0.0.3", "203.0.113.9"),      # 프록시 두 단계
+    ("fd00::2", "2001:db8::9", "2001:db8::9"),
+    ("10.0.0.2", "", "10.0.0.2"),
+    ("203.0.113.66", "10.0.0.9", "203.0.113.66"),                            # 프록시를 거치지 않고 머리글만 붙였다
+    ("127.0.0.1", "10.0.0.9", "127.0.0.1"),
+])
+def test_forwarded_address_is_believed_only_from_trusted_proxies(make_app, peer, forwarded, address):
+    client = TestClient(make_app(trusted_proxies=("10.0.0.0/8", "fd00::/8")), client=(peer, 50000))
+    headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+    assert recorded_address(client, headers) == address
+
+
+@pytest.mark.parametrize("peer, scheme", [("10.0.0.2", "https"), ("203.0.113.66", "http")])
+def test_forwarded_scheme_is_believed_only_from_trusted_proxies(make_app, peer, scheme):
+    """설치 명령의 서버 주소와 MCP 의 Origin 검사가 이 값을 쓴다."""
+    with TestClient(make_app(trusted_proxies=("10.0.0.2",)), client=(peer, 50000)) as client:
+        headers = {**RD, "X-Forwarded-Proto": "https", "Accept": "application/json, text/event-stream"}
+        assert client.get("/v1/enrollment", headers=headers).json().get("base_url") == ("https://testserver" if scheme == "https" else None)
+        for origin in ("http", "https"):
+            reply = client.post("/mcp", headers={**headers, "Origin": f"{origin}://testserver"}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert reply.status_code == (200 if origin == scheme else 403)
+
+
+@pytest.mark.parametrize("trusted, address", [("127.0.0.1", "203.0.113.9"), ("", "127.0.0.1")])
+def test_serve_command_resolves_addresses_by_the_setting_only(tmp_path, trusted, address):
+    """uvicorn 도 기본값으로 127.0.0.1 의 X-Forwarded-For 를 믿는다. 해석하는 곳이 둘이면 설정하지 않은 주소를 믿게 된다."""
+    started = []
+    env = {"SWINV_DB_URL": f"sqlite:///{tmp_path}/serve.db", "SWINV_ADMIN_TOKENS": "a" * 32, "SWINV_JWT_SECRET": "k" * 40, "SWINV_TRUSTED_PROXIES": trusted}
+    assert main(["serve"], env=env, run=lambda app, **options: started.append((app, options))) == 0
+    app, options = started[0]
+    with live_server(app, **options) as port, httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=bearer("a" * 32), trust_env=False) as client:
+        assert client.post("/v1/tokens", headers={"X-Forwarded-For": "203.0.113.9"}, json={"name": "probe", "role": "ingest"}).status_code == 201
+        assert client.get("/v1/audit").json()["items"][0]["address"] == address
+
+
+# --- 로그인 횟수 ----------------------------------------------------------
+
+def login(client, username: str = "alice", password: str = PASSWORD, address: str | None = None) -> int:
+    headers = {"X-Forwarded-For": address} if address else {}
+    return client.post("/v1/auth/login", json={"username": username, "password": password}, headers=headers).status_code
+
+
+def test_login_limit_is_per_client_behind_a_proxy(make_app):
+    app = make_app(trusted_proxies=("10.0.0.2",))
+    proxy = TestClient(app, client=("10.0.0.2", 50000))
+    create_user(proxy, "alice", "read")
+    assert {login(proxy, f"nobody{i}", address="203.0.113.66") for i in range(MAX_LOGIN_ATTEMPTS_PER_IP)} == {401}
+    assert login(proxy, address="203.0.113.9") == 200
+    assert login(proxy, "nobody", address="203.0.113.66") == 429, "다른 주소의 성공이 이 주소의 횟수를 줄인다"
+    assert login(proxy, address="203.0.113.9") == 200, "한 사람의 실패가 같은 프록시를 쓰는 다른 사람을 막는다"
+    direct = TestClient(app, client=("203.0.113.70", 50000))
+    forged = [login(direct, f"nobody{i}", address=f"198.51.100.{i}") for i in range(MAX_LOGIN_ATTEMPTS_PER_IP + 1)]
+    assert forged[-1] == 429, "주소를 지어내 횟수 제한을 피했다"
+
+
+def test_successful_logins_do_not_use_up_the_limit(app):
+    client = TestClient(app)
+    create_user(client, "alice", "read")
+    assert [login(client) for _ in range(MAX_LOGIN_ATTEMPTS_PER_IP + 3)] == [200] * (MAX_LOGIN_ATTEMPTS_PER_IP + 3)
+
+
+def test_a_successful_login_does_not_forgive_earlier_failures(app):
+    """성공할 때마다 지우면 계정 하나를 가진 사람이 횟수 제한 없이 다른 계정의 비밀번호를 시험할 수 있다."""
+    client = TestClient(app)
+    create_user(client, "alice", "read")
+    assert {login(client, f"nobody{i}") for i in range(MAX_LOGIN_ATTEMPTS_PER_IP - 1)} == {401}
+    assert login(client) == 200
+    assert [login(client, "nobody-a"), login(client, "nobody-b"), login(client)] == [401, 429, 429]
 
 
 # --- 응답 머리글 ----------------------------------------------------------

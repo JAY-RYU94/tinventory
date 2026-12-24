@@ -114,9 +114,11 @@ class Tokens(Listed):
 class Networks(Listed):
     def item(self, value: str) -> str:
         try:
-            ipaddress.ip_network(value)
+            network = ipaddress.ip_network(value)
         except ValueError:
             raise ValueError("IP 주소나 CIDR 대역으로 적으세요(예: 10.0.0.1, 172.16.0.0/12)") from None
+        if network.prefixlen == 0:
+            raise ValueError("모든 주소를 믿으면 누구나 자기 접속 주소를 지어낼 수 있습니다. 프록시의 주소만 적으세요")
         return value
 
 
