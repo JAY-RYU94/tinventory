@@ -223,7 +223,7 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     totals = overview(client)
     assert [totals[f"{status}_cve_count"] for status in ("confirmed", "needs_review", "pending")] == [numbers[status] for status in ("confirmed", "needs_review", "pending")]
     assert totals["pending_host_count"] == len(rules.waiting())
-    answered = {place for (place, *_), (findings, otherwise) in lookups.items() if findings or otherwise != "not_assessed"}
+    answered = {place for (place, *_), (_, otherwise) in lookups.items() if otherwise != "not_assessed"}
     assert totals["unassessed_host_count"] == sum(not {place_of[host_id, "dpkg"], place_of[host_id, "rpm"]} & answered for host_id in hosts)
 
     # 상세
@@ -395,16 +395,16 @@ def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, i
     assert [row["cve_id"] for row in item["impact_cves"]] == [cves[1], cves[50], cves[0]]
 
 
-def test_a_system_with_a_judged_package_is_assessed(client, install, known, answers):
-    """소스 패키지를 몰라 '일치 없음'이라고 답하지 못하는 버전이라도, 걸린 것이 있으면 조회하는 배포판이다."""
-    install("h1", "Ubuntu:22.04:LTS", dpkg("linux-image", "5"))
-    install("h2", "Debian:12", dpkg("linux-image", "5"))
+def test_a_system_is_assessed_only_if_a_clean_answer_can_be_trusted(client, install, known, answers):
+    """지원이 끝난 배포판에도 오래된 공지는 걸린다. 그것만으로 판정한 서버로 세면 나머지가 안전해 보인다."""
+    install("h1", "Ubuntu:22.04:LTS", dpkg("openssl", "3"))
+    install("h2", "Debian:11", dpkg("openssl", "1"))
     known("CVE-2026-1000")
-    answers({("Ubuntu:22.04:LTS", "dpkg", "linux-image", "5"): ({"CVE-2026-1000": "needs_review"}, "not_assessed"),
-             ("Debian:12", "dpkg", "linux-image", "5"): ({}, "not_assessed")})
+    answers({("Ubuntu:22.04:LTS", "dpkg", "openssl", "3"): ({}, "no_observed_match"),
+             ("Debian:11", "dpkg", "openssl", "1"): ({"CVE-2026-1000": "confirmed"}, "not_assessed")})
     totals = overview(client)
     assert totals["unassessed_host_count"] == 1
-    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:12"].name, "os_version": "12", "host_count": 1}]
+    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:11"].name, "os_version": "11", "host_count": 1}]
 
 
 def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, service):

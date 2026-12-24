@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
@@ -12,8 +12,9 @@ from typing import Any
 
 from swinventory.server.feeds.base import BaseFeed, DownloadFeed, FeedResult, Report, clean_date, clean_links, clean_text, dicts, log, strings
 from swinventory.server.feeds.fetcher import FeedError, JsonFetcher, Timer
-from swinventory.server.feeds.osv_assessment import Advisory, Query, Question, assess, installed_products, lacks_source, question, shortened
+from swinventory.server.feeds.osv_assessment import Advisory, assess, from_modules, module_of
 from swinventory.server.feeds.osv_client import OsvClient
+from swinventory.server.feeds.osv_question import Query, Question, alongside, corrected, everything, installed_products, lacks_source, question
 from swinventory.server.impact import Product
 
 _WORKERS = 12
@@ -42,21 +43,23 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         self._exclude = [pattern.casefold() for pattern in exclude]
         self._questions: dict[Product, Question] = {}
         self._listed: dict[Query, tuple[str, ...]] = {}  # 답을 받은 질의 → 걸린 공지. 거절당한 질의는 없다
-        self._modified: dict[str, str] = {}             # 걸린 공지 → 조회가 준 수정 시각
+        self._issued: dict[Query, tuple[str, ...]] = {}  # 스트림을 가려야 하는 패키지 → 그 공지 전부
+        self._modified: dict[str, str] = {}             # 조회에 나온 공지 → 수정 시각
+        self._read: set[str] = set()                    # 판정에 읽을 공지
         self._refused: dict[str, FeedError] = {}        # OSV 가 거절한 생태계
         self._missed: list[str] = []                    # 받지 못한 공지
         self._cause: FeedError | None = None
 
     def _fetch(self, report: Report) -> Iterator[tuple[dict[str, Any], ...]]:
         self._questions = self._plan()
-        self._ask({query for asked in self._questions.values() for query in asked.queries})
-        saved = {row["id"]: row["modified"] for row in self._repo.osv_advisories(self._modified, "modified")}
-        wanted = [advisory_id for advisory_id, modified in self._modified.items() if not modified or saved.get(advisory_id) != modified]
-        done = 0
-        for received in batched(self._advisories(wanted), _SAVED_AT_ONCE):
-            yield received
-            done += len(received)
-            report(done, len(wanted))
+        self._listed = self._ask({query for asked in self._questions.values() for query in asked.queries})
+        if self._refused and not self._listed:
+            raise next(iter(self._refused.values()))
+        yield from self._download(self._listed, report)
+        # 걸린 공지를 읽어야 그중 rpm 모듈의 공지를 안다.
+        modular = {row["id"] for row in self._repo.osv_advisories(self._read, "module") if row["module"]}
+        self._issued = self._ask({everything(query) for query in from_modules(self._listed, modular)})
+        yield from self._download(self._issued, report)
 
     def _plan(self) -> dict[Product, Question]:
         """외부로 나갈 이름을 정하는 곳. 제외한 이름은 어느 요청에도 싣지 않는다."""
@@ -68,28 +71,22 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
             with self._tolerating(release):
                 sources = self._client.ubuntu_sources(release, sorted({name for _, _, name, _ in asked}))
                 products.update({product: {(source, product[3]) for source in sources.get(product[2], ())} for product in asked})
-        return {product: Question() if hidden(product) else question(product, packages) for product, packages in products.items()}
+        return {product: Question() if hidden(product) else question(product, packages, self._started[:10]) for product, packages in products.items()}
 
     def _excluded(self, names: Iterable[str]) -> bool:
         return any(fnmatchcase(name.casefold(), pattern) for name in names for pattern in self._exclude)
 
-    def _ask(self, queries: Collection[Query]) -> None:
-        for name, group in groupby(sorted(queries), key=itemgetter(0)):
-            asked = list(group)
-            rewritten = {query: pair for query in asked if (pair := shortened(query))}
-            answers: dict[Query, set[str]] = defaultdict(set)
-            modified: dict[str, str] = {}
+    def _ask(self, queries: Collection[Query]) -> dict[Query, tuple[str, ...]]:
+        """질의마다 걸린 공지. 함께 물어야 하는 것까지 답을 모두 받은 질의만 있다."""
+        answers: dict[Query, set[str]] = {}
+        for name, group in groupby(sorted({*queries, *chain.from_iterable(map(alongside, queries))}), key=itemgetter(0)):
+            received: dict[Query, set[str]] = defaultdict(set)
             with self._tolerating(name):
-                for query, found in self._client.listed(sorted({*asked, *chain.from_iterable(rewritten.values())})):
-                    answers[query].update(found)
-                    modified.update(found)
-                for query, (short, highest) in rewritten.items():
-                    answers[query] |= answers[short] - answers[highest]
-                for query in asked:
-                    self._listed[query] = tuple(sorted(answers[query]))
-                    self._modified.update({advisory_id: modified[advisory_id] for advisory_id in self._listed[query]})
-        if self._refused and not self._listed:
-            raise next(iter(self._refused.values()))
+                for query, found in self._client.listed(group):
+                    received[query].update(found)
+                    self._modified.update(found)
+                answers.update(received)
+        return {query: tuple(sorted(corrected(query, answers))) for query in queries if answers.keys() >= {query, *alongside(query)}}
 
     @contextmanager
     def _tolerating(self, name: str) -> Iterator[None]:
@@ -100,6 +97,18 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
             if exc.status not in (400, 404):
                 raise
             self._refused[name] = exc
+
+    def _download(self, listed: Mapping[Query, tuple[str, ...]], report: Report) -> Iterator[tuple[dict[str, Any], ...]]:
+        """걸린 공지 가운데 저장된 것과 수정 시각이 다른 것을 받는다."""
+        ids = set().union(*listed.values()) - self._read
+        self._read |= ids
+        saved = {row["id"]: row["modified"] for row in self._repo.osv_advisories(ids, "modified")}
+        wanted = sorted(advisory_id for advisory_id in ids if not self._modified[advisory_id] or saved.get(advisory_id) != self._modified[advisory_id])
+        done = 0
+        for received in batched(self._advisories(wanted), _SAVED_AT_ONCE):
+            yield received
+            done += len(received)
+            report(done, len(wanted))
 
     def _advisories(self, wanted: list[str]) -> Iterator[dict[str, Any]]:
         """받지 못한 공지는 적어 두고 넘어간다. 연달아 실패하면 남은 공지는 요청하지 않는다."""
@@ -131,11 +140,12 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
 
     def _finish(self) -> FeedResult:
         # 받지 못한 공지라도 예전에 받아 둔 것이 있으면 그것으로 판정한다.
-        saved = self._repo.osv_advisories(self._modified, "withdrawn", "aliases", "upstream", "severity", "severity_label")
+        saved = self._repo.osv_advisories(self._read, "withdrawn", "aliases", "upstream", "severity", "severity_label", "module")
         advisories = {row["id"]: Advisory.read(row) for row in saved}
+        found = set().union(*self._listed.values())
         with self._repo.transaction():
-            self._repo.fill_vulnerabilities(self._vulnerabilities(advisories))
-            records = self._repo.replace_assessments(self.source, assess(self._questions, self._listed, advisories), self._started)
+            self._repo.fill_vulnerabilities(self._vulnerabilities({advisory_id: advisories[advisory_id] for advisory_id in found if advisory_id in advisories}))
+            records = self._repo.replace_assessments(self.source, assess(self._questions, self._listed, self._issued, advisories), self._started)
         problems = self._problems()
         return FeedResult("partial" if problems else "ok", records=records, data_version="", error=" ".join(problems))
 
@@ -182,5 +192,5 @@ def _row(advisory: dict[str, Any], modified: str) -> dict[str, Any]:
             "withdrawn": clean_date(advisory.get("withdrawn")), "published": clean_date(advisory.get("published")),
             "severity": [{key: clean_text(item.get(key), 255) for key in ("type", "score")} for item in dicts(advisory.get("severity"))],
             "severity_label": clean_text(specific.get("severity"), 32) if isinstance(specific, dict) else "",
-            "summary": clean_text(advisory.get("summary") or advisory.get("details"), 4000),
+            "summary": clean_text(advisory.get("summary") or advisory.get("details"), 4000), "module": module_of(advisory),
             "links": clean_links([page, *dicts(advisory.get("references"))], "OSV")[:100]}
