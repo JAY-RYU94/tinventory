@@ -5,6 +5,7 @@ from typing import ClassVar
 
 from swinventory.agent.collectors.base import BaseCollector
 from swinventory.agent.collectors.project_dependencies import ProjectDependencyCollector
+from swinventory.agent.runtime.directory import DirectoryScanner
 
 
 class UnsupportedPlatformError(RuntimeError):
@@ -15,7 +16,11 @@ class PlatformProfile(ABC):
     """플랫폼별 수집기 조합과 host_id 제공자(추상 팩토리)."""
 
     family: ClassVar[str]
-    _project_scan_roots: list[str] | None = None  # None: 기본 경로, 빈 목록: 끔
+
+    def __init__(self, scanner: DirectoryScanner, project_scan_roots: list[str] | None = None):
+        """project_scan_roots: None 이면 기본 경로를 훑고, 빈 목록이면 프로젝트 의존성을 수집하지 않는다."""
+        self._scanner = scanner
+        self._project_scan_roots = project_scan_roots
 
     @abstractmethod
     def host_id(self) -> str: ...
@@ -32,4 +37,4 @@ class PlatformProfile(ABC):
         return self._project_scan_roots is None or bool(self._project_scan_roots)
 
     def _project_collectors(self) -> list[BaseCollector]:
-        return [ProjectDependencyCollector(self._project_scan_roots)] if self._scans_projects else []
+        return [ProjectDependencyCollector(self._scanner, self._project_scan_roots)] if self._scans_projects else []

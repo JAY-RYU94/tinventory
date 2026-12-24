@@ -1,9 +1,11 @@
 """테스트 대역(Fake). 외부 접근 추상화(명령·파일·레지스트리)의 인메모리 구현."""
 from __future__ import annotations
 
-from typing import Any, Sequence
+from pathlib import PurePosixPath
+from typing import Any, Iterable, Iterator, Sequence
 
 from swinventory.agent.runtime.command import CommandResult, CommandRunner
+from swinventory.agent.runtime.directory import DirectoryEntry, DirectoryScanner, FileTooLargeError
 from swinventory.agent.runtime.fs import FileReader
 from swinventory.agent.runtime.registry import RegistryReader
 
@@ -34,6 +36,47 @@ class FakeFileReader(FileReader):
 
     def exists(self, path: str) -> bool:
         return path in self.files
+
+
+class FakeDirectoryScanner(DirectoryScanner):
+    """files: {절대 경로: 내용}. 폴더는 경로로 추론하고 빈 폴더는 folders 로 더한다. unreadable 은 권한 오류를 낸다."""
+
+    def __init__(self, files: dict[str, str | bytes] | None = None, *, folders: Iterable[str] = (),
+                 unreadable: Iterable[str] = ()):
+        self.files = {path: body.encode("utf-8") if isinstance(body, str) else body
+                      for path, body in (files or {}).items()}
+        self.unreadable = set(unreadable)
+        self._children: dict[str, set[str]] = {folder: set() for folder in {*folders, *self.unreadable} - self.files.keys()}
+        for path in [*self._children, *self.files]:
+            for parent in map(str, PurePosixPath(path).parents):
+                self._children.setdefault(parent, set()).add(path)
+                path = parent
+        self.listed: list[str] = []
+        self.read: list[str] = []
+
+    def resolve(self, root: str) -> str:
+        if root not in self._children:
+            raise FileNotFoundError(root)
+        return root
+
+    def entries(self, directory: str) -> Iterator[DirectoryEntry]:
+        self.listed.append(directory)
+        self._check(directory, self._children)
+        for path in sorted(self._children[directory], reverse=True):  # 실제 구현처럼 이름순을 보장하지 않는다
+            yield DirectoryEntry(PurePosixPath(path).name, path, path in self._children)
+
+    def read_bytes(self, path: str, limit: int) -> bytes:
+        self.read.append(path)
+        self._check(path, self.files)
+        if len(self.files[path]) > limit:
+            raise FileTooLargeError(path)
+        return self.files[path]
+
+    def _check(self, path: str, known: Iterable[str]) -> None:
+        if path in self.unreadable:
+            raise PermissionError(path)
+        if path not in known:
+            raise FileNotFoundError(path)
 
 
 def _norm(hive: str, path: str, view: int) -> tuple[str, str, int]:

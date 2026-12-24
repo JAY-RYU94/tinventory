@@ -1,36 +1,212 @@
-"""프로젝트 lockfile에서 고정 버전의 애플리케이션 의존성만 수집한다.
+"""프로젝트 폴더를 훑어 잠금 파일에 고정된 외부 라이브러리를 수집한다.
 
-파일 내용이나 프로젝트 경로는 전송하지 않는다. 탐색 깊이·디렉터리 수·파일 크기를
-제한하고, 잠금 파일에서 버전을 확인할 수 없는 항목은 추측해 등록하지 않는다.
+파일 내용과 경로는 보내지 않는다. 읽지 못한 폴더나 깨진 파일은 건너뛰고 그 수를 부분 수집 사유로 알린다.
 """
 from __future__ import annotations
 
-import json
+import logging
 import os
-import re
-from pathlib import Path
-from typing import Any
+import time
+from collections import Counter, deque
+from operator import attrgetter
+from typing import Callable, Iterator
 
+from swinventory.agent.collectors.base import Partial
+from swinventory.agent.collectors.lockfiles import (
+    DEVELOPMENT, RUNTIME, UNKNOWN, Lockfile, decode, is_lockfile, parse_lockfile,
+)
 from swinventory.agent.collectors.software import SoftwareCollector
+from swinventory.agent.runtime.directory import DirectoryEntry, DirectoryScanner, FileTooLargeError
 from swinventory.common.models import PackageRecord
 
-_MAX_DEPTH = 8
-_MAX_DIRECTORIES = 6000
-_MAX_LOCKFILES = 2000
+log = logging.getLogger("swinventory.agent")
+
+_MAX_DEPTH = 20
+_MAX_DIRECTORIES = 50_000
+_MAX_LOCKFILES = 2_000
 _MAX_FILE_BYTES = 8 * 1024 * 1024
-_MAX_PACKAGES = 50000
-_SKIP_DIRS = {
-    ".git", ".hg", ".svn", "node_modules", "vendor", ".venv", "venv", "env",
-    ".tox", ".cache", "__pycache__", ".pytest_cache", ".mypy_cache", "dist", "build",
-    "target", "bin", "obj", "appdata", "windows", "program files", "program files (x86)",
-}
-_VERSION = re.compile(r"^v?\d+(?:\.\d+)*(?:(?:a|b|rc|alpha|beta|post|dev)\d*|[-+._][0-9A-Za-z][0-9A-Za-z.+_-]*)?$", re.IGNORECASE)
-_REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^]]+\])?\s*==\s*([^\s;#]+)")
-_PEP503 = re.compile(r"[-_.]+")
+_MAX_PACKAGES = 50_000
+_MAX_SECONDS = 60  # 다른 수집기까지 합쳐 systemd 유닛의 제한 시간 안에 끝나야 한다
+
+# 설치된 패키지·빌드 산출물·OS 폴더. 그 안의 잠금 파일은 이 서버의 프로젝트가 쓰는 의존성이 아니다.
+# lost+found 와 /opt/containerd(Docker 서버마다 있다)는 root 만 읽어, 빼지 않으면 그런 서버가 늘 부분 수집이 된다.
+_SKIP_DIRS = frozenset({
+    "node_modules", "vendor", "site-packages", "dist-packages", "venv", "env", "__pycache__",
+    "dist", "build", "target", "bin", "obj", "lost+found", "containerd",
+    "appdata", "windows", "program files", "program files (x86)",
+})
+
+MISSING_ROOT = "찾지 못한 경로"
+UNREADABLE_DIRECTORY = "읽지 못한 폴더"
+TOO_DEEP = "너무 깊은 폴더"
+UNREADABLE_FILE = "읽지 못한 잠금 파일"
+TOO_LARGE = "너무 큰 잠금 파일"
+UNPARSABLE = "해석하지 못한 잠금 파일"
+UNVERIFIED = "이름이나 버전을 확인하지 못한 항목"
+_REASONS = (MISSING_ROOT, UNREADABLE_DIRECTORY, TOO_DEEP, UNREADABLE_FILE, TOO_LARGE, UNPARSABLE, UNVERIFIED)
+
+_SCOPE_PRIORITY = {UNKNOWN: 0, DEVELOPMENT: 1, RUNTIME: 2}
 
 
-class ProjectScanIncomplete(RuntimeError):
-    """일부 프로젝트 경로를 읽지 못해 기존 의존성 인벤토리를 교체할 수 없다."""
+class ProjectScanError(RuntimeError):
+    """폴더를 하나도 읽지 못했다. 0건으로 알리면 서버가 전부 제거된 것으로 본다."""
+
+
+class _LimitReached(Exception):
+    """훑기를 멈출 한도. 그때까지 찾은 것은 부분 결과로 쓴다."""
+
+
+class _Skipped:
+    """건너뛴 이유와 횟수. 경로는 서버로 보내지 않고 로컬 로그에만 남긴다."""
+
+    def __init__(self) -> None:
+        self._counts: Counter[str] = Counter()
+        self._limit = ""
+
+    def add(self, reason: str, where: str, count: int = 1) -> None:
+        self._counts[reason] += count
+        log.debug("프로젝트 스캔: %s(%d) %r", reason, count, where)
+
+    def stop(self, limit: str) -> None:
+        self._limit = f"{limit}에서 멈춤"
+
+    def summary(self) -> str:
+        """부분 수집 사유. 전부 읽었으면 빈 문자열."""
+        counted = [f"{reason} {self._counts[reason]}개" for reason in _REASONS if self._counts[reason]]
+        return ", ".join([*counted, self._limit] if self._limit else counted)
+
+
+class _LockfileScan:
+    """경로들을 얕은 곳부터 훑으며 (경로, 잠금 파일)을 하나씩 읽어 준다.
+
+    파일을 한꺼번에 메모리에 올리지 않도록 꺼내는 만큼만 진행한다. 이름순이라 한도에 걸려도 회차마다 결과가 같다.
+    """
+
+    def __init__(self, scanner: DirectoryScanner, roots: list[str] | None, clock: Callable[[], float]):
+        self._scanner = scanner
+        self._roots = roots
+        self._clock = clock
+        self._readable = False
+        self.skipped = _Skipped()
+
+    def __iter__(self) -> Iterator[tuple[str, Lockfile]]:
+        try:
+            yield from self._walk()
+        except _LimitReached as limit:
+            self.skipped.stop(str(limit))
+        if not self._readable and self.skipped.summary():
+            raise ProjectScanError(f"프로젝트 폴더를 하나도 읽지 못했습니다({self.skipped.summary()}). 에이전트 계정의 읽기 권한이나 "
+                                   "SWINV_PROJECT_SCAN_ROOTS 의 경로를 확인하세요.")
+
+    def _walk(self) -> Iterator[tuple[str, Lockfile]]:
+        deadline = self._clock() + _MAX_SECONDS
+        roots = dict.fromkeys(self._resolved_roots())
+        pending = deque((root, 0) for root in roots)
+        visited = found = 0
+        while pending:
+            self._check_time(deadline)
+            if visited == _MAX_DIRECTORIES:
+                raise _LimitReached(f"폴더 수 한도({_MAX_DIRECTORIES}개)")
+            visited += 1
+            directory, depth = pending.popleft()
+            folders, lockfiles, manifest_path = self._list(directory)
+            if depth < _MAX_DEPTH:
+                # 훑을 경로가 다른 경로 안에 있어도 두 번 훑지 않는다.
+                pending.extend((folder.path, depth + 1) for folder in folders if folder.path not in roots)
+            elif folders:
+                self.skipped.add(TOO_DEEP, directory, len(folders))
+            manifest = self._read_manifest(manifest_path) if lockfiles and manifest_path else ""
+            for file in lockfiles:
+                self._check_time(deadline)
+                if found == _MAX_LOCKFILES:
+                    raise _LimitReached(f"잠금 파일 수 한도({_MAX_LOCKFILES}개)")
+                found += 1
+                text = self._read(file)
+                if text is not None:
+                    yield file.path, Lockfile(file.name, text, manifest)
+
+    def _check_time(self, deadline: float) -> None:
+        if self._clock() >= deadline:
+            raise _LimitReached(f"시간 한도({_MAX_SECONDS}초)")
+
+    def _resolved_roots(self) -> Iterator[str]:
+        for root in default_project_scan_roots() if self._roots is None else self._roots:
+            try:
+                yield self._scanner.resolve(root)
+            except FileNotFoundError:
+                if self._roots is not None:  # 기본 경로는 없는 서버가 많다
+                    self.skipped.add(MISSING_ROOT, root)
+            except OSError:
+                self.skipped.add(UNREADABLE_DIRECTORY, root)
+
+    def _list(self, directory: str) -> tuple[list[DirectoryEntry], list[DirectoryEntry], str]:
+        """(훑을 하위 폴더, 잠금 파일, package.json 경로). 읽다가 실패하면 그때까지 읽은 것을 쓴다."""
+        folders: list[DirectoryEntry] = []
+        lockfiles: list[DirectoryEntry] = []
+        manifest = ""
+        try:
+            for entry in self._scanner.entries(directory):
+                if entry.is_dir:
+                    if not _is_skipped(entry.name):
+                        folders.append(entry)
+                elif is_lockfile(entry.name):
+                    lockfiles.append(entry)
+                elif entry.name == "package.json":
+                    manifest = entry.path
+            self._readable = True
+        except OSError:
+            self.skipped.add(UNREADABLE_DIRECTORY, directory)
+        return sorted(folders, key=attrgetter("name")), sorted(lockfiles, key=attrgetter("name")), manifest
+
+    def _read(self, file: DirectoryEntry) -> str | None:
+        try:
+            return decode(self._scanner.read_bytes(file.path, _MAX_FILE_BYTES))
+        except FileTooLargeError:
+            self.skipped.add(TOO_LARGE, file.path)
+        except OSError:
+            self.skipped.add(UNREADABLE_FILE, file.path)
+        return None
+
+    def _read_manifest(self, path: str) -> str:
+        try:
+            return decode(self._scanner.read_bytes(path, _MAX_FILE_BYTES))
+        except OSError:
+            return ""  # 의존성의 범위만 덜 정확해진다
+
+
+class ProjectDependencyCollector(SoftwareCollector):
+    source = "project_dependencies"
+
+    def __init__(self, scanner: DirectoryScanner, roots: list[str] | None = None, *,
+                 clock: Callable[[], float] = time.monotonic):
+        """roots 가 None 이면 기본 경로를 훑는다."""
+        self._scanner = scanner
+        self._roots = roots
+        self._clock = clock
+
+    def _run(self) -> _LockfileScan:
+        return _LockfileScan(self._scanner, self._roots, self._clock)
+
+    def _parse(self, raw: _LockfileScan) -> list[PackageRecord] | Partial[list[PackageRecord]]:
+        found: dict[tuple[str, str, str, str], PackageRecord] = {}
+        for path, lockfile in raw:
+            try:
+                packages, rejected = parse_lockfile(lockfile)
+            except Exception:  # noqa: BLE001 - 파일 하나가 나머지 프로젝트의 수집을 막지 않는다
+                raw.skipped.add(UNPARSABLE, path)
+                continue
+            if rejected:
+                raw.skipped.add(UNVERIFIED, path, rejected)
+            for package in packages:
+                known = found.setdefault(package.instance_key, package)
+                if _SCOPE_PRIORITY[package.dependency_scope] > _SCOPE_PRIORITY[known.dependency_scope]:
+                    found[package.instance_key] = package
+            if len(found) > _MAX_PACKAGES:
+                raw.skipped.stop(f"의존성 수 한도({_MAX_PACKAGES}개)")
+                break
+        packages = [found[key] for key in sorted(found)[:_MAX_PACKAGES]]
+        reason = raw.skipped.summary()
+        return Partial(packages, reason) if reason else packages
 
 
 def default_project_scan_roots() -> list[str]:
@@ -39,352 +215,10 @@ def default_project_scan_roots() -> list[str]:
                  r"C:\inetpub\wwwroot"]
     else:
         roots = ["/home", "/srv", "/opt", "/var/www", "/workspace", "/workspaces", "/app"]
-    return list(dict.fromkeys(root for root in roots if root))
+    return [root for root in roots if root]
 
 
-def _project_files(roots: list[str]) -> list[Path]:
-    files: list[Path] = []
-    visited = 0
-    wanted = {"package-lock.json", "npm-shrinkwrap.json", "pipfile.lock", "poetry.lock",
-              "cargo.lock", "composer.lock", "packages.lock.json", "gemfile.lock", "gradle.lockfile"}
-    for root_index, raw_root in enumerate(roots):
-        root = Path(raw_root).expanduser()
-        try:
-            if not root.is_dir():
-                continue
-            root = root.resolve()
-        except OSError as exc:
-            raise ProjectScanIncomplete("프로젝트 스캔 경로를 완전히 읽지 못했다") from exc
-        pending: list[tuple[Path, int]] = [(root, 0)]
-        while pending:
-            if visited >= _MAX_DIRECTORIES:
-                raise ProjectScanIncomplete("프로젝트 스캔 디렉터리 한도에 도달했다")
-            directory, depth = pending.pop()
-            visited += 1
-            try:
-                with os.scandir(directory) as entries:
-                    dirs: list[Path] = []
-                    too_deep = False
-                    for entry in entries:
-                        if entry.is_file(follow_symlinks=False) and (
-                                entry.name.casefold() in wanted or (
-                                    entry.name.lower().startswith("requirements")
-                                    and entry.name.lower().endswith(".txt"))):
-                            if len(files) >= _MAX_LOCKFILES:
-                                raise ProjectScanIncomplete("프로젝트 잠금 파일 수 한도에 도달했다")
-                            files.append(Path(entry.path))
-                        elif entry.is_dir(follow_symlinks=False) and entry.name.casefold() not in _SKIP_DIRS:
-                            if depth < _MAX_DEPTH:
-                                dirs.append(Path(entry.path))
-                            else:
-                                too_deep = True
-                    if too_deep:
-                        raise ProjectScanIncomplete("프로젝트 스캔 깊이 한도에 도달했다")
-            except ProjectScanIncomplete:
-                raise
-            except OSError as exc:
-                raise ProjectScanIncomplete("프로젝트 스캔 경로를 완전히 읽지 못했다") from exc
-            pending.extend(reversed(dirs))
-        if visited >= _MAX_DIRECTORIES and any(Path(item).expanduser().is_dir() for item in roots[root_index + 1:]):
-            raise ProjectScanIncomplete("프로젝트 스캔 디렉터리 한도에 도달했다")
-    return files
-
-
-def _read(path: Path) -> str | None:
-    try:
-        if path.is_symlink():
-            return None
-        if path.stat().st_size > _MAX_FILE_BYTES:
-            raise ProjectScanIncomplete("프로젝트 잠금 파일이 크기 제한을 초과했다")
-        return path.read_text(encoding="utf-8-sig")
-    except ProjectScanIncomplete:
-        raise
-    except (OSError, UnicodeError) as exc:
-        raise ProjectScanIncomplete("프로젝트 잠금 파일을 읽지 못했다") from exc
-
-
-def _exact_version(value: Any) -> str:
-    version = str(value or "").strip()
-    return version if _VERSION.fullmatch(version) else ""
-
-
-def _merge(rows: dict[tuple[str, str, str], str], source: str, name: str, version: str, scope: str) -> None:
-    if not name or not version:
-        return
-    key = (source, name, version)
-    old = rows.get(key, "")
-    # One runtime occurrence outweighs development-only occurrences across projects.
-    if old == "runtime" or scope == "runtime":
-        rows[key] = "runtime"
-    elif old == "development" or scope == "development":
-        rows[key] = "development"
-    else:
-        rows[key] = "unknown"
-
-
-def _npm_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    try:
-        lock = json.loads(raw)
-    except (ValueError, TypeError) as exc:
-        raise ProjectScanIncomplete("npm 잠금 파일을 해석하지 못했다") from exc
-    root_scopes: dict[str, str] = {}
-    manifest_path = path.parent / "package.json"
-    manifest = _read(manifest_path) if manifest_path.is_file() else None
-    if manifest:
-        try:
-            package = json.loads(manifest)
-            for field, scope in (("dependencies", "runtime"), ("optionalDependencies", "runtime"),
-                                 ("devDependencies", "development")):
-                deps = package.get(field, {})
-                if isinstance(deps, dict):
-                    for name in deps:
-                        key = str(name)
-                        if scope == "runtime" or key not in root_scopes:
-                            root_scopes[key] = scope
-        except (ValueError, TypeError):
-            pass
-
-    packages = lock.get("packages")
-    if isinstance(packages, dict) and packages:  # package-lock v2/v3, npm-shrinkwrap v2/v3
-        for key, entry in packages.items():
-            if not isinstance(entry, dict) or key == "" or entry.get("link"):
-                continue
-            name = entry.get("name")
-            if not name:
-                normalized = str(key).replace("\\", "/")
-                marker = "/node_modules/"
-                if normalized.startswith("node_modules/"):
-                    name = normalized[len("node_modules/"):]
-                elif marker in normalized:
-                    name = normalized.rsplit(marker, 1)[1]
-            version = _exact_version(entry.get("version"))
-            if not name or not version:
-                continue
-            top_level = str(key).startswith("node_modules/") and "/node_modules/" not in str(key)
-            scope = (root_scopes.get(str(name)) if top_level else None) or (
-                "development" if entry.get("dev") is True else
-                "runtime" if entry.get("dev") is False else "unknown")
-            _merge(rows, "npm", str(name), version, scope)
-        return
-
-    def visit(dependencies: Any, inherited_dev: bool = False, top_level: bool = False) -> None:
-        if not isinstance(dependencies, dict):
-            return
-        for name, entry in dependencies.items():
-            if not isinstance(entry, dict):
-                continue
-            version = _exact_version(entry.get("version"))
-            if version:
-                direct_scope = root_scopes.get(str(name)) if top_level else None
-                scope = direct_scope or ("development" if entry.get("dev") is True or inherited_dev else
-                                         "runtime" if entry.get("dev") is False else "unknown")
-                _merge(rows, "npm", str(name), version, scope)
-            visit(entry.get("dependencies"), inherited_dev or entry.get("dev") is True)
-
-    visit(lock.get("dependencies"), top_level=True)
-
-
-def _pipfile_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    try:
-        lock = json.loads(raw)
-    except (ValueError, TypeError) as exc:
-        raise ProjectScanIncomplete("Python 잠금 파일을 해석하지 못했다") from exc
-    for section, scope in (("default", "runtime"), ("develop", "development")):
-        packages = lock.get(section, {})
-        if not isinstance(packages, dict):
-            continue
-        for name, entry in packages.items():
-            version = _exact_version(str(entry.get("version", "")).removeprefix("==")) if isinstance(entry, dict) else ""
-            normalized = _PEP503.sub("-", str(name)).lower()
-            _merge(rows, "pypi", normalized, version, scope)
-
-
-def _poetry_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    # Extract [[package]] blocks without a TOML dependency (the agent supports Python 3.10).
-    blocks = re.split(r"(?m)^\[\[package\]\]\s*$", raw)[1:]
-    if not blocks:
-        raise ProjectScanIncomplete("Poetry 잠금 파일을 해석하지 못했다")
-    for block in blocks:
-        name_match = re.search(r"(?m)^name\s*=\s*[\"']([^\"']+)[\"']\s*$", block)
-        version_match = re.search(r"(?m)^version\s*=\s*[\"']([^\"']+)[\"']\s*$", block)
-        if not name_match or not version_match:
-            raise ProjectScanIncomplete("Poetry 잠금 파일에 패키지 이름 또는 버전이 없다")
-        version = _exact_version(version_match.group(1))
-        groups = re.search(r"(?m)^groups\s*=\s*\[([^]]*)\]", block)
-        old_category = re.search(r"(?m)^category\s*=\s*[\"']([^\"']+)[\"']", block)
-        group_names = set(re.findall(r"[\"']([^\"']+)[\"']", groups.group(1))) if groups else set()
-        if "main" in group_names or (old_category and old_category.group(1) == "main"):
-            scope = "runtime"
-        elif group_names and group_names <= {"dev", "test", "docs", "lint"}:
-            scope = "development"
-        else:
-            scope = "unknown"
-        name = _PEP503.sub("-", name_match.group(1)).lower()
-        _merge(rows, "pypi", name, version, scope)
-
-
-def _requirements_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    stem = path.stem.casefold()
-    scope = "development" if re.search(r"(?:^|[-_.])(dev|test|lint|docs|ci)(?:$|[-_.])", stem) else "runtime"
-    for line in raw.splitlines():
-        if ";" in line:
-            continue  # 조건식은 대상 호스트에서 참인지 확인할 수 없다.
-        match = _REQ.match(line)
-        if match:
-            name = _PEP503.sub("-", match.group(1)).lower()
-            _merge(rows, "pypi", name, _exact_version(match.group(2)), scope)
-
-
-def _cargo_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    blocks = re.split(r"(?m)^\[\[package\]\]\s*$", raw)[1:]
-    if not blocks:
-        raise ProjectScanIncomplete("Cargo 잠금 파일을 해석하지 못했다")
-    for block in blocks:
-        name = re.search(r"(?m)^name\s*=\s*[\"']([^\"']+)[\"']\s*$", block)
-        version = re.search(r"(?m)^version\s*=\s*[\"']([^\"']+)[\"']\s*$", block)
-        source_info = re.search(r"(?m)^source\s*=\s*[\"']([^\"']+)[\"']\s*$", block)
-        # Workspace/path packages have no registry source and are not third-party libraries.
-        if source_info and name and version:
-            _merge(rows, "cargo", name.group(1), _exact_version(version.group(1)), "unknown")
-
-
-def _composer_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    try:
-        lock = json.loads(raw)
-    except (ValueError, TypeError) as exc:
-        raise ProjectScanIncomplete("Composer 잠금 파일을 해석하지 못했다") from exc
-    for section, scope in (("packages", "runtime"), ("packages-dev", "development")):
-        packages = lock.get(section, [])
-        if not isinstance(packages, list):
-            raise ProjectScanIncomplete("Composer 잠금 파일의 패키지 목록이 올바르지 않다")
-        for package in packages:
-            if isinstance(package, dict):
-                _merge(rows, "composer", str(package.get("name", "")).lower(),
-                       _exact_version(package.get("version")), scope)
-
-
-def _nuget_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    try:
-        lock = json.loads(raw)
-    except (ValueError, TypeError) as exc:
-        raise ProjectScanIncomplete("NuGet 잠금 파일을 해석하지 못했다") from exc
-    frameworks = lock.get("dependencies", {})
-    if not isinstance(frameworks, dict):
-        raise ProjectScanIncomplete("NuGet 잠금 파일의 의존성 목록이 올바르지 않다")
-    for packages in frameworks.values():
-        if not isinstance(packages, dict):
-            continue
-        for name, package in packages.items():
-            if isinstance(package, dict):
-                version = package.get("resolved") or package.get("resolvedVersion")
-                _merge(rows, "nuget", str(name).lower(), _exact_version(version), "unknown")
-
-
-def _ruby_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    found_specs = False
-    in_specs = False
-    for line in raw.splitlines():
-        if line == "  specs:":
-            in_specs = True
-            found_specs = True
-            continue
-        if in_specs and line and not line.startswith("    "):
-            in_specs = False
-        if in_specs:
-            match = re.match(r"^    ([A-Za-z0-9][A-Za-z0-9_.-]*) \(([^)]+)\)$", line)
-            if match:
-                _merge(rows, "rubygems", match.group(1).lower(),
-                       _exact_version(match.group(2)), "unknown")
-    if not found_specs:
-        raise ProjectScanIncomplete("Gem 잠금 파일을 해석하지 못했다")
-
-
-def _gradle_packages(path: Path, rows: dict[tuple[str, str, str], str]) -> None:
-    raw = _read(path)
-    if raw is None:
-        return
-    for line in raw.splitlines():
-        value = line.strip()
-        if not value or value.startswith("#") or "=" not in value:
-            continue
-        coordinate, configurations = value.split("=", 1)
-        parts = coordinate.split(":")
-        if len(parts) < 3:
-            continue
-        package_name = ":".join(parts[:-1])
-        version = _exact_version(parts[-1])
-        scopes = [item.strip().casefold() for item in configurations.split(",") if item.strip()]
-        if scopes and all(item.startswith(("test", "dev", "development", "androidtest")) for item in scopes):
-            scope = "development"
-        elif any(any(marker in item for marker in ("runtimeclasspath", "compileclasspath",
-                                                     "runtimeonly", "implementation", "api")) for item in scopes):
-            scope = "runtime"
-        else:
-            scope = "unknown"
-        _merge(rows, "maven", package_name, version, scope)
-
-
-class ProjectDependencyCollector(SoftwareCollector):
-    """Lockfile를 찾아 npm·PyPI 의존성을 한 번에 수집한다."""
-
-    source = "project_dependencies"
-
-    def __init__(self, roots: list[str] | None = None):
-        self._roots = list(roots) if roots is not None else default_project_scan_roots()
-        self._configured = roots is not None
-
-    def _run(self) -> list[Path]:
-        if self._configured and any(not Path(root).expanduser().is_dir() for root in self._roots):
-            raise ProjectScanIncomplete("설정한 프로젝트 스캔 경로를 찾지 못했다")
-        return _project_files(self._roots)
-
-    def _parse(self, raw: Any) -> list[PackageRecord]:
-        rows: dict[tuple[str, str, str], str] = {}
-        for path in raw:
-            name = path.name.casefold()
-            if name in {"package-lock.json", "npm-shrinkwrap.json"}:
-                _npm_packages(path, rows)
-            elif name == "pipfile.lock":
-                _pipfile_packages(path, rows)
-            elif name == "poetry.lock":
-                _poetry_packages(path, rows)
-            elif name == "cargo.lock":
-                _cargo_packages(path, rows)
-            elif name == "composer.lock":
-                _composer_packages(path, rows)
-            elif name == "packages.lock.json":
-                _nuget_packages(path, rows)
-            elif name == "gemfile.lock":
-                _ruby_packages(path, rows)
-            elif name == "gradle.lockfile":
-                _gradle_packages(path, rows)
-            else:
-                _requirements_packages(path, rows)
-            if len(rows) > _MAX_PACKAGES:
-                raise ProjectScanIncomplete("프로젝트 의존성 수 한도에 도달했다")
-        return [PackageRecord(source, name, version, package_type="library", dependency_scope=scope)
-                for (source, name, version), scope in sorted(rows.items())]
+def _is_skipped(name: str) -> bool:
+    # 점으로 시작하는 폴더는 도구의 설정·캐시다(.git, .venv, .cargo, .vscode-server …).
+    name = name.lower()
+    return name.startswith(".") or name in _SKIP_DIRS

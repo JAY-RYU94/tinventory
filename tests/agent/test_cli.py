@@ -8,7 +8,7 @@ from swinventory.agent.config import AgentConfig, ConfigError
 from swinventory.agent.runtime.command import CommandResult
 from swinventory.agent.transport.http import HttpPoster, HttpResponse
 from swinventory.agent.collectors.linux_network import IP_ADDR_CMD
-from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeFileReader
+from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeDirectoryScanner, FakeFileReader
 
 
 def debian_env():
@@ -22,7 +22,8 @@ def debian_env():
         DPKG_KERNEL_CMD: CommandResult(0, "linux-image-5.15.0-91-generic\t5.15.0-91.101\tii \n"),
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })
-    return dict(fs=fs, runner=runner, system="Linux", env={"SWINV_PROJECT_SCAN_ROOTS": "[]"})
+    scanner = FakeDirectoryScanner({"/srv/shop/requirements.txt": "django==4.2.1\n"})
+    return dict(fs=fs, runner=runner, scanner=scanner, system="Linux", env={})
 
 
 class RecordingPoster(HttpPoster):
@@ -44,9 +45,20 @@ def test_print_outputs_snapshot_json_without_sending(capsys):
     assert main(["print"], **debian_env()) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["host_id"] == "mid-1"
-    assert data["collected"] == ["os", "kernel", "software.dpkg", "network.interfaces", "network.ports", "hardware"]
+    assert data["collected"] == ["os", "kernel", "software.dpkg", "software.project_dependencies", "network.interfaces",
+                                 "network.ports", "hardware"]
+    assert data["errors"] == data["warnings"] == {} and data["disabled"] == ["containers"]
     assert data["interfaces"][0]["addresses"] == ["10.0.0.5/24"] and data["ports"] == [{"proto": "tcp", "port": 22, "bind": "0.0.0.0"}]
-    assert data["packages"][0]["name"] == "bash"
+    assert [p["name"] for p in data["packages"]] == ["bash", "django"]
+
+
+def test_partial_collection_is_logged_and_still_succeeds(capsys, caplog):
+    env = debian_env()
+    env["scanner"] = FakeDirectoryScanner({"/srv/shop/requirements.txt": "django==4.2.1\n"}, unreadable=["/srv/private"])
+    assert main(["print"], **env) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["warnings"] == {"software.project_dependencies": "읽지 못한 폴더 1개"}
+    assert "software.project_dependencies: 읽지 못한 폴더 1개" in caplog.text
 
 
 def test_collect_to_json_dir(tmp_path):

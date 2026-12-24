@@ -11,16 +11,18 @@ from swinventory.agent.collectors.os_info import LinuxOsCollector
 from swinventory.agent.collectors.rhel import RhelKernel, RpmSoftware
 from swinventory.agent.profiles.base import PlatformProfile
 from swinventory.agent.runtime.command import CommandRunner
+from swinventory.agent.runtime.directory import DirectoryScanner
 from swinventory.agent.runtime.fs import FileReader
 
 MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
 
 
 class LinuxProfile(PlatformProfile, ABC):
-    def __init__(self, fs: FileReader, runner: CommandRunner, project_scan_roots: list[str] | None = None):
+    def __init__(self, fs: FileReader, runner: CommandRunner, scanner: DirectoryScanner,
+                 project_scan_roots: list[str] | None = None):
+        super().__init__(scanner, project_scan_roots)
         self._fs = fs
         self._runner = runner
-        self._project_scan_roots = project_scan_roots
 
     def host_id(self) -> str:
         for path in MACHINE_ID_PATHS:

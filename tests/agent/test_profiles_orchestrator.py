@@ -6,7 +6,6 @@ from swinventory.agent.collectors.base import BaseCollector, Partial
 from swinventory.agent.collectors.debian import DPKG_KERNEL_CMD, DPKG_LIST_CMD
 from swinventory.agent.collectors.kernel import KernelCollector
 from swinventory.agent.collectors.software import SoftwareCollector
-from swinventory.agent.collectors.windows import CURRENT_VERSION_KEY
 from swinventory.agent.orchestrator import SnapshotOrchestrator
 from swinventory.agent.profiles import (
     DebianProfile, PlatformProfile, RhelProfile, UnsupportedPlatformError,
@@ -15,7 +14,9 @@ from swinventory.agent.profiles import (
 from swinventory.agent.runtime.command import CommandResult
 from swinventory.common.models import KernelInfo, PackageRecord
 from swinventory.agent.collectors.linux_network import IP_ADDR_CMD
-from tests.fakes import IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeFileReader, FakeRegistry
+from tests.fakes import (
+    IP_JSON_SIMPLE, PROC_NET_FILES, FakeCommandRunner, FakeDirectoryScanner, FakeFileReader, FakeRegistry,
+)
 
 NOW = datetime(2026, 11, 5, 1, 2, 3, tzinfo=timezone.utc)
 
@@ -24,36 +25,38 @@ def _osrel(**kv) -> str:
     return "\n".join(f'{k}="{v}"' for k, v in kv.items()) + "\n"
 
 
+def _detect(fs=None, runner=None, scanner=None, **kwargs) -> PlatformProfile:
+    return detect_profile(fs=fs or FakeFileReader(), runner=runner or FakeCommandRunner(), scanner=scanner or FakeDirectoryScanner(), **kwargs)
+
+
 def test_detect_debian_family():
     fs = FakeFileReader({"/etc/os-release": _osrel(ID="ubuntu", ID_LIKE="debian", VERSION_ID="22.04")})
-    assert isinstance(detect_profile(fs=fs, runner=FakeCommandRunner()), DebianProfile)
+    assert isinstance(_detect(fs), DebianProfile)
 
 
 def test_detect_rhel_family_via_id_like():
     fs = FakeFileReader({"/etc/os-release": _osrel(ID="rocky", ID_LIKE="rhel centos fedora")})
-    assert isinstance(detect_profile(fs=fs, runner=FakeCommandRunner()), RhelProfile)
+    assert isinstance(_detect(fs), RhelProfile)
 
 
 def test_detect_windows():
-    p = detect_profile(fs=FakeFileReader(), runner=FakeCommandRunner(),
-                       registry=FakeRegistry(), system="Windows")
+    p = _detect(registry=FakeRegistry(), system="Windows")
     assert isinstance(p, WindowsProfile)
 
 
 def test_detect_unsupported():
     fs = FakeFileReader({"/etc/os-release": _osrel(ID="arch")})
     with pytest.raises(UnsupportedPlatformError):
-        detect_profile(fs=fs, runner=FakeCommandRunner())
+        _detect(fs)
 
 
 def test_linux_host_id_from_machine_id():
     fs = FakeFileReader({"/etc/os-release": _osrel(ID="debian"), "/etc/machine-id": "abcd1234\n"})
-    assert detect_profile(fs=fs, runner=FakeCommandRunner()).host_id() == "abcd1234"
+    assert _detect(fs).host_id() == "abcd1234"
 
 
 def _linux(files):
-    return detect_profile(fs=FakeFileReader({"/etc/os-release": _osrel(ID="debian"), **files}),
-                          runner=FakeCommandRunner())
+    return _detect(FakeFileReader({"/etc/os-release": _osrel(ID="debian"), **files}))
 
 
 def test_host_id_falls_back_to_dbus_machine_id_when_etc_is_empty_or_missing():
@@ -70,13 +73,13 @@ def test_host_id_failure_message_says_how_to_fix():
 
 def test_windows_host_id_from_machine_guid():
     reg = FakeRegistry({("HKLM", r"SOFTWARE\Microsoft\Cryptography", 64): {"MachineGuid": "GUID-1"}})
-    p = detect_profile(fs=FakeFileReader(), runner=FakeCommandRunner(), registry=reg, system="Windows")
+    p = _detect(registry=reg, system="Windows")
     assert p.host_id() == "GUID-1"
 
 
 def test_collector_naming_contract():
     fs = FakeFileReader({"/etc/os-release": _osrel(ID="debian")})
-    names = [c.name for c in detect_profile(fs=fs, runner=FakeCommandRunner()).collectors()]
+    names = [c.name for c in _detect(fs).collectors()]
     assert "kernel" in names and "os" in names
     assert all(n.startswith(("software.", "network.")) for n in names if n not in ("kernel", "os", "hardware", "containers"))
     assert {"network.interfaces", "network.ports", "hardware"} <= set(names)
@@ -116,6 +119,7 @@ class _FakeProfile(PlatformProfile):
     family = "fake"
 
     def __init__(self, collectors: list[BaseCollector]):
+        super().__init__(FakeDirectoryScanner())
         self._c = collectors
 
     def host_id(self) -> str:
@@ -151,11 +155,11 @@ def test_full_debian_profile_partial_failure():
         IP_ADDR_CMD: CommandResult(0, IP_JSON_SIMPLE),
     })
     assert DPKG_LIST_CMD not in runner.responses
-    snap = _orch(detect_profile(fs=fs, runner=runner, project_scan_roots=[])).collect()
+    snap = _orch(_detect(fs, runner)).collect()
     assert set(snap.errors) == {"software.dpkg"}
     assert snap.os.family == "debian" and snap.os.name == "Ubuntu 22.04"
     assert snap.kernel.running == "5.15.0-91-generic"
-    assert set(snap.collected) == {"os", "kernel", "network.interfaces", "network.ports", "hardware"}
+    assert set(snap.collected) == {"os", "kernel", "software.project_dependencies", "network.interfaces", "network.ports", "hardware"}
     assert [(i.name, i.mac, i.addresses) for i in snap.interfaces] == [("eth0", "02:42:ac:11:00:02", ("10.0.0.5/24",))]
     assert [(p.proto, p.port, p.bind) for p in snap.ports] == [("tcp", 22, "0.0.0.0")]
     assert snap.hardware is not None and snap.hardware.kind == "unknown"          # DMI·감지 도구가 없으면 추측하지 않는다
@@ -175,7 +179,7 @@ def test_hardware_reaches_the_snapshot_for_linux_and_windows():
         VIRT_VM_CMD: CommandResult(1, "none\n"), VIRT_CONTAINER_CMD: CommandResult(1, "none\n"),
         HOSTNAME_F_CMD: CommandResult(0, "web01.corp.example.com\n"),
     })
-    hw = _orch(detect_profile(fs=fs, runner=runner, project_scan_roots=[])).collect().hardware
+    hw = _orch(_detect(fs, runner)).collect().hardware
     assert (hw.kind, hw.vendor, hw.serial, hw.fqdn, hw.domain) == ("physical", "Dell Inc.", "ABC1234", "web01.corp.example.com", "corp.example.com")
 
 
@@ -202,7 +206,7 @@ def test_both_linux_profiles_include_the_container_collector():
 
     for os_id, like in (("ubuntu", "debian"), ("rocky", "rhel fedora")):
         fs = FakeFileReader({"/etc/os-release": _osrel(ID=os_id, ID_LIKE=like, VERSION_ID="1", PRETTY_NAME="x"), "/etc/machine-id": "m\n"})
-        profile = detect_profile(fs=fs, runner=FakeCommandRunner({}))
+        profile = _detect(fs)
         assert any(isinstance(c, HelperContainers) for c in profile.collectors()), os_id
 
 
@@ -251,6 +255,6 @@ def test_collectors_that_are_turned_off_are_reported_as_disabled():
 @pytest.mark.parametrize("distro", ["debian", "rocky"])
 def test_linux_profile_reports_project_scan_as_disabled_only_when_turned_off(distro, roots, disabled):
     fs = FakeFileReader({"/etc/os-release": _osrel(ID=distro, ID_LIKE="rhel" if distro == "rocky" else "")})
-    profile = detect_profile(fs=fs, runner=FakeCommandRunner(), project_scan_roots=roots)
+    profile = _detect(fs, project_scan_roots=roots)
     assert profile.disabled_collectors() == disabled
     assert ("software.project_dependencies" in [c.name for c in profile.collectors()]) is (not disabled)
