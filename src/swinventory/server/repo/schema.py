@@ -255,8 +255,9 @@ access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=True),
     Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
-    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),
+    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),  # 로그인(session)이면 브라우저 이름
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
+    Column("address", String(64), nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
     Column("created_at", _TS, nullable=False),
     Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
     Column("revoked", Boolean, nullable=False),

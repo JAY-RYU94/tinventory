@@ -11,12 +11,13 @@ from typing import Any, Callable
 import jwt
 
 from swinventory.server.accounts.base import AccountPart
+from swinventory.server.accounts.origins import Origin
 from swinventory.server.repo.base import InventoryRepository, RepositoryError
 from swinventory.server.timeutil import normalize_ts
 
 ISSUER, AUDIENCE = "swinventory", "swinventory-api"
 SESSION_HOURS = 8
-USE_RECORD_INTERVAL = timedelta(minutes=30)  # 마지막 사용 시각을 다시 적는 간격
+USE_RECORD_INTERVAL = {"api": timedelta(minutes=30), "session": timedelta(minutes=5)}  # 마지막 사용 시각을 다시 적는 간격
 # 사용자의 역할마다 그 사람의 토큰이 가질 수 있는 역할. 요청자는 지정된 서버만 보므로 조회 토큰을 가질 수 없다
 ROLES_WITHIN = {"admin": {"admin", "read"}, "read": {"read"}, "request": {"request"}}
 
@@ -55,7 +56,7 @@ class TokenRegistry(AccountPart):
         self._signing_key = signing_key
 
     def issue(self, user: dict[str, Any] | None, role: str, kind: str, name: str, hours: int | None, host_id: str | None = None,
-              *, enrolled: bool = False) -> dict[str, Any]:
+              *, enrolled: bool = False, address: str = "", last_used_at: str | None = None) -> dict[str, Any]:
         """hours 가 None 이면 만료가 없다. nonce 는 DB 에 남기지 않는다 — DB 와 서명 키를 모두 얻어도 토큰을 다시 만들 수 없다."""
         now = self.now()
         expires_at = None if hours is None else now + hours * 3600
@@ -67,12 +68,17 @@ class TokenRegistry(AccountPart):
         token = jwt.encode(claims, self._signing_key(), algorithm="HS256")
         self.repo.add_token(dict(id=tid, token_hash=_digest(token), user_id=user["id"] if user else None,
             generation=user["generation"] if user else 0, name=name, role=role, kind=kind,
-            created_at=self.at(), expires_at=expires_at, revoked=False, host_id=host_id, enrolled=enrolled))
+            created_at=self.at(), expires_at=expires_at, revoked=False, host_id=host_id, enrolled=enrolled,
+            address=address, last_used_at=last_used_at))
         return dict(id=tid, access_token=token, token_type="bearer", expires_in=None if hours is None else hours * 3600,
                     expires_at=expires_at, role=role)
 
-    def start_session(self, user: dict[str, Any]) -> dict[str, Any]:
-        return self.issue(user, user["role"], "session", "웹 로그인", SESSION_HOURS)
+    def start_session(self, user: dict[str, Any], origin: Origin) -> dict[str, Any]:
+        return self.issue(user, user["role"], "session", origin.browser, SESSION_HOURS, address=origin.address[:64], last_used_at=self.at())
+
+    def sessions(self, user_id: str) -> list[dict[str, Any]]:
+        """이 사용자의 지금 유효한 로그인."""
+        return [row for row in self.repo.list_sessions(user_id, self.now()) if self.in_force(row)]
 
     def issue_host_token(self, host_id: str, name: str) -> dict[str, Any]:
         """등록한 에이전트에 내주는 토큰: 그 호스트의 수집만 할 수 있고 만료가 없다."""
@@ -116,15 +122,13 @@ class TokenRegistry(AccountPart):
         return TokenStatus.VALID
 
     def note_use(self, principal: dict[str, Any]) -> None:
-        """API 토큰의 마지막 사용 시각. 요청마다 쓰지는 않는다.
+        """토큰의 마지막 사용 시각. 요청마다 쓰지는 않는다.
 
-        첫 사용은 등록을 다시 받아도 되는지 정하는 근거이므로 기록하지 못하면 요청을 실패시킨다. 그 뒤의 기록은 참고용이다."""
-        if principal["kind"] != "api":
-            return
-        now, last = self.clock(), principal["last_used_at"]
-        if last is None:
+        API 토큰의 첫 사용은 등록을 다시 받아도 되는지 정하는 근거이므로 기록하지 못하면 요청을 실패시킨다. 그 밖의 기록은 참고용이다."""
+        now, last, kind = self.clock(), principal["last_used_at"], principal["kind"]
+        if last is None and kind == "api":
             self.repo.touch_token(principal["id"], normalize_ts(now))
-        elif last <= normalize_ts(now - USE_RECORD_INTERVAL):
+        elif last is None or last <= normalize_ts(now - USE_RECORD_INTERVAL[kind]):
             try:
                 self.repo.touch_token(principal["id"], normalize_ts(now))
             except RepositoryError as exc:

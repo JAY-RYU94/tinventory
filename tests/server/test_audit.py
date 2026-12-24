@@ -65,7 +65,9 @@ def world(client, repo, service):
         "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
     assert single.status_code == 201, single.text
     report = repo.add_report(AT, "m", "본문", {}, None, None)
-    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report}
+    other_login = next(s["id"] for s in client.get("/v1/auth/sessions", headers=admin).json() if not s["current"])
+    return {"admin": admin, "people": people, "token": token, "asset": asset, "spare": spare, "rule": rule, "single": single.json(), "report": report,
+            "other_login": other_login}
 
 
 def _scenarios(w) -> dict[tuple[str, str], Call]:
@@ -73,6 +75,9 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
     app_item = {"source": "dpkg", "name": "bash", "arch": "amd64", "version": "5.2"}
     return {
         ("POST", "/v1/auth/password"): Call("/v1/auth/password", {"current_password": PASSWORD, "new_password": "another-long-password"}, "user.password_change", ids["admin-a"]),
+        ("DELETE", "/v1/auth/sessions"): Call("/v1/auth/sessions", None, "user.sessions_end", ids["admin-a"]),
+        ("DELETE", "/v1/auth/sessions/{session_id}"): Call(f"/v1/auth/sessions/{w['other_login']}", None, "user.sessions_end", ids["admin-a"]),
+        ("DELETE", "/v1/users/{user_id}/sessions"): Call(f"/v1/users/{ids['viewer']}/sessions", None, "user.sessions_end", ids["viewer"]),
         ("POST", "/v1/users"): Call("/v1/users", {"username": "new-user", "password": PASSWORD, "role": "read"}, "user.create"),
         ("PATCH", "/v1/users/{user_id}"): Call(f"/v1/users/{ids['viewer']}", {"role": "admin", "password": "replaced-long-password"}, "user.update", ids["viewer"]),
         ("POST", "/v1/tokens"): Call("/v1/tokens", {"name": "agent", "role": "ingest", "host_id": "h1"}, "token.create"),
@@ -115,7 +120,7 @@ def test_every_changing_route_is_covered_by_a_scenario_or_an_exemption(app, worl
 
 
 @pytest.mark.parametrize("route", sorted(set(_scenarios({"people": {n: {"id": n} for n in ("admin-a", "admin-b", "asker", "viewer")}, "token": {"id": "t"},
-    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1}))), ids=lambda r: f"{r[0]} {r[1]}")
+    "asset": {"id": 1, "revision": 1}, "spare": {"id": 2}, "rule": {"id": 1}, "single": {"id": 1, "revision": 1}, "report": 1, "other_login": "s"}))), ids=lambda r: f"{r[0]} {r[1]}")
 def test_change_records_who_what_and_where(client, world, route):
     call = _scenarios(world)[route]
     if route == ("POST", "/v1/software-request-batches/{batch_id}/actions"):

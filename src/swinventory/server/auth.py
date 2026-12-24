@@ -117,7 +117,8 @@ class Access:
     personal_admin: Callable[..., Caller]  # 관리자 본인. 발급한 API 토큰은 막힌다
     signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
     entering: Callable[..., Caller]        # signed_in 에 더해, 먼저 끝낼 일이 남은 로그인도 받는다
-    changing_password: Callable[..., Caller]  # ID·비밀번호로 로그인한 본인. 먼저 끝낼 일이 남아 있어도 받는다
+    personal: Callable[..., Caller]        # ID·비밀번호로 로그인한 본인. 토큰은 막힌다
+    changing_password: Callable[..., Caller]  # personal 에 더해, 먼저 끝낼 일이 남은 로그인도 받는다
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
     host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
     ingest: Callable[..., Collector]       # 수집 토큰. 묶인 호스트와 보낸 곳을 돌려준다
@@ -194,7 +195,7 @@ class Authenticator:
         return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
                       signed_in=self.require("read", "request"),
                       entering=self.require("read", "request", tolerates=PENDING),
-                      changing_password=self.personal(tolerates=PENDING),
+                      personal=self.personal(), changing_password=self.personal(tolerates=PENDING),
                       caller_role=self.caller_role(), host_scope=self.host_scope(),
                       ingest=self.collector(scoped=self.require_scoped_ingest), enrollment=self.collector(scoped=False),
                       audited=self.recorder(trail))

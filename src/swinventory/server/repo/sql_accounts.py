@@ -67,6 +67,12 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         with self._conn() as c:
             return [dict(row) for row in c.execute(api).mappings()]
 
+    def list_sessions(self, user_id: str, now: int) -> list[dict[str, Any]]:
+        t = S.access_tokens.c
+        sessions = self._owned_tokens().where(t.user_id == user_id, t.kind == "session", t.revoked.is_(False), t.expires_at > now)
+        with self._conn() as c:
+            return [dict(row) for row in c.execute(sessions.order_by(t.created_at.desc(), t.id)).mappings()]
+
     def get_token(self, token_id: str) -> dict[str, Any] | None:
         with self._conn() as c:
             row = c.execute(select(*self._token_columns()).where(S.access_tokens.c.id == token_id)).mappings().first()

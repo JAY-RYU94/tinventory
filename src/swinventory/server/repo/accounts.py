@@ -34,6 +34,10 @@ class AccountRepository(AccountLookup, ABC):
         """발급한 API 토큰. 행의 내용은 find_token 과 같다."""
 
     @abstractmethod
+    def list_sessions(self, user_id: str, now: int) -> list[dict[str, Any]]:
+        """이 사용자의 로그인 가운데 회수되지 않고 now(유닉스 시각) 뒤까지 남은 것. 나중에 로그인한 것부터. 행의 내용은 find_token 과 같다."""
+
+    @abstractmethod
     def host_tokens(self, host_id: str) -> list[dict[str, Any]]:
         """이 호스트에 고정된 수집 토큰(만료·회수된 것 포함)."""
 

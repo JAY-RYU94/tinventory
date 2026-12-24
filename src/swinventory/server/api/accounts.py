@@ -5,7 +5,7 @@ from anyio import sleep
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from swinventory.server.accounts import Accounts, compute
+from swinventory.server.accounts import Accounts, Origin, compute
 from swinventory.server.api.models import HostId
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, Caller, client_address
@@ -62,6 +62,10 @@ def bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
+def origin_of(request: Request) -> Origin:
+    return Origin.of(client_address(request), request.headers.get("user-agent", ""))
+
+
 def json_only(request: Request) -> None:
     """브라우저는 다른 사이트의 JSON 요청을 보내기 전에 서버에 물어보지만 양식은 그냥 보낸다. 받으면 남의 주소로 틀린 로그인을 보낼 수 있다."""
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
@@ -74,14 +78,14 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
 
     @router.post("/auth/login", dependencies=[Depends(json_only)])
     async def login(request: Request):
-        address = client_address(request)
+        origin = origin_of(request)
         try:
             body = Login.model_validate(await request.json())
         except (TypeError, ValueError, RecursionError):
-            await compute(accounts.malformed_login, address)
+            await compute(accounts.malformed_login, origin.address)
             raise HTTPException(422, "입력값의 형식과 길이를 확인하세요.") from None
-        await sleep(await compute(accounts.admit, body.username, address))
-        return await compute(accounts.login, body.username, body.password.get_secret_value(), address)
+        await sleep(await compute(accounts.admit, body.username, origin.address))
+        return await compute(accounts.login, body.username, body.password.get_secret_value(), origin)
 
     @router.get("/auth/me")
     def me(caller: Caller = Depends(access.entering)):
@@ -99,9 +103,26 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return {"ok": True}
 
     @router.post("/auth/password", dependencies=[Depends(access.changing_password)])
-    async def password(body: Password, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+    async def password(body: Password, authorization: str | None = Header(None), origin: Origin = Depends(origin_of),
+                       record: Recorder = Depends(access.audited)):
         """로그인과 같은 응답. 지금 쓰던 로그인도 무효가 되므로 받은 토큰으로 이어서 쓴다."""
-        return await compute(accounts.change_password, bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), record)
+        return await compute(accounts.change_password, bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), origin, record)
+
+    @router.get("/auth/sessions")
+    def sessions(caller: Caller = Depends(access.personal)):
+        """본인의 로그인. 나중에 로그인한 것부터. current 가 지금 쓰는 것이다."""
+        me = caller.principal
+        return [{**{k: row[k] for k in ("id", "address", "created_at", "last_used_at", "expires_at")}, "browser": row["name"], "current": row["id"] == me["id"]}
+                for row in accounts.tokens.sessions(me["user_id"])]
+
+    @router.delete("/auth/sessions", dependencies=[Depends(access.personal)])
+    def end_other_sessions(authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """지금 쓰는 것을 뺀 본인의 로그인을 모두 끝낸다."""
+        return {"ended": accounts.end_sessions(bearer(authorization), record)}
+
+    @router.delete("/auth/sessions/{session_id}", dependencies=[Depends(access.personal)])
+    def end_session(session_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        return {"ended": accounts.end_sessions(bearer(authorization), record, session_id)}
 
     @router.get("/users", dependencies=admin)
     def users():
@@ -119,6 +140,11 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         if body.password is not None:
             values["password"] = body.password.get_secret_value()
         return await compute(accounts.update_user, bearer(authorization), user_id, values, record)
+
+    @router.delete("/users/{user_id}/sessions", dependencies=admin)
+    def end_user_sessions(user_id: str, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """그 사용자의 로그인을 모두 끝낸다. API 토큰은 남는다."""
+        return {"ended": accounts.end_user_sessions(bearer(authorization), user_id, record)}
 
     @router.get("/tokens", dependencies=admin)
     def tokens():

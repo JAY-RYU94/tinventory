@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from swinventory.server.accounts.base import AccountPart
 from swinventory.server.accounts.limits import LoginLimits
+from swinventory.server.accounts.origins import Origin
 from swinventory.server.accounts.passwords import check_new_password, password_hash, password_matches
 from swinventory.server.accounts.tokens import ROLES_WITHIN, TokenRegistry, roles_of
 from swinventory.server.audit import Recorder
@@ -119,8 +120,8 @@ class Accounts(AccountPart):
         if refusal:
             raise refusal
 
-    def login(self, username: str, password: str, address: str) -> dict[str, Any]:
-        name = username.strip().lower()
+    def login(self, username: str, password: str, origin: Origin) -> dict[str, Any]:
+        name, address = username.strip().lower(), origin.address
         if refusal := self.limits.refusal(name, address):
             raise refusal
         user = self.repo.get_user(name, by_name=True) if _USER.fullmatch(name) else None
@@ -131,7 +132,7 @@ class Accounts(AccountPart):
                 current = self._unchanged(user) if correct else None
                 if current:
                     self.limits.passed(name, address)
-                    return self._start_session(current)
+                    return self._start_session(current, origin)
                 self.limits.failed(name, address)
                 refusal = HTTPException(401, "ID 또는 비밀번호가 올바르지 않습니다.")
         raise refusal  # 잠금 안에서 던지면 방금 센 실패도 취소된다
@@ -141,9 +142,39 @@ class Accounts(AccountPart):
         current = self.repo.get_user(user["id"])
         return current if current and current["active"] and current["password_hash"] == user["password_hash"] else None
 
-    def _start_session(self, user: dict[str, Any]) -> dict[str, Any]:
-        session = self.tokens.start_session(user)
+    def _start_session(self, user: dict[str, Any], origin: Origin) -> dict[str, Any]:
+        session = self.tokens.start_session(user, origin)
         return {**session, "pending": self.pending(self.principal(session["access_token"]))}
+
+    def _person(self, token: str) -> dict[str, Any]:
+        """로그인한 본인. 잠금을 기다리거나 비밀번호를 계산하는 동안 그 로그인이 끝났을 수 있다."""
+        principal = self.principal(token)
+        if principal is None:
+            raise HTTPException(401, "로그인이 끝났습니다. 다시 로그인하세요.", headers={"WWW-Authenticate": "Bearer"})
+        return principal
+
+    def end_sessions(self, token: str, record: Recorder, session_id: str | None = None) -> int:
+        """본인의 로그인을 끝낸다. session_id 를 비우면 지금 쓰는 것만 남긴다."""
+        with self.repo.auth_lock():
+            person = self._person(token)
+            sessions = [s for s in self.tokens.sessions(person["user_id"])
+                        if (s["id"] != person["id"] if session_id is None else s["id"] == session_id)]
+            if session_id is not None and not sessions:
+                raise HTTPException(404, "이미 끝났거나 없는 로그인입니다. 목록을 새로 불러오세요.")
+            return self._end(sessions, record)
+
+    def end_user_sessions(self, token: str, user_id: str, record: Recorder) -> int:
+        with self.admin(token):
+            self._member(user_id)
+            return self._end(self.tokens.sessions(user_id), record)
+
+    def _end(self, sessions: list[dict[str, Any]], record: Recorder) -> int:
+        for session in sessions:
+            self.repo.revoke_token(session["id"])
+        if sessions:
+            record("user.sessions_end", "user", sessions[0]["user_id"],
+                   after={"username": sessions[0]["username"], "ended": [f"{s['name']}, {s['address']}" for s in sessions]})
+        return len(sessions)
 
     # --- 사용자 ---
 
@@ -210,10 +241,7 @@ class Accounts(AccountPart):
 
     def _confirming(self, token: str) -> dict[str, Any]:
         """비밀번호를 다시 확인할 로그인의 주인. 이미 여러 번 틀렸으면 429."""
-        principal = self.principal(token)
-        if principal is None:
-            raise HTTPException(401, "로그인이 끝났습니다. 다시 로그인하세요.", headers={"WWW-Authenticate": "Bearer"})
-        user = self.repo.get_user(principal["user_id"])
+        user = self.repo.get_user(self._person(token)["user_id"])
         if refusal := self.limits.confirmation_refusal(user["username"]):
             raise refusal
         return user
@@ -233,7 +261,7 @@ class Accounts(AccountPart):
         if not correct:  # 잠금 안에서 던지면 방금 센 실패도 취소된다
             raise HTTPException(400, "현재 비밀번호가 올바르지 않습니다.")
 
-    def change_password(self, token: str, current: str, new: str, record: Recorder) -> dict[str, Any]:
+    def change_password(self, token: str, current: str, new: str, origin: Origin, record: Recorder) -> dict[str, Any]:
         """본인이 바꾼다. 이미 나간 로그인과 토큰은 모두 무효가 되므로 이어서 쓸 새 로그인을 돌려준다."""
         user = self._confirming(token)
         check_new_password(new, user["username"])
@@ -250,7 +278,7 @@ class Accounts(AccountPart):
                 values["previous_password_hash"] = user["password_hash"]
             changed = self._save(user, values)
             record("user.password_change", "user", user["id"], after={"username": user["username"], "password": "변경"})
-            return self._start_session(changed)
+            return self._start_session(changed, origin)
 
     # --- 토큰 발급 ---
 
