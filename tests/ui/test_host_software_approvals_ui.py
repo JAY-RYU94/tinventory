@@ -182,7 +182,7 @@ def host_batch_server(host_batch_site):
     """Chrome용 loopback 서버는 브라우저 테스트에서만 실행한다."""
     app = host_batch_site["app"]
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20

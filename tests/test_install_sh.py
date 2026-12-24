@@ -358,10 +358,14 @@ def box(tmp_path, agents):
 
 # --- 처음 설치 -------------------------------------------------------------------
 
-SHELLS = [shell for shell in (("/bin/sh",), ("bash", "--posix"), ("busybox", "sh")) if shutil.which(shell[0])]
+def shells():
+    for shell in (("/bin/sh",), ("bash", "--posix"), ("busybox", "sh")):
+        if shutil.which(shell[0]):
+            own_id = shell[0] == "busybox" and os.geteuid() != 0
+            yield pytest.param(shell, id=Path(shell[0]).name, marks=pytest.mark.skipif(own_id, reason="busybox 는 PATH 의 대역이 아니라 자기 id 를 쓴다. root 로 돌린다"))
 
 
-@pytest.mark.parametrize("shell", SHELLS, ids=lambda shell: Path(shell[0]).name)
+@pytest.mark.parametrize("shell", list(shells()))
 def test_first_install_stores_the_issued_token_and_starts_collecting(box, shell):
     r = box.install("--interval", "*:0/30", shell=shell)
     assert r.returncode == 0, r.stderr

@@ -52,7 +52,7 @@ def site(tmp_path, agents):
         port = sock.getsockname()[1]
     url = f"https://{HOST}:{port}"
     app = make_app(agents, url)
-    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning", ssl_certfile=tmp_path / "cert.pem", ssl_keyfile=tmp_path / "key.pem"))
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_config=None, log_level="warning", ssl_certfile=tmp_path / "cert.pem", ssl_keyfile=tmp_path / "key.pem"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:

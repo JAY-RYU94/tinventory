@@ -191,7 +191,7 @@ def target(repo, clock, agents, tmp_path):
         sock.bind(("127.0.0.1", 0))
         url = f"https://localhost:{sock.getsockname()[1]}"
     client = make(repo, clock, agents, public_url=url)
-    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=int(url.rpartition(":")[2]), log_level="warning",
+    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=int(url.rpartition(":")[2]), log_config=None, log_level="warning",
                                            ssl_certfile=tmp_path / "ca.pem", ssl_keyfile=tmp_path / "key.pem"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

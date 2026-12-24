@@ -65,8 +65,10 @@ def wait_until(ready: Callable[[], bool], servers: Mapping[Path, subprocess.Pope
 
 @contextmanager
 def live_server(app, **options) -> Iterator[int]:
-    """127.0.0.1 의 빈 포트에서 앱을 돌리고 그 포트를 준다. options 는 serve 명령이 uvicorn 에 넘기는 값과 같다."""
-    server = uvicorn.Server(uvicorn.Config(app, **{"proxy_headers": False, "log_level": "warning", **options, "host": "127.0.0.1", "port": 0}))
+    """127.0.0.1 의 빈 포트에서 앱을 돌리고 그 포트를 준다. options 는 serve 명령이 uvicorn 에 넘기는 값과 같다.
+
+    uvicorn 의 로그 설정은 프로세스 전체에 남아 뒤에 도는 시험이 서버의 기록을 보지 못하게 하므로 쓰지 않는다."""
+    server = uvicorn.Server(uvicorn.Config(app, **{"proxy_headers": False, "log_config": None, "log_level": "warning", **options, "host": "127.0.0.1", "port": 0}))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:

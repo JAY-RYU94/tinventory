@@ -126,7 +126,7 @@ def app_site(tmp_path_factory):
     feed_sync = FakeFeedSync(repo, now)
     app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root, feed_sync=feed_sync)
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20

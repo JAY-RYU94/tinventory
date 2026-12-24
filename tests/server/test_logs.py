@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.client import IncompleteRead
 
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
-from swinventory.server.logs import LineFormatter
+from swinventory.server.logs import LineFormatter, configure
 from tests.server.access import bearer, create_user, session
 from tests.server.live import call, free_ports, is_up, live_server, start, wait_until
 
@@ -184,7 +185,7 @@ def test_failure_inside_the_request_layers_is_also_numbered(client, repo, monkey
 def test_answer_that_breaks_off_is_cut_and_its_cause_is_logged_once(client, caplog):
     """이미 200 을 보낸 뒤에는 고쳐 말할 수 없다. 정상으로 끝난 것처럼 보이지 않게 연결을 끊는다."""
     failing(client.app, "/v1/half", RuntimeError("도중에 실패"), after=b"host_id\r\nh1\r\n")
-    with live_server(client.app, log_config=None, access_log=False) as port:
+    with live_server(client.app, access_log=False) as port:
         with pytest.raises(IncompleteRead):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/half", timeout=10).read()
     assert "\n".join(LineFormatter().format(r) for r in caplog.records).count("RuntimeError: 도중에 실패") == 1
@@ -204,6 +205,38 @@ def test_trusted_proxy_is_not_pointed_out(repo, clock, caplog):
     TestClient(app, client=("10.0.0.1", 1)).get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"})
     TestClient(app, client=("192.0.2.1", 1)).get("/healthz")
     assert "SWINV_TRUSTED_PROXIES" not in caplog.text
+
+
+# --- 로그를 정하는 곳 --------------------------------------------------------------
+
+@contextmanager
+def newly_started_process():
+    """처리기가 없는 로그 설정. pytest 가 시험 본문 앞에서 자기 처리기를 붙이므로 본문 안에서 비운다."""
+    root, http = logging.getLogger(), logging.getLogger("httpx")
+    handlers, levels = root.handlers[:], (root.level, http.level)
+    root.handlers.clear()
+    try:
+        yield root, http
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(levels[0])
+        http.setLevel(levels[1])
+
+
+def test_every_logger_writes_one_format_at_the_chosen_level():
+    with newly_started_process() as (root, http):
+        configure("debug")
+        handler, = root.handlers
+        assert isinstance(handler.formatter, LineFormatter) and root.level == logging.DEBUG
+        assert not http.isEnabledFor(logging.INFO), "보내는 요청의 주소는 쿼리까지 적혀 비밀이 섞일 수 있다"
+
+
+def test_logging_already_set_up_by_the_caller_is_left_alone():
+    with newly_started_process() as (root, _):
+        root.addHandler(own := logging.NullHandler())
+        root.setLevel(logging.ERROR)
+        configure("debug")
+        assert root.handlers == [own] and root.level == logging.ERROR
 
 
 # --- 실제 서버 ------------------------------------------------------------------
