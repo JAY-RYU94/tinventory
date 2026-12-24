@@ -647,9 +647,9 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # 커널: 실행 중 커널 + 재부팅 + 검색
     open_route(page, site.base, "#/kernels?reboot=1&q=web")
     expect(page.get_by_label("호스트 검색")).to_have_value("web")
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
+    expect(grid_trigger(page, "재부팅 여부", "필요")).to_be_visible()
     q = csv_query(page)
-    assert q == {"reboot_required": ["true"], "q": ["web"], "format": ["csv"]}, q
+    assert q == {"reboot_required": ["1"], "q": ["web"], "format": ["csv"]}, q
 
     # 자산: 상태(불일치) + 구분 + 검색
     open_route(page, site.base, "#/assets?status=mismatch&kind=physical")
@@ -952,15 +952,15 @@ def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(sit
     expect(page.get_by_label("태그 필터")).to_have_value("team:infra")
     expect(page.get_by_label("태그 필터")).to_be_focused()
 
-    open_route(page, site.base, "#/kernels")
-    page.get_by_label("재부팅 필요만").focus()
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")
-    expect(page).to_have_url(re.compile(r"reboot=1"))
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")      # 그 체크박스를 이어서 조작한다
-    expect(page.get_by_label("재부팅 필요만")).not_to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()
+    open_route(page, site.base, "#/network/ports")
+    page.get_by_label("주의 포트만").focus()
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")
+    expect(page).to_have_url(re.compile(r"notable=1"))
+    expect(page.get_by_label("주의 포트만")).to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")      # 그 체크박스를 이어서 조작한다
+    expect(page.get_by_label("주의 포트만")).not_to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()
     assert hash_query(page) == {}
     assert page.problems == []
 
