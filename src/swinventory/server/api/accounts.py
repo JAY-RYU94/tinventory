@@ -1,7 +1,7 @@
 """ID/PW 로그인, 관리자 계정·JWT 발급/회수. 비밀번호·토큰 원문은 조회 응답에 포함하지 않는다."""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from swinventory.server.accounts import Accounts
@@ -55,8 +55,7 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     admin = [Depends(access.admin)]
 
     @router.post("/auth/login")
-    async def login(request: Request, response: Response):
-        response.headers["Cache-Control"] = "no-store"
+    async def login(request: Request):
         ip = request.client.host if request.client else "unknown"
         accounts.record_login_ip_attempt(ip)
         try:
@@ -123,12 +122,11 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return rows
 
     @router.post("/tokens", status_code=201, dependencies=admin)
-    def new_token(body: NewToken, response: Response, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+    def new_token(body: NewToken, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if not body.name.strip() or any(ord(c) < 32 for c in body.name):
             raise HTTPException(422, "토큰 이름에 제어문자를 넣을 수 없습니다.")
         if body.host_id is not None and body.role != "ingest":
             raise HTTPException(422, "호스트 ID는 수집 토큰에만 지정할 수 있습니다.")
-        response.headers["Cache-Control"] = "no-store"
         with accounts.admin(bearer(authorization)):
             token = accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)
             record("token.create", "token", token["id"], after={"name": body.name.strip(), "role": body.role, "user_id": body.user_id,

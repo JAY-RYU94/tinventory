@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 import httpx
 import jsonschema
-from fastapi import HTTPException
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
@@ -132,8 +131,7 @@ def install_mcp(app, auth, public_url: str | None) -> None:
         except Exception:
             return _error('인벤토리 조회 중 오류가 발생했습니다.')
 
-    manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True,
-                                           max_request_body_size=256 * 1024)
+    manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True)
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -147,12 +145,7 @@ def install_mcp(app, auth, public_url: str | None) -> None:
     class Endpoint:
         async def __call__(self, scope, receive, send):
             request = Request(scope)
-            try:
-                await run_in_threadpool(auth.check, request.headers.get('authorization'), 'read')
-            except HTTPException as exc:
-                await JSONResponse({'detail':exc.detail}, status_code=exc.status_code,
-                                   headers=exc.headers)(scope, receive, send)
-                return
+            await run_in_threadpool(auth.check, request, 'read')
             origin = request.headers.get('origin')
             expected = urlsplit(public_url or str(request.base_url))
             if origin is not None:

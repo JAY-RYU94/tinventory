@@ -1,0 +1,322 @@
+"""요청 경계: 본문을 받기 전에 하는 검사(길이 선언·토큰·크기)와 모든 응답에 붙는 머리글."""
+from __future__ import annotations
+
+import asyncio
+import http.client
+import json
+import socket
+import time
+from dataclasses import dataclass, field, replace
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.datastructures import Headers
+from starlette.responses import Response
+
+from swinventory.agent.transport.http import UrllibPoster
+from swinventory.server import app as server_app
+from swinventory.server import middleware
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.repo.errors import RepositoryBusyError
+from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
+from tests.server.conftest import make_snapshot
+from tests.server.live import live_server
+
+KIB, MIB = 1024, 1024 * 1024
+INGEST_LIMIT = 2 * MIB
+ING, RD, AD = (bearer(STATIC[role]) for role in ("ingest", "read", "admin"))
+SECURITY_HEADERS = {"x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY"}
+
+
+@pytest.fixture
+def make_app(repo, clock):
+    def make(*, api_docs_enabled: bool = True, **settings):
+        values = {"ingest_tokens": (STATIC["ingest"],), "read_tokens": (STATIC["read"],), "admin_tokens": (STATIC["admin"],),
+                  "max_body_bytes": INGEST_LIMIT, **settings}
+        return create_app(repo, ApiSettings(**values), clock=clock, env={"SWINV_JWT_SECRET": "k" * 40}, api_docs_enabled=api_docs_enabled)
+
+    return make
+
+
+@pytest.fixture
+def app(make_app):
+    return make_app()
+
+
+@dataclass
+class Reply:
+    status: int = 0
+    headers: Headers = field(default_factory=Headers)
+    body: bytes = b""
+    read: int = 0  # 응답을 시작할 때까지 서버가 받은 본문 바이트
+
+    @property
+    def detail(self) -> str:
+        return json.loads(self.body)["detail"]
+
+
+def send(app, path: str, headers: dict[str, str], chunks, method: str = "POST") -> Reply:
+    """본문을 조각으로 건네는 ASGI 서버를 흉내 낸다. TestClient 는 서버가 본문을 어디까지 받았는지 알려 주지 않는다."""
+    pending, reply, received = iter(chunks), Reply(), 0
+
+    async def receive():
+        nonlocal received
+        chunk = next(pending, None)
+        received += len(chunk or b"")
+        return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
+
+    async def respond(message):
+        if message["type"] == "http.response.start":
+            reply.status, reply.headers, reply.read = message["status"], Headers(raw=message["headers"]), received
+        else:
+            reply.body += message.get("body", b"")
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http", "path": path,
+             "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": Headers(headers).raw,
+             "client": ("192.0.2.7", 40000), "server": ("testserver", 80)}
+    asyncio.run(app(scope, receive, respond))
+    return reply
+
+
+def chunks_of(total: int, size: int = 1000):
+    return (b"x" * size for _ in range(total // size))
+
+
+# --- 본문 길이 ------------------------------------------------------------
+
+@pytest.mark.parametrize("method, path, token", [("POST", "/v1/ingest", {}), ("POST", "/v1/ingest", ING), ("GET", "/v1/hosts", RD), ("GET", "/", {})])
+def test_body_with_two_length_declarations_is_refused_unread(app, method, path, token):
+    reply = send(app, path, {**token, "content-length": "2", "transfer-encoding": "chunked"}, chunks_of(64_000), method)
+    assert (reply.status, reply.read) == (400, 0)
+    assert "Content-Length" in reply.detail and "하나만" in reply.detail
+
+
+@pytest.mark.parametrize("declared", [{"content-length": "2"}, {"transfer-encoding": "chunked"}, {}], ids=["short length", "chunked", "HTTP/2"])
+def test_reading_stops_at_the_limit_whatever_length_was_declared(app, declared):
+    reply = send(app, "/v1/ingest", {**ING, **declared}, chunks_of(2 * INGEST_LIMIT, 64 * KIB))
+    assert reply.status == 413 and INGEST_LIMIT < reply.read <= INGEST_LIMIT + 64 * KIB
+    assert f"{INGEST_LIMIT:,}" in reply.detail
+
+
+def test_unreadable_length_is_a_client_error(app):
+    assert send(app, "/v1/ingest", {**ING, "content-length": "many"}, [b"{}"]).status == 400
+
+
+def test_real_server_refuses_a_chunked_body_behind_a_small_content_length(app):
+    with live_server(app) as port:
+        for token in ("", f"Authorization: Bearer {STATIC['ingest']}\r\n"):
+            with Raw(port) as raw:
+                raw.request("/v1/ingest", f"{token}Content-Length: 2\r\nTransfer-Encoding: chunked\r\n", b"2\r\n{}\r\n0\r\n\r\n")
+                assert raw.status() == 400
+
+
+# --- 토큰 확인이 먼저 -----------------------------------------------------
+
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/v1/ingest"), ("POST", "/v1/enroll"), ("POST", "/v1/assets/import"), ("PUT", "/v1/settings/ai"), ("PATCH", "/v1/users/u"),
+    ("DELETE", "/v1/hosts/h1"), ("GET", "/v1/hosts"), ("POST", "/mcp"), ("POST", "/mcp/"), ("POST", "/v1/no-such-route"),
+])
+def test_body_is_not_read_without_a_valid_token(app, method, path):
+    for headers, detail in (({}, "missing bearer token"), ({"authorization": "Bearer nope"}, "invalid token")):
+        reply = send(app, path, {**headers, "content-length": "64000"}, chunks_of(64_000), method)
+        assert (reply.status, reply.read, reply.detail) == (401, 0, detail)
+        assert reply.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.parametrize("path, other_roles", [("/v1/ingest", (RD, AD)), ("/v1/assets/import", (RD, ING))])
+def test_large_limits_are_only_for_the_role_that_needs_them(app, path, other_roles):
+    """413 이면 에이전트가 스냅샷을 영구 거절로 버린다. 토큰을 잘못 넣은 것이므로 403 이어야 한다."""
+    for headers in other_roles:
+        reply = send(app, path, {**headers, "content-length": str(64 * MIB)}, chunks_of(64_000))
+        assert (reply.status, reply.read, reply.detail) == (403, 0, "insufficient role")
+
+
+@pytest.mark.parametrize("path, headers, limit", [
+    ("/v1/ingest", ING, INGEST_LIMIT), ("/v1/assets/import", AD, 8 * MIB), ("/v1/enroll", ING, MIB), ("/v1/settings/ai", AD, MIB),
+    ("/mcp", RD, 256 * KIB), ("/mcp/", RD, 256 * KIB), ("/v1/auth/login", {}, 64 * KIB), ("/", {}, 64 * KIB),
+])
+def test_every_path_has_a_body_limit(app, path, headers, limit):
+    over = send(app, path, {**headers, "content-length": str(limit + 1)}, chunks_of(64_000))
+    assert (over.status, over.read) == (413, 0)
+    with TestClient(app) as client:
+        assert client.post(path, content=b" " * limit, headers={**headers, "Content-Type": "application/json"}).status_code != 413
+
+
+def test_token_is_looked_up_once_and_not_on_the_event_loop(app, repo, monkeypatch):
+    with TestClient(app) as client:
+        client.post("/v1/ingest", headers=ING, json=make_snapshot().to_dict())
+        create_user(client, "boss", "admin")
+        admin, find_token, loops = session(client, "boss"), repo.find_token, []
+        monkeypatch.setattr(repo, "find_token", lambda digest: loops.append(asyncio._get_running_loop()) or find_token(digest))
+        assert client.put("/v1/hosts/h1/tags", json={"team": "infra"}, headers=admin).status_code == 200
+        assert loops == [None]
+        listed = client.post("/mcp", headers={**admin, "Accept": "application/json, text/event-stream"}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert listed.status_code == 200 and loops == [None, None]
+
+
+def test_database_trouble_while_checking_the_token_is_retryable(app, repo, monkeypatch):
+    client = TestClient(app)
+    create_user(client, "boss", "admin")
+    admin = session(client, "boss")
+
+    def busy(digest):
+        raise RepositoryBusyError("연결 실패")
+
+    monkeypatch.setattr(repo, "find_token", busy)
+    reply = client.put("/v1/hosts/h1/tags", json={"team": "infra"}, headers=admin)
+    assert reply.status_code == 503 and reply.headers["retry-after"] == "30"
+
+
+def test_token_revoked_during_a_long_upload_is_refused(app, repo, monkeypatch):
+    client = TestClient(app)
+    client.post("/v1/ingest", headers=ING, json=make_snapshot().to_dict())
+    create_user(client, "boss", "admin")
+    admin = session(client, "boss")
+    monkeypatch.setattr(middleware, "CALLER_MAX_AGE", 0.0)
+
+    def upload():
+        yield b'{"team": '
+        client.post("/v1/auth/logout", headers=admin)
+        yield b'"infra"}'
+
+    reply = send(app, "/v1/hosts/h1/tags", {**admin, "content-type": "application/json", "transfer-encoding": "chunked"}, upload(), "PUT")
+    assert reply.status == 401
+    assert repo.host_detail("h1")["tags"] == {}
+
+
+# --- 연결 -----------------------------------------------------------------
+
+class Raw:
+    """HTTP 를 직접 쓰는 연결. 본문을 끝까지 보내지 않는 클라이언트를 흉내 낸다."""
+
+    def __init__(self, port: int):
+        self._socket = socket.create_connection(("127.0.0.1", port), timeout=5)
+
+    def __enter__(self) -> Raw:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._socket.close()
+
+    def request(self, path: str, headers: str, body: bytes = b"", method: str = "POST") -> None:
+        self._socket.sendall(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n{headers}\r\n".encode() + body)
+
+    def status(self) -> int:
+        return int(self._socket.recv(65536).split()[1])
+
+    def seconds_until_closed(self, limit: float) -> float:
+        """0.05초마다 한 바이트를 보내며 서버가 연결을 끊을 때까지 걸린 시간."""
+        started = time.monotonic()
+        self._socket.settimeout(0.05)
+        while (elapsed := time.monotonic() - started) < limit:
+            try:
+                self._socket.sendall(b" ")
+                if not self._socket.recv(65536):
+                    return elapsed
+            except TimeoutError:
+                continue
+            except OSError:
+                return elapsed
+        return limit
+
+
+def test_drip_without_a_token_is_answered_and_cut_off(app, monkeypatch):
+    monkeypatch.setattr(middleware, "LINGER_SECONDS", 0.3)
+    with live_server(app) as port, Raw(port) as raw:
+        raw.request("/v1/ingest", "Content-Length: 60000\r\n", b"{")
+        assert raw.status() == 401
+        assert raw.seconds_until_closed(5) < 3
+
+
+@pytest.mark.parametrize("method, path", [("POST", "/v1/auth/login"), ("GET", "/")])
+def test_slow_body_times_out_where_no_token_is_needed(make_app, monkeypatch, method, path):
+    monkeypatch.setattr(middleware, "LINGER_SECONDS", 0.3)
+    monkeypatch.setattr(middleware, "PUBLIC_BODY", replace(middleware.PUBLIC_BODY, seconds=0.3))
+    with live_server(make_app()) as port, Raw(port) as raw:
+        raw.request(path, "Content-Length: 60000\r\n", b"{", method)
+        assert raw.status() == 408
+        assert raw.seconds_until_closed(5) < 3
+
+
+@pytest.mark.parametrize("token, status", [("nope", 401), (STATIC["ingest"], 413)])
+def test_agent_reads_the_refusal_even_if_it_was_still_sending(app, token, status):
+    """바로 끊으면 에이전트는 응답 대신 연결 오류를 보고, 거절된 스냅샷을 네트워크 장애로 알아 계속 다시 보낸다."""
+    with live_server(app) as port:
+        reply = UrllibPoster().post(f"http://127.0.0.1:{port}/v1/ingest", b"x" * 16 * MIB, bearer(token), 20)
+        assert reply.status == status
+
+
+def test_connection_is_reused_when_the_body_was_read(app):
+    with live_server(app) as port:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        for method, path, body in (("POST", "/v1/ingest", json.dumps(make_snapshot().to_dict())), ("GET", "/v1/hosts", None), ("GET", "/", None)):
+            connection.request(method, path, body, headers=ING)
+            response = connection.getresponse()
+            response.read()
+            assert not response.will_close, path
+        connection.close()
+
+
+# --- 응답 머리글 ----------------------------------------------------------
+
+def test_every_refusal_carries_the_security_headers(app, repo, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(repo, "list_users", broken)
+    client = TestClient(app, raise_server_exceptions=False)
+    replies = {
+        400: client.get("/%00"), 401: client.post("/v1/ingest", content=b"{}"), 403: client.post("/v1/ingest", content=b"{}", headers=RD),
+        404: client.get("/nothing-here"), 413: client.post("/v1/auth/login", content=b" " * 65 * KIB), 422: client.post("/v1/ingest", content=b"{", headers=ING),
+        500: client.get("/v1/users", headers=AD),
+    }
+    for status, reply in replies.items():
+        assert reply.status_code == status
+        assert "frame-ancestors 'none'" in reply.headers["content-security-policy"] and "default-src 'self'" in reply.headers["content-security-policy"], status
+        assert SECURITY_HEADERS.items() <= dict(reply.headers).items(), status
+
+
+@pytest.mark.parametrize("api_docs_enabled", [True, False])
+def test_docs_exemption_is_the_exact_path_and_only_while_docs_are_on(make_app, api_docs_enabled):
+    client = TestClient(make_app(api_docs_enabled=api_docs_enabled))
+    for path in ("/docs%2f..%2findex.html", "/redoc%2f..%2findex.html"):
+        page = client.get(path)
+        assert page.status_code == 200 and "<title>swinventory" in page.text
+        assert "default-src 'self'" in page.headers["content-security-policy"], path
+    for path in ("/docs", "/redoc"):
+        reply = client.get(path)
+        assert reply.status_code == (200 if api_docs_enabled else 404)
+        # Swagger UI 는 CDN 의 스크립트를 쓰므로 출처는 막지 않지만, 다른 사이트에 끼워 넣을 수는 없어야 한다
+        assert (reply.headers["content-security-policy"] == "frame-ancestors 'none'") is api_docs_enabled
+        assert reply.headers["x-frame-options"] == "DENY"
+
+
+def test_api_responses_say_no_store_once(app):
+    client = TestClient(app)
+    create_user(client, "alice", "read")
+    replies = [client.post("/v1/auth/login", json={"username": "alice", "password": PASSWORD}), client.get("/v1/hosts", headers=RD),
+               client.post("/v1/tokens", headers=AD, json={"name": "t", "role": "ingest", "host_id": "h1"}), client.post("/v1/ingest", content=b"{}"),
+               client.post("/mcp", content=b"{}")]
+    for reply in replies:
+        assert reply.headers.get_list("cache-control") == ["no-store"], reply.request.url
+
+
+@pytest.mark.parametrize("path, policy", [("/v1/hosts", "no-store"), ("/download/swinventory-agent.pyz", "max-age=60")])
+def test_only_the_api_overrides_the_cache_policy_of_a_route(path, policy):
+    route = Response(headers={"Cache-Control": "max-age=60"})
+    reply = TestClient(middleware.SecurityHeadersMiddleware(route, docs_paths=())).get(path)
+    assert reply.headers.get_list("cache-control") == [policy]
+
+
+def test_new_screen_files_are_used_without_a_hard_refresh(make_app, tmp_path, monkeypatch):
+    page = tmp_path / "index.html"
+    page.write_text("old", encoding="utf-8")
+    monkeypatch.setattr(server_app, "WEB_DIR", tmp_path)
+    client = TestClient(make_app())
+    first = client.get("/")
+    assert first.text == "old" and first.headers.get_list("cache-control") == ["no-cache"]
+    again = client.get("/", headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+    page.write_text("new screen", encoding="utf-8")
+    fresh = client.get("/", headers={"If-None-Match": first.headers["etag"]})
+    assert (fresh.status_code, fresh.text) == (200, "new screen")

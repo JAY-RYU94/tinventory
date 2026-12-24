@@ -33,7 +33,7 @@ class ApiSettings:
     read_tokens: tuple[str, ...] = ()
     admin_tokens: tuple[str, ...] = ()
     stale_after_hours: float = 48.0
-    max_body_bytes: int = 32 * 1024 * 1024  # 패키지 10만 건 ≈ 15MB 를 수용
+    max_body_bytes: int = 32 * 1024 * 1024  # 수집 본문의 상한. 패키지 10만 건 ≈ 15MB 를 수용
     public_url: str | None = None  # 프록시 뒤에서 설치 명령에 넣을 서버 주소(SWINV_PUBLIC_URL)
     ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 공식 OpenAI API 외의 AI 대상은 허용하지 않는다
     require_scoped_ingest: bool = False
@@ -140,9 +140,9 @@ class Authenticator:
         self.accounts.note_use(principal)
         return Caller(frozenset(self.accounts.roles_of(principal)), principal)
 
-    def check(self, authorization: str | None, *roles: str) -> Caller:
-        """REST와 MCP가 공유하는 요청별 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
-        return self._allow(self.identify(authorization), roles)
+    def check(self, request: Request, *roles: str) -> Caller:
+        """라우트 의존성을 거치지 않는 곳(본문 관문, MCP)의 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
+        return self._allow(self._caller(request, request.headers.get("authorization")), roles)
 
     @staticmethod
     def _allow(caller: Caller, roles: Iterable[str]) -> Caller:
@@ -150,9 +150,9 @@ class Authenticator:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role")
         return caller
 
-    def _caller(self, authorization: str | None = Depends(bearer_header)) -> Caller:
-        """요청마다 한 번만 확인한다(FastAPI 가 같은 요청의 의존성 결과를 재사용한다)."""
-        return self.identify(authorization)
+    def _caller(self, request: Request, authorization: str | None = Depends(bearer_header)) -> Caller:
+        """요청마다 한 번만 확인한다. 본문이 있으면 BodyGateMiddleware 가 이미 확인했고, FastAPI 는 같은 요청의 의존성 결과를 재사용한다."""
+        return getattr(request.state, "caller", None) or self.identify(authorization)
 
     def access(self, trail: AuditTrail) -> Access:
         return Access(read=self.require("read"), admin=self.require("admin"), signed_in=self.require("read", "request"),
