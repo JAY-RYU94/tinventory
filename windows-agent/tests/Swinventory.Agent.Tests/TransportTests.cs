@@ -201,13 +201,10 @@ public class FileSpoolTests : IDisposable
     }
 
     [Fact]
-    public void A_full_disk_is_a_spool_error_and_leaves_no_partial_file()
+    public void A_place_that_cannot_hold_the_spool_is_a_spool_error()
     {
-        if (OperatingSystem.IsWindows()) return;
-        Directory.CreateDirectory(Dir);
-        var full = new FileSpool("/dev/full/spool", 3);              // 폴더를 만들 수 없는 위치
-        Assert.Contains("스풀을 쓰지 못했습니다", Assert.Throws<SpoolException>(() => full.Put(Fx.Snap(1))).Message);
-        Assert.Empty(Directory.GetFiles(Dir));
+        File.WriteAllText(Dir, "");                                  // 파일이 있는 자리에는 폴더를 만들 수 없다
+        Assert.Contains("스풀을 쓰지 못했습니다", Assert.Throws<SpoolException>(() => new FileSpool(Dir, 3).Put(Fx.Snap(1))).Message);
     }
 }
 
@@ -432,13 +429,11 @@ public class SpoolingTransportTests : IDisposable
     [Fact]
     public void When_the_spool_cannot_store_the_current_snapshot_is_sent_out_of_order()
     {
-        if (OperatingSystem.IsWindows()) return;
         var (t, inner, sp) = Make(s => Second(s) == "01" ? Down() : null);
         t.Send(Fx.Snap(1));
-        var dir = Path.Combine(_dir, "s");
-        var big = Fx.Snap(2);
-        var limited = new SpoolingTransport(inner, new FileSpool(dir, 50, maxBytes: 10), new AgentLog(() => _now, new ConsoleSink(_log)), () => _now);
-        Assert.Equal(SendOutcome.Sent, limited.Send(big));
+        var tooSmall = new FileSpool(Path.Combine(_dir, "s"), 50, maxBytes: 10);
+        var limited = new SpoolingTransport(inner, tooSmall, new AgentLog(() => _now, new ConsoleSink(_log)), () => _now);
+        Assert.Equal(SendOutcome.Sent, limited.Send(Fx.Snap(2)));
         Assert.Equal(new[] { "02" }, inner.Sent);
         Assert.Equal(new[] { "01" }, Waiting(sp));
         Assert.Contains("순서를 건너뛰고 바로 보냅니다", _log.ToString());

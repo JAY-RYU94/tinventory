@@ -100,7 +100,8 @@ public class SystemHttpClientTests
     public void Unreachable_server_names_the_reason()
     {
         using var http = new SystemHttpClient();
-        Assert.Contains("127.0.0.1:1", Assert.Throws<HttpRequestException>(() => http.Request(HttpMethod.Get, new Uri("http://127.0.0.1:1/x"), Headers, null, TimeSpan.FromSeconds(2))).Message);
+        var limit = TimeSpan.FromSeconds(15);                       // Windows 는 거절된 연결을 2초쯤 다시 시도한다
+        Assert.Contains("127.0.0.1:1", Assert.Throws<HttpRequestException>(() => http.Request(HttpMethod.Get, new Uri("http://127.0.0.1:1/x"), Headers, null, limit)).Message);
     }
 
     /// <summary>받은 요청을 적어 두고 정해진 바이트를 그대로 돌려주는 서버(HTTP 를 어기는 응답도 만들 수 있다). readBody 가 false 면 머리글만 읽고 답한다.</summary>
@@ -157,7 +158,7 @@ public class TlsTests
 {
     private static readonly IReadOnlyDictionary<string, string> Headers = new Dictionary<string, string> { ["Authorization"] = "Bearer t" };
 
-    private static int Post(string url, SystemHttpClient http) => http.Request(HttpMethod.Post, new Uri(url), Headers, Encoding.UTF8.GetBytes("{}"), TimeSpan.FromSeconds(5)).Status;
+    private static int Post(string url, SystemHttpClient http) => http.Request(HttpMethod.Post, new Uri(url), Headers, Encoding.UTF8.GetBytes("{}"), TimeSpan.FromSeconds(15)).Status;
 
     private static string Refusal(HttpsServer server, SystemHttpClient http, string host = "127.0.0.1")
     {
