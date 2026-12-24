@@ -103,10 +103,14 @@ def test_jwt_expiration_tampering_scope_and_revocation(client, clock):
 
 def test_validation_and_login_lockout(client,clock):
     account(client)
-    assert client.post('/v1/users',headers=AD,json={'username':'ALICE','password':PASSWORD}).status_code == 409
+    taken=client.post('/v1/users',headers=AD,json={'username':'ALICE','password':PASSWORD})
+    assert taken.status_code == 409 and '이미 사용 중인 ID' in taken.json()['detail']
     assert client.post('/v1/users',headers=AD,json={'username':'bad\u0000id','password':PASSWORD}).status_code == 422
     assert client.post('/v1/users',headers=AD,json={'username':'weak','password':'123'}).status_code == 422
     assert client.post('/v1/tokens',headers=AD,json={'name':'권한 상승','role':'admin','user_id':account(client,'bob')['id']}).status_code == 422
+    carol=account(client,'carol')['id']
+    assert client.patch('/v1/users/'+carol,headers=AD,json={'active':False}).status_code == 200
+    assert client.post('/v1/tokens',headers=AD,json={'name':'꺼진 사용자','role':'read','user_id':carol}).status_code == 422
     for _ in range(5): assert login(client,password='incorrect').status_code == 401
     assert login(client).status_code == 429
     clock.advance(minutes=16)
