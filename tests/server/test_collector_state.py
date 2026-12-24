@@ -91,6 +91,50 @@ def test_a_collector_that_was_never_on_adds_nothing(client, collect):
                                                                         "last_attempt_at": "", "last_error": "", "stale": False}
 
 
+def test_turning_collectors_off_on_one_host_leaves_the_others_alone(client, collect, repo):
+    for host_id in ("h1", "h2"):
+        collect(host_id=host_id, **EVERYTHING)
+    before = get(client, "/v1/hosts/h2"), repo.synced_sources("h2")
+    collect(collected=[], disabled=list(freshness(client)))
+    assert get(client, "/v1/hosts/h1")["packages"] == [] and (get(client, "/v1/hosts/h2"), repo.synced_sources("h2")) == before
+
+
+def test_a_source_taken_over_by_another_collector_is_compared_not_reset(client, collect):
+    def versions(left_pad):
+        return [PackageRecord("npm", "left-pad", left_pad), PackageRecord("npm", "lodash", "4.0")]
+
+    collect(packages=versions("1.3.0"), sources=("project_dependencies",))
+    collect(packages=versions("1.3.1"), sources=("npm",), disabled=["software.project_dependencies"])
+    collect(packages=versions("1.3.2"), sources=("npm",), disabled=["software.project_dependencies"])
+    assert sorted((e["event_type"], e["old_value"], e["new_value"]) for e in get(client, "/v1/events")) == [
+        ("collector_disabled", None, None), ("package_version_changed", "1.3.0", "1.3.1"), ("package_version_changed", "1.3.1", "1.3.2")]
+
+
+def test_silent_collectors_are_remembered_while_there_is_room(client, collect):
+    collect(sources=[f"n{i}" for i in range(40)])
+    collect(sources=["dpkg"])
+    assert len(freshness(client)) == 40 + len(["os", "kernel", "software.dpkg"])
+
+
+def test_collector_names_that_change_every_time_do_not_pile_up(client, collect, repo):
+    """매번 새 이름을 보내는 서버 때문에 그 서버의 상세 화면과 다음 수집이 계속 무거워지지 않게, 오래 보고하지 않은 수집기부터 잊는다."""
+    collect(packages=[PackageRecord("dpkg", "junk", "1")], hardware=hw(serial="SN-1"), containers=[ctr("web")])
+    first_success = freshness(client)["hardware"]["last_success_at"]
+    for n in range(3):
+        junk = [f"n{n}-{i}" for i in range(50)]
+        collect(packages=[PackageRecord(source, "junk", "1") for source in ("dpkg", *junk)], sources=("dpkg", *junk),
+                errors={"hardware": "시간 초과"}, disabled=["containers"])
+    rows = freshness(client)
+    names = [name.removeprefix("software.") for name in rows]
+    assert [sum(name.startswith(f"n{n}-") for name in names) for n in range(3)] == [0, 9, 50] and len(names) == 64
+    assert {p["source"] for p in get(client, "/v1/hosts/h1")["packages"]} == {"dpkg", *(name for name in names if name.startswith("n"))}
+    assert repo.synced_sources("h1") == {*names} - {"containers"}
+    # 이번에 보고한 것은 실패했거나 꺼졌어도 잊지 않는다
+    assert get(client, "/v1/hosts/h1")["hardware"]["serial"] == "SN-1"
+    assert (rows["hardware"]["last_success_at"], rows["containers"]["last_success_at"]) == (first_success, first_success)
+    assert [e["event_type"] for e in get(client, "/v1/events")] == ["collector_disabled"]
+
+
 def test_values_left_by_a_server_that_ignored_disabled_are_cleared(client, collect, repo):
     """옛 서버가 꺼진 수집기의 값을 남겨 둔 DB 도 다음 수집에서 정리된다. 신선도 행이 없어도 마찬가지다."""
     from sqlalchemy import delete

@@ -8,14 +8,14 @@ from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from typing import Any, Iterable, Iterator
 
-from sqlalchemy import and_, bindparam, delete, func, insert, select, update
+from sqlalchemy import Table, and_, bindparam, delete, func, insert, select, update
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord, Snapshot
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, upsert
+from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
 
 
 class SqlIngestMethods(SqlMethods, IngestRepository):
@@ -101,11 +101,19 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             with self._conn(write=True) as c:
                 c.execute(insert(S.host_sources), rows)
 
+    def forget_collectors(self, host_id: str, collectors: Iterable[str]) -> None:
+        self._forget(S.host_source_freshness, host_id, collectors)
+
     def forget_sources(self, host_id: str, sources: Iterable[str]) -> None:
-        t = S.host_sources
-        if names := sorted(sources):
+        self._forget(S.host_sources, host_id, sources)
+
+    def clear_packages(self, host_id: str, sources: Iterable[str]) -> None:
+        self._forget(S.installed_packages, host_id, sources)
+
+    def _forget(self, table: Table, host_id: str, sources: Iterable[str]) -> None:
+        if names := list(sources):
             with self._conn(write=True) as c:
-                c.execute(delete(t).where(t.c.host_id == host_id, t.c.source.in_(names)))
+                c.execute(delete(table).where(table.c.host_id == host_id, one_of(table.c.source, names)))
 
     def load_packages(self, host_id: str, sources: Iterable[str]) -> list[PackageRecord]:
         srcs = list(sources)
@@ -136,11 +144,6 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             if described:
                 c.execute(update(t).where(this_one), [{**target(p), "source_name": p.source_name, "source_version": p.source_version,
                                                        "package_type": p.package_type, "dependency_scope": p.dependency_scope} for p in described])
-
-    def clear_packages(self, host_id: str, sources: Iterable[str]) -> None:
-        t = S.installed_packages
-        with self._conn(write=True) as c:
-            c.execute(delete(t).where(t.c.host_id == host_id, t.c.source.in_(sorted(sources))))
 
     def get_kernel_state(self, host_id: str) -> KernelState | None:
         t = S.host_kernel_state

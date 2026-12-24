@@ -36,6 +36,10 @@ class IngestRepository(HostLookup, ABC):
         """수집기별 마지막 결과: source, state(ok | failed | disabled), last_success_at, last_attempt_at, last_error."""
 
     @abstractmethod
+    def forget_collectors(self, host_id: str, collectors: Iterable[str]) -> None:
+        """마지막 결과를 지운다."""
+
+    @abstractmethod
     def synced_sources(self, host_id: str) -> set[str]:
         """이전 상태가 온전해서 다음 회차와 비교할 수 있는 source."""
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from swinventory.common.models import Snapshot
 from swinventory.server.domain import ChangeEvent, EventType, HostRecord
@@ -11,6 +11,8 @@ from swinventory.server.services.identity import IdentityWatch
 from swinventory.server.services.state import SECTIONS, SyncContext
 from swinventory.server.services.timing import Timing
 from swinventory.server.timeutil import normalize_ts, parse_ts
+
+_MAX_COLLECTORS = 64  # 한 호스트에서 기억하는 수집기 수. 매번 새 이름을 보내는 호스트의 행이 끝없이 늘지 않게 한다
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class IngestService:
     - 호스트에서 처음 성공한 source 도 그 source 의 기준선이다(첫 회차에 실패했던 경우).
     - 상한에서 잘린 목록은 저장하되 비교하지 않는다. 다음 온전한 회차가 새 기준선이다.
     - 꺼진 수집기의 값은 지운다. 제거된 것이 아니라 더는 알 수 없는 것이라 항목마다 이벤트를 남기지 않는다.
+      그 source 를 이번에 다른 수집기가 모았으면 지우지 않고 비교한다.
     - 현재 상태보다 먼저 모은 스냅샷은 보관만 한다. 시각은 이 서버의 시계로 옮겨 비교하고 이벤트에도 그 시각을 적는다.
     """
 
@@ -84,19 +87,29 @@ class IngestService:
 
     def _sync(self, snap: Snapshot, host: HostRecord, truncated: Iterable[str], at: str) -> list[ChangeEvent]:
         repo, host_id, events = self._repo, snap.host_id, []
-        known, partial = repo.synced_sources(host_id), self._sources_of(truncated)
         results = {row["source"]: row for row in repo.source_freshness(host_id)}
         turned_off = [collector for collector in snap.disabled if results.get(collector, {}).get("state") != "disabled"]
+        forgotten = self._silent_longest(snap, results)
+        gone, filled = [*turned_off, *forgotten], self._sources_of(snap.collected)
+        known, partial = repo.synced_sources(host_id), self._sources_of(truncated)
         ctx = SyncContext(snap, host, known - partial, at)
         for section in self._sections:
-            if sources := section.sources_of(turned_off):
+            if sources := section.sources_of(gone) - filled:
                 section.clear(ctx, sources)
             if sources := section.sources_of(snap.collected):
                 events += section.sync(ctx, sources)
-        repo.forget_sources(host_id, (partial | self._sources_of(turned_off)) & known)
-        repo.mark_sources_synced(host_id, self._sources_of(snap.collected) - partial - known, at)
+        repo.forget_collectors(host_id, forgotten)
+        repo.forget_sources(host_id, (partial | (self._sources_of(gone) - filled)) & known)
+        repo.mark_sources_synced(host_id, filled - partial - known, at)
         return events + [ChangeEvent(EventType.COLLECTOR_DISABLED, "collector", collector)
                          for collector in turned_off if results.get(collector, {}).get("last_success_at")]
+
+    @staticmethod
+    def _silent_longest(snap: Snapshot, results: dict[str, dict[str, Any]]) -> list[str]:
+        """기억할 수를 넘겨서 잊을 수집기. 이번에 보고하지 않은 것 가운데 마지막 보고가 오래된 것부터다."""
+        reported = {*snap.collected, *snap.errors, *snap.disabled}
+        silent = sorted((name for name in results if name not in reported), key=lambda name: results[name]["last_attempt_at"])
+        return silent[:max(0, len(reported) + len(silent) - _MAX_COLLECTORS)]
 
     def _sources_of(self, collectors: Iterable[str]) -> set[str]:
         return set().union(*(section.sources_of(collectors) for section in self._sections))
