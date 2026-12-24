@@ -1,0 +1,286 @@
+"""서버 환경변수의 단일 정의.
+
+기동할 때 전부 읽어 검사하고, 쓸 수 없는 값이 하나라도 있으면 문제를 모두 모아 알린 뒤 기동하지 않는다.
+보안 설정의 오타가 '꺼짐'으로 조용히 처리되면 운영자는 켜진 줄 안다. 오류 문구에는 이름과 규칙만 싣는다(값은 비밀일 수 있다).
+"""
+from __future__ import annotations
+
+import difflib
+import ipaddress
+import math
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field, fields
+from typing import Any, Generic, Mapping, Sequence, TypeVar
+
+from fastapi import HTTPException
+
+from swinventory.server.accounts import check_password, username_key
+from swinventory.server.auth import ApiSettings
+from swinventory.server.secrets import SecretBox, SecretError
+
+T = TypeVar("T")
+MIN_TOKEN_LENGTH = 16
+MIN_SIGNING_KEY_BYTES = 32
+
+
+class ConfigError(ValueError):
+    def __init__(self, problems: Sequence[str]):
+        self.problems = tuple(problems)
+        super().__init__("서버 설정(환경변수)을 확인하세요.\n" + "\n".join(f"- {p}" for p in self.problems))
+
+
+class Setting(ABC, Generic[T]):
+    """환경변수 하나의 이름·기본값·해석 규칙. parse 는 쓸 수 없는 값에 ValueError 를 던진다."""
+
+    secret = False
+
+    def __init__(self, name: str, default: T):
+        self.name = name
+        self.default = default
+
+    def read(self, env: Mapping[str, str]) -> T:
+        raw = env.get(self.name) or ""
+        if not raw.strip():
+            return self.default
+        if raw.lstrip().startswith("#"):
+            raise ValueError("'#' 으로 시작합니다. .env 의 설명은 값 옆이 아니라 별도 줄에 적으세요")
+        return self.parse(raw if self.secret else raw.strip())
+
+    @abstractmethod
+    def parse(self, raw: str) -> T: ...
+
+
+class Text(Setting[Any]):
+    def parse(self, raw: str) -> str:
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            raise ValueError("제어문자를 넣을 수 없습니다")
+        return raw
+
+
+class Secret(Text):
+    """로그·repr 에 나오면 안 되는 값. 앞뒤 공백도 값의 일부다."""
+
+    secret = True
+
+
+class Flag(Setting[bool]):
+    _WORDS = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": False, "no": False, "off": False}
+
+    def parse(self, raw: str) -> bool:
+        try:
+            return self._WORDS[raw.lower()]
+        except KeyError:
+            raise ValueError("true 또는 false 로 적으세요") from None
+
+
+class Number(Setting[Any]):
+    def __init__(self, name: str, default: float, *, low: float, high: float):
+        super().__init__(name, default)
+        self._low, self._high = low, high
+
+    def parse(self, raw: str) -> float:
+        try:
+            value = type(self.default)(raw)
+        except ValueError:
+            raise ValueError("숫자로 적으세요" + ("" if isinstance(self.default, float) else "(정수, 단위 없이)")) from None
+        if not (math.isfinite(value) and self._low <= value <= self._high):
+            raise ValueError(f"{self._low}~{self._high} 범위로 적으세요")
+        return value
+
+
+class Listed(Setting[tuple[str, ...]]):
+    """쉼표로 구분한 목록. 항목 규칙은 하위 클래스가 정한다."""
+
+    def __init__(self, name: str):
+        super().__init__(name, ())
+
+    def parse(self, raw: str) -> tuple[str, ...]:
+        return tuple(self.item(part.strip()) for part in raw.split(",") if part.strip())
+
+    @abstractmethod
+    def item(self, value: str) -> str: ...
+
+
+class Tokens(Listed):
+    secret = True
+
+    def item(self, value: str) -> str:
+        if len(value) < MIN_TOKEN_LENGTH or not re.fullmatch(r"[!-~]+", value):
+            raise ValueError(f"토큰은 공백 없는 영문·숫자·기호 {MIN_TOKEN_LENGTH}자 이상이어야 합니다(예: openssl rand -hex 32)")
+        return value
+
+
+class Networks(Listed):
+    def item(self, value: str) -> str:
+        try:
+            ipaddress.ip_network(value)
+        except ValueError:
+            raise ValueError("IP 주소나 CIDR 대역으로 적으세요(예: 10.0.0.1, 172.16.0.0/12)") from None
+        return value
+
+
+class Hosts(Listed):
+    def item(self, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:]+", value):
+            raise ValueError("주소 전체가 아니라 호스트 이름만 적으세요(예: llm.corp.example)")
+        return value
+
+
+class Patterns(Listed):
+    def item(self, value: str) -> str:
+        if len(value) > 200:
+            raise ValueError("이름 패턴은 200자 이하로 적으세요")
+        return value
+
+
+class FernetKeys(Listed):
+    secret = True
+
+    def item(self, value: str) -> str:
+        try:
+            SecretBox(value)
+        except SecretError:
+            raise ValueError("Fernet 키 형식이 아닙니다(암호화 키 생성 방법은 README 를 보세요)") from None
+        return value
+
+
+class SigningKeys(Listed):
+    secret = True
+
+    def item(self, value: str) -> str:
+        if len(value.encode()) < MIN_SIGNING_KEY_BYTES:
+            raise ValueError(f"{MIN_SIGNING_KEY_BYTES}바이트 이상이어야 합니다")
+        return value
+
+
+class One(Setting[Any]):
+    """목록 규칙을 값 하나에 적용한다."""
+
+    def __init__(self, listed: Listed):
+        super().__init__(listed.name, None)
+        self._listed, self.secret = listed, listed.secret
+
+    def parse(self, raw: str) -> str:
+        return self._listed.item(raw.strip())
+
+
+class DatabaseUrl(Text):
+    secret = True  # 비밀번호가 들어 있을 수 있다
+
+    def parse(self, raw: str) -> str:
+        from sqlalchemy.engine import make_url
+        from sqlalchemy.exc import ArgumentError
+
+        try:
+            make_url(raw.strip())
+        except ArgumentError:
+            raise ValueError("SQLAlchemy 주소 형식이 아닙니다(예: postgresql+psycopg://swinv@db:5432/swinv)") from None
+        return raw.strip()
+
+
+class PublicUrl(Text):
+    def parse(self, raw: str) -> str:
+        from swinventory.server.api.enroll import validate_base_url
+
+        return _by_rule(validate_base_url, raw)
+
+
+class Username(Text):
+    def parse(self, raw: str) -> str:
+        return _by_rule(username_key, raw)
+
+
+class Password(Secret):
+    def parse(self, raw: str) -> str:
+        _by_rule(check_password, raw)
+        return raw
+
+
+def _by_rule(rule, value: str):  # noqa: ANN001, ANN202
+    """API 입력과 같은 규칙을 쓴다. 규칙 함수의 HTTP 오류를 설정 오류로 바꾼다."""
+    try:
+        return rule(value)
+    except HTTPException as exc:
+        raise ValueError(str(exc.detail)) from None
+
+
+def _env(setting: Setting) -> Any:
+    return field(default=setting.default, repr=not setting.secret, metadata={"setting": setting})
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    db_url: str = _env(DatabaseUrl("SWINV_DB_URL", "sqlite:///swinventory.db"))
+    db_password: str | None = _env(Secret("SWINV_DB_PASSWORD", None))
+    statement_timeout_ms: int = _env(Number("SWINV_DB_STATEMENT_TIMEOUT_MS", 30_000, low=0, high=3_600_000))
+    ingest_tokens: tuple[str, ...] = _env(Tokens("SWINV_INGEST_TOKENS"))
+    read_tokens: tuple[str, ...] = _env(Tokens("SWINV_READ_TOKENS"))
+    admin_tokens: tuple[str, ...] = _env(Tokens("SWINV_ADMIN_TOKENS"))
+    require_scoped_ingest: bool = _env(Flag("SWINV_REQUIRE_SCOPED_INGEST", False))
+    stale_after_hours: float = _env(Number("SWINV_STALE_AFTER_HOURS", 48.0, low=0.1, high=8760.0))
+    max_body_bytes: int = _env(Number("SWINV_MAX_BODY_BYTES", 32 * 1024 * 1024, low=1024, high=1024 ** 3))
+    max_future_seconds: int = _env(Number("SWINV_MAX_FUTURE_SECONDS", 300, low=0, high=86_400))
+    ai_endpoint_allowlist: tuple[str, ...] = _env(Hosts("SWINV_AI_ENDPOINT_ALLOWLIST"))
+    openai_api_key: str | None = _env(Secret("OPENAI_API_KEY", None))
+    public_url: str | None = _env(PublicUrl("SWINV_PUBLIC_URL", None))
+    trusted_proxies: tuple[str, ...] = _env(Networks("SWINV_TRUSTED_PROXIES"))
+    secret_key: str | None = _env(One(FernetKeys("SWINV_SECRET_KEY")))
+    secret_keys_previous: tuple[str, ...] = _env(FernetKeys("SWINV_SECRET_KEY_PREVIOUS"))
+    secret_file: str | None = _env(Text("SWINV_SECRET_FILE", None))
+    jwt_secret: str | None = _env(One(SigningKeys("SWINV_JWT_SECRET")))
+    jwt_secrets_previous: tuple[str, ...] = _env(SigningKeys("SWINV_JWT_SECRET_PREVIOUS"))
+    admin_username: str | None = _env(Username("SWINV_ADMIN_USERNAME", None))
+    admin_password: str | None = _env(Password("SWINV_ADMIN_PASSWORD", None))
+    nvd_api_key: str | None = _env(Secret("SWINV_NVD_API_KEY", None))
+    osv_enabled: bool = _env(Flag("SWINV_OSV_ENABLED", True))
+    osv_exclude: tuple[str, ...] = _env(Patterns("SWINV_OSV_EXCLUDE"))
+    allow_self_approval: bool = _env(Flag("SWINV_ALLOW_SELF_APPROVAL", True))
+    api_docs_enabled: bool = _env(Flag("SWINV_API_DOCS_ENABLED", False))
+    agent_dir: str | None = _env(Text("SWINV_AGENT_DIR", None))
+    host: str = _env(Text("SWINV_HOST", "127.0.0.1"))
+    port: int = _env(Number("SWINV_PORT", 8000, low=1, high=65_535))
+
+    @classmethod
+    def settings(cls) -> tuple[Setting, ...]:
+        return tuple(f.metadata["setting"] for f in fields(cls))
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "ServerConfig":
+        values: dict[str, Any] = {}
+        problems: list[str] = []
+        for f in fields(cls):
+            setting = f.metadata["setting"]
+            try:
+                values[f.name] = setting.read(env)
+            except ValueError as exc:
+                problems.append(f"{setting.name}: {exc}")
+        if not problems and bool(values["admin_username"]) != bool(values["admin_password"]):
+            problems.append("SWINV_ADMIN_USERNAME 과 SWINV_ADMIN_PASSWORD 는 함께 설정하세요")
+        problems += cls._misspelled(env)
+        if problems:
+            raise ConfigError(problems)
+        return cls(**values)
+
+    @classmethod
+    def _misspelled(cls, env: Mapping[str, str]) -> list[str]:
+        """이름의 오타는 값의 오타와 결과가 같다(설정이 적용되지 않는다). 비슷하지 않은 이름은 에이전트·Compose 용일 수 있어 두고 본다."""
+        known = {s.name for s in cls.settings()}
+        found = []
+        for name in sorted(n for n in env if n.startswith("SWINV_") and n not in known):
+            close = difflib.get_close_matches(name, known, n=1, cutoff=0.93)
+            if close:
+                found.append(f"{name}: 없는 이름입니다. {close[0]} 의 오타인지 확인하세요")
+        return found
+
+    def database_url(self) -> str:
+        """비밀번호를 따로 받으면 @·%·: 같은 문자를 주소 규칙에 맞게 바꿔 적지 않아도 된다."""
+        if self.db_password is None:
+            return self.db_url
+        from sqlalchemy.engine import make_url
+
+        return make_url(self.db_url).set(password=self.db_password).render_as_string(hide_password=False)
+
+    def api_settings(self) -> ApiSettings:
+        shared = {f.name for f in fields(ApiSettings)} & {f.name for f in fields(self)}
+        return ApiSettings(**{name: getattr(self, name) for name in shared})

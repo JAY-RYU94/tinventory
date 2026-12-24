@@ -25,20 +25,31 @@ services:
       db:
         condition: service_healthy
     environment:
-      SWINV_DB_URL: postgresql+psycopg://swinv:${POSTGRES_PASSWORD}@db:5432/swinv
+      SWINV_DB_URL: postgresql+psycopg://swinv@db:5432/swinv
+      SWINV_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      SWINV_DB_STATEMENT_TIMEOUT_MS: ${SWINV_DB_STATEMENT_TIMEOUT_MS:-30000}
       SWINV_INGEST_TOKENS: ${SWINV_INGEST_TOKENS:-}
-      SWINV_REQUIRE_SCOPED_INGEST: ${SWINV_REQUIRE_SCOPED_INGEST:-false}
-      SWINV_MAX_FUTURE_SECONDS: ${SWINV_MAX_FUTURE_SECONDS:-300}
       SWINV_READ_TOKENS: ${SWINV_READ_TOKENS:-}
       SWINV_ADMIN_TOKENS: ${SWINV_ADMIN_TOKENS:-}
-      SWINV_ADMIN_USERNAME: ${SWINV_ADMIN_USERNAME:-}  # 첫 계정이 없을 때만 생성
+      SWINV_REQUIRE_SCOPED_INGEST: ${SWINV_REQUIRE_SCOPED_INGEST:-}
+      SWINV_ADMIN_USERNAME: ${SWINV_ADMIN_USERNAME:-}
       SWINV_ADMIN_PASSWORD: ${SWINV_ADMIN_PASSWORD:-}
-      SWINV_JWT_SECRET: ${SWINV_JWT_SECRET:-}          # 선택: 32바이트 이상. 비우면 보존된 secret.key 에서 파생
-      SWINV_STALE_AFTER_HOURS: ${SWINV_STALE_AFTER_HOURS:-48}
-      SWINV_SECRET_KEY: ${SWINV_SECRET_KEY:-}          # 설정(AI API 키) 암호화 키. 비우면 /data/secret.key 를 만들어 쓴다
-      SWINV_PUBLIC_URL: ${SWINV_PUBLIC_URL:-}                # 프록시 뒤라면 설치 명령에 넣을 서버 주소(예: https://inventory.corp.example)
-      SWINV_AI_ENDPOINT_ALLOWLIST: ${SWINV_AI_ENDPOINT_ALLOWLIST:-}   # AI 엔드포인트 호스트 허용 목록(쉼표). 비우면 공식 OpenAI API만 허용
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}              # 설정에 키가 없을 때의 폴백
+      SWINV_SECRET_KEY: ${SWINV_SECRET_KEY:-}
+      SWINV_SECRET_KEY_PREVIOUS: ${SWINV_SECRET_KEY_PREVIOUS:-}
+      SWINV_JWT_SECRET: ${SWINV_JWT_SECRET:-}
+      SWINV_JWT_SECRET_PREVIOUS: ${SWINV_JWT_SECRET_PREVIOUS:-}
+      SWINV_PUBLIC_URL: ${SWINV_PUBLIC_URL:-}
+      SWINV_TRUSTED_PROXIES: ${SWINV_TRUSTED_PROXIES:-}
+      SWINV_NVD_API_KEY: ${SWINV_NVD_API_KEY:-}
+      SWINV_OSV_ENABLED: ${SWINV_OSV_ENABLED:-}
+      SWINV_OSV_EXCLUDE: ${SWINV_OSV_EXCLUDE:-}
+      SWINV_AI_ENDPOINT_ALLOWLIST: ${SWINV_AI_ENDPOINT_ALLOWLIST:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SWINV_STALE_AFTER_HOURS: ${SWINV_STALE_AFTER_HOURS:-}
+      SWINV_MAX_FUTURE_SECONDS: ${SWINV_MAX_FUTURE_SECONDS:-}
+      SWINV_MAX_BODY_BYTES: ${SWINV_MAX_BODY_BYTES:-}
+      SWINV_ALLOW_SELF_APPROVAL: ${SWINV_ALLOW_SELF_APPROVAL:-}
+      SWINV_API_DOCS_ENABLED: ${SWINV_API_DOCS_ENABLED:-}
     volumes:
       - appdata:/data                                  # 암호화 키 보존(컨테이너를 재생성해도 유지)
     ports:
@@ -56,7 +67,8 @@ services:
       db:
         condition: service_healthy
     environment:
-      SWINV_DB_URL: postgresql+psycopg://swinv:${POSTGRES_PASSWORD}@db:5432/swinv
+      SWINV_DB_URL: postgresql+psycopg://swinv@db:5432/swinv
+      SWINV_DB_PASSWORD: ${POSTGRES_PASSWORD}
     command: ["python", "-m", "swinventory.server", "prune", "--snapshot-days", "30", "--event-days", "365", "--host-days", "180"]
 
 volumes:

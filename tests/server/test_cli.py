@@ -6,7 +6,7 @@ import pytest
 from swinventory.server.cli import main
 from tests.server.conftest import T0, dpkg, make_snapshot
 
-ENV = {"SWINV_READ_TOKENS": "rd", "SWINV_DB_URL": "sqlite://"}
+ENV = {"SWINV_READ_TOKENS": "r" * 32, "SWINV_DB_URL": "sqlite://"}
 
 
 def test_prune_requires_at_least_one_retention_option(repo, clock, capsys):
