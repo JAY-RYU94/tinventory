@@ -22,6 +22,22 @@ SYSTEM_PROMPT = """너는 사내 서버 운영·보안 분석가다. 아래 <inv
 - action_items 가 비었다면 `## 조치 필요 항목 없음` 한 절만 작성하고, 현재 집계에서 조치 조건이 확인되지 않았으며 미수집 데이터는 평가할 수 없다는 점을 짧게 밝힌다.
 """
 
+# 연결 시험에 쓰는 예시. 실제 인벤토리를 보내지 않으면서 호스트가 많은 리포트만큼 긴 답을 시킨다.
+_SAMPLE_HOSTS = [{"hostname": f"example-host-{n:02}", "team": "example-team"} for n in range(1, 31)]
+SAMPLE_FACTS: dict[str, Any] = {
+    "generated_at": "2026-01-01T00:00:00.000000Z",
+    "action_items": [
+        {"type": kind, "title": title, "count": len(_SAMPLE_HOSTS), "count_label": "호스트", "hosts": _SAMPLE_HOSTS, "hosts_truncated": False,
+         "recommended_action": action}
+        for kind, title, action in (
+            ("kernel_below_minimum", "최소 커널 버전 미달", "대상 호스트의 실행 커널을 OS 별 최소 기준 이상으로 업데이트한다."),
+            ("reboot_required", "커널 적용을 위한 재부팅 필요", "업무 영향을 조율한 뒤 대상 호스트를 재부팅하고 실행 커널을 확인한다."),
+            ("collection_error", "수집 오류", "오류가 난 수집기와 에이전트 상태를 확인해 정상 수집을 복구한다."),
+            ("stale_host", "수집이 끊긴 호스트", "호스트 가동 여부와 에이전트의 서버 연결 상태를 확인한다."),
+        )
+    ],
+}
+
 
 def build_messages(facts: dict[str, Any]) -> tuple[str, str]:
     """facts 를 구분자 사이의 JSON 으로 넣는다. '<' 를 이스케이프해 데이터가 구분자를 닫거나 흉내낼 수 없게 한다."""
