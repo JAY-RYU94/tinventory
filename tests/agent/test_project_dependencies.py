@@ -101,7 +101,7 @@ def test_package_limit_truncates_instead_of_failing(monkeypatch):
 HOARD = {  # 한 사용자가 자기 폴더에 둘 수 있는 것
     "폴더": {f"/home/alice/{n:03}/x": "" for n in range(200)},
     "잠금 파일": {f"/home/alice/requirements-{n:03}.txt": pinned(f"a{n}") for n in range(200)},
-    "의존성": {"/home/alice/requirements.txt": "".join(pinned(f"a{n:03}") for n in range(200))},
+    "의존성": {"/home/alice/requirements.txt": "".join(pinned(f"a{n:03}") for n in range(200)) + pinned("django")},  # 남이 쓰는 것도 적어 둔다
 }
 
 
@@ -269,11 +269,11 @@ def test_ordinary_folder_names_are_scanned(folder):
 
 def test_manifest_is_read_only_next_to_a_lockfile_and_never_required():
     lock = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/ms": {"version": "2.1.3"}}})
-    scanner = FakeDirectoryScanner({"/srv/a/package.json": "{}", "/srv/b/package.json": "{}", "/srv/b/package-lock.json": lock},
+    scanner = FakeDirectoryScanner({"/srv/a/package.json": "{}", "/srv/b/package.json": "{}", "/srv/b/Package-Lock.json": lock},
                                    unreadable=["/srv/b/package.json"])
     result = collect(scanner)
     assert names(result) == ["ms"] and result.warning is None
-    assert "/srv/a/package.json" not in scanner.read
+    assert scanner.read == ["/srv/b/Package-Lock.json", "/srv/b/package.json"]
 
 
 def test_paths_stay_in_the_local_log(caplog):
@@ -325,13 +325,15 @@ def test_real_folders_with_another_users_permissions(tree):
     with unprivileged():
         result = ProjectDependencyCollector(LocalDirectoryScanner(), [str(tree)]).collect()
         blocked = ProjectDependencyCollector(LocalDirectoryScanner(), [str(tree / "alice")]).collect()
+        inside = ProjectDependencyCollector(LocalDirectoryScanner(), [str(tree / "app"), str(tree / "alice/app")]).collect()
     assert names(result) == ["django", "pytest"]
     assert result.warning == "읽지 못한 폴더 1개, 읽지 못한 잠금 파일 1개"
     assert not blocked.ok
+    assert names(inside) == ["django"] and inside.warning == "읽지 못한 폴더 1개"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX 링크·FIFO")
-def test_links_loops_and_special_files_are_not_followed(tree):
+def test_links_loops_and_special_files_are_not_followed(tree, monkeypatch):
     write(tree / "app/requirements.txt")
     outside = write(tree.parent / f"{tree.name}-outside" / "requirements.txt", pinned("outside"))
     try:
@@ -344,6 +346,10 @@ def test_links_loops_and_special_files_are_not_followed(tree):
         (tree / "root-link").symlink_to(tree / "app")  # 관리자가 지정한 경로 자체는 링크여도 된다
         assert names(ProjectDependencyCollector(LocalDirectoryScanner(), [str(tree / "root-link")]).collect()) == ["django"]
         assert LocalDirectoryScanner().resolve(str(tree / "root-link")) == LocalDirectoryScanner().resolve(str(tree / "app"))
+        with pytest.raises(FileNotFoundError):
+            LocalDirectoryScanner().resolve(str(tree / "app/requirements.txt"))
+        monkeypatch.setenv("HOME", str(tree))
+        assert LocalDirectoryScanner().resolve("~/root-link") == LocalDirectoryScanner().resolve(str(tree / "app"))
     finally:
         shutil.rmtree(outside.parent)
 
@@ -372,6 +378,23 @@ def test_files_swapped_after_listing_are_refused_without_blocking(tree, alarm):
     assert scanner.read_bytes(str(secret), 5) == b"token"
     with pytest.raises(FileTooLargeError):
         scanner.read_bytes(str(secret), 4)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX 파일 번호")
+def test_reading_does_not_pile_up_memory_or_open_files(tree):
+    """희소 파일은 디스크를 쓰지 않고도 얼마든지 커진다. 닫지 않은 파일이 쌓이면 그 뒤의 파일을 모두 읽지 못한다."""
+    huge = write(tree / "huge")
+    os.truncate(huge, 200_000_000)
+    opened = len(os.listdir("/dev/fd"))
+    tracemalloc.start()
+    try:
+        for path in (huge, tree):
+            with pytest.raises(OSError):
+                LocalDirectoryScanner().read_bytes(str(path), 100)
+        assert tracemalloc.get_traced_memory()[1] < 1_000_000
+    finally:
+        tracemalloc.stop()
+    assert len(os.listdir("/dev/fd")) == opened
 
 
 def test_a_folder_removed_while_scanning_is_skipped(tree):

@@ -144,6 +144,14 @@ def test_docker_creation_time(created, expected):
     assert (c.name, c.image, c.created_at) == ("web", "nginx:1.25", expected)
 
 
+@pytest.mark.parametrize("state, expected", [("restarting", "running"), ("paused", "paused"), ("removing", "exited"), ("dead", "exited"), ("stopping", "unknown")])
+def test_docker_states(state, expected):
+    """재시작을 되풀이하는 컨테이너가 실행 중이 아닌 것으로 오가면 이미지가 설치·제거된 것으로 기록된다."""
+    row = json.dumps({"id": "a" * 64, "name": "/web", "image": "nginx:1.25", "image_id": ALPINE, "state": state, "created": ""})
+    (c,), _ = collect(published("docker=ok", docker_ps__jsonl=row, docker_images__jsonl="")).value
+    assert c.state == expected
+
+
 # --- 적용 대상 아님 / 오래됨 / 부분 ---
 def test_helper_not_installed_means_not_applicable_not_an_error():
     res = HelperContainers(FakeFileReader({})).collect()

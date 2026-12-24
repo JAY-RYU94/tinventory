@@ -178,7 +178,7 @@ def _nuget(file: Lockfile) -> Iterator[_Entry]:
         for name, package in _mapping(packages).items():
             package = _mapping(package)
             if package.get("type") != "Project":
-                yield name, package.get("resolved") or package.get("resolvedVersion"), UNKNOWN
+                yield name, package.get("resolved"), UNKNOWN
 
 
 # --- 줄 단위 잠금 파일 ---
