@@ -44,12 +44,26 @@ EXIT_OK, EXIT_FAIL, EXIT_CONFIG, EXIT_UNSUPPORTED, EXIT_REJECTED, EXIT_UNDELIVER
 EXIT_UNREACHABLE = 3  # enroll
 
 
+def _filled(text: str) -> str:
+    """빈 값은 대개 비어 있는 셸 변수다. 정하지 않은 것으로 읽으면 --json-dir 를 주고도 설정에 있는 서버로 보낸다."""
+    if not text.strip():
+        raise argparse.ArgumentTypeError("값이 비어 있습니다")
+    return text
+
+
+def _seconds(text: str) -> float:
+    with suppress(ValueError):
+        if 1 <= (seconds := float(text)) <= 604_800:
+            return seconds
+    raise argparse.ArgumentTypeError("1 이상 604800(7일) 이하의 초로 적으세요")
+
+
 def _parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--config", help="JSON 설정 파일")
-    common.add_argument("--server-url")
-    common.add_argument("--json-dir", help="개발용: 서버 대신 디렉터리에 JSON 으로 쓴다")
-    common.add_argument("--spool-path")
+    common.add_argument("--config", type=_filled, help="JSON 설정 파일")
+    common.add_argument("--server-url", type=_filled)
+    common.add_argument("--json-dir", type=_filled, help="개발용: 서버 대신 디렉터리에 JSON 으로 쓴다")
+    common.add_argument("--spool-path", type=_filled)
     common.add_argument("-v", "--verbose", action="store_true")
 
     p = argparse.ArgumentParser(prog="swinventory-agent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -59,7 +73,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("print", parents=[common], help="수집 결과를 stdout 에 JSON 으로 출력(전송 안 함)")
     sub.add_parser("flush", parents=[common], help="스풀에 쌓인 항목만 재전송")
     run = sub.add_parser("run", parents=[common], help="주기적으로 수집·전송")
-    run.add_argument("--interval", type=float, default=3600.0, help="초 단위 주기(기본 3600)")
+    run.add_argument("--interval", type=_seconds, default=3600.0, help="초 단위 주기(기본 3600)")
     run.add_argument("--max-runs", type=int, default=None, help="이 횟수만 실행하고 종료")
     enroll = sub.add_parser("enroll", parents=[common], help="등록 토큰을 이 서버에만 쓰는 수집 토큰으로 바꿔 stdout 에 출력")
     enroll.add_argument("--token-stdin", action="store_true", required=True, help="등록 토큰을 표준 입력에서 읽는다(명령줄은 다른 사용자에게 보인다)")
