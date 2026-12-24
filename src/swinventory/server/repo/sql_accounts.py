@@ -63,6 +63,19 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
             return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.kind == "api")
                 .order_by(S.access_tokens.c.created_at.desc())).mappings()]
 
+    def get_token(self, token_id: str) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute(select(*self._token_columns()).where(S.access_tokens.c.id == token_id)).mappings().first()
+            return dict(row) if row else None
+
+    def host_tokens(self, host_id: str) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.host_id == host_id)).mappings()]
+
+    def touch_token(self, token_id: str, at: str) -> None:
+        with self._conn(write=True) as c:
+            c.execute(update(S.access_tokens).where(S.access_tokens.c.id == token_id).values(last_used_at=at))
+
     def revoke_token(self, token_id: str) -> dict[str, Any] | None:
         token = S.access_tokens.c.id == token_id
         with self.transaction(), self._conn(write=True) as c:

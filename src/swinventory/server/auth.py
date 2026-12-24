@@ -83,6 +83,7 @@ class Collector:
     host_id: str | None
     token_id: str  # DB 에 있는 토큰의 번호. 환경변수 토큰이면 빈 문자열
     address: str
+    expires_at: int | None = None  # 유닉스 시각. None 이면 만료가 없다
 
     def may_report(self, host_id: str) -> bool:
         return self.host_id is None or self.host_id == host_id
@@ -98,6 +99,7 @@ class Access:
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
     host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
     ingest: Callable[..., Collector]       # 수집 토큰. 묶인 호스트와 보낸 곳을 돌려준다
+    enrollment: Callable[..., Collector]   # 등록과 토큰 확인. 수집을 보낼 수 없는 공용(등록) 토큰도 받는다
     audited: Callable[..., Recorder]       # 변경 라우트가 감사 기록을 남길 때 쓴다
 
 
@@ -135,6 +137,7 @@ class Authenticator:
         principal = self.accounts.principal(token)
         if principal is None:
             raise _unauthorized("invalid token")
+        self.accounts.note_use(principal)
         return Caller(frozenset(self.accounts.roles_of(principal)), principal)
 
     def check(self, authorization: str | None, *roles: str) -> Caller:
@@ -153,7 +156,8 @@ class Authenticator:
 
     def access(self, trail: AuditTrail) -> Access:
         return Access(read=self.require("read"), admin=self.require("admin"), signed_in=self.require("read", "request"),
-                      caller_role=self.caller_role(), host_scope=self.host_scope(), ingest=self.ingest_credential(),
+                      caller_role=self.caller_role(), host_scope=self.host_scope(),
+                      ingest=self.collector(scoped=self.require_scoped_ingest), enrollment=self.collector(scoped=False),
                       audited=self.recorder(trail))
 
     def require(self, *roles: str) -> Callable[..., Caller]:
@@ -189,7 +193,8 @@ class Authenticator:
         def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Recorder:
             address, principal = self._address(request), caller.principal
             if principal is None:
-                return Recorder(trail, Actor("static", ADMIN_TOKEN_ACTOR_ID, "환경변수 토큰", address))
+                known = (ADMIN_TOKEN_ACTOR_ID, "환경변수 토큰") if "admin" in caller.roles else (None, "등록 토큰")
+                return Recorder(trail, Actor("static", *known, address))
             name = principal["username"] or principal["name"]
             if principal["kind"] == "api" and principal["username"]:
                 name = f"{principal['username']} ({principal['name']})"  # 같은 사람의 토큰이 여럿일 수 있다
@@ -197,12 +202,13 @@ class Authenticator:
 
         return dependency
 
-    def ingest_credential(self) -> Callable[..., Collector]:
+    def collector(self, *, scoped: bool) -> Callable[..., Collector]:
+        """수집 토큰의 주인. scoped 이면 호스트에 고정된 토큰만 받는다."""
         def dependency(request: Request, caller: Caller = Depends(self._caller)) -> Collector:
             token = self._allow(caller, ("ingest",)).principal or {}
-            if self.require_scoped_ingest and token.get("host_id") is None:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다.")
-            return Collector(token.get("host_id"), token.get("id", ""), self._address(request))
+            if scoped and token.get("host_id") is None:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "호스트별 수집 토큰이 필요합니다. 에이전트의 enroll 명령으로 이 서버를 등록하세요.")
+            return Collector(token.get("host_id"), token.get("id", ""), self._address(request), token.get("expires_at"))
 
         dependency.required_role = "ingest"
         return dependency

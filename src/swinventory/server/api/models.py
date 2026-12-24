@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from swinventory.common.hardware import clean_serial, domain_of
 from swinventory.common.models import Snapshot
@@ -20,6 +20,16 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 def has_control(text: str) -> bool:
     return bool(_CONTROL.search(text))
+
+
+def _exact_host_id(value: str) -> str:
+    """host_id 는 권한을 가르는 식별자다. 다듬어서 받으면 다른 호스트의 식별자와 같아질 수 있어 그대로 맞는 것만 받는다."""
+    if value != value.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
+        raise ValueError("host_id 에 앞뒤 공백이나 제어문자를 넣을 수 없다")
+    return value
+
+
+HostId = Annotated[str, Field(min_length=1, max_length=128), AfterValidator(_exact_host_id)]
 
 
 def strip_controls(value: Any) -> Any:

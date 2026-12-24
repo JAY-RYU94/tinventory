@@ -22,6 +22,14 @@ class HostRepository(ABC):
         """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다. at 은 지금 시각이다."""
 
     @abstractmethod
+    def latest_report(self) -> int:
+        """지금까지 받은 마지막 스냅샷 번호. first_reported_after 의 커서로 쓴다."""
+
+    @abstractmethod
+    def first_reported_after(self, cursor: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        """커서 뒤에 처음 수집된 호스트의 수와, 최근 것부터 limit 개(host_id, hostname, os_name)."""
+
+    @abstractmethod
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
 
     @abstractmethod

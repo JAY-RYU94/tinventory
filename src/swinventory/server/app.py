@@ -37,6 +37,7 @@ from swinventory.server.api import whoami as whoami_api
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import AuditTrail
 from swinventory.server.auth import ApiSettings, Authenticator
+from swinventory.server.enrollment import HostEnrollment
 from swinventory.server.mcp import install_mcp
 from swinventory.server.openapi import configure_openapi
 from swinventory.server.middleware import BodySizeLimitMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware
@@ -136,7 +137,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     access = auth.access(AuditTrail(repo, clock))
     include_router(ingest_api.build_router(IngestService(repo, clock, max_future_seconds=settings.max_future_seconds), access))
     include_router(whoami_api.build_router(access))
-    include_router(accounts_api.build_router(accounts, access, settings.require_scoped_ingest))
+    include_router(accounts_api.build_router(accounts, access))
     asset_service = AssetService(repo)
     overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours)], clock)
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
@@ -144,8 +145,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(containers_api.build_router(repo, asset_service, access, clock))
     include_router(assets_api.build_router(repo, asset_service, access, clock))
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
-    enroll_tokens = () if settings.require_scoped_ingest else settings.ingest_tokens
-    include_router(enroll_api.build_router(catalog, enroll_tokens, settings.public_url, access))
+    include_router(enroll_api.build_router(catalog, HostEnrollment(accounts), settings, access))
     include_router(network_api.build_router(repo, access, asset_service, clock))
     include_router(settings_api.build_router(repo, access, policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, access, reports))

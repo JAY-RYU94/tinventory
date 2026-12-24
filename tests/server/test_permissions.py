@@ -10,7 +10,7 @@ from tests.server.access import STATIC, api_routes, bearer, create_user, session
 from tests.server.conftest import Clock, dpkg, iface, make_snapshot
 
 PUBLIC = {("GET", "/healthz"), ("POST", "/v1/auth/login"), ("GET", "/install/{name}"), ("GET", "/download/{name}")}
-INGEST = {("POST", "/v1/ingest")}
+INGEST = {("POST", "/v1/ingest"), ("POST", "/v1/enroll"), ("GET", "/v1/ingest/identity")}
 SIGNED_IN = {("GET", "/v1/whoami"), ("GET", "/v1/auth/me"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password")}
 # 요청자가 쓰는 API. 호스트 정보를 담은 응답은 지정된 호스트로 제한된다(아래 범위 시험).
 REQUESTER = {
@@ -32,7 +32,7 @@ READ = {
     ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name:path}"), ("GET", "/v1/k8s/clusters"),
     ("GET", "/v1/k8s/clusters/{cluster_id}"), ("GET", "/v1/assets"), ("GET", "/v1/assets/summary"), ("GET", "/v1/assets/{asset_id}"),
     ("GET", "/v1/reports"), ("GET", "/v1/reports/facts"), ("GET", "/v1/reports/{report_id}"), ("GET", "/v1/vulnerability-feeds"),
-    ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"),
+    ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"),
 }
 ADMIN = {
     ("GET", "/v1/users"), ("POST", "/v1/users"), ("PATCH", "/v1/users/{user_id}"), ("GET", "/v1/tokens"), ("POST", "/v1/tokens"),
@@ -133,9 +133,11 @@ def test_approval_routes_refuse_read_only_callers(site, method, template):
     assert _call(client, method, template, bearer(STATIC["read"])).status_code == 403
 
 
-def test_collector_route_refuses_everyone_else(client, requester):
-    for headers in (bearer(STATIC["read"]), requester, session(client, "admin-a")):
-        assert _call(client, "POST", "/v1/ingest", headers).status_code == 403
+@pytest.mark.parametrize("method, template", sorted(INGEST))
+def test_collector_routes_refuse_everyone_else(site, method, template):
+    client, requester = site
+    for headers in (bearer(STATIC["read"]), bearer(STATIC["admin"]), requester):
+        assert _call(client, method, template, headers).status_code == 403
 
 
 def test_requester_sees_only_the_assigned_hosts(client, requester, clock, service):

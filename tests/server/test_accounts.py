@@ -41,7 +41,6 @@ def test_strict_ingest_requires_host_scoped_credential(repo, clock):
     client = TestClient(create_app(repo, ApiSettings(ingest_tokens=('ing-tok',), admin_tokens=('adm-tok',),
         require_scoped_ingest=True), clock=clock, env={'SWINV_JWT_SECRET': KEY}))
     assert client.post('/v1/ingest', headers=ING, json=make_snapshot().to_dict()).status_code == 403
-    assert client.post('/v1/tokens', headers=AD, json=dict(name='수집', role='ingest')).status_code == 422
 
 def test_password_login_roles_logout_and_existing_agent(client, repo):
     u = account(client)

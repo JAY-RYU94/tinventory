@@ -24,7 +24,19 @@ class AccountRepository(AccountLookup, ABC):
     def find_token(self, digest: str) -> dict[str, Any] | None: ...
 
     @abstractmethod
+    def get_token(self, token_id: str) -> dict[str, Any] | None:
+        """토큰의 정보(해시 제외)."""
+
+    @abstractmethod
     def list_tokens(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def host_tokens(self, host_id: str) -> list[dict[str, Any]]:
+        """이 호스트에 고정된 수집 토큰(만료·회수된 것 포함)."""
+
+    @abstractmethod
+    def touch_token(self, token_id: str, at: str) -> None:
+        """마지막 사용 시각을 남긴다."""
 
     @abstractmethod
     def revoke_token(self, token_id: str) -> dict[str, Any] | None:

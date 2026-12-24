@@ -22,6 +22,7 @@ AI_SETTINGS = {"base_url": "https://api.openai.com/v1", "model": "gpt", "trust_z
 # 사용자가 바꾸는 것이 없는 변경 메서드. 이유를 함께 적는다.
 EXEMPT = {
     ("POST", "/v1/ingest"): "에이전트 수집. 보낸 토큰과 주소는 스냅샷에 남는다",
+    ("POST", "/v1/enroll"): "수집 토큰으로만 부른다. 기록은 test_host_tokens.py 가 확인한다",
     ("POST", "/v1/auth/login"): "로그인 자체는 관리 변경이 아니다",
     ("POST", "/v1/auth/logout"): "자기 세션 종료",
     ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",

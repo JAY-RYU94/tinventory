@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from swinventory.server.accounts import Accounts
-from swinventory.server.api.models import has_control
+from swinventory.server.api.models import HostId
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, Caller
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
@@ -36,8 +36,8 @@ class NewToken(Input):
     name: str = Field(min_length=1, max_length=100)
     role: Literal["ingest", "read", "request", "admin"] = "read"
     user_id: str | None = Field(None, max_length=32)
-    host_id: str | None = Field(None, min_length=1, max_length=128)
-    expires_hours: int = Field(24, ge=1, le=720)
+    host_id: HostId | None = None
+    expires_hours: int | None = Field(None, ge=1, le=720, description="비우면 host_id 를 지정한 수집 토큰은 만료 없음, 나머지는 24시간")
 
 
 class Password(Input):
@@ -50,7 +50,7 @@ def bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def build_router(accounts: Accounts, access: Access, require_scoped_ingest: bool = False) -> APIRouter:
+def build_router(accounts: Accounts, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
     admin = [Depends(access.admin)]
 
@@ -114,11 +114,10 @@ def build_router(accounts: Accounts, access: Access, require_scoped_ingest: bool
     @router.get("/tokens", dependencies=admin)
     def tokens():
         users = {u["id"]: u for u in accounts.repo.list_users()}
-        now = int(accounts.clock().timestamp())
         rows = accounts.repo.list_tokens()
         for row in rows:
             user = users.get(row["user_id"])
-            row["status"] = ("회수됨" if row["revoked"] else "만료" if row["expires_at"] <= now
+            row["status"] = ("회수됨" if row["revoked"] else "만료" if not accounts.in_force(row)
                 else "계정 변경으로 무효" if row["user_id"] and (not user or not user["active"] or user["generation"] != row["generation"])
                 else "유효")
         return rows
@@ -127,10 +126,8 @@ def build_router(accounts: Accounts, access: Access, require_scoped_ingest: bool
     def new_token(body: NewToken, response: Response, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         if not body.name.strip() or any(ord(c) < 32 for c in body.name):
             raise HTTPException(422, "토큰 이름에 제어문자를 넣을 수 없습니다.")
-        if body.host_id is not None and (body.role != "ingest" or body.host_id != body.host_id.strip() or has_control(body.host_id)):
-            raise HTTPException(422, "수집 토큰에 사용할 정확한 호스트 ID를 입력하세요.")
-        if body.role == "ingest" and require_scoped_ingest and body.host_id is None:
-            raise HTTPException(422, "호스트 ID를 지정해야 수집 토큰을 발급할 수 있습니다.")
+        if body.host_id is not None and body.role != "ingest":
+            raise HTTPException(422, "호스트 ID는 수집 토큰에만 지정할 수 있습니다.")
         response.headers["Cache-Control"] = "no-store"
         with accounts.admin(bearer(authorization)):
             token = accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)

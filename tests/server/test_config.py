@@ -24,15 +24,20 @@ def test_defaults_match_the_documented_values():
 
 def test_values_are_parsed_into_types():
     c = ServerConfig.from_env({
-        **BASE, "SWINV_INGEST_TOKENS": f" {'a' * 20} , {'b' * 20},", "SWINV_REQUIRE_SCOPED_INGEST": "On", "SWINV_STALE_AFTER_HOURS": "1.5",
+        **BASE, "SWINV_INGEST_TOKENS": f" {'a' * 20} , {'b' * 20},", "SWINV_REQUIRE_SCOPED_INGEST": "Off", "SWINV_STALE_AFTER_HOURS": "1.5",
         "SWINV_TRUSTED_PROXIES": "10.0.0.1, 172.16.0.0/12,fd00::/8", "SWINV_AI_ENDPOINT_ALLOWLIST": "LLM.corp.example, gw.corp.example",
         "SWINV_PUBLIC_URL": "https://inventory.corp.example/", "SWINV_OSV_ENABLED": "no", "SWINV_OSV_EXCLUDE": "@corp/*, internal-*",
         "SWINV_PORT": "9000",
     })
-    assert c.ingest_tokens == ("a" * 20, "b" * 20) and c.require_scoped_ingest is True and c.stale_after_hours == 1.5
+    assert c.ingest_tokens == ("a" * 20, "b" * 20) and c.require_scoped_ingest is False and c.stale_after_hours == 1.5
     assert c.trusted_proxies == ("10.0.0.1", "172.16.0.0/12", "fd00::/8")
     assert c.ai_endpoint_allowlist == ("LLM.corp.example", "gw.corp.example") and c.public_url == "https://inventory.corp.example"
     assert c.osv_enabled is False and c.osv_exclude == ("@corp/*", "internal-*") and c.port == 9000
+
+
+def test_shared_token_cannot_report_unless_the_operator_allows_it():
+    """공용 토큰 하나로 다른 서버의 상태를 덮어쓸 수 있으므로 기본은 막는다."""
+    assert ServerConfig.from_env(BASE).api_settings().require_scoped_ingest is True
 
 
 @pytest.mark.parametrize("name, bad", [

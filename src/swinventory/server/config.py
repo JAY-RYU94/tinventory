@@ -217,7 +217,7 @@ class ServerConfig:
     ingest_tokens: tuple[str, ...] = _env(Tokens("SWINV_INGEST_TOKENS"))
     read_tokens: tuple[str, ...] = _env(Tokens("SWINV_READ_TOKENS"))
     admin_tokens: tuple[str, ...] = _env(Tokens("SWINV_ADMIN_TOKENS"))
-    require_scoped_ingest: bool = _env(Flag("SWINV_REQUIRE_SCOPED_INGEST", False))
+    require_scoped_ingest: bool = _env(Flag("SWINV_REQUIRE_SCOPED_INGEST", True))
     stale_after_hours: float = _env(Number("SWINV_STALE_AFTER_HOURS", 48.0, low=0.1, high=8760.0))
     max_body_bytes: int = _env(Number("SWINV_MAX_BODY_BYTES", 32 * 1024 * 1024, low=1024, high=1024 ** 3))
     max_future_seconds: int = _env(Number("SWINV_MAX_FUTURE_SECONDS", 300, low=0, high=86_400))

@@ -69,6 +69,7 @@ snapshots = Table(
     Column("collected", Text, nullable=False, default="[]"),
     Column("errors", Text, nullable=False, default="{}"),
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
+    sqlite_autoincrement=True,  # 등록 화면이 번호를 커서로 쓴다. SQLite 도 지운 번호를 다시 쓰지 않게 한다
 )
 
 host_kernel_state = Table(
@@ -255,8 +256,12 @@ access_tokens = Table("access_tokens", metadata,
     Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
     Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
-    Column("created_at", _TS, nullable=False), Column("expires_at", Integer, nullable=False),
-    Column("revoked", Boolean, nullable=False))
+    Column("created_at", _TS, nullable=False),
+    Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
+    Column("revoked", Boolean, nullable=False),
+    Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
+    Column("last_used_at", _TS))
+Index("ix_access_tokens_host", access_tokens.c.host_id)
 login_attempts = Table("login_attempts", metadata,
     Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
 

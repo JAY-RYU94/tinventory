@@ -62,6 +62,20 @@ class SqlHostMethods(SqlMethods, HostRepository):
                 out["snapshots"] = c.execute(delete(s).where(s.c.collected_at < snapshots_before)).rowcount
         return out
 
+    def latest_report(self) -> int:
+        with self._conn() as c:
+            return c.execute(select(func.max(S.snapshots.c.id))).scalar() or 0
+
+    def first_reported_after(self, cursor: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        h, s, earlier = S.hosts, S.snapshots, S.snapshots.alias()
+        new = (select(s.c.host_id, func.min(s.c.id).label("first_id")).where(
+            s.c.id > cursor, ~exists().where(earlier.c.host_id == s.c.host_id, earlier.c.id <= cursor)).group_by(s.c.host_id).subquery())
+        with self._conn() as c:
+            total = c.execute(select(func.count()).select_from(new)).scalar_one()
+            rows = c.execute(select(h.c.host_id, h.c.hostname, h.c.os_name).join(new, new.c.host_id == h.c.host_id)
+                             .order_by(new.c.first_id.desc()).limit(limit)).mappings() if total else ()
+            return total, [dict(row) for row in rows]
+
     @staticmethod
     def _tags_for(c: Connection, host_ids: list[str]) -> dict[str, dict[str, str]]:
         out: dict[str, dict[str, str]] = defaultdict(dict)
