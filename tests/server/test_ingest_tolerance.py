@@ -309,6 +309,7 @@ def test_a_collector_has_one_outcome_even_if_the_agent_reports_several(client):
     shown = detail(client)
     assert len(shown["packages"]) == 1, "실패라고 한 수집기는 동기화하지도 비우지도 않는다"
     assert {r["source"]: r["state"] for r in shown["source_freshness"]} == {"software.dpkg": "failed", "os": "ok", "kernel": "ok"}
+    assert client.get("/v1/events", headers=READ).json() == [], "성공한 수집기를 꺼진 것으로도 기록하지 않는다"
 
 
 def test_long_agent_version_is_cut(client):
