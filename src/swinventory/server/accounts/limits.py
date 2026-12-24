@@ -31,7 +31,7 @@ log = logging.getLogger("swinventory.server")
 
 @dataclass(frozen=True)
 class Counter:
-    """실패를 세는 단위 하나. subject 는 비밀번호가 바뀐 사용자의 횟수를 한꺼번에 지울 때 쓴다."""
+    """실패를 세는 단위 하나. subject 는 주소마다 나눠 센 한 사용자의 횟수를 한꺼번에 지울 때 쓴다."""
 
     key: str
     subject: str
@@ -79,11 +79,11 @@ class LoginLimits(AccountPart):
 
     @staticmethod
     def _confirmation(username: str) -> Counter:
-        return Counter(_digest("confirmation", username), _digest("user", username), MAX_PER_CONFIRMATION)
+        return Counter(_digest("confirmation", username), "", MAX_PER_CONFIRMATION)
 
     @staticmethod
     def _codes(username: str) -> Counter:
-        return Counter(_digest("code", username), _digest("user", username), MAX_CODE_GUESSES)
+        return Counter(_digest("code", username), "", MAX_CODE_GUESSES)
 
     def refusal(self, username: str, address: str) -> HTTPException | None:
         return self._refusal(self._by_address(address), self._here(username, address))
@@ -139,9 +139,17 @@ class LoginLimits(AccountPart):
         """이 주소에서 이 ID 로 틀린 것만 잊는다. 주소의 횟수까지 지우면 계정 하나로 남의 비밀번호를 끝없이 시험할 수 있다."""
         self.repo.clear_login_failures(self._here(username, address).key)
 
-    def forget(self, username: str) -> None:
-        """비밀번호가 바뀌면 옛 비밀번호로 틀린 횟수는 뜻이 없다. 모든 주소에서 다시 시도할 수 있다."""
+    def password_changed(self, username: str) -> None:
+        """옛 비밀번호로 틀린 횟수는 뜻이 없다. 모든 주소에서 다시 시도할 수 있다.
+
+        코드와 본인 확인의 횟수는 남긴다. 지우면 비밀번호를 아는 사람이 비밀번호를 바꿔 가며 코드를 끝없이 시험할 수 있다."""
         self.repo.clear_user_login_failures(_digest("user", username))
+
+    def forgive(self, username: str) -> None:
+        """관리자가 초기화해 준 사용자는 막혀 있던 것도 모두 풀린다."""
+        self.password_changed(username)
+        for counter in (self._confirmation(username), self._codes(username)):
+            self.repo.clear_login_failures(counter.key)
 
 
 class TokenGuesses:

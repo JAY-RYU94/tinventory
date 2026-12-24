@@ -13,7 +13,7 @@ from swinventory.server.accounts import passwords
 from swinventory.server.api import accounts as accounts_api
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo import schema as S
-from tests.server.access import PASSWORD, STATIC, bearer, create_user, session
+from tests.server.access import PASSWORD, STATIC, bearer, change_password, create_user, session
 from tests.server.kdf import slow_kdf
 from tests.server.live import live_server
 
@@ -150,15 +150,20 @@ def test_refusal_tells_when_to_try_again(app, clock, pauses):
     assert login(client).status_code == 200
 
 
-def test_reset_password_opens_every_address(app, pauses):
+@pytest.mark.parametrize("by", ["admin", "owner"])
+def test_a_new_password_opens_every_address(app, pauses, by):
     client = TestClient(app)
+    alice = session(client, "alice")
     places = [HOME, OFFICE, "203.0.113.5"]
     for address in places:
         fail(at(app, address), 5)
         assert login(at(app, address)).status_code == 429
     fail(at(app, HOME), 5, "nobody")
-    (user,) = client.get("/v1/users", headers=ADMIN).json()
-    assert client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": NEW_PASSWORD}).status_code == 200
+    if by == "admin":
+        (user,) = client.get("/v1/users", headers=ADMIN).json()
+        assert client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": NEW_PASSWORD}).status_code == 200
+    else:
+        change_password(client, alice, PASSWORD, NEW_PASSWORD)
     pauses.clear()
     assert [login(at(app, address), password=NEW_PASSWORD).status_code for address in places] == [200, 200, 200]
     assert pauses == [], "ID 전체의 대기도 함께 풀린다"

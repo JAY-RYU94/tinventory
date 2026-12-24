@@ -71,8 +71,6 @@ class OwnAccount(AccountPart):
         """계정이 바뀌면 세대를 올려 이미 나간 토큰을 모두 무효로 만든다."""
         values = {**values, "generation": user["generation"] + 1}
         self.repo.update_user(user["id"], values)
-        if "password_hash" in values:
-            self.limits.forget(user["username"])
         return {**user, **values}
 
     def _end(self, sessions: list[dict[str, Any]], record: Recorder) -> int:
@@ -213,6 +211,7 @@ class OwnAccount(AccountPart):
             if not user["must_change_password"]:
                 values["previous_password_hash"] = user["password_hash"]
             changed = self._save(user, values)
+            self.limits.password_changed(user["username"])
             record("user.password_change", "user", user["id"], after={"username": user["username"], "password": "변경"})
             return self._start_session(changed, origin)
 

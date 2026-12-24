@@ -109,8 +109,10 @@ class Accounts(OwnAccount):
             if before["active"] and before["role"] == "admin" and (values.get("active") is False or values.get("role", "admin") != "admin"):
                 if sum(u["active"] and u["role"] == "admin" for u in self.repo.list_users()) <= 1:
                     raise HTTPException(409, "마지막 활성 관리자는 권한을 내리거나 비활성화할 수 없습니다.")
-            if "password" in changes and not before["must_change_password"]:
-                values["previous_password_hash"] = before["password_hash"]
+            if "password" in changes:
+                self.limits.forgive(before["username"])
+                if not before["must_change_password"]:
+                    values["previous_password_hash"] = before["password_hash"]
             after = self._save(before, values)
             record("user.update", "user", user_id, before={k: before[k] for k in _AUDITED},
                    after={**{k: after[k] for k in _AUDITED}, **({"password": "초기화"} if "password" in changes else {})})
@@ -141,7 +143,7 @@ class Accounts(OwnAccount):
             if user["mfa_enabled_at"] is None:
                 raise HTTPException(409, "이 사용자는 다중 인증을 켜지 않았습니다.")
             self.mfa.turn_off(user)
-            self.limits.forget(user["username"])
+            self.limits.forgive(user["username"])
             record("user.mfa_reset", "user", user_id, after={"username": user["username"]})
             self._end(self.tokens.sessions(user_id), record)
 
