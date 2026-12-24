@@ -41,8 +41,8 @@ class Job(ABC):
         """작업을 끝까지 한다. 긴 작업은 트랜잭션 밖에서 progress 를 불러 진행 상황을 남긴다."""
 
 
-class _Superseded(Exception):
-    """신호가 끊긴 사이 다른 실행이 이 작업을 넘겨받았다."""
+class _Superseded(BaseException):
+    """신호가 끊긴 사이 다른 실행이 이 작업을 넘겨받았다. 단계별 실패를 넘기고 계속하는 작업도 여기서는 멈춰야 한다."""
 
 
 def _in_thread(work: Callable[[], None]) -> None:
@@ -65,16 +65,25 @@ class JobRunner:
 
     def start(self, job: Job, actor_name: str) -> bool:
         """백그라운드에서 시작한다. 이미 실행 중이면 False. 진행 상황과 결과는 status() 로 본다."""
+        begin = self.reserve(job, actor_name)
+        if begin is not None:
+            begin()
+        return begin is not None
+
+    def reserve(self, job: Job, actor_name: str) -> Callable[[], None] | None:
+        """실행 권리만 얻고, 백그라운드에서 시작하는 함수를 돌려준다. 이미 실행 중이면 None.
+
+        권리는 호출자의 트랜잭션에 들어가므로 감사 기록과 함께 남길 수 있다. 돌려준 함수는 커밋한 뒤에 부른다."""
         owner = self._claim(job, actor_name)
-        if owner:
-            self._spawn(lambda: self._finish(job, owner))
-        return owner is not None
+        return None if owner is None else lambda: self._spawn(lambda: self._finish(job, owner))
 
     def status(self) -> list[dict[str, Any]]:
         """작업별 마지막 실행. 신호가 끊긴 실행은 interrupted 로 보인다."""
-        stale = self._stale_before()
-        return [{**row, "state": "interrupted" if row["state"] == "running" and row["heartbeat_at"] < stale else row["state"]}
-                for row in self._repo.list_jobs()]
+        stale, found = self._stale_before(), []
+        for row in self._repo.list_jobs():
+            del row["owner"]
+            found.append({**row, "state": "interrupted"} if row["state"] == "running" and row["heartbeat_at"] < stale else row)
+        return found
 
     def _stale_before(self) -> str:
         return normalize_ts(self._clock() - self._lease)
@@ -106,8 +115,6 @@ class JobRunner:
         try:
             with self._repo.without_time_limit():
                 return job.run(progress)
-        except _Superseded:
-            raise
         except Exception:  # noqa: BLE001 - 원인은 로그에만 남긴다. 예외 문구에는 주소나 값이 들어 있을 수 있다
             log.exception("%s 실패", job.title)
             return JobResult("failed", error="예상하지 못한 오류입니다. 서버 로그를 확인하세요.")

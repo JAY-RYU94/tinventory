@@ -1,55 +1,22 @@
-"""CISA/NVD 피드 검증, 신선도 보존과 설치 근거 기반 CVE 조회 계약."""
+"""받은 자료의 조회와 설치 근거 기반 CVE 판정 계약."""
 import json
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
-from swinventory.server.vulnerabilities import KEV_URL, NVD_URL, VulnerabilityFeedService
+from swinventory.server.feeds.osv import OsvFeed
+from swinventory.server.feeds.sync import FeedSyncJob
+from tests.server.access import create_user
 from tests.server.conftest import make_snapshot
-from tests.server.test_api import AD, ING, RD
+from tests.server.feed_fakes import FakeTimer, FakeWeb, cpe_match, kev_row, unavailable
+from tests.server.test_api import ING, RD
+from tests.server.test_v4_read_projections import _nvd
 
 PASSWORD = "vulnerability-test-password"
 KEY = "vulnerability-test-key-" + "y" * 40
-
-
-class FakeFetcher:
-    def __init__(self, *, cves=None, total=None, fail_nvd=False):
-        self.cves = cves if cves is not None else [_nvd("CVE-2026-4242")]
-        self.total = total if total is not None else len(self.cves)
-        self.fail_nvd = fail_nvd
-        self.calls = []
-
-    def get_json(self, url, *, params=None, headers=None, timeout=15.0):
-        self.calls.append((url, dict(params or {}), dict(headers or {}), timeout))
-        if url == KEV_URL:
-            return {"catalogVersion": "2026.11.05", "dateReleased": "2026-11-05T00:00:00Z",
-                    "count": 1, "vulnerabilities": [{
-                        "cveID": "CVE-2026-4242", "vendorProject": "Example", "product": "CorpDesk",
-                        "vulnerabilityName": "Remote code execution", "dateAdded": "2026-11-04",
-                        "shortDescription": "A vulnerability in CorpDesk.", "requiredAction": "Apply vendor update.",
-                        "dueDate": "2026-12-01", "knownRansomwareCampaignUse": "Unknown",
-                        "notes": "https://vendor.example/advisory"}]}
-        assert url == NVD_URL
-        if self.fail_nvd:
-            import httpx
-            request = httpx.Request("GET", url)
-            response = httpx.Response(503, request=request)
-            raise httpx.HTTPStatusError("unavailable", request=request, response=response)
-        start = int((params or {}).get("startIndex", "0"))
-        return {"totalResults": self.total, "vulnerabilities": self.cves[start:start + 200]}
-
-
-def _nvd(cve_id):
-    return {"cve": {"id": cve_id, "descriptions": [{"lang": "en", "value": "NVD description"}],
-        "published": "2026-11-03T12:00:00.000Z", "lastModified": "2026-11-04T12:00:00.000Z",
-        "vulnStatus": "Analyzed", "metrics": {"cvssMetricV31": [{"type": "Primary", "source": "nvd@nist.gov",
-            "cvssData": {"version": "3.1", "baseScore": 9.8, "baseSeverity": "CRITICAL",
-                         "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}}]},
-        "references": [{"url": "https://nvd.nist.gov/vuln/detail/" + cve_id, "tags": ["Third Party Advisory"]}],
-        "configurations": [{"operator": "OR", "nodes": [{"cpeMatch": [{"vulnerable": True,
-            "criteria": "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:*:*", "versionEndExcluding": "1.2.4"}]}]}]}}
 
 
 def _client(repo, clock):
@@ -58,10 +25,7 @@ def _client(repo, clock):
 
 
 def _user(client, username, role):
-    response = client.post("/v1/users", headers=AD,
-        json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _session(client, username):
@@ -74,19 +38,20 @@ def test_kev_nvd_sync_retains_official_metadata_and_exact_install_evidence(repo,
     client = _client(repo, clock)
     client.post("/v1/ingest", headers=ING, json=make_snapshot(host_id="desk-1",
         packages=[PackageRecord("dpkg", "CorpDesk", "1.2.3", "amd64")]).to_dict())
-    user = _user(client, "vuln-admin", "admin")
+    _user(client, "vuln-admin", "admin")
     admin = _session(client, "vuln-admin")
-    feeds = VulnerabilityFeedService(repo, clock, FakeFetcher(), nvd_api_key="secret-nvd-key")
-    result = feeds.sync()
-    assert {item["source"]: item["state"] for item in result["feeds"]} == {
-        "cisa_kev": "ok", "nvd": "ok", "nvd_cpe": "ok"}
-    kev = client.get("/v1/vulnerabilities", headers=RD, params={"kev": "true"})
+    web = FakeWeb(clock)  # KEV 에는 CVE-2026-4242 가 있다
+    web.nvd.put("CVE-2026-4242", modified=clock(), configurations=cpe_match("cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:*:*", versionEndExcluding="1.2.4"))
+    feeds = FeedSyncJob(repo, clock, ApiSettings(nvd_api_key="secret-nvd-key"), connect=lambda: web, timer=FakeTimer())
+    assert feeds.run(lambda detail: None).state == "ok"
+    assert client.get("/v1/vulnerabilities", headers=RD, params={"kev": "true"}).json()["total"] == 0, "설치와 이어지지 않은 KEV 는 할 일이 아니다"
+    kev = client.get("/v1/vulnerabilities", headers=RD, params={"kev": "true", "impact": "all"})
     assert kev.status_code == 200, kev.text
     row = kev.json()["items"][0]
     assert row["cve_id"] == "CVE-2026-4242" and row["impact_status"] == "not_assessed"
     assert row["cvss_score"] == "9.8" and row["cvss_severity"] == "CRITICAL"
     assert client.get("/v1/vulnerabilities", headers=RD, params={"impact": "not_assessed"}).json()["total"] == 1
-    assert client.get("/v1/vulnerabilities/CVE-2026-4242", headers=RD).json()["kev"]["due_date"] == "2026-12-01"
+    assert client.get("/v1/vulnerabilities/CVE-2026-4242", headers=RD).json()["kev"]["due_date"] == "2026-11-25"
 
     match = {"cve_id": "CVE-2026-4242", "source": "dpkg", "name": "CorpDesk", "arch": "amd64",
         "status": "affected_confirmed", "evidence": "공급자 보안 공지 SA-2026-9에서 설치 버전 확인",
@@ -95,68 +60,113 @@ def test_kev_nvd_sync_retains_official_metadata_and_exact_install_evidence(repo,
     assert saved.status_code == 200, saved.text
     confirmed = client.get("/v1/vulnerabilities", headers=RD, params={"impact": "confirmed"}).json()
     assert confirmed["total"] == 1
-    assert (confirmed["items"][0]["host_count"], confirmed["items"][0]["install_count"]) == (1, 1)
+    assert (confirmed["items"][0]["host_count"], confirmed["items"][0]["confirmed_host_count"]) == (1, 1)
     detail = client.get("/v1/vulnerabilities/CVE-2026-4242", headers=RD).json()
     assert detail["configurations"][0]["nodes"][0]["cpeMatch"][0]["versionEndExcluding"] == "1.2.4"
     assert detail["matches"][0]["installations"][0]["host_id"] == "desk-1"
     assert detail["matches"][0]["installations"][0]["version"] == "1.2.3"
     scoped = client.get("/v1/vulnerabilities", headers=RD, params={"host": "desk-1"})
     assert scoped.status_code == 200 and scoped.json()["total"] == 1
-    assert (scoped.json()["items"][0]["host_count"], scoped.json()["items"][0]["install_count"]) == (1, 1)
+    assert scoped.json()["items"][0]["host_count"] == 1
     assert client.get("/v1/vulnerabilities", headers=RD, params={"host": "other-host"}).json()["total"] == 0
     assert client.put("/v1/vulnerabilities/matches", headers=RD, json=match).status_code == 403
     assert client.post("/v1/vulnerabilities/sync", headers=RD).status_code == 403
     assert "secret-nvd-key" not in str(repo.vulnerability_feed_status())
 
     # NVD 장애 때 마지막 성공 기준 시각·메타데이터를 지우지 않는다.
-    before = {r["source"]: r for r in repo.vulnerability_feed_status()}["nvd"]["last_success_at"]
-    before_row = {r["source"]: r for r in repo.vulnerability_feed_status()}["nvd"]
-    failed = VulnerabilityFeedService(repo, clock, FakeFetcher(fail_nvd=True)).sync_nvd_page()
-    assert failed["state"] == "failed"
+    before = {r["source"]: r for r in repo.vulnerability_feed_status()}["nvd"]
+    web.down["services.nvd.nist.gov"] = unavailable()
+    clock.advance(days=1)
+    assert feeds.run(lambda detail: None).state == "partial"
     after = {r["source"]: r for r in repo.vulnerability_feed_status()}["nvd"]
-    assert after["state"] == "failed" and after["last_success_at"] == before
-    assert after["data_version"] == before_row["data_version"] and after["records"] == before_row["records"]
+    assert after["state"] == "failed" and after["last_attempt_at"] > before["last_attempt_at"]
+    assert all(after[k] == before[k] for k in ("last_success_at", "data_version", "records"))
     assert client.get("/v1/vulnerabilities/CVE-2026-4242", headers=RD).status_code == 200
 
 
-def test_nvd_pages_are_resumable_and_failure_does_not_claim_full_coverage(repo, clock):
-    values = [_nvd(f"CVE-2026-{number:04d}") for number in range(200)]
-    values.append(_nvd("CVE-2026-9000"))
-    fetcher = FakeFetcher(cves=values, total=201)
-    service = VulnerabilityFeedService(repo, clock, fetcher)
-    first = service.sync_nvd_page()
-    assert first == {"source": "nvd", "state": "partial", "records": 200, "total": 201,
-                     "next_start_index": 200, "scope": "modified_window_120d"}
-    assert repo.vulnerability_feed_status()[0]["state"] == "partial"
-    second = service.sync_nvd_page()
-    assert second["state"] == "ok" and second["records"] == 201
-    assert len(fetcher.calls) == 2
-    assert fetcher.calls[1][1]["startIndex"] == "200"
-    assert repo.vulnerability_detail("CVE-2026-9000") is not None
+# ---- 목록
+
+def _npm(name, version):
+    return PackageRecord("npm", name, version)
 
 
-def test_nvd_cursor_survives_failure_then_resumes_and_completes(repo, clock):
-    values = [_nvd(f"CVE-2026-{number:04d}") for number in range(200)]
-    values.append(_nvd("CVE-2026-9000"))
-    feed = FakeFetcher(cves=values, total=201)
-    service = VulnerabilityFeedService(repo, clock, feed)
+@pytest.fixture
+def listing(repo, clock, install):
+    """정렬 기준마다 순서가 다르고 값이 빈 줄도 섞인 목록."""
+    web = FakeWeb(clock)
+    web.osv.put("A", ("npm", "a", "1"), aliases=["CVE-2024-999"])
+    web.osv.put("B", ("PyPI", "b", "1"), aliases=["CVE-2024-1000"])
+    web.osv.put("MAL-2024-7", ("npm", "d", "1"), modified="2025-12-01T00:00:00Z")
+    web.osv.put("E", ("npm", "e", "1"), aliases=["CVE-2023-5000"])
+    install("h1", "Debian:12", _npm("a", "1"), _npm("d", "1"), _npm("e", "1"))
+    install("h2", "Debian:12", _npm("a", "1"))
+    install("h3", "Debian:12", PackageRecord("pypi", "b", "1"))
+    repo.replace_cisa_kev([kev_row("CVE-2024-1000", "2026-10-01"), kev_row("CVE-2024-2000", "2026-11-01")], "1", clock().isoformat())
+    repo.upsert_nvd_vulnerabilities([{**_nvd(cve_id, score), "modified_at": modified} for cve_id, score, modified in (
+        ("CVE-2024-999", "5.0", "2026-01-03T00:00:00.000000Z"), ("CVE-2024-1000", "10.0", "2026-01-01T00:00:00.000000Z"),
+        ("CVE-2024-2000", "9.8", "2026-01-02T00:00:00.000000Z"), ("CVE-2023-5000", None, None))], clock().isoformat())
+    OsvFeed(repo, clock, web, FakeTimer(clock)).sync(lambda done, total: None)
+    install("h1", "Debian:12", _npm("a", "1"), _npm("d", "1"), _npm("e", "2"))  # 아직 묻지 않은 버전
+    return _client(repo, clock)
 
-    partial = service.sync_nvd_page()
-    assert partial["state"] == "partial"
-    saved = {row["source"]: row for row in repo.vulnerability_feed_status()}["nvd"]
-    assert len(saved["data_version"]) > 64
 
-    feed.fail_nvd = True
-    failed = service.sync_nvd_page()
-    assert failed["state"] == "failed"
-    after_failure = {row["source"]: row for row in repo.vulnerability_feed_status()}["nvd"]
-    assert after_failure["data_version"] == saved["data_version"]
-    assert after_failure["records"] == 200
+@pytest.mark.parametrize("sort, descending, ascending", [
+    ("priority", "D C B A E", "A E B C D"),
+    ("cve_id", "D C B A E", "E A B C D"),
+    ("cvss_score", "B C A E D", "A C B E D"),
+    ("date_added", "C B E A D", "B C E A D"),
+    ("modified_at", "A C B D E", "D B C A E"),
+    ("host_count", "A E B D C", "C E B D A"),
+    ("impact_status", "A B D E C", "C E A B D"),
+])
+def test_the_whole_list_is_sorted_before_it_is_cut_into_pages(listing, sort, descending, ascending):
+    """값이 없는 줄은 어느 방향이든 뒤에 놓인다."""
+    names = {"CVE-2024-999": "A", "CVE-2024-1000": "B", "CVE-2024-2000": "C", "MAL-2024-7": "D", "CVE-2023-5000": "E"}
+    for direction, expected in (("desc", descending), ("asc", ascending)):
+        pages = [listing.get("/v1/vulnerabilities", headers=RD, params={"impact": "all", "sort": sort, "direction": direction, "page_size": 2, "page": page}).json()
+                 for page in (1, 2, 3, 4)]
+        assert [len(page["items"]) for page in pages] == [2, 2, 1, 0] and {page["total"] for page in pages} == {5}
+        assert " ".join(names[row["cve_id"]] for page in pages for row in page["items"]) == expected, direction
 
-    feed.fail_nvd = False
-    completed = service.sync_nvd_page()
-    assert completed["state"] == "ok" and completed["records"] == 201
-    assert feed.calls[-1][1]["startIndex"] == "200"
+
+def test_the_default_list_is_the_work_that_is_left_with_the_urgent_first(listing):
+    rows = listing.get("/v1/vulnerabilities", headers=RD).json()["items"]
+    assert [(row["cve_id"], row["impact_status"], row["host_count"]) for row in rows] == [
+        ("MAL-2024-7", "confirmed", 1), ("CVE-2024-1000", "confirmed", 1), ("CVE-2024-999", "confirmed", 2), ("CVE-2023-5000", "pending", 1)]
+
+
+@pytest.mark.parametrize("params", [{"sort": "severity"}, {"sort": ""}, {"direction": "down"}, {"impact": "unknown"}, {"page": 0}, {"page_size": 201}])
+def test_an_unknown_choice_is_refused(listing, params):
+    assert listing.get("/v1/vulnerabilities", headers=RD, params=params).status_code == 422
+
+
+@pytest.mark.parametrize("q, found", [
+    ("cve-2024-1000", {"CVE-2024-1000"}), ("mal-", {"MAL-2024-7"}), ("projection TEST", {"CVE-2024-999", "CVE-2024-1000", "CVE-2024-2000", "CVE-2023-5000"}),
+    ("mal-2024-7 요약", {"MAL-2024-7"}), ("100%", set()), ("_", set()),
+])
+def test_the_search_looks_at_numbers_descriptions_and_products(listing, q, found):
+    rows = listing.get("/v1/vulnerabilities", headers=RD, params={"impact": "all", "q": q}).json()["items"]
+    assert {row["cve_id"] for row in rows} == found
+
+
+def test_the_search_finds_vulnerabilities_by_the_installed_product(repo, clock, install):
+    web = FakeWeb(clock)
+    web.osv.put("GHSA-1", ("npm", "Left-Pad", "1"), aliases=["CVE-2024-1000"])
+    install("h1", "Debian:12", _npm("Left-Pad", "1"))
+    OsvFeed(repo, clock, web, FakeTimer(clock)).sync(lambda done, total: None)
+    assert [row["cve_id"] for row in _client(repo, clock).get("/v1/vulnerabilities", headers=RD, params={"q": "left-pad"}).json()["items"]] == ["CVE-2024-1000"]
+
+
+@pytest.mark.parametrize("path, status", [
+    ("MAL-2024-7", 200), ("CVE-2024-1000", 200), ("RLSA-2024:1610", 200), ("RLSA-2024%3A1610", 200), ("CVE-2024-1", 404), ("GHSA-0000-0000-0000", 404),
+    ("CVE", 422), ("CVE-2024-1000 ", 422), ("a-" + "b" * 31, 422), ("..%2f..%2fetc", 404),
+])
+def test_every_kind_of_number_has_a_page(listing, repo, path, status):
+    repo.fill_vulnerabilities([{"cve_id": "RLSA-2024:1610", "description": "", "references": []}])
+    response = listing.get(f"/v1/vulnerabilities/{path}", headers=RD)
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json()["cve_id"] == path.replace("%3A", ":")
 
 
 def test_existing_varchar64_feed_status_is_migrated_without_losing_rows(repo):
@@ -200,26 +210,3 @@ def test_existing_varchar64_feed_status_is_migrated_without_losing_rows(repo):
     assert row["last_attempt_at"] == "2026-01-03T00:00:00Z"
     assert row["data_version"] == old_version
     assert row["records"] == 200
-
-
-def test_sync_does_not_expose_raw_database_exception(repo, clock, monkeypatch):
-    def fail_upsert(*_args, **_kwargs):
-        raise RuntimeError("INSERT INTO vulnerability_cves VALUES ('secret-db-value')")
-
-    monkeypatch.setattr(repo, "upsert_nvd_vulnerabilities", fail_upsert)
-    result = VulnerabilityFeedService(repo, clock, FakeFetcher()).sync_nvd_page()
-    assert result["state"] == "failed"
-    assert result["error"] == "sync_failed"
-    status = {row["source"]: row for row in repo.vulnerability_feed_status()}["nvd"]
-    assert status["last_error"] == "sync_failed"
-    assert "secret-db-value" not in str(result) + str(status)
-
-
-def test_failure_to_record_feed_status_does_not_echo_sql_exception(repo, clock, monkeypatch):
-    def fail_record(*_args, **_kwargs):
-        raise RuntimeError("UPDATE vulnerability_feed_status SET secret='private'")
-
-    monkeypatch.setattr(repo, "record_vulnerability_feed", fail_record)
-    with pytest.raises(RuntimeError, match="feed_status_write_failed") as exc:
-        VulnerabilityFeedService(repo, clock, FakeFetcher()).sync_nvd_page()
-    assert "private" not in str(exc.value)

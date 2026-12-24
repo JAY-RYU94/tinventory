@@ -310,6 +310,28 @@ public class WindowsCollectorTests
     }
 
     [Fact]
+    public void Filter_drivers_listed_beside_their_adapter_are_excluded()
+    {
+        // Windows Server 2022 가 실제로 내준 이름이다. 필터 드라이버마다 어댑터와 MAC 이 같은 장치가 하나씩 더 있다
+        const string nic = "7C:ED:8D:22:53:09", nat = "00:15:5D:A8:A8:6E";
+        var p = new FakeProbe();
+        void Add(string name, string mac, params ProbeAddress[] addresses) => p.InterfaceList.Add(new ProbeInterface(name, "Ethernet", "Up", Mac(mac), addresses));
+        Add("Ethernet 3-WFP Native MAC Layer LightWeight Filter-0000", nic);
+        Add("Ethernet 3", nic, A("10.1.0.112", 20));
+        Add("Ethernet 3-QoS Packet Scheduler-0000", nic);
+        Add("Ethernet 3-WFP 802.3 MAC Layer LightWeight Filter-0000", nic, A("fe80::1", 64));
+        Add("vEthernet (nat)", nat, A("172.27.208.1", 20));
+        Add("vEthernet (nat)-WFP Native MAC Layer LightWeight Filter-0000", nat);
+        // 이름만 닮은 어댑터는 남긴다
+        Add("Ethernet 3-lab-0001", "7C:ED:8D:22:53:0A");
+        Add("Ethernet 3-lab-0002", nic, A("10.9.0.1", 24));
+        Add("Ethernet 3-lab-spare", nic);
+        Add("Ethernet 4-lab-0003", nic);
+        Assert.Equal(["Ethernet 3", "Ethernet 3-lab-0001", "Ethernet 3-lab-0002", "Ethernet 3-lab-spare", "Ethernet 4-lab-0003", "vEthernet (nat)"],
+            Run(new WinInterfaces(p)).Builder.Interfaces.Select(i => i.Name));
+    }
+
+    [Fact]
     public void Ports_are_deduped_sorted_and_udp_ephemeral_ports_are_excluded_but_tcp_is_kept()
     {
         var p = new FakeProbe();

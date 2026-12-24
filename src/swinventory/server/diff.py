@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from typing import Any, Iterable
 
 from swinventory.common.containers import split_image
@@ -96,6 +97,7 @@ class ImageDiffer(Differ):
 
     파드 이름·컨테이너 ID 는 재시작할 때마다 바뀌므로 비교 대상이 아니다 — 같은 이미지로 재시작해도 이벤트가 없다.
     종료(exited)된 컨테이너는 '실행 중인 이미지'가 아니다.
+    컨테이너의 이미지는 만들 때 정해진다. 같은 컨테이너의 이름만 달라졌으면 태그가 다른 이미지로 옮겨 간 것이라 이전 이름으로 견준다.
     """
 
     @staticmethod
@@ -109,7 +111,9 @@ class ImageDiffer(Differ):
         return {k: frozenset(v) for k, v in out.items()}
 
     def diff(self, prev: Iterable[ContainerRecord], curr: Iterable[ContainerRecord]) -> list[ChangeEvent]:
-        before, after = self._tags(prev), self._tags(curr)
+        prev = list(prev)
+        known = {(c.runtime, c.container_id): c.image for c in prev}
+        before, after = self._tags(prev), self._tags(replace(c, image=known.get((c.runtime, c.container_id), c.image)) for c in curr)
         events: list[ChangeEvent] = []
         for repo in sorted(set(before) | set(after)):
             old, new = before.get(repo), after.get(repo)

@@ -2,6 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from swinventory.server.api.containers import NAMES_KEY
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.conftest import T0, ctr, dpkg, hw, k8s, make_snapshot
 
@@ -83,6 +84,38 @@ def test_input_is_sanitized_not_rejected(client):
     assert d["k8s"]["cluster_id"] == "" and d["k8s"]["api_server"] == "" and "\x00" not in d["k8s"]["version"] and len(d["k8s"]["runtime"]) <= 32
 
 
+@pytest.mark.parametrize("address", ["https://[bad", "https://[bad]:6443", "https://10.0.0.1:port", "https://10.0.0.1:99999", "ftp://10.0.0.1", "10.0.0.1:6443",
+                                     "https://", "https://10.0.0.1 x", "https://10.0.0.1/?token=abc", "https://admin:pw@10.0.0.1:6443"])
+def test_a_server_address_that_cannot_be_used_is_emptied_and_reported(client, address):
+    push(client, make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")], k8s=k8s(CA, api=address)))
+    d = get(client, "/v1/hosts/n1")
+    assert (d["k8s"]["cluster_id"], d["k8s"]["api_server"]) == (CA, "") and d["host"]["warnings"] == {"containers": "길이나 형식이 맞지 않는 값 1건을 줄이거나 비웠습니다."}
+
+
+@pytest.mark.parametrize("address, name", [("https://k8s.example.com:6443", "k8s.example.com"), ("https://[fd00::1]:6443", "fd00::1"),
+                                           ("https://rancher.example.com/k8s/clusters/c-m-1", "rancher.example.com"), ("", "")])
+def test_usable_server_addresses_are_kept_and_name_the_cluster(client, address, name):
+    push(client, make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")], k8s=k8s(CA, api=address)))
+    (cluster,) = get(client, "/v1/k8s/clusters")
+    assert cluster["api_servers"] == [address] * bool(address) and cluster["name"] == ("aaaaaaaa" + f" ({name})" * bool(name))
+    assert get(client, "/v1/hosts/n1")["host"]["warnings"] == {}
+
+
+def test_an_unreadable_address_already_stored_does_not_hide_the_clusters(client, repo):
+    seed(client)
+    for host_id, cluster, address in (("n2", CA, "ftp://a"), ("n3", CB, "https://[bad")):
+        repo.save_k8s(host_id, k8s(cluster, api=address), "2026-11-05T00:00:00.000000Z")
+    assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")} == {CA: "aaaaaaaa (10.0.0.1)", CB: "bbbbbbbb", "": "(클러스터 미확인)"}
+    assert get(client, f"/v1/k8s/clusters/{CA}")["node_count"] == 2 and get(client, f"/v1/k8s/clusters/{CB}")["name"] == "bbbbbbbb"
+
+
+@pytest.mark.parametrize("nothing", [{}, {"cluster_id": "not-hex"}, "x"])
+def test_k8s_details_with_nothing_usable_do_not_make_the_host_a_node(client, nothing):
+    body = {**make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")]).to_dict(), "k8s": nothing}
+    assert client.post("/v1/ingest", json=body, headers=ING).status_code == 200
+    assert get(client, "/v1/hosts/n1")["k8s"] is None
+
+
 def test_more_than_5000_containers_are_capped_without_failing_the_host(client):
     body = make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")]).to_dict()
     body["containers"] = [{"container_id": f"{i:012x}", "name": f"c{i}", "image": "x:1", "state": "running"} for i in range(5100)]
@@ -116,6 +149,18 @@ def test_pod_churn_with_the_same_images_makes_no_events(client):
     push(client, make_snapshot(host_id="n1", hostname="a", containers=[ctr("web", "nginx:1.25", pod="web-1", namespace="prod", cid="aaaaaaaaaaaa")], k8s=k8s(CA)))
     push(client, make_snapshot(host_id="n1", hostname="a", at=T0.replace(hour=1), containers=[ctr("web", "nginx:1.25", pod="web-7", namespace="prod", cid="bbbbbbbbbbbb")], k8s=k8s(CA)))
     assert not [e for e in events(client, "n1") if e["event_type"].startswith("container_image")]
+
+
+def test_a_tag_that_moved_to_another_image_is_not_a_change_of_the_running_container(client):
+    """컨테이너의 이미지는 만들 때 정해진다. 같은 태그로 새로 빌드하면 돌고 있던 컨테이너는 이름을 잃고 ID 로만 보인다."""
+    def collect(hour, *containers):
+        push(client, make_snapshot(host_id="d1", hostname="a", at=T0.replace(hour=hour), containers=containers))
+        return [(e["event_type"], e["subject_key"], e["old_value"], e["new_value"]) for e in events(client, "d1") if e["event_type"].startswith("container_image")]
+    built = "team/app@sha256:" + "a" * 64
+    collect(0, ctr("app", "team/app:latest", cid="aaaaaaaaaaaa"))
+    assert collect(1, ctr("app", built, cid="aaaaaaaaaaaa")) == [] and collect(2, ctr("app", built, cid="aaaaaaaaaaaa"), ctr("app2", built, cid="cccccccccccc")) == []
+    changed = ("container_image_changed", "team/app", "sha256:aaaaaaaaaaaa", "latest")
+    assert collect(3, ctr("app", "team/app:latest", cid="bbbbbbbbbbbb")) == [changed]       # 새로 띄운 때가 바뀐 때다
 
 
 def test_exited_containers_do_not_count_as_a_running_image(client):
@@ -201,10 +246,106 @@ def test_cluster_names_are_set_by_admins_only(client):
     assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA].startswith("aaaaaaaa")
 
 
+def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch):
+    """이름은 한 설정에 함께 들어 있다. 읽고 저장하는 사이에 다른 관리자가 저장한 이름을 지우지 않는다."""
+    seed(client)
+    rename = lambda cluster, name: client.put(f"/v1/k8s/clusters/{cluster}/name", json={"name": name}, headers=AD)
+    for theirs, mine in (("개발", "운영"), ("개발 2", "운영 2")):  # 처음 저장할 때와 고쳐 저장할 때
+        before = repo.get_setting(NAMES_KEY)
+        assert rename(CB, theirs).status_code == 200
+        with monkeypatch.context() as patch:
+            patch.setattr(repo, "get_setting", lambda key: before)
+            late = rename(CA, mine)
+        assert late.status_code == 409 and "다시 저장하세요" in late.json()["detail"]
+        assert rename(CA, mine).status_code == 200
+        names = {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}
+        assert (names[CA], names[CB]) == (mine, theirs)
+
+
 def test_read_endpoints_need_a_read_token(client):
     for path in ("/v1/containers", "/v1/images", "/v1/k8s/clusters"):
         assert client.get(path).status_code == 401 and client.get(path, headers=ING).status_code == 403
         assert client.get(path, headers=RD).status_code == 200
+
+
+# --- 숫자와 그 숫자로 여는 목록 ---
+@pytest.fixture
+def mixed(client):
+    """이름이 겹치는 이미지와 모든 상태의 컨테이너. 클러스터 노드 둘, 클러스터를 못 알아낸 노드, 일반 도커 서버에 나눠 둔다."""
+    push(client, make_snapshot(host_id="n1", hostname="k8s-a1", k8s=k8s(CA), containers=[
+        ctr("web", "nginx:1.2", pod="web-1", namespace="prod"), ctr("proxy", "nginx:1.25", pod="web-1", namespace="prod", state="created"),
+        ctr("job", "busybox:1.36", pod="job-1", namespace="batch", state="exited"),
+        ctr("shell", "team/nginx:1.2", runtime="docker", state="paused"), ctr("lost", "team/nginx:1.2", namespace="tools", state="unknown")]))
+    push(client, make_snapshot(host_id="n2", hostname="k8s-a2", k8s=k8s(CA), containers=[
+        ctr("web", "nginx:1.2", pod="web-1", namespace="dev"), ctr("job", "busybox:1.36", pod="job-2", namespace="prod", state="exited")]))
+    push(client, make_snapshot(host_id="n3", hostname="k8s-x1", k8s=k8s("", ""), containers=[ctr("web", "nginx:1.2-alpine", pod="web-9", namespace="prod")]))
+    push(client, make_snapshot(host_id="d1", hostname="docker01", containers=[
+        ctr("a", "localhost:5000/nginx", runtime="docker"), ctr("b", "nginx@sha256:" + "d" * 64, runtime="docker"),
+        ctr("c", "nginx", runtime="docker", state="paused"), ctr("d", "nginx:1.2", runtime="docker", state="exited")]))
+    return client
+
+
+def _ids(rows):
+    return sorted(f"{r['host_id']} {r['name']}" for r in rows)
+
+
+def _pods(rows):
+    return len({(r["namespace"], r["pod"]) for r in rows if r["pod"]})
+
+
+def test_overview_numbers_open_lists_of_the_same_size(mixed):
+    clusters = get(mixed, "/v1/k8s/clusters")
+    assert get(mixed, "/v1/overview")["containers"] == {"cluster_count": 2, "node_count": 3, "running_container_count": 5, "image_count": 3}
+    assert (len(clusters), sum(c["node_count"] for c in clusters)) == (2, 3)
+    assert len(get(mixed, "/v1/containers", state="running")) == 5 and len(get(mixed, "/v1/images")) == 3
+
+
+@pytest.mark.parametrize("key, containers, pods, namespaces", [
+    (CA, ["n1 lost", "n1 proxy", "n1 shell", "n1 web", "n2 web"], 2, ["dev", "prod", "tools"]), ("unknown", ["n3 web"], 1, ["prod"])])
+def test_numbers_of_a_cluster_open_lists_of_the_same_size(mixed, key, containers, pods, namespaces):
+    scope = {"cluster": key, "active": True}
+    listed, detail = get(mixed, "/v1/containers", **scope), get(mixed, f"/v1/k8s/clusters/{key}")
+    assert _ids(listed) == _ids(detail["containers"]) == containers
+    assert (detail["container_count"], detail["pod_count"], _pods(listed)) == (len(containers), pods, pods)
+    assert [n["namespace"] for n in detail["namespaces"]] == namespaces and detail["namespace_count"] == len(namespaces)
+    assert detail["image_count"] == len(detail["images"])
+    for row, where in [(n, {"namespace": n["namespace"]}) for n in detail["namespaces"]] + [(n, {"host": n["host_id"]}) for n in detail["nodes"]]:
+        opened = get(mixed, "/v1/containers", **scope, **where)
+        assert opened and (row["container_count"], row["pod_count"]) == (len(opened), _pods(opened)), where
+    (row,) = [c for c in get(mixed, "/v1/k8s/clusters") if c["cluster_id"] == detail["cluster_id"]]
+    assert row == {k: detail[k] for k in row}                                       # 목록과 상세의 숫자도 같다
+
+
+@pytest.mark.parametrize("path, scope, repos", [
+    ("/v1/images", {"active": True}, {"nginx": 6, "team/nginx": 2, "localhost:5000/nginx": 1}),
+    ("/v1/images", {"active": False}, {"nginx": 7, "team/nginx": 2, "localhost:5000/nginx": 1, "busybox": 2}),
+    (f"/v1/k8s/clusters/{CA}", {"cluster": CA, "active": True}, {"nginx": 3, "team/nginx": 2})])
+def test_numbers_of_an_image_open_lists_of_the_same_size(mixed, path, scope, repos):
+    found = get(mixed, path, **scope)
+    images = found["images"] if isinstance(found, dict) else found
+    assert {i["repo"]: i["container_count"] for i in images} == repos
+    for image in images:
+        repo, detail = image["repo"], get(mixed, f"/v1/images/{image['repo']}", **scope)
+        assert image == {k: detail[k] for k in image} and _ids(detail["containers"]) == _ids(get(mixed, "/v1/containers", image=repo, **scope))
+        for row, name in [(image, repo)] + [(t, f"{repo}{'@' if t['tag'].startswith('sha256:') else ':'}{t['tag']}") for t in image["tags"]]:
+            opened = get(mixed, "/v1/containers", image=name, **scope)
+            assert opened and (row["container_count"], row["host_count"]) == (len(opened), len({r["host_id"] for r in opened})), name
+
+
+@pytest.mark.parametrize("image, containers", [
+    ("nginx", ["d1 b", "d1 c", "d1 d", "n1 proxy", "n1 web", "n2 web", "n3 web"]), ("nginx:1.2", ["d1 d", "n1 web", "n2 web"]), ("nginx:latest", ["d1 c"]),
+    ("nginx@sha256:dddddddddddd", ["d1 b"]), ("nginx@sha256:" + "d" * 64, ["d1 b"]), ("team/nginx", ["n1 lost", "n1 shell"]),
+    ("localhost:5000/nginx", ["d1 a"]), ("localhost:5000/nginx:latest", ["d1 a"]), ("ngin", []), ("nginx:1", []), ("nginx:", []), ("localhost", [])])
+def test_the_image_condition_names_one_image(mixed, image, containers):
+    """이름의 일부로 찾는 것은 q 다. nginx:1.2 가 nginx:1.25 나 team/nginx:1.2 까지 열면 누른 숫자와 다르다."""
+    assert _ids(get(mixed, "/v1/containers", image=image)) == containers
+
+
+def test_any_collected_image_name_can_be_searched_and_opened(client):
+    name = "Registry.example.com/" + "deep/" * 70 + "App"
+    push(client, make_snapshot(host_id="d1", hostname="a", containers=[ctr("app", name + ":1.0", runtime="docker")]))
+    assert len(get(client, "/v1/containers", image=name + ":1.0")) == 1
+    assert [i["repo"] for i in get(client, "/v1/images", q="registry.EXAMPLE.com/deep")] == [name]
 
 
 # --- 개요 ---

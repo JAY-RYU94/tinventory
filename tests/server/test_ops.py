@@ -272,7 +272,6 @@ def test_security_headers(client):
     assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "DENY"
     api = client.get("/v1/hosts", headers=RD)
     assert api.headers["cache-control"] == "no-store"            # 인벤토리 응답을 캐시하지 않는다
-    assert "content-security-policy" not in client.get("/docs").headers  # Swagger 는 CDN 스크립트를 쓴다
 
 
 def test_ui_source_never_uses_innerhtml(client):

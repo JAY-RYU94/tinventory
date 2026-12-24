@@ -293,6 +293,10 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
     private static string Shorten(string name) =>
         name.Length <= MaxName ? name : $"{name[..(MaxName - 9)]}~{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..8]}";
 
+    /// <summary>Windows 는 어댑터에 붙은 필터 드라이버(WFP, QoS 등)도 "어댑터-필터 이름-0000" 이라는 장치로 함께 내준다. 어댑터 하나가 넷으로 보이고 MAC 이 바뀔 때 이벤트도 넷이 된다.</summary>
+    private static bool IsFilterOn(ProbeInterface adapter, ProbeInterface pi) =>
+        pi.Name.StartsWith(adapter.Name + "-", StringComparison.Ordinal) && pi.Name[^5] == '-' && pi.Name[^4..].All(char.IsAsciiDigit) && NetUtil.Mac(pi.Mac) == NetUtil.Mac(adapter.Mac);
+
     protected override Parsed<List<NetworkInterfaceInfo>> Parse(IReadOnlyList<ProbeInterface> raw)
     {
         var result = new List<NetworkInterfaceInfo>();
@@ -306,6 +310,7 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
                 .Select(a => $"{a.Ip}/{a.PrefixLength}").ToList();
             var mac = NetUtil.Mac(pi.Mac);
             if (mac.Length == 0 && addresses.Count == 0) continue;     // MAC 도 주소도 없는 가상 장치(isatap 등)는 식별 정보가 없는 잡음
+            if (addresses.Count == 0 && raw.Any(adapter => IsFilterOn(adapter, pi))) continue;
             var state = pi.Status switch { "Up" => "up", "Down" or "NotPresent" or "LowerLayerDown" => "down", _ => "unknown" };
             result.Add(new NetworkInterfaceInfo(Shorten(pi.Name), mac, state, addresses));
         }

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Icon } from "./workspace";
+import { inventorySort } from "./screen-state";
 import { GridFrame, GridSearch, SortableGrid } from "./ui-table";
+import { Icon } from "./workspace";
 
 export function InventoryList({
   icon, title, leading, sectionTitle, initialQuery, initialRows, searchLabel, placeholder, columns, emptyMessage,
-  loadRows, applySearch, applyFilters, filters, download, actions, before, after, renderContext, sortMemory,
+  loadRows, applySearch, applyFilters, filters, download, actions, before, after, renderContext,
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [result, setResult] = useState({ rows: initialRows, error: "" });
@@ -53,7 +54,7 @@ export function InventoryList({
     {result.error ? <GridFrame {...frame} toolbar={toolbar}>
       <div className="error" role="alert">불러오지 못했습니다: {result.error}</div>
     </GridFrame> : <SortableGrid frame={frame} toolbar={toolbar} columns={columns} rows={rows}
-      pageKey={lastQuery.current} sortMemory={sortMemory} emptyMessage={emptyMessage} />}
+      pageKey={lastQuery.current} sortMemory={inventorySort} emptyMessage={emptyMessage} />}
     {context?.notice}
     {after}
   </div>;

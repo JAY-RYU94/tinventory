@@ -1,4 +1,6 @@
 import { ActionFormDialog, EditorDialog, FormField } from "./form-controls";
+import { PRODUCT_CATEGORIES, productLabel } from "./labels";
+import { timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
 const preapprovalFields = [
@@ -6,9 +8,9 @@ const preapprovalFields = [
   ["arch", "아키텍처", 32, "미기록이면 비워 두세요"], ["version", "버전", 256, "예: 1.2.3"],
 ];
 
-export function PreapprovalDialog({ item, opener, onClose, submit, errorMessage }) {
+export function PreapprovalDialog({ item, opener, onClose, submit }) {
   return <ActionFormDialog title="중앙 사전 허용 등록" opener={opener} onClose={onClose} label="사전 허용 등록"
-    errorMessage={errorMessage} submit={(data) => submit(Object.fromEntries([...data].map(([key, value]) => [key, value.trim()])) )}>
+    submit={(data) => submit(Object.fromEntries([...data].map(([key, value]) => [key, value.trim()])) )}>
     <p className="full">네 값이 모두 일치하는 설치 항목을 모든 호스트에서 허용합니다. 이후 수집되는 호스트에도 적용됩니다.</p>
     {preapprovalFields.map(([key, label, max, placeholder]) => <FormField key={key} label={label}>
       <input type="text" name={key} required={key !== "arch"} maxLength={max} defaultValue={item[key] || ""} placeholder={placeholder} />
@@ -16,9 +18,9 @@ export function PreapprovalDialog({ item, opener, onClose, submit, errorMessage 
   </ActionFormDialog>;
 }
 
-export function ClassificationDialog({ product, categories, lastChange, opener, onClose, submit, errorMessage }) {
+export function ClassificationDialog({ product, lastChange, opener, onClose, submit }) {
   return <ActionFormDialog title={`${product.product_name || product.name} 분류`} opener={opener} onClose={onClose}
-    label="분류 저장" errorMessage={errorMessage} submit={(data) => {
+    label="분류 저장" submit={(data) => {
       const evidence = data.get("evidence").trim();
       if (!evidence) throw new Error("관리자 분류 근거를 입력하세요.");
       return submit({
@@ -28,7 +30,7 @@ export function ClassificationDialog({ product, categories, lastChange, opener, 
       });
     }}>
     <FormField label="분류"><select name="category" defaultValue={product.category}>
-      {Object.entries(categories).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      {Object.entries(PRODUCT_CATEGORIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
     </select></FormField>
     <FormField label="제품 표시명"><input name="product_name" type="text" maxLength={512} defaultValue={product.product_name || product.name} /></FormField>
     <FormField label="게시자"><input name="publisher" type="text" maxLength={255} defaultValue={product.publisher || ""} /></FormField>
@@ -40,9 +42,9 @@ export function ClassificationDialog({ product, categories, lastChange, opener, 
   </ActionFormDialog>;
 }
 
-export function ClassificationHistory({ product, rows, productLabel, time, opener, onClose }) {
+export function ClassificationHistory({ product, rows, opener, onClose }) {
   const columns = [
-    { title: "시각", sort: (row) => row.changed_at, render: (row) => time(row.changed_at) },
+    { title: "시각", sort: (row) => row.changed_at, render: (row) => timeEl(row.changed_at) },
     { title: "변경자", render: (row) => row.changed_by_name },
     { title: "이전 분류", render: (row) => productLabel(row.old_category || "미분류") },
     { title: "새 분류", render: (row) => productLabel(row.new_category) },

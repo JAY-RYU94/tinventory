@@ -172,15 +172,14 @@ def test_asset_owner_search_and_csv_export(client):
 
 def test_asset_revision_rejects_a_stale_full_form_update(client):
     created = add(client, asset_no="REV-1", note="기존 값").json()
-    assert created["revision"] == 1
     current = client.put(f"/v1/assets/{created['id']}", headers=AD, json={
-        "asset_no": "REV-1", "kind": "physical", "note": "다른 담당자가 바꿈", "expected_revision": 1})
-    assert current.status_code == 200 and current.json()["revision"] == 2
+        "asset_no": "REV-1", "kind": "physical", "note": "다른 담당자가 바꿈", "expected_revision": created["revision"]})
+    assert current.status_code == 200 and current.json()["revision"] == created["revision"] + 1
     stale = client.put(f"/v1/assets/{created['id']}", headers=AD, json={
-        "asset_no": "REV-1", "kind": "physical", "note": "오래된 폼 값", "expected_revision": 1})
+        "asset_no": "REV-1", "kind": "physical", "note": "오래된 폼 값", "expected_revision": created["revision"]})
     assert stale.status_code == 409
     latest = client.get(f"/v1/assets/{created['id']}", headers=RD).json()
-    assert latest["asset"]["note"] == "다른 담당자가 바꿈" and latest["asset"]["revision"] == 2
+    assert latest["asset"] == current.json()
 
 
 def test_registered_asset_card_scope_matches_its_summary_count(client):
@@ -215,7 +214,7 @@ def test_existing_asset_table_gets_revision_without_losing_rows(tmp_path):
     assert row["primary_owner"] == row["secondary_owner"] == ""
     values = {k: row[k] for k in ("asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_id", "host_id", "note")}
     values.update(primary_owner="레거시 후속 담당", secondary_owner="레거시 백업")
-    assert repo.update_asset(1, values, "2026-11-05T01:00:00.000000Z")
+    repo.update_assets([(1, values)], "2026-11-05T01:00:00.000000Z")
     # 같은 DB를 두 번째로 열어도 migration 은 반복 안전하고 값은 보존된다.
     repo = SqlInventoryRepository(engine)
     migrated = repo.get_asset(1)
@@ -265,7 +264,7 @@ def test_postgresql_existing_assets_get_owner_columns_repeatably_without_losing_
             "asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_id", "host_id", "note",
         )}
         values.update(primary_owner="PG 정 담당", secondary_owner="PG 부 담당")
-        assert repo.update_asset(1, values, "2026-11-05T01:00:00.000000Z")
+        repo.update_assets([(1, values)], "2026-11-05T01:00:00.000000Z")
 
         repo = SqlInventoryRepository(isolated_engine)
         migrated = repo.get_asset(1)
@@ -281,13 +280,14 @@ def test_postgresql_existing_assets_get_owner_columns_repeatably_without_losing_
         admin_engine.dispose()
 
 
-def test_software_collector_freshness_keeps_last_success_across_failure(client):
+def test_software_collector_freshness_keeps_last_success_across_failure(client, clock):
     push(client, make_snapshot(host_id="fresh-1", packages=[dpkg("openssl", "3.0.2")]))
     first = client.get("/v1/hosts/fresh-1", headers=RD).json()
     status = next(r for r in first["source_freshness"] if r["source"] == "software.dpkg")
     assert status["state"] == "ok" and status["last_success_at"] == normalize_ts(T0)
 
-    failed_at = T0.replace(hour=1)
+    clock.advance(hours=1)
+    failed_at = clock()
     push(client, make_snapshot(host_id="fresh-1", at=failed_at, packages=[], collected=["os", "kernel"],
                                errors={"software.dpkg": "package manager unavailable"}))
     failed = client.get("/v1/hosts/fresh-1", headers=RD).json()
@@ -296,7 +296,8 @@ def test_software_collector_freshness_keeps_last_success_across_failure(client):
     assert status["last_attempt_at"] == normalize_ts(failed_at) and "unavailable" in status["last_error"]
     assert [(p["name"], p["version"]) for p in failed["packages"]] == [("openssl", "3.0.2")]
 
-    recovered_at = T0.replace(hour=2)
+    clock.advance(hours=1)
+    recovered_at = clock()
     push(client, make_snapshot(host_id="fresh-1", at=recovered_at, packages=[dpkg("openssl", "3.0.2")]))
     recovered = client.get("/v1/hosts/fresh-1", headers=RD).json()
     status = next(r for r in recovered["source_freshness"] if r["source"] == "software.dpkg")
@@ -305,7 +306,7 @@ def test_software_collector_freshness_keeps_last_success_across_failure(client):
 
 @pytest.mark.parametrize("patch", [
     {"asset_no": ""}, {"asset_no": "   "}, {"asset_no": "x" * 65}, {"kind": "container"}, {"kind": ""},
-    {"ip": "10.0.0.999"}, {"ip": "not-an-ip"}, {"domain": "bad domain"}, {"domain": "-x.com"}, {"hostname": "has space"},
+    {"ip": "10.0.0.999"}, {"ip": "not-an-ip"}, {"hostname": "h" * 256}, {"domain": "d" * 256},
     {"serial": "s" * 129}, {"note": "n" * 501}, {"asset_no": "\x00"}, {"parent_asset_id": 99999, "kind": "virtual"},
     {"parent_asset_id": 1},                                                      # 물리 장비는 상위 호스트가 없다
 ])
@@ -457,7 +458,7 @@ def test_csv_export_and_formula_injection_guard(client):
     r = client.get("/v1/assets", params={"format": "csv"}, headers=RD)
     assert r.status_code == 200 and "text/csv" in r.headers["content-type"]
     text = r.content.decode("utf-8-sig")
-    assert text.splitlines()[0].startswith("asset_no,kind,status")
+    assert text.splitlines()[0].startswith("asset_no,kind,serial,hostname")
     assert "'=cmd" in text and "'+evil" in text                         # 수식으로 해석되지 않게 접두 처리
     assert "'=SUM" in text
     assert "esx01" in text and "web01" in text

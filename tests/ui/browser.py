@@ -1,15 +1,20 @@
-"""로컬과 CI에서 같은 Playwright 테스트를 실행한다."""
+"""브라우저를 띄우고 화면을 여는 도우미. 로컬과 CI에서 같은 Playwright 테스트를 실행한다."""
+import itertools
 import re
 import shutil
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+pytest.importorskip("playwright.sync_api", reason="playwright 가 설치되어 있지 않다")
+from playwright.sync_api import expect  # noqa: E402
 
-def launch_chromium(playwright):
+
+def launch_chromium(playwright, **options):
     browser = playwright.chromium
     if Path(browser.executable_path).is_file():
-        return browser.launch(headless=True)
+        return browser.launch(headless=True, **options)
     system_chrome = (
         shutil.which("google-chrome"),
         shutil.which("chromium"),
@@ -17,7 +22,7 @@ def launch_chromium(playwright):
     )
     for path in system_chrome:
         if path and Path(path).is_file():
-            return browser.launch(executable_path=path, headless=True)
+            return browser.launch(executable_path=path, headless=True, **options)
     pytest.skip("Chromium을 설치하세요: python -m playwright install chromium")
 
 
@@ -31,3 +36,104 @@ def choose_grid_option(scope, label: str, option: str | None = None, *, search: 
     if search is not None:
         scope.get_by_role("combobox", name=f"{label} 검색", exact=True).fill(search)
     scope.get_by_role("option", name=option, exact=option is not None).click()
+
+
+_seq = itertools.count(1)
+READY = "#app table, #app .server-groups, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
+LOADING = "#app > [role=status]"
+
+
+def settle(page) -> None:
+    """지금 주소의 화면이 그려질 때까지 기다린다(제목 + 표/빈 상태/오류/폼/패널)."""
+    page.evaluate("() => new Promise((done) => setTimeout(done))")   # 주소를 바꾼 직후에는 옛 화면이 그대로다. 앱이 hashchange 를 받은 뒤에 본다
+    expect(page.locator(LOADING)).to_have_count(0)
+    expect(page.locator("#app h1").first).to_be_visible()
+    expect(page.locator(READY).first).to_be_visible()
+
+
+def fresh_url(base: str, route: str) -> str:
+    """매번 새 문서로 여는 주소. 해시만 바꾸면 이전 화면이 남아 '그려졌다' 신호가 거짓이 된다."""
+    return f"{base}/?v={next(_seq)}{route}"
+
+
+def open_route(page, base: str, route: str, *, expand_inventory: bool = True) -> None:
+    page.goto(fresh_url(base, route))
+    settle(page)
+    if expand_inventory:
+        expand_groups(page)
+
+
+EXPAND_JS = """(loading) => new Promise((done, fail) => {
+  const giveUp = performance.now() + 10000;
+  setTimeout(function expand() {
+    const groups = [...document.querySelectorAll('#app details:is(.server-group, .inventory-section)')];
+    const closed = groups.filter((group) => !group.open);
+    const unfinished = groups.filter((group) => group.matches('.server-group') && !group.querySelector('.server-group-body :is(table, .empty, .error)'));
+    if (!document.querySelector(loading) && !closed.length && !unfinished.length) return done();
+    if (performance.now() > giveUp) return fail(new Error(`닫힌 묶음 ${closed.length}개, 내용이 없는 묶음 ${unfinished.length}개`));
+    for (const group of closed) group.querySelector(':scope > summary').click();
+    setTimeout(expand, 20);
+  });
+})"""
+
+
+def expand_groups(page) -> None:
+    """모든 묶음을 펼치고 내용이 그려질 때까지 기다린다. 그 사이 화면이 새로 그려지면 새 화면의 묶음을 다시 편다."""
+    page.evaluate(EXPAND_JS, LOADING)
+
+
+SPILLED_CELLS_JS = """() => {
+  const spilled = [];
+  for (const cell of document.querySelectorAll('#app table th, #app table td')) {
+    const box = cell.getBoundingClientRect(), texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let text; (text = texts.nextNode());) {
+      if (!text.data.trim() || text.parentElement.closest('.sr-only')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      if (!range.getClientRects().length) continue;                       // 접힌 메뉴처럼 그려지지 않은 글자
+      let { left, right } = range.getBoundingClientRect();
+      for (let el = text.parentElement; el !== cell; el = el.parentElement) {
+        if (getComputedStyle(el).overflowX === 'visible') continue;
+        const clip = el.getBoundingClientRect();
+        left = Math.max(left, clip.left); right = Math.min(right, clip.right);
+      }
+      if (left < box.left - 1 || right > box.right + 1) spilled.push([text.data.trim(), Math.round(box.width), Math.round(right - box.right)]);
+      if (/^\\d{4}-\\d\\d-\\d\\d /.test(text.data)) {
+        range.setEnd(text, 10);
+        if (range.getClientRects().length > 1) spilled.push([text.data, Math.round(box.width), 0]);
+      }
+    }
+  }
+  return spilled;
+}"""
+
+
+def log_in(page, username: str, password: str) -> None:
+    page.get_by_label("ID", exact=True).fill(username)
+    page.get_by_label("비밀번호", exact=True).fill(password)
+    page.get_by_role("button", name="로그인", exact=True).click()
+
+
+def spilled_cells(page) -> list[list]:
+    """글자가 옆 칸과 겹치거나 날짜 중간에서 줄이 바뀐 표 칸: [글자, 칸의 너비, 넘친 폭]"""
+    return page.evaluate(SPILLED_CELLS_JS)
+
+
+def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
+    """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
+    with page.expect_request(lambda r: "format=csv" in r.url) as info:
+        page.get_by_role("button", name=button).click()
+    return parse_qs(urlparse(info.value.url).query)
+
+
+def hash_query(page) -> dict[str, list[str]]:
+    frag = page.evaluate("() => location.hash")
+    return parse_qs(frag.split("?", 1)[1]) if "?" in frag else {}
+
+
+def press_and_wait_for_rerender(page, control, key: str) -> None:
+    """키를 누르고, 그 컨트롤이 다시 그려질 때까지(옛 요소가 DOM 에서 빠질 때까지) 기다린다. 눌린 직후의 옛 요소는 '체크됨·초점 있음'이라
+    기다리지 않으면 다시 그리기 전에 단언이 먼저 통과하고, 다음 키가 사라지는 중인 화면(초점이 body)에 들어가 간헐적으로 실패한다."""
+    control.evaluate("el => { el.dataset.beforeRender = '1'; }")
+    page.keyboard.press(key)
+    expect(page.locator("[data-before-render]")).to_have_count(0)

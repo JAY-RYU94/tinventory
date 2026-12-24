@@ -1,10 +1,18 @@
 """여러 영역의 쿼리가 공유하는 검색·정렬 규칙."""
 from __future__ import annotations
 
+import functools
 import ipaddress
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
-from sqlalchemy import Connection, Table
+from sqlalchemy import CTE, JSON, ColumnElement, Connection, String, Table, column, func, literal, select
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.engine import Result
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy.types import TypeEngine
 
 
 def upsert(conn: Connection, table: Table):
@@ -12,8 +20,47 @@ def upsert(conn: Connection, table: Table):
     return (postgresql if conn.dialect.name == "postgresql" else sqlite).insert(table)
 
 
+class _Elements(FunctionElement[str]):
+    """JSON 배열을 담은 바인드 하나를 행으로 푸는 하위 쿼리."""
+
+    inherit_cache = True
+
+
+@compiles(_Elements, "sqlite")
+def _sqlite_elements(element, compiler, **kw) -> str:
+    return f"(SELECT value FROM json_each({compiler.process(element.clauses, **kw)}))"
+
+
+@compiles(_Elements, "postgresql")
+def _postgresql_elements(element, compiler, **kw) -> str:
+    return f"(SELECT jsonb_array_elements_text(CAST({compiler.process(element.clauses, **kw)} AS JSONB)))"
+
+
+def one_of(column: ColumnElement[str], values: Iterable[str]) -> ColumnElement[bool]:
+    """column IN (values). 값의 수가 호스트 수를 따라가는 곳에 쓴다: 바인드 하나에 모두 담아 쿼리의 변수 수 한도에 걸리지 않는다."""
+    return column.op("IN", is_comparison=True)(_Elements(json.dumps(list(values))))
+
+
+def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]], rows: Iterable[Sequence[Any]]) -> CTE:
+    """파이썬에서 만든 표를 쿼리 안에서 쓴다. 값마다 바인드 변수를 두면 행 수만큼 SQL 이 길어져, 열마다 배열 하나나 전체를 JSON 하나로 보낸다."""
+    listed = list(rows)
+    if conn.dialect.name == "postgresql":  # 배열이면 플래너가 행 수를 알고 조인 순서를 고른다
+        arrays = [literal([row[index] for row in listed], postgresql.ARRAY(kind)) for index, kind in enumerate(columns.values())]
+        return select(func.unnest(*arrays).table_valued(*(column(label, kind) for label, kind in columns.items()), name=f"{name}_rows")
+                      .render_derived()).cte(name)
+    values = func.json_each(literal(listed, JSON)).table_valued(column("value", JSON), name=f"{name}_rows").c.value
+    return select(*((values[index].as_string() if kind is String else values[index].as_integer()).label(label)
+                    for index, (label, kind) in enumerate(columns.items()))).cte(name).prefix_with("MATERIALIZED")  # 없으면 조인하는 행마다 JSON 을 다시 푼다
+
+
 def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def as_dicts(rows: Result) -> list[dict]:
+    """행을 dict 로. mappings() 의 행을 하나씩 dict() 로 바꾸는 것보다 몇 배 빨라, 호스트 수만큼 커지는 목록에 쓴다."""
+    names = tuple(rows.keys())
+    return [dict(zip(names, row)) for row in rows]
 
 
 def ip_sort_key(address: str) -> tuple[int, int]:
@@ -21,6 +68,7 @@ def ip_sort_key(address: str) -> tuple[int, int]:
     return ip.version, int(ip)
 
 
+@functools.lru_cache(maxsize=4096)  # 서버가 수만 대여도 바인딩 주소는 몇 가지뿐이다
 def bind_sort_key(bind: str) -> tuple[int, int]:
     """바인딩 주소의 정렬 키(IP 체계 → 숫자값). SQL 문자열 정렬은 DB 콜레이션마다 달라('::' 와 '0.0.0.0' 의 순서가 PG/SQLite 에서 반대) 파이썬에서 정렬한다."""
     try:

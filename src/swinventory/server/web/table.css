@@ -47,19 +47,22 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-column .icon { width: 13px; height: 13px; }
 .grid-column-label { display: inline-flex; align-items: center; gap: 5px; }
 .grid-column button.sort {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 23px;
+  position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 23px;
   padding: 0; border: 0; background: transparent; color: inherit; font: inherit; white-space: nowrap; cursor: pointer;
 }
 .grid-column button.sort:hover, .grid-column[aria-sort] button.sort { color: var(--text); }
-.sort .arrow { font-size: 10px; }
-.sort .arrow:empty { display: none; }
-.sort:hover .arrow:empty, .sort:focus-visible .arrow:empty { display: inline; }
-.sort .arrow:empty::before { content: "↕"; }
-.data-grid time { white-space: nowrap; }
+/* 화살표는 칸의 여백 안에 겹쳐 둔다. 자리를 차지하면 올리거나 누를 때마다 열 너비가 바뀌어 단추가 마우스 밑에서 밀려나고 클릭이 사라진다. */
+.sort .arrow {
+  position: absolute; inset-inline-start: 100%; width: var(--grid-cell-padding); overflow: hidden; font-size: 10px; text-align: center;
+}
+.sort:is(:hover, :focus-visible) .arrow:empty::before { content: "↕"; }
+.data-grid:not(.grid-fixed) time { white-space: nowrap; } /* 너비를 정해 둔 표에서는 날짜와 시각 사이에서 줄을 바꾼다 */
 .data-grid a:not(.badge) { text-decoration: none; }
 .data-grid a.record-link, .data-grid .grid-value:first-child > a:not(.badge) { color: var(--text); font-weight: 600; }
 .data-grid a:hover, .data-grid a:focus-visible { color: var(--accent); text-decoration: underline; }
 .data-grid .grid-value .badge { padding: 1px 5px; font-size: 11px; line-height: 1.4; }
+.flag-badges { color: var(--warn); font-size: 11px; white-space: nowrap; }
+.flag-badges .badge + .badge { margin-inline-start: 3px; }
 .grid-value .workflow-state {
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 5px; border-radius: 4px;
   background: var(--toolbar-bg); font-size: 11px; line-height: 1.5;

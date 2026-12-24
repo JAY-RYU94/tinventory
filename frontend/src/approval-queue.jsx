@@ -1,4 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { SubmitAccessNote } from "./approval-actions";
+import { batchSecuritySummary, batchStatusSummary } from "./approval-detail";
+import { IMPACT_STATUS, labelOptions, REQUEST_STATUS } from "./labels";
+import { FilterChip } from "./list-controls";
+import { enc, hashOf, replaceQuery } from "./navigation";
+import { api, canSubmitSoftware, errMsg } from "./session";
+import { deadlineEl } from "./time";
 import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortableGrid, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
 
@@ -13,7 +20,7 @@ function queueQuery(filters) {
   };
 }
 
-function getQueue(api, filters) {
+function getQueue(filters) {
   const args = queueQuery(filters);
   const params = new URLSearchParams({ page: String(filters.page), page_size: String(pageSize), scope: filters.scope });
   for (const key of ["q", "host", "status", "security_impact", "sort"]) {
@@ -44,10 +51,7 @@ export function RequestHostPicker({ hosts, href, emptyMessage }) {
   </div>;
 }
 
-export function ApprovalQueue({
-  initialFilters, allowedScopes, canSubmit, accessHint, api, errorMessage, hashOf, replaceQuery,
-  requestStatuses, impacts, href, statusSummary, securitySummary, compactTime,
-}) {
+export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
   const [filters, setFilters] = useState(initialFilters);
   const currentFilters = useRef(filters);
   const [search, setSearch] = useState(filters.q);
@@ -61,20 +65,20 @@ export function ApprovalQueue({
   useEffect(() => {
     let active = true;
     setResult((previous) => ({ ...previous, loading: true, error: "" }));
-    getQueue(api, filters).then((next) => {
+    getQueue(filters).then((next) => {
       if (active) setResult({ ...next, loading: false, error: "" });
     }).catch((error) => {
-      if (active) setResult({ items: [], total: 0, error: errorMessage(error), loading: false });
+      if (active) setResult({ items: [], total: 0, error: errMsg(error), loading: false });
     });
     return () => { active = false; };
-  }, [api, errorMessage, filters]);
+  }, [filters]);
   useEffect(() => {
     if (!filters.host) return;
     let active = true;
-    api(`/v1/hosts/${encodeURIComponent(filters.host)}`)
+    api(`/v1/hosts/${enc(filters.host)}`)
       .then((host) => { if (active) setHostInfo(host); }).catch(() => { if (active) setHostInfo(null); });
     return () => { active = false; };
-  }, [api, filters.host]);
+  }, [filters.host]);
   useEffect(() => () => clearTimeout(searchTimer.current), []);
 
   function apply(patch) {
@@ -93,11 +97,11 @@ export function ApprovalQueue({
         <span className="batch-queue-sub">{row.host?.asset_no || "자산 미등록"}</span></span> },
     { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
       render: (row) => `${Number(row.item_count) || 0}개` },
-    { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{statusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <span className="batch-impact">{securitySummary(row)}</span> },
+    { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
+    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <span className="batch-impact">{batchSecuritySummary(row)}</span> },
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
-    { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => compactTime(row.due_at) },
+    { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
     { title: "요청 번호", cls: "batch-queue-number", serverSort: "batch_no", render: (row) => batchLink(row, row.batch_no) },
   ];
   const [localIndex, localDirection] = localSort.split(":");
@@ -127,35 +131,31 @@ export function ApprovalQueue({
   const assetNo = hostInfo?.asset?.asset_no || hostInfo?.asset_no;
   const actions = <>
     <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
-    {canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
+    {canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
   </>;
   return <div className="workflow-page batch-queue-page list-workspace">
     <div className="page-heading"><h1><Icon name="sw-requests" />호스트별 승인 요청</h1></div>
-    {accessHint && <p className="notice">{accessHint}</p>}
+    <SubmitAccessNote />
     <nav className="view-tabs" aria-label="승인 요청 범위">
       {allowedScopes.map((scope) => <a key={scope} className={scope === filters.scope ? "active" : undefined}
         data-scope={scope} aria-current={scope === filters.scope ? "page" : undefined}
         href={hashOf(base, { ...query, scope, status: "", page: "" })}>{scopeLabels[scope]}</a>)}
     </nav>
-    <div className="batch-host-filter">
-      {filters.host && <span className="table-filter-context" title={`host_id: ${filters.host}`}>
-        호스트 범위: {label}{assetNo ? ` · 자산 ${assetNo}` : ""}{" "}
-        <button type="button" className="link" aria-label="호스트 범위 해제" onClick={() => apply({ host: "", q: search })}>해제</button>
-      </span>}
-    </div>
     <GridFrame title="요청 목록" icon="sw-requests" actions={actions} toolbar={<>
         <SortSelect columns={columns} value={sortedValue} onChange={changeSort} label="표 정렬 기준" />
         <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
-          options={[["", "모든 상태"], ...Object.entries(requestStatuses).map(([value, [name]]) => [value, name])]}
+          options={[["", "모든 상태"], ...labelOptions(REQUEST_STATUS)]}
           onChange={(status) => apply({ status, q: search })} />
         <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
-          options={[["", "모든 보안 영향"], ...Object.entries(impacts).map(([value, [name]]) => [value, name])]}
+          options={[["", "모든 보안 영향"], ...labelOptions(IMPACT_STATUS)]}
           onChange={(security) => apply({ security, q: search })} />
         <GridSearch label="승인 요청 검색" placeholder="호스트명·제품·요청자·요청 번호" value={search} inputRef={searchRef} onChange={(value) => {
           setSearch(value);
           clearTimeout(searchTimer.current);
           searchTimer.current = setTimeout(() => apply({ q: value }), 250);
         }} />
+        {filters.host && <FilterChip text={`호스트: ${label}${assetNo ? ` · 자산 ${assetNo}` : ""}`} label="호스트"
+          onRemove={() => { apply({ host: "", q: search }); searchRef.current.focus(); }} />}
         <span className="table-toolbar-result" role="status" aria-live="polite">
           {result.loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${result.total}건`}
         </span>

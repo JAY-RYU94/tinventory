@@ -6,6 +6,7 @@ from swinventory.agent.collectors.windows import (
 )
 from swinventory.agent.profiles.base import PlatformProfile
 from swinventory.agent.runtime.command import CommandRunner
+from swinventory.agent.runtime.directory import DirectoryScanner
 from swinventory.agent.runtime.registry import HKLM, RegistryReader
 
 CRYPTOGRAPHY_KEY = r"SOFTWARE\Microsoft\Cryptography"
@@ -14,10 +15,11 @@ CRYPTOGRAPHY_KEY = r"SOFTWARE\Microsoft\Cryptography"
 class WindowsProfile(PlatformProfile):
     family = "windows"
 
-    def __init__(self, runner: CommandRunner, registry: RegistryReader, project_scan_roots: list[str] | None = None):
+    def __init__(self, runner: CommandRunner, registry: RegistryReader, scanner: DirectoryScanner,
+                 project_scan_roots: list[str] | None = None):
+        super().__init__(scanner, project_scan_roots)
         self._runner = runner
         self._reg = registry
-        self._project_scan_roots = project_scan_roots
 
     def host_id(self) -> str:
         vals = self._reg.values(HKLM, CRYPTOGRAPHY_KEY, 64) or {}

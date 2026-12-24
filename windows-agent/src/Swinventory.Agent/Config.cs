@@ -139,11 +139,13 @@ public sealed class AgentConfig
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
                 if (!Keys.Contains(prop.Name)) throw new ConfigException($"알 수 없는 설정 키입니다: {prop.Name}");
-                values[prop.Name] = prop.Value.ValueKind switch
+                values[prop.Name] = (prop.Value.ValueKind, prop.Name) switch
                 {
-                    JsonValueKind.String => prop.Value.GetString(),
-                    JsonValueKind.Null => null,
-                    _ => prop.Value.GetRawText(),
+                    (JsonValueKind.String, _) => prop.Value.GetString(),
+                    (JsonValueKind.Null, _) => null,
+                    (JsonValueKind.Array, "project_scan_roots") => prop.Value.GetRawText(),
+                    (not (JsonValueKind.Array or JsonValueKind.Object), "timeout" or "spool_max_items" or "allow_insecure_http" or "tls_check_revocation") => prop.Value.GetRawText(),
+                    _ => throw new ConfigException($"{prop.Name} 의 형식이 올바르지 않습니다."),
                 };
             }
             return values;

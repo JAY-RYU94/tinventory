@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from swinventory.server.jobs import Job, JobResult, JobRunner, _in_thread
+from swinventory.server.repo.errors import RepositoryBusyError
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.server.conftest import TEST_DB_URL
 
@@ -69,6 +70,46 @@ def test_second_run_is_refused_while_the_first_is_running(runner):
     assert runner.run(_Job(body), "a").state == "ok"
     assert seen == [(None, False, "running", {"done": 1})]
     assert _only(runner)["actor_name"] == "a" and runner.run(_Job(), "b").state == "ok", "끝나면 다시 실행할 수 있다"
+
+
+def test_reservation_is_part_of_the_callers_transaction(repo, clock):
+    """시작했다는 감사 기록과 실행 권리는 함께 남거나 함께 취소된다."""
+    spawned = []
+    runner = JobRunner(repo, clock, spawn=spawned.append)
+    with pytest.raises(RuntimeError), repo.transaction():
+        assert runner.reserve(_Job(), "a") is not None
+        raise RuntimeError("감사 기록 실패")
+    assert runner.status() == [] and spawned == []
+    with repo.transaction():
+        begin = runner.reserve(_Job(), "a")
+    assert _only(runner)["state"] == "running" and spawned == [], "커밋하기 전에 시작하면 작업이 자기 실행 기록을 찾지 못한다"
+    assert runner.reserve(_Job(), "b") is None and runner.start(_Job(), "b") is False
+    begin()
+    [work] = spawned
+    work()
+    assert _only(runner)["state"] == "ok"
+
+
+def test_a_replaced_run_stops_even_inside_a_job_that_handles_errors(repo, clock):
+    runner = JobRunner(repo, clock, lease=timedelta(minutes=5), spawn=lambda work: work())
+    went_on = []
+
+    def body(progress):
+        clock.advance(minutes=6)
+        assert runner.run(_Job(), "b").state == "ok"
+        try:
+            progress({"page": 2})
+        except Exception:  # noqa: BLE001 - 단계 하나의 실패를 넘기고 계속하는 작업
+            pass
+        went_on.append(True)
+        return JobResult("ok")
+
+    assert runner.run(_Job(body), "a") is None and went_on == []
+
+
+def test_status_does_not_show_the_execution_key(runner):
+    runner.run(_Job(), "a")
+    assert "owner" not in _only(runner)
 
 
 def test_run_whose_process_died_is_taken_over_and_can_no_longer_write(repo, clock):
@@ -132,6 +173,30 @@ def test_only_one_of_many_simultaneous_starts_wins(shared, clock):
         [t.start() for t in threads]
         [t.join(20) for t in threads]
         assert len(won) == 7, f"{round_}회차: 하나만 실행돼야 한다"
+
+
+def test_a_long_run_keeps_signalling_even_after_one_signal_fails(shared, clock, monkeypatch, caplog):
+    """진행 상황을 알리지 않는 긴 작업도 신호가 이어져야 다른 실행이 넘겨받지 않는다."""
+    touch, trouble = shared.touch_job, [RepositoryBusyError("연결이 끊겼다")]
+
+    def flaky(*args):
+        if trouble:
+            raise trouble.pop()
+        return touch(*args)
+
+    def body(progress):
+        clock.advance(minutes=1)
+        for _ in range(500):
+            if (row := _only(runner))["heartbeat_at"] == "2026-11-05T00:01:00.000000Z":
+                return JobResult("ok", {"seen": row["state"]})
+            threading.Event().wait(0.02)
+        raise AssertionError("신호가 남지 않았다")
+
+    monkeypatch.setattr(shared, "touch_job", flaky)
+    runner = JobRunner(shared, clock, lease=timedelta(milliseconds=100))
+    with caplog.at_level(logging.WARNING, logger="swinventory.jobs"):
+        assert runner.run(_Job(body), "a") == JobResult("ok", {"seen": "running"})
+    assert [record.levelname for record in caplog.records if "실행 신호를 남기지 못했다" in record.message] == ["WARNING"]
 
 
 def test_background_run_reports_its_result_after_the_caller_returned(shared, clock):

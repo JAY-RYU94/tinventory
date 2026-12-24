@@ -49,6 +49,7 @@ internal sealed class ServerTrust
             reasons.Add(problem.Status switch
             {
                 X509ChainStatusFlags.NotTimeValid => $"인증서의 유효 기간이 아닙니다({culprit?.Subject}, {culprit?.NotBefore:yyyy-MM-dd} ~ {culprit?.NotAfter:yyyy-MM-dd})",
+                X509ChainStatusFlags.PartialChain when _private is not null => $"발급자의 인증서가 ca_file 에 없습니다({culprit?.Issuer})",
                 // 이름은 같지만 다시 만든 CA 는 서명 불일치로 나온다
                 X509ChainStatusFlags.UntrustedRoot or X509ChainStatusFlags.PartialChain or X509ChainStatusFlags.NotSignatureValid => _private is null
                     ? $"신뢰하지 않는 발급자입니다({culprit?.Issuer}). 사설 CA 라면 ca_file 로 지정하세요"

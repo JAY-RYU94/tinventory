@@ -144,6 +144,7 @@ public class DoctorTests : IDisposable
         Assert.StartsWith("FAIL", Line("PowerShell"));
         Assert.Contains("진단 실패 1건", _host.Out);
         Assert.Contains("PowerShell Get-HotFix", _host.Log);
+        Assert.Equal("", _host.Err);                                 // 표에 적은 것을 콘솔에 또 적지 않는다
     }
 
     [Fact]

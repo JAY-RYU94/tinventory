@@ -44,7 +44,7 @@ def test_csharp_snapshot_fits_the_published_contract(path):
 
 def test_csharp_snapshot_validates_against_the_server_model_without_dropping_anything():
     data = load(V1)
-    snap = IngestSnapshot.model_validate(data).to_snapshot()
+    snap = IngestSnapshot.model_validate(data).accept().snapshot
     assert snap.collected == ["os", "kernel", "software.win_registry", "software.win_hotfix", "network.interfaces", "network.ports", "hardware",
                               "software.project_dependencies"]
     assert snap.errors == {}
@@ -91,10 +91,22 @@ def test_csharp_second_snapshot_produces_exactly_the_expected_events(client):
     ])
 
 
+def test_what_csharp_could_not_collect_reaches_the_host_view(client):
+    """읽지 못한 설치 항목, 판정하지 못한 재부팅 여부, 꺼 둔 프로젝트 스캔. 프로젝트 스캔을 끄면 옛 의존성은 비워진다."""
+    for path in (V1, RESTRICTED):
+        assert client.post("/v1/ingest", json=load(path), headers=ING).status_code == 200
+    d = client.get(f"/v1/hosts/{HOST}", headers=RD).json()
+    assert d["kernel"]["reboot_required"] is None
+    assert (d["host"]["last_errors"], d["host"]["warnings"]) == ({}, {"software.win_registry": "읽지 못한 설치 항목 1개"})
+    assert "npm" not in {p["source"] for p in d["packages"]}
+    events = client.get("/v1/events", params={"host": HOST}, headers=RD).json()
+    assert ("collector_disabled", "software.project_dependencies") in {(e["event_type"], e["subject_key"]) for e in events}
+
+
 def test_csharp_snapshot_resent_unchanged_is_duplicate_and_kernel_policy_applies_to_windows(client):
     client.post("/v1/ingest", json=load(V1), headers=ING)
     assert client.post("/v1/ingest", json=load(V1), headers=ING).json()["status"] == "duplicate"
-    client.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "windows", "min_kernel": "10.0.20348.2500"}]},
+    client.put("/v1/settings/kernel-policy", json={"rules": [{"os": "windows", "min_kernel": "10.0.20348.2500"}]},
                headers={"Authorization": "Bearer adm"})
     rows = client.get("/v1/kernels/hosts", headers=RD).json()
     assert [(r["os_family"], r["min_kernel"], r["compliant"]) for r in rows] == [("windows", "10.0.20348.2500", False)]

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from swinventory.common.hardware import clean_text
@@ -20,7 +21,10 @@ from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 NAMES_KEY = "k8s_cluster_names"
+_NO_CLUSTER = "클러스터를 찾을 수 없습니다. 목록에서 다시 고르세요."
 _STATE = Query(None, pattern="^(running|exited|created|paused|unknown)$")
+_ACTIVE = Query(True, description="false 면 종료된 컨테이너까지 센다")
+_CLUSTER = Query(None, max_length=64, description="이 클러스터 노드의 컨테이너만. 클러스터를 알아내지 못한 노드는 unknown")
 
 
 class ClusterNameIn(BaseModel):
@@ -36,86 +40,78 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     router = APIRouter(prefix="/v1")
     read = [Depends(access.read)]
 
-    def names() -> dict[str, str]:
-        raw = repo.get_setting(NAMES_KEY)
+    def names(raw: str | None) -> dict[str, str]:
         try:
             data = json.loads(raw) if raw else {}
         except ValueError:
             return {}
         return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
-    def cluster_key(value: str) -> str:
+    def cluster_key(value: str | None) -> str | None:
         return "" if value == "unknown" else value
 
+    def everything(nodes: list[dict]) -> list[dict]:
+        return V.attach_clusters(repo.list_containers(), nodes)
+
     @router.get("/containers", dependencies=read, response_model=None)
-    def list_containers(q: str | None = Query(None, max_length=200), state: str | None = _STATE, active: bool | None = None,
-                        namespace: str | None = Query(None, max_length=255), cluster: str | None = Query(None, max_length=64),
-                        host: str | None = Query(None, max_length=128), image: str | None = Query(None, max_length=200),
+    def list_containers(q: str = Query("", max_length=200, description="컨테이너·이미지·파드·네임스페이스·호스트명 부분 일치(대소문자 무시)"),
+                        state: str | None = _STATE,
+                        active: bool = Query(False, description="true 면 종료된 컨테이너를 뺀다. false 는 필터가 아니다"),
+                        namespace: str | None = Query(None, max_length=255), cluster: str | None = _CLUSTER,
+                        host: str | None = Query(None, max_length=128),
+                        image: str | None = Query(None, max_length=512, description="이미지 하나: 저장소(nginx), 저장소와 태그(nginx:1.25, repo@sha256:…) 또는 목록에 적힌 그대로"),
                         runtime: str | None = Query(None, max_length=32), fmt: str = FORMAT) -> Response | list[dict]:
-        rows = V.attach_clusters(repo.list_containers(), repo.list_k8s_nodes())
-        needle, img = (q or "").strip().lower(), (image or "").strip().lower()
-        want_cluster = None if cluster is None else cluster_key(cluster)
-        rows = [r for r in rows
-                if (state is None or r["state"] == state) and (not active or V.is_active(r))
-                and (namespace is None or r["namespace"] == namespace) and (want_cluster is None or r["cluster_id"] == want_cluster)
-                and (host is None or r["host_id"] == host) and (runtime is None or r["runtime"] == runtime)
-                and (not img or img in r["image"].lower())
-                and (not needle or needle in f"{r['name']} {r['image']} {r['pod']} {r['namespace']} {r['hostname']}".lower())]
+        rows = V.select(everything(repo.list_k8s_nodes()), active=active, state=state, cluster=cluster_key(cluster), namespace=namespace, host=host,
+                        runtime=runtime, image=image, q=q)
         assets.annotate(rows)
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "cluster_id", "runtime", "namespace", "pod", "name",
                                        "image", "image_digest", "state", "created_at"], "containers.csv")
-        return rows
+        return JSONResponse(rows)
 
     @router.get("/images", dependencies=read)
-    def images(active: bool = True, q: str | None = Query(None, max_length=200)) -> list[dict]:
-        needle = (q or "").strip().lower()
-        return [i for i in V.image_distribution(repo.list_containers(), active_only=active) if not needle or needle in i["repo"]]
+    def images(active: bool = _ACTIVE, q: str = Query("", max_length=200, description="저장소 이름 부분 일치(대소문자 무시)")) -> list[dict]:
+        needle = q.strip().lower()
+        return [i for i in V.image_distribution(V.select(repo.list_containers(), active=active)) if needle in i["repo"].lower()]
 
     @router.get("/images/{repo_name:path}", dependencies=read)
-    def image_detail(repo_name: str, active: bool = True,
-                     cluster: str | None = Query(None, max_length=64, description="클러스터 ID(미확인 클러스터는 unknown) — 그 클러스터 노드의 컨테이너만")) -> dict:
-        rows = V.attach_clusters(repo.list_containers(), repo.list_k8s_nodes())
-        want_cluster = None if cluster is None else cluster_key(cluster)   # 도커 서버(노드가 아님)의 cluster_id 는 None 이라 어느 클러스터에도 속하지 않는다
-        mine = [r for r in rows if V.image_key(r)[0] == repo_name and (not active or V.is_active(r))
-                and (want_cluster is None or r["cluster_id"] == want_cluster)]
+    def image_detail(repo_name: str, active: bool = _ACTIVE, cluster: str | None = _CLUSTER) -> dict:
+        mine = V.select(everything(repo.list_k8s_nodes()), active=active, image=repo_name, cluster=cluster_key(cluster))
         if not mine:
-            raise HTTPException(404, "image not found")
-        dist = V.image_distribution(mine, active_only=False)[0]
-        return {**dist, "containers": assets.annotate(mine)}
+            raise HTTPException(404, "이 이미지로 도는 컨테이너를 찾을 수 없습니다. 목록에서 다시 고르세요.")
+        return {**V.image_distribution(mine)[0], "containers": assets.annotate(mine)}
 
     @router.get("/k8s/clusters", dependencies=read)
     def list_clusters() -> list[dict]:
-        nodes = repo.list_k8s_nodes()
-        out = V.clusters(nodes, repo.list_containers(), names())
-        book = assets.book()
+        nodes, book = repo.list_k8s_nodes(), assets.book()
+        out = V.clusters(nodes, everything(nodes), names(repo.get_setting(NAMES_KEY)))
         for c in out:
             assets.annotate(c["nodes"], book)
         return out
 
     @router.get("/k8s/clusters/{cluster_id}", dependencies=read)
     def cluster_detail(cluster_id: str) -> dict:
-        cid = cluster_key(cluster_id)
-        nodes, rows = repo.list_k8s_nodes(), repo.list_containers()
-        found = next((c for c in V.clusters(nodes, rows, names()) if c["cluster_id"] == cid), None)
-        if found is None:
-            raise HTTPException(404, "cluster not found")
-        members = {n["host_id"] for n in found["nodes"]}
-        mine = V.attach_clusters([r for r in rows if r["host_id"] in members], nodes)
-        assets.annotate(found["nodes"])
-        return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine)}
+        cid, book = cluster_key(cluster_id), assets.book()
+        nodes = [n for n in repo.list_k8s_nodes() if n["cluster_id"] == cid]
+        if not nodes:
+            raise HTTPException(404, _NO_CLUSTER)
+        mine = V.select(everything(nodes), active=True, cluster=cid)
+        (found,) = V.clusters(nodes, mine, names(repo.get_setting(NAMES_KEY)))
+        assets.annotate(found["nodes"], book)
+        return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine, book)}
 
     @router.put("/k8s/clusters/{cluster_id}/name", dependencies=[Depends(access.admin)])
     def set_cluster_name(cluster_id: str, body: ClusterNameIn, record: Recorder = Depends(access.audited)) -> dict:
         cid = cluster_key(cluster_id)
         if not any(n["cluster_id"] == cid for n in repo.list_k8s_nodes()):
-            raise HTTPException(404, "cluster not found")
+            raise HTTPException(404, _NO_CLUSTER)
         with repo.transaction():
-            current = names()
+            current = names(saved := repo.get_setting(NAMES_KEY))
             previous = current.pop(cid, "")
             if body.name:
                 current[cid] = body.name
-            repo.set_setting(NAMES_KEY, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock()))
+            if not repo.replace_setting(NAMES_KEY, saved, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock())):
+                raise HTTPException(409, "다른 관리자가 방금 클러스터 이름을 바꿨습니다. 다시 저장하세요.")
             record("cluster.rename", "cluster", cid, before={"name": previous}, after={"name": body.name})
         return {"cluster_id": cid, "name": body.name}
 
