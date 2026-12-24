@@ -221,7 +221,6 @@ fi
 
 # --- 확인과 준비(설치된 것은 아직 바꾸지 않는다) -----------------------------------
 
-if id -u "$USER_NAME" >/dev/null 2>&1; then require_agent_account; fi
 command -v runuser >/dev/null 2>&1 || die "runuser 명령이 없습니다. util-linux 패키지를 설치한 뒤 다시 실행하세요."
 find_python
 "$PYTHON" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||

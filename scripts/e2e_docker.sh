@@ -99,6 +99,7 @@ same "서버마다 자기에게만 쓰는 수집 토큰을 받는다" "$(get /v1
 for n in $HOSTS; do
   same "[$n] 모든 수집기가 성공한다" "{}" "$(detail "$n" | field "d['host']['last_errors']")"
   check "[$n] 등록 토큰과 임시 폴더를 남기지 않는다" no_enrollment_leftovers "$n"
+  check "[$n] 수집 계정은 시스템 계정이다" on "$n" sh -c '[ "$(id -u swinventory)" -lt 1000 ]'
   same "[$n] 토큰과 설정은 에이전트 계정만 읽을 수 있다" "640 root:swinventory 640 root:swinventory 600 swinventory:swinventory" \
     "$(on "$n" stat -c '%a %U:%G' /etc/swinventory/token /etc/swinventory/agent.json /var/lib/swinventory/spool.db | paste -sd ' ' -)"
 done
