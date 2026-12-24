@@ -7,6 +7,7 @@ from typing import Literal, Mapping, Protocol, Sequence
 
 from swinventory.server.audit import Recorder
 from swinventory.server.repo.approval import OPEN_STATUSES, REQUESTABLE_CATEGORIES, ApprovalTarget, SoftwareApprovalRepository
+from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
 from swinventory.server.timeutil import normalize_ts
 
 ActionName = Literal["assign", "request_changes", "approve", "reject", "revoke_approval", "resubmit", "withdraw"]
@@ -98,8 +99,8 @@ class SoftwareApprovalService:
 
     def submit(self, host_id: str, products: Sequence[Mapping[str, str]], purpose: str, requester_id: str, now: str, record: Recorder) -> int:
         """서버 한 대의 신청 묶음을 접수하고 묶음 번호를 돌려준다. 신청할 수 없는 제품이 있으면 아무것도 접수하지 않는다."""
-        if refusal := self._scope_refusal(host_id, requester_id):
-            raise type(refusal)(f"{host_id}: {refusal}")
+        if refusal := self._requester_refusal(host_id, requester_id):
+            raise refusal
         self._repo.lock_host(host_id)  # 확인한 뒤 접수하기 전에 서버가 지워지면 닫을 사람이 없는 신청이 남는다
         for product in products:
             refusal = self._product_refusal(self._repo.approval_target(product, host_id, now), now)
@@ -111,10 +112,22 @@ class SoftwareApprovalService:
         record("request.create", "software_request_batch", batch_id, after={"host_id": host_id, "purpose": purpose, "items": list(products)})
         return batch_id
 
-    def _scope_refusal(self, host_id: str, requester_id: str) -> ApprovalError | None:
+    def _requester_refusal(self, host_id: str, requester_id: str) -> ApprovalError | None:
+        if requester_id == ADMIN_TOKEN_ACTOR_ID and not self._allow_self_approval:
+            return DecisionConflict("본인 승인을 막아 두어, 신청한 사람을 알 수 없는 공용 관리자 토큰으로는 신청할 수 없습니다. 개인 계정으로 로그인해 신청하세요.")
         requester = self._repo.get_user(requester_id)
         if requester["role"] == "request" and host_id not in self._repo.get_software_request_scope(requester_id):
-            return OutOfScope("요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
+            return OutOfScope(f"{host_id}: 요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
+        return None
+
+    def _self_approval(self, requester_id: str, actor_id: str | None) -> str | None:
+        """본인 승인을 막아 두었으면, 이 사람이 승인할 수 없는 이유."""
+        if self._allow_self_approval:
+            return None
+        if requester_id == ADMIN_TOKEN_ACTOR_ID:
+            return "공용 관리자 토큰으로 낸 신청은 신청한 사람을 알 수 없어 승인할 수 없습니다. 반려한 뒤 개인 계정으로 다시 신청하게 하세요."
+        if requester_id == actor_id:
+            return "본인이 신청한 요청은 승인할 수 없습니다. 다른 관리자에게 승인을 요청하세요."
         return None
 
     @classmethod
@@ -138,8 +151,8 @@ class SoftwareApprovalService:
     def _blocker(self, action: str, item: dict, target: ApprovalTarget, actor_id: str | None, now: str) -> str | None:
         """상태는 맞지만 지금 이 동작을 할 수 없는 이유."""
         if action == "approve":
-            if item["requester_id"] == actor_id and not self._allow_self_approval:
-                return "본인이 신청한 요청은 승인할 수 없습니다. 다른 관리자에게 승인을 요청하세요."
+            if refused := self._self_approval(item["requester_id"], actor_id):
+                return refused
             if target.category != "business_app":
                 return "승인하려면 제품을 업무용 앱으로 분류하세요."
             if not target.installed:
@@ -150,7 +163,7 @@ class SoftwareApprovalService:
         ):
             return "현재 유효한 승인이 없습니다."
         if action == "resubmit":  # 기다리는 동안 상황이 바뀌었을 수 있어 새 신청과 같은 조건을 다시 본다
-            refusal = self._scope_refusal(_host_id(item), item["requester_id"]) or self._product_refusal(target, now)
+            refusal = self._requester_refusal(_host_id(item), item["requester_id"]) or self._product_refusal(target, now)
             return str(refusal) if refusal else None
         return None
 

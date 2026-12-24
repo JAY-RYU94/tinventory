@@ -229,6 +229,21 @@ def test_requesters_can_not_approve_their_own_request_when_duties_are_separated(
     assert approved.status_code == 200 and "self_approved" not in approved.json()["history"][-1]["detail"]
 
 
+def test_the_shared_token_does_not_hide_who_requested_when_duties_are_separated(site):
+    """공용 관리자 토큰으로 신청하고 자기 계정으로 승인하는 길. 막기 전에 낸 신청도 승인할 수 없다."""
+    waiting, reviewing = site.requested("admin", "app1", DESK), site.requested("admin", "app2", DESK)
+    assert site.act("alice", waiting["id"], "request_changes", reason="사용 목적을 더 적어 주세요.").status_code == 200
+    site.assign(reviewing["id"])
+    site.restart(allow_self_approval=False)
+    for refused in (site.submit("admin", "app1", product("CorpNotes", "2.0")), site.act("admin", waiting["id"], "resubmit", purpose=PURPOSE)):
+        assert refused.status_code == 409 and "개인 계정으로 로그인해" in refused.json()["detail"]
+    for admin in ("alice", "bob"):
+        refused = site.approve(admin, reviewing["id"], days=30)
+        assert refused.status_code == 409 and refused.json()["detail"] == site.request(reviewing["id"])["blocked_actions"]["approve"]
+        assert "공용 관리자 토큰" in refused.json()["detail"]
+    assert site.act("admin", waiting["id"], "withdraw").status_code == site.act("alice", reviewing["id"], "reject", reason="다시 신청하세요.").status_code == 200
+
+
 def test_self_approval_is_marked_in_the_history_and_the_audit_log(site):
     mine = site.approved("alice", "app1", DESK, days=30)
     assert mine["history"][-1]["detail"]["self_approved"] is True

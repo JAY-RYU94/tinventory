@@ -19,10 +19,14 @@ def product(name: str, version: str = "1.0", source: str = "dpkg", arch: str = "
 class ApprovalSite:
     def __init__(self, repo, clock, **settings):
         self.repo, self.clock = repo, clock
-        tokens = {f"{role}_tokens": (token,) for role, token in STATIC.items()}
-        self.client = TestClient(create_app(repo, ApiSettings(**tokens, **settings), clock=clock, env={"SWINV_JWT_SECRET": "k" * 40}))
+        self.restart(**settings)
         self.ids = {name: create_user(self.client, name, role)["id"] for name, role in PEOPLE.items()}
         self._sessions: dict[tuple, dict[str, str]] = {}
+
+    def restart(self, **settings) -> None:
+        """설정을 바꿔 서버를 다시 띄운다. 저장된 것과 로그인한 세션은 그대로다."""
+        tokens = {f"{role}_tokens": (token,) for role, token in STATIC.items()}
+        self.client = TestClient(create_app(self.repo, ApiSettings(**tokens, **settings), clock=self.clock, env={"SWINV_JWT_SECRET": "k" * 40}))
 
     def headers(self, who: str) -> dict[str, str]:
         """시계를 옮기면 세션이 끝나므로 시각마다 다시 로그인한다. PEOPLE 에 없는 이름은 환경변수 토큰의 역할이다."""
