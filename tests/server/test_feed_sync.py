@@ -2,10 +2,12 @@
 import json
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.app import ApiSettings, create_app
@@ -13,8 +15,11 @@ from swinventory.server.cli import main
 from swinventory.server.commands import COMMANDS
 from swinventory.server.feeds.fetcher import FeedError
 from swinventory.server.feeds.sync import FeedSyncJob
+from swinventory.server.impact import Assessment, Finding
 from swinventory.server.jobs import JobRunner
 from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.services.ingest import IngestService
+from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import TEST_DB_URL, make_snapshot
 from tests.server.feed_fakes import FakeKev, FakeTimer, FakeWeb, unavailable
@@ -236,6 +241,33 @@ def test_simultaneous_requests_never_report_a_stored_result_as_failed(shared, cl
         [t.join(30) for t in threads]
         assert len(results) == 4 and {result.state for result in results if result} == {"ok"}
         assert states(shared) == dict.fromkeys(SOURCES, "ok")
+
+
+@pytest.mark.parametrize("in_a_job", [False, True])
+def test_judgements_replaced_while_a_screen_reads_them_are_not_mixed(shared, clock, in_a_job):
+    """답의 번호와 내용은 서로 다른 쿼리로 읽는다. 그 사이에 새 판정이 저장돼도 화면은 바뀌기 전의 답을 온전히 보인다."""
+    def judge(cve_id):
+        found = Assessment([("npm", "npm", "lodash", "4.17.20")], {cve_id: Finding("confirmed")}, "no_observed_match")
+        shared.replace_assessments("osv", [found], normalize_ts(clock()))
+
+    def shown():
+        return [(item["cve_id"], item["confirmed_host_count"]) for item in shared.list_vulnerabilities(impact_status="affected")[1]]
+
+    IngestService(shared, clock).ingest(make_snapshot(host_id="app-1", packages=[PackageRecord("npm", "lodash", "4.17.20")], sources=["npm"]))
+    shared.fill_vulnerabilities([{"cve_id": cve_id, "description": "", "references": []} for cve_id in ("CVE-2026-0001", "CVE-2026-0002")])
+    judge("CVE-2026-0001")
+    writer = threading.Thread(target=judge, args=("CVE-2026-0002",))
+
+    @event.listens_for(shared._engine, "after_cursor_execute")
+    def replace_after_the_first_answer(_conn, _cursor, statement, *_):
+        if "FROM vulnerability_lookups" in statement and writer.ident is None:
+            writer.start()
+            writer.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
+
+    with shared.without_time_limit() if in_a_job else nullcontext():
+        assert shown() == [("CVE-2026-0001", 1)]
+    writer.join(30)
+    assert shown() == [("CVE-2026-0002", 1)]
 
 
 # ---- 명령

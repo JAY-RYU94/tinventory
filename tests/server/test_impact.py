@@ -238,6 +238,11 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     for status in IMPACTS:
         found = client.get("/v1/software-request-batches", headers=admin, params={"security_impact": status, "page_size": 200}).json()
         assert {row["id"] for row in found["items"]} == {batch_id for batch_id, row in queue.items() if row["security_impact_counts"][status]}
+        found = client.get("/v1/software-requests", headers=admin, params={"security_impact": status, "page_size": 200}).json()
+        assert {row["id"] for row in found["items"]} == {request_id for request_id, row in single.items() if row["security_impact"] == status}
+    for direction in ("asc", "desc"):
+        found = client.get("/v1/software-requests", headers=admin, params={"sort": "security", "direction": direction, "page_size": 200}).json()["items"]
+        assert [row["security_impact"] for row in found] == sorted((row["security_impact"] for row in single.values()), key=IMPACTS.index, reverse=direction == "desc")
 
 
 # ---- 세는 방법과 목록
@@ -263,6 +268,24 @@ def test_a_removed_product_leaves_no_work_behind(client, install, known, answers
     assert listed(client) == {} and overview(client)["confirmed_cve_count"] == 0
     assert listed(client, impact="all")["CVE-2026-1000"]["impact_status"] == "not_assessed"
     assert client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"] == []
+
+
+def test_a_request_outlives_its_server(client, admin, install, known, answers):
+    """서버를 지우면 어느 배포판이었는지 알 수 없다. 프로젝트 의존성은 배포판과 관계없이 판정한다."""
+    install("h1", "Debian:12", dpkg("openssl", "3"), PackageRecord("npm", "left-pad", "1", "", package_type="application"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"), ("npm", "npm", "left-pad", "1"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    items = [{"source": "dpkg", "name": "openssl", "arch": "amd64", "version": "3"}, {"source": "npm", "name": "left-pad", "arch": "", "version": "1"}]
+    created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.", "items": items})
+    assert created.status_code == 201, created.text
+
+    def shown():
+        rows = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
+        return {row["name"]: (row["security_impact"]["status"], row["security_impact"]["cve_count"]) for row in rows}
+
+    assert shown() == {"openssl": ("confirmed", 1), "left-pad": ("confirmed", 1)}
+    assert client.delete("/v1/hosts/h1", headers=admin).status_code == 200
+    assert shown() == {"openssl": ("not_assessed", 0), "left-pad": ("confirmed", 1)}
 
 
 def test_a_requester_learns_nothing_about_other_servers(client, admin, install, known, answers):
@@ -309,3 +332,34 @@ def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, 
             (f"/v1/hosts/{size}-0/software-summary",), ("/v1/software-requests", admin), ("/v1/software-request-batches", admin))]
 
     assert grow(2) == grow(9)
+
+
+def test_the_work_grows_no_faster_than_the_installations(client, admin, repo, install, known, answers):
+    """SQLite 가 실행한 명령 수를 센다. 조인하는 행마다 다른 표를 처음부터 훑으면 설치가 네 배일 때 일은 열여섯 배가 된다."""
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 의 명령 수로 잰다")
+    connection = repo._engine.raw_connection().driver_connection
+
+    def work(path, headers=READ):
+        ticks = []
+        connection.set_progress_handler(lambda: ticks.append(1) and None, 100)
+        try:
+            assert client.get(path, headers=headers).status_code == 200
+        finally:
+            connection.set_progress_handler(None, 0)
+        return len(ticks)
+
+    def grow(size):
+        known(*(f"CVE-2026-{1000 + n}" for n in range(size)))
+        for n in range(3):
+            install(f"{size}-{n}", "Debian:12", *(dpkg(f"app-{size}-{m}", "1") for m in range(size)))
+        answers({("Debian:12", "dpkg", f"app-{size}-{n}", "1"): ({f"CVE-2026-{1000 + n}": "confirmed"}, "no_observed_match") for n in range(size)})
+        created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": f"{size}-0", "purpose": "업무에 필요합니다.",
+            "items": [{"source": "dpkg", "name": f"app-{size}-{m}", "arch": "amd64", "version": "1"} for m in range(size // 2)]})
+        assert created.status_code == 201, created.text
+        return [work(*call) for call in (("/v1/vulnerabilities?page_size=200",), ("/v1/vulnerabilities?sort=host_count",), ("/v1/vulnerabilities?impact=all",),
+            (f"/v1/vulnerabilities?host={size}-0",), ("/v1/overview",), (f"/v1/hosts/{size}-0/software-summary",),
+            ("/v1/software-requests?sort=security", admin), ("/v1/software-request-batches?security_impact=confirmed", admin))]
+
+    small, large = grow(50), grow(200)
+    assert all(after < 8 * before for before, after in zip(small, large)), list(zip(small, large))

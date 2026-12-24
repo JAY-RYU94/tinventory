@@ -45,6 +45,15 @@ class SqlMethods(ABC):
             yield conn
 
     @contextmanager
+    def _snapshot(self) -> Iterator[Connection]:
+        """쿼리 여러 개로 나눠 읽는 동안 다른 트랜잭션이 저장해도 모두 같은 시점의 자료를 본다. transaction() 안에서는 그 트랜잭션을 따른다."""
+        with self._conn() as conn:
+            if self._tx.get() is None:
+                # SQLite 드라이버는 쓰기 전에만 트랜잭션을 연다. 인메모리 DB 는 연결이 하나뿐이라, 이미 열려 있어도 되는 SAVEPOINT 를 쓴다.
+                conn.exec_driver_sql("SAVEPOINT snapshot" if conn.dialect.name == "sqlite" else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            yield conn
+
+    @contextmanager
     def without_time_limit(self) -> Iterator[None]:
         token = self._unlimited.set(True)
         try:

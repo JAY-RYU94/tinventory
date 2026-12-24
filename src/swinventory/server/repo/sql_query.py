@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
-from sqlalchemy import CTE, JSON, Connection, Table, column, func, literal, select
+from sqlalchemy import CTE, JSON, Connection, String, Table, column, func, literal, select
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.types import TypeEngine
 
 
 def upsert(conn: Connection, table: Table):
@@ -13,11 +15,16 @@ def upsert(conn: Connection, table: Table):
     return (postgresql if conn.dialect.name == "postgresql" else sqlite).insert(table)
 
 
-def table_of(conn: Connection, name: str, columns: Sequence[str], rows: Iterable[Sequence[str]]) -> CTE:
-    """파이썬에서 만든 작은 표를 쿼리 안에서 쓴다. 값마다 바인드 변수를 두면 행 수만큼 SQL 이 길어져 JSON 하나로 보낸다."""
-    expand = func.json_array_elements if conn.dialect.name == "postgresql" else func.json_each
-    items = expand(literal(list(rows), JSON)).table_valued(column("value", JSON), name=f"{name}_rows")
-    return select(*(items.c.value[index].as_string().label(label) for index, label in enumerate(columns))).cte(name)
+def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]], rows: Iterable[Sequence[Any]]) -> CTE:
+    """파이썬에서 만든 표를 쿼리 안에서 쓴다. 값마다 바인드 변수를 두면 행 수만큼 SQL 이 길어져, 열마다 배열 하나나 전체를 JSON 하나로 보낸다."""
+    listed = list(rows)
+    if conn.dialect.name == "postgresql":  # 배열이면 플래너가 행 수를 알고 조인 순서를 고른다
+        arrays = [literal([row[index] for row in listed], postgresql.ARRAY(kind)) for index, kind in enumerate(columns.values())]
+        return select(func.unnest(*arrays).table_valued(*(column(label, kind) for label, kind in columns.items()), name=f"{name}_rows")
+                      .render_derived()).cte(name)
+    values = func.json_each(literal(listed, JSON)).table_valued(column("value", JSON), name=f"{name}_rows").c.value
+    return select(*((values[index].as_string() if kind is String else values[index].as_integer()).label(label)
+                    for index, (label, kind) in enumerate(columns.items()))).cte(name).prefix_with("MATERIALIZED")  # 없으면 조인하는 행마다 JSON 을 다시 푼다
 
 
 def escape_like(text: str) -> str:
