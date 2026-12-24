@@ -474,7 +474,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             request_ids = [action["request_id"] for action in actions]
             memberships = c.execute(select(bi.c.request_id, t.c.revision, t.c.status, t.c.source,
                 t.c.name, t.c.arch, t.c.version).select_from(bi.join(t, t.c.id == bi.c.request_id))
-                .where(and_(bi.c.batch_id == batch_id, bi.c.request_id.in_(request_ids)))).mappings().all()
+                .where(and_(bi.c.batch_id == batch_id, bi.c.request_id.in_(request_ids)))
+                .order_by(t.c.id).with_for_update(of=t)).mappings().all()
             if len(memberships) != len(actions):
                 raise ValueError("묶음에 포함된 요청 항목만 처리할 수 있습니다.")
             by_id = {row["request_id"]: row for row in memberships}
@@ -626,10 +627,12 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def close_host_requests(self, host_id: str, at: str) -> None:
         t, targets, events, approvals = S.software_requests, S.software_request_hosts, S.software_request_events, S.software_approvals
         with self.transaction(), self._conn(write=True) as c:
+            # 신청을 먼저 잠근다. 저장 중인 승인이 있으면 끝날 때까지 기다렸다가 그 승인까지 취소한다
+            opened = c.execute(select(t.c.id, t.c.status, t.c.revision).select_from(t.join(targets, targets.c.request_id == t.c.id))
+                               .where(targets.c.host_id == host_id, t.c.status.in_(OPEN_STATUSES))
+                               .order_by(t.c.id).with_for_update(of=t)).mappings().all()
             c.execute(update(approvals).where(approvals.c.host_id == host_id, unexpired(at))
                       .values(state="revoked", ended_at=at, end_reason=HOST_DELETED))
-            opened = c.execute(select(t.c.id, t.c.status, t.c.revision).select_from(t.join(targets, targets.c.request_id == t.c.id))
-                               .where(targets.c.host_id == host_id, t.c.status.in_(OPEN_STATUSES)).order_by(t.c.id)).mappings().all()
             for row in opened:
                 c.execute(update(t).where(t.c.id == row["id"]).values(status="withdrawn", decision_reason=HOST_DELETED,
                                                                       updated_at=at, revision=row["revision"] + 1))

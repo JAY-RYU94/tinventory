@@ -1,13 +1,17 @@
 """신청할 수 있는 조건과 신청 뒤의 처리 규칙."""
 from __future__ import annotations
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, insert, text
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.repo import schema as S
 from tests.server.approvals import office, product
-from tests.server.conftest import dpkg
+from tests.server.conftest import TEST_DB_URL, dpkg
 
 DESK = product("CorpDesk")
 PURPOSE = "고객 문서를 작성합니다."
@@ -142,6 +146,36 @@ def test_an_approval_is_not_saved_when_the_server_changes_after_the_decision(sit
     monkeypatch.setattr(site.repo, "update_software_request_batch", interrupted)
     assert site.approve("alice", request["id"], days=30).status_code == 409
     assert (site.request(request["id"])["status"], site.request(request["id"])["approvals"]) == ("reviewing", [])
+
+
+def _wait_until_someone_waits_for_me(repo) -> None:
+    waiting = text("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+    deadline = time.monotonic() + 20
+    with repo._conn() as connection:
+        while not connection.scalar(waiting):
+            assert time.monotonic() < deadline, "삭제가 승인 저장을 기다리지 않는다"
+            time.sleep(0.02)
+
+
+@pytest.mark.skipif(not (TEST_DB_URL or "").startswith("postgresql"), reason="행 잠금은 PostgreSQL 에만 있다")
+@pytest.mark.parametrize("step", ["_check_approval", "update_software_request_batch"])
+def test_a_server_deleted_while_an_approval_is_being_saved_keeps_no_approval(site, monkeypatch, step):
+    request = site.requested("kim", "app1", DESK)
+    site.assign(request["id"])
+    headers, original, reached = site.headers("alice"), getattr(site.repo, step), threading.Event()
+
+    def paused(*args):
+        original(*args)
+        reached.set()
+        _wait_until_someone_waits_for_me(site.repo)
+
+    monkeypatch.setattr(site.repo, step, paused)
+    with ThreadPoolExecutor() as pool:
+        approval = pool.submit(site.approve, "alice", request["id"], 30)
+        assert reached.wait(30)
+        deletion = pool.submit(site.client.delete, "/v1/hosts/app1", headers=headers)
+        assert (approval.result(60).status_code, deletion.result(60).status_code) == (200, 200)
+    assert [row["effective_state"] for row in site.request(request["id"])["approvals"]] == ["revoked"]
 
 
 # --- 본인 승인 ---
