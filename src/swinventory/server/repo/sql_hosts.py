@@ -6,12 +6,14 @@ from collections import defaultdict
 from time import sleep
 from typing import Any, Collection, Literal
 
-from sqlalchemy import Column, Connection, and_, delete, distinct, exists, func, insert, select, update
+from sqlalchemy import Column, Connection, and_, asc, delete, desc, distinct, exists, func, insert, select, update
 
 from swinventory.common.versioning import version_key
+from swinventory.server.netview import is_internal
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import DeadlockError, retry_once_on
-from swinventory.server.repo.hosts import HostRepository
+from swinventory.server.repo.hosts import EventSort, HostRepository
+from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
 
@@ -132,14 +134,17 @@ class SqlHostMethods(SqlMethods, HostRepository):
         with self._conn() as c:
             rows = c.execute(stmt).mappings().all()
             tags = self._tags_for(c, [r["host_id"] for r in rows])
-            ips: dict[str, set[str]] = defaultdict(set)
-            for r in c.execute(select(S.host_addresses.c.host_id, S.host_addresses.c.ip)):
-                ips[r.host_id].add(r.ip)
+            a = S.host_addresses
+            internal: dict[str, dict[str, bool]] = defaultdict(dict)  # 호스트의 IP → 서버 안에서만 쓰는 장치에만 있는가
+            for r in c.execute(select(a.c.host_id, a.c.ip, a.c.interface)):
+                internal[r.host_id][r.ip] = internal[r.host_id].get(r.ip, True) and is_internal(r.interface)
         out = []
         for r in rows:
             d = self._host_dict(r)
             d["tags"] = tags.get(d["host_id"], {})
-            d["ips"] = sorted(ips.get(d["host_id"], ()), key=lambda ip: ip_sort_key(ip))
+            ips = internal.get(d["host_id"], {})
+            d["ips"] = sorted(ips, key=lambda ip: (ips[ip], ip_sort_key(ip)))
+            d["internal_ips"] = [ip for ip in d["ips"] if ips[ip]]
             out.append(d)
         return out
 
@@ -155,7 +160,6 @@ class SqlHostMethods(SqlMethods, HostRepository):
             pkgs = c.execute(select(p.c.source, p.c.name, p.c.version, p.c.arch)
                              .where(p.c.host_id == host_id).order_by(p.c.name, p.c.version)).mappings().all()
             tags = self._tags_for(c, [host_id]).get(host_id, {})
-            events = self.list_events(host_id=host_id, limit=50)
         hardware = self.get_hardware(host_id)
         k8s = self.get_k8s(host_id)
         return {
@@ -172,7 +176,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "packages": [dict(r) for r in pkgs],
             "source_freshness": self.source_freshness(host_id),
             "tags": tags,
-            "events": events,
+            "events": self.list_events(host_id=host_id, limit=50),
         }
 
     def list_snapshots(self, host_id: str, limit: int) -> list[dict[str, Any]]:
@@ -228,7 +232,8 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return [{**r, "tags": host_tags.get(r["host_id"], {})} for r in rows]
 
     @staticmethod
-    def _event_filters(host_id: str | None, event_type: str | None, since: str | None, host_ids: Collection[str] | None) -> list[Any]:
+    def _event_filters(host_id: str | None, event_type: str | None, since: str | None, until: str | None,
+                       host_ids: Collection[str] | None) -> list[Any]:
         e = S.change_events
         where = []
         if host_id:
@@ -237,31 +242,37 @@ class SqlHostMethods(SqlMethods, HostRepository):
             where.append(e.c.event_type == event_type)
         if since:
             where.append(e.c.occurred_at >= since)
+        if until:
+            where.append(e.c.occurred_at < until)
         if host_ids is not None:
             where.append(one_of(e.c.host_id, host_ids))
         return where
 
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
-                    since: str | None = None, limit: int | None = 100, offset: int = 0, *,
-                    host_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
+                    since: str | None = None, limit: int | None = 100, offset: int = 0, *, until: str | None = None,
+                    host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
+                    direction: Direction = "desc") -> list[dict[str, Any]]:
         e, h = S.change_events, S.hosts
+        turn = asc if direction == "asc" else desc
+        order = ([turn(e.c.occurred_at), turn(e.c.id)] if sort == "occurred_at" else
+                 [turn(h.c.hostname if sort == "hostname" else e.c[sort]), e.c.occurred_at.desc(), e.c.id.desc()])
         q = (select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id))
-             .where(*self._event_filters(host_id, event_type, since, host_ids)).order_by(e.c.id.desc()).limit(limit).offset(offset))
+             .where(*self._event_filters(host_id, event_type, since, until, host_ids)).order_by(*order).limit(limit).offset(offset))
         with self._conn() as c:
             return [{**row, "detail": json.loads(row["detail"])} for row in c.execute(q).mappings()]
 
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
-                     since: str | None = None, *, host_ids: Collection[str] | None = None) -> int:
-        stmt = select(func.count()).select_from(S.change_events).where(*self._event_filters(host_id, event_type, since, host_ids))
+                     since: str | None = None, *, until: str | None = None, host_ids: Collection[str] | None = None) -> int:
+        stmt = select(func.count()).select_from(S.change_events).where(*self._event_filters(host_id, event_type, since, until, host_ids))
         with self._conn() as c:
             return int(c.execute(stmt).scalar_one())
 
     def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:
         p = S.installed_packages
         version_count = func.count(distinct(p.c.version))
-        stmt = (select(p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"))
-                .group_by(p.c.name).having(version_count >= min_versions)
-                .order_by(version_count.desc(), p.c.name).limit(limit))
+        stmt = (select(p.c.source, p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"))
+                .group_by(p.c.source, p.c.name).having(version_count >= min_versions)
+                .order_by(version_count.desc(), p.c.name, p.c.source).limit(limit))
         with self._conn() as c:
             return [dict(r) for r in c.execute(stmt).mappings()]
 

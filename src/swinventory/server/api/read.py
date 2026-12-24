@@ -8,15 +8,18 @@ from fastapi.responses import JSONResponse
 
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import has_control
-from swinventory.server.netview import annotate_port
+from swinventory.server.netview import annotate_port, is_internal
 from swinventory.server.assets import AssetService
 from swinventory.server.api.params import FORMAT as _FORMAT
+from swinventory.server.api.params import DbInt, parse_time
 from swinventory.server.api.params import parse_tags as _parse_tags
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
 from swinventory.server.overview import Overview
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import DeadlockError, InventoryRepository, retry_once_on
+from swinventory.server.repo.hosts import EventSort
+from swinventory.server.repo.software import Direction
 from swinventory.server.timeutil import normalize_ts
 
 _HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
@@ -49,8 +52,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return host
 
     def with_compliance(row: dict[str, Any], policy: KernelPolicy) -> dict[str, Any]:
-        """커널 하한선 판정(실행 중 커널 기준). 정책이 없거나 커널 정보가 없으면 compliant 는 None."""
-        row["min_kernel"], row["compliant"] = policy.evaluate(row.get("os_family"), row.get("running"))
+        """커널 하한선 판정(실행 중 커널 기준). 맞는 규칙이 없거나 커널 정보가 없으면 compliant 는 None."""
+        row["kernel_rule"], row["min_kernel"], row["compliant"] = policy.evaluate(row)
         return row
 
     @router.get("/overview", dependencies=read)
@@ -68,7 +71,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             if ip is not None and ip not in h["ips"]:
                 continue
             with_status(h, cutoff)
-            h["min_kernel"], h["kernel_compliant"] = policy.evaluate(h["os_family"], h["running"])
+            h["kernel_rule"], h["min_kernel"], h["kernel_compliant"] = policy.evaluate(h)
             out.append(h)
         assets.annotate(out)
         needle = (q or "").strip().lower()   # 자산번호·도메인은 annotate 로 붙는 열이라 q·status 는 그 뒤에 거른다
@@ -86,11 +89,13 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         with_status(detail["host"], cutoff)
         for row in detail["source_freshness"]:  # 지금 보이는 값이 오래된 수집기. 꺼진 수집기는 보이는 값이 없다
             row["stale"] = row["state"] != "disabled" and row["last_success_at"] is not None and row["last_success_at"] < cutoff
+        for interface in detail["interfaces"]:
+            interface["internal"] = is_internal(interface["name"])
         detail["ports"] = [annotate_port(p) for p in detail["ports"]]
         detail["asset"] = assets.book().host_view(host_id)
         if detail["kernel"]:
-            minimum, compliant = load_policy().evaluate(detail["host"]["os_family"], detail["kernel"]["running"])
-            detail["kernel"].update(min_kernel=minimum, compliant=compliant)
+            rule, minimum, compliant = load_policy().evaluate({**detail["host"], "running": detail["kernel"]["running"]})
+            detail["kernel"].update(kernel_rule=rule, min_kernel=minimum, compliant=compliant)
         return detail
 
     @router.get("/hosts/{host_id}/snapshots", dependencies=admin)
@@ -132,7 +137,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
 
     @router.get("/kernels/hosts", dependencies=read, response_model=None)
     def kernel_hosts(reboot_required: bool | Literal["unknown"] | None = Query(None, description="unknown=판정 불가(실행 중 커널이 설치 목록에 없음)"),
-                     running: str | None = None, compliant: bool | None = None,
+                     running: str | None = None,
+                     compliant: bool | Literal["unknown"] | None = Query(None, description="커널 하한선. unknown=판정 안 함(맞는 규칙이 없음)"),
                      platform: str | None = Query(None, pattern="^(windows|linux|unknown)$"),
                      distribution: str | None = Query(None, max_length=255),
                      tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·자산번호 부분 일치(대소문자 무시)"),
@@ -153,25 +159,27 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         needle = (q or "").strip().lower()
         if needle:  # 자산번호는 annotate 로 붙는 열이라 그 뒤에 거른다
             rows = [r for r in rows if _has_text(r, _KERNEL_SEARCH, needle)]
-        if compliant is not None:  # 판정 대상이 아닌 호스트(None)는 어느 쪽 필터에도 포함하지 않는다
-            rows = [r for r in rows if r["compliant"] is compliant]
+        if compliant is not None:
+            rows = [r for r in rows if r["compliant"] is (None if compliant == "unknown" else compliant)]
         if fmt == "csv":
-            return csv_response(rows, ["host_id", "hostname", "os_family", "running", "min_kernel", "compliant",
+            return csv_response(rows, ["host_id", "hostname", "os_family", "running", "kernel_rule", "min_kernel", "compliant",
                                        "latest_installed", "reboot_required", "asset_no", "kind", "domain", "tags"], "kernels-hosts.csv")
         return rows
 
     @router.get("/events", response_model=None)
-    def events(host: str | None = None, type: str | None = None, since: str | None = None,
-               limit: int = Query(100, ge=1, le=1000), page: int | None = Query(None, ge=1),
+    def events(host: str | None = None, type: str | None = None,
+               since: str | None = Query(None, max_length=64, description="이 시각부터"),
+               until: str | None = Query(None, max_length=64, description="이 시각 전까지"),
+               sort: EventSort = "occurred_at", direction: Direction = "desc",
+               limit: int = Query(100, ge=1, le=1000), page: DbInt | None = None,
                page_size: int | None = Query(None, ge=1, le=500), fmt: str = _FORMAT,
                scope: HostScope = Depends(access.host_scope)) -> Response | list[dict] | dict:
-        try:
-            since_ts = normalize_ts(since) if since else None
-        except ValueError:
-            raise HTTPException(422, "since 는 ISO-8601 형식이어야 한다") from None
-        where = {"host_id": host, "event_type": type, "since": since_ts, "host_ids": scope.host_ids}
+        """변경 이력. 정렬은 조건에 맞는 전체에 걸고 쪽으로 나눈다. CSV 는 같은 조건과 순서로 전체를 내보낸다."""
+        where = {"host_id": host, "event_type": type, "since": parse_time(since, "since"), "until": parse_time(until, "until"),
+                 "host_ids": scope.host_ids}
+        order = {"sort": sort, "direction": direction}
         if fmt == "csv":
-            rows = assets.annotate(repo.list_events(**where, limit=None))
+            rows = assets.annotate(repo.list_events(**where, **order, limit=None))
             response = csv_response(rows, ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
                                            "subject_key", "old_value", "new_value"], "events.csv")
             response.headers["X-Total-Count"] = str(len(rows))
@@ -180,9 +188,9 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         if page is not None or page_size is not None:
             requested_page = page or 1
             requested_size = page_size or min(limit, 200)
-            rows = assets.annotate(repo.list_events(**where, limit=requested_size, offset=(requested_page - 1) * requested_size))
+            rows = assets.annotate(repo.list_events(**where, **order, limit=requested_size, offset=(requested_page - 1) * requested_size))
             return {"items": rows, "total": total, "page": requested_page, "page_size": requested_size}
-        rows = assets.annotate(repo.list_events(**where, limit=limit))
+        rows = assets.annotate(repo.list_events(**where, **order, limit=limit))
         return JSONResponse(content=rows, headers={"X-Total-Count": str(total),
             "X-Result-Truncated": str(total > limit).lower()})
 

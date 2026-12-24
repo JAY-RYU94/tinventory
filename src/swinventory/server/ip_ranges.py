@@ -1,4 +1,4 @@
-"""CIDR-based IPv4 region labels used by the network inventory."""
+"""IP 대역에 붙이는 지역명. IP 목록이 함께 보여 준다."""
 from __future__ import annotations
 
 import ipaddress
@@ -7,16 +7,16 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 SETTING_KEY = "network_ip_ranges"
-OCTET_PREFIXES = {8, 16, 24, 32}
+_Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 class IpRangeRuleIn(BaseModel):
-    cidr: str = Field(min_length=1, max_length=43)
+    cidr: str = Field(min_length=1, max_length=43, description="IPv4·IPv6 대역. 길이는 무엇이든 된다(예: 10.20.4.0/22, 2001:db8::/32). 길이가 없으면 주소 하나다")
     label: str = Field(min_length=1, max_length=80)
 
 
 class IpRangeUpdate(BaseModel):
-    expected_revision: int = Field(ge=0)
+    expected_revision: int = Field(ge=0, le=2**31 - 1)
     rules: list[IpRangeRuleIn] = Field(max_length=100)
 
 
@@ -36,43 +36,31 @@ class IpRangeSettings(BaseModel):
 
 
 def normalize_rules(items: list[IpRangeRuleIn]) -> list[IpRangeRuleIn]:
-    """Canonicalize IPv4 CIDRs and labels, rejecting ambiguous duplicate networks."""
-    rules: list[tuple[ipaddress.IPv4Network, IpRangeRuleIn]] = []
-    seen: set[str] = set()
-    for item in items:
+    """주소를 대역의 시작으로 맞추고 IPv4, IPv6 순으로 넓은 대역부터 놓는다. 틀린 줄이 있으면 몇 번째인지 알린다."""
+    networks: dict[_Network, tuple[int, IpRangeRuleIn]] = {}
+    for place, item in enumerate(items, 1):
         try:
             network = ipaddress.ip_network(item.cidr.strip(), strict=False)
-        except ValueError as exc:
-            raise ValueError(f"올바른 IPv4 CIDR이 아닙니다: {item.cidr!r}") from exc
-        label = item.label.strip()
-        if network.version != 4:
-            raise ValueError("지역 대역은 IPv4 CIDR로 지정해야 합니다.")
-        if network.prefixlen not in OCTET_PREFIXES:
-            raise ValueError("옥텟 경계인 /8, /16, /24 또는 단일 주소 /32만 지정할 수 있습니다.")
-        if not label or len(label) > 80:
-            raise ValueError("지역명은 1~80자로 입력해야 합니다.")
-        cidr = network.with_prefixlen
-        if cidr in seen:
-            raise ValueError(f"같은 CIDR 대역이 중복됐습니다: {cidr}")
-        seen.add(cidr)
-        rules.append((network, IpRangeRuleIn(cidr=cidr, label=label)))
-    rules.sort(key=lambda entry: (entry[0].prefixlen, entry[0].network_address))
-    return [rule for _, rule in rules]
+        except ValueError:
+            raise ValueError(f"{place}번째 대역 {item.cidr!r} 를 읽을 수 없습니다. 10.20.4.0/22 나 2001:db8::/32 처럼 주소와 길이로 적으세요.") from None
+        if not (label := item.label.strip()):
+            raise ValueError(f"{place}번째 대역의 지역명을 적으세요.")
+        first, _ = networks.setdefault(network, (place, IpRangeRuleIn(cidr=network.with_prefixlen, label=label)))
+        if first != place:
+            raise ValueError(f"{place}번째 대역은 {first}번째 대역과 같습니다({network.with_prefixlen}). 하나만 남기세요.")
+    return [networks[network][1] for network in sorted(networks, key=lambda each: (each.version, each.prefixlen, each.network_address))]
 
 
 def annotate_ip_regions(rows: list[dict[str, Any]], rules: list[IpRangeRuleIn]) -> None:
-    networks = [(ipaddress.IPv4Network(rule.cidr), rule) for rule in rules]
-    networks.sort(key=lambda entry: entry[0].prefixlen, reverse=True)
+    """행의 IP 에 지역명을 붙인다. 겹치면 가장 좁은 대역을 쓴다. 서버 안에서만 쓰는 주소는 어느 지역에도 있지 않다."""
+    narrowest_first: dict[tuple[int, int], dict[int, IpRangeRuleIn]] = {}  # (주소 종류, 대역 안에서 바뀌는 비트 수) → 바뀌지 않는 앞부분별 규칙
+    for network, rule in sorted(((ipaddress.ip_network(rule.cidr), rule) for rule in rules), key=lambda each: -each[0].prefixlen):
+        free = network.max_prefixlen - network.prefixlen
+        narrowest_first.setdefault((network.version, free), {})[int(network.network_address) >> free] = rule
     for row in rows:
-        row["region"] = None
-        row["region_cidr"] = None
-        try:
-            address = ipaddress.ip_address(row.get("ip") or "")
-        except ValueError:
-            continue
-        if address.version != 4:
-            continue
-        match = next((rule for network, rule in networks if address in network), None)
-        if match:
-            row["region"] = match.label
-            row["region_cidr"] = match.cidr
+        rule = None
+        if narrowest_first and not row["internal"]:
+            address = ipaddress.ip_address(row["ip"])
+            rule = next((found[prefix] for (version, free), found in narrowest_first.items()
+                         if version == address.version and (prefix := int(address) >> free) in found), None)
+        row["region"], row["region_cidr"] = (rule.label, rule.cidr) if rule else (None, None)

@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from swinventory.common.versioning import version_key
+from swinventory.common.versioning import compare_versions
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.params import FORMAT, SOURCE
 from swinventory.server.assets import AssetService
@@ -115,6 +115,7 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
     @router.get("/software/{name:path}", dependencies=read, response_model=None)
     def software_detail(name: str, version: str | None = Query(None, max_length=256, description="이 버전을 가진 호스트만(정확히 일치)"),
                         below: str | None = Query(None, max_length=256, description="이 버전보다 낮은 호스트만(숫자·문자 토큰 비교, 같은 버전은 제외). "
+                                                                                    "1: 같은 epoch 은 적지 않아도 된다. "
                                                                                     "이름이 같은 소프트웨어가 여러 출처에 있으면 source 도 필요하다"),
                         source: str | None = SOURCE, host: str | None = Query(None, max_length=128), fmt: str = FORMAT) -> Response | dict:
         """version·below 는 hosts 만 거른다 — versions(분포)는 선택한 source·host 범위 전체다(미선택 시 모든 출처·서버). 한 호스트에 여러 버전이 공존하면
@@ -123,12 +124,12 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
         if detail is None:
             raise HTTPException(404, "package not found")
         version, below = version or None, below or None   # 빈 값은 필터가 아니다
-        limit = version_key(below) if below is not None else None
         sources = sorted({row["source"] for row in detail["hosts"]})
-        if limit is not None and len(sources) > 1:
+        if below is not None and len(sources) > 1:
             raise HTTPException(422, f"이름이 같은 소프트웨어가 여러 출처({', '.join(sources)})에 있습니다. source 로 출처를 하나 지정하면 버전을 비교할 수 있습니다.")
-        detail["hosts"] = [h for h in detail["hosts"]
-                           if (version is None or h["version"] == version) and (limit is None or version_key(h["version"]) < limit)]
+        kept = {row["version"] for row in detail["versions"]
+                if (version is None or row["version"] == version) and (below is None or compare_versions(row["version"], below) < 0)}
+        detail["hosts"] = [h for h in detail["hosts"] if h["version"] in kept]
         detail["filter"] = {"source": source, "version": version, "below": below}
         annotate_hosts(assets, detail["hosts"])
         if fmt == "csv":

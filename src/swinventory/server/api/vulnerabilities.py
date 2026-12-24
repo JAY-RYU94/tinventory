@@ -10,6 +10,7 @@ from pydantic_core import PydanticCustomError
 
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
+from swinventory.server.api.params import DbInt
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
@@ -149,7 +150,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
                         sort: VulnerabilitySort = "priority", direction: Direction = "desc",
-                        page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                        page: DbInt = 1, page_size: int = Query(50, ge=1, le=200),
                         scope: HostScope = Depends(access.host_scope)):
         """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
 

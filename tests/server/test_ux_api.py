@@ -217,6 +217,16 @@ def test_software_below_filters_each_version_row_of_a_host_with_several_versions
     assert pairs(get(client, "/v1/software/kernel-core", below="5.14-500")) == {("r1", "5.14-362"), ("r1", "5.14-427"), ("r2", "5.14-427")}
 
 
+def test_software_below_reads_a_version_with_or_without_the_epoch(client):
+    """RHEL 의 openssl·bind, Debian 의 openssh 처럼 앞에 1: 이나 32: 가 붙는 패키지. 사람은 보통 뒤의 버전만 적는다."""
+    for host_id, openssl, bind in (("old", "1:3.0.7-27.el9", "32:9.16.23-18.el9"), ("new", "1:3.2.2-6.el9", "32:9.18.29-1.el9")):
+        push(client, make_snapshot(host_id=host_id, hostname=host_id, sources=("rpm",), packages=[rpm("openssl", openssl), rpm("bind", bind)]))
+    found = lambda name, below: {host_id for host_id, _ in pairs(get(client, f"/v1/software/{name}", below=below))}  # noqa: E731
+    assert found("openssl", "3.2.2") == found("openssl", "1:3.2.2") == found("bind", "9.18") == found("bind", "32:9.18") == {"old"}
+    assert found("bind", "9.16") == found("openssl", "0:9.9") == set() and found("bind", "33:1.0") == {"old", "new"}
+    assert [row["host_id"] for row in csv_rows(client, "/v1/software/bind", below="9.18")] == ["old"]
+
+
 def test_software_csv_applies_the_same_filters(seeded):
     r = seeded.get("/v1/software/openssl", params={"format": "csv", "source": "dpkg", "below": "3.0.13"}, headers=RD)
     assert r.status_code == 200 and r.content.decode("utf-8-sig").splitlines()[0] == (
@@ -297,7 +307,7 @@ def test_hosts_without_the_new_params_returns_every_host_as_before(seeded):
 
 
 def test_hosts_csv_has_exactly_the_documented_columns_and_values(editable):
-    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
+    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
     r = editable.get("/v1/hosts", params={"format": "csv"}, headers=RD)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert r.headers["content-disposition"] == 'attachment; filename="hosts.csv"'
@@ -361,12 +371,12 @@ def test_kernel_hosts_q_matches_hostname_host_id_and_asset_no(seeded, needle, ex
 
 def test_kernel_hosts_q_applies_to_csv_and_combines_with_other_filters(editable):
     header = editable.get("/v1/kernels/hosts", params={"format": "csv", "q": "web"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
-    assert header == "host_id,hostname,os_family,running,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
+    assert header == "host_id,hostname,os_family,running,kernel_rule,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="web")} == {"web01"}
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="ast-")} == {"web01", "db01"}
     assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="no-such-host")} == set()
     assert len(csv_rows(editable, "/v1/kernels/hosts")) == 4                           # q 가 없으면 커널 정보가 있는 4대 전부(bare01 은 커널 정보가 없다)
-    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
+    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
     assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="old")) == {"old01"}
     assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="cache")) == set()       # cache01 은 준수
     assert names(get(editable, "/v1/kernels/hosts", reboot_required="true", q="web")) == {"web01"}
@@ -459,7 +469,7 @@ def test_ips_q_by_asset_no_combines_with_conflicts_and_tag(seeded):
 
 def test_ips_q_by_asset_no_applies_to_csv_with_the_same_rows_and_columns(seeded):
     header = seeded.get("/v1/network/ips", params={"format": "csv", "q": "AST-0001"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
-    assert header == "ip,cidr,region,region_cidr,family,interface,mac,state,hostname,host_id,asset_no,kind,duplicate"
+    assert header == "ip,cidr,region,region_cidr,family,interface,mac,state,hostname,host_id,asset_no,kind,duplicate,internal"
     rows = csv_rows(seeded, "/v1/network/ips", q="AST-0001")
     assert [(x["ip"], x["hostname"], x["asset_no"], x["duplicate"]) for x in rows] == [("10.0.0.5", "web01", "AST-0001", "true")]
     for needle in ("ast-", "AST-0002", "X-9", "none", "old", "  AST-0001  "):                                      # 화면(JSON)과 CSV 는 같은 호스트×IP 를 담는다

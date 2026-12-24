@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from swinventory.server.api.csvutil import csv_response, unguarded
-from swinventory.server.api.params import FORMAT
+from swinventory.server.api.params import FORMAT, DbInt
 from swinventory.server.assetcsv import EXPORT_COLUMNS, MAX_ROWS, Mode, export_row
 from swinventory.server.assetledger import AssetConflict, AssetIn, AssetNotFound, InvalidAsset, LedgerError
 from swinventory.server.assets import AssetService
@@ -20,7 +20,7 @@ _HTTP_STATUS = {InvalidAsset: 422, AssetConflict: 409, AssetNotFound: 404}
 
 
 class AssetUpdateIn(AssetIn):
-    expected_revision: int | None = Field(default=None, ge=1, description="화면을 열 때 읽은 revision. 그 사이 바뀐 자산이면 409")
+    expected_revision: DbInt | None = Field(default=None, description="화면을 열 때 읽은 revision. 그 사이 바뀐 자산이면 409")
 
 
 class AssetCsvImportIn(BaseModel):
@@ -86,7 +86,7 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
             return ledger.import_rows(rows, body.mode, record)
 
     @router.get("/{asset_id}", dependencies=read)
-    def detail(asset_id: int) -> dict:
+    def detail(asset_id: DbInt) -> dict:
         rows = service.book().rows()
         found = next((r for r in rows if r["asset"] and r["asset"]["id"] == asset_id), None)
         if found is None:
@@ -101,13 +101,13 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
             return ledger.create(body, record)
 
     @router.put("/{asset_id}", dependencies=admin)
-    def update(asset_id: int, body: AssetUpdateIn, record: Recorder = Depends(access.audited)) -> dict:
+    def update(asset_id: DbInt, body: AssetUpdateIn, record: Recorder = Depends(access.audited)) -> dict:
         """전체 교체다. 빠진 선택 필드는 비워진다."""
         with _ledger_errors():
             return ledger.update(asset_id, body, body.expected_revision, record)
 
     @router.delete("/{asset_id}", dependencies=admin)
-    def delete(asset_id: int, record: Recorder = Depends(access.audited)) -> dict:
+    def delete(asset_id: DbInt, record: Recorder = Depends(access.audited)) -> dict:
         with _ledger_errors():
             ledger.delete(asset_id, record)
         return {"deleted": asset_id}

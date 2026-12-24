@@ -107,7 +107,7 @@ check "[ubuntu] swinv_force 로 다시 등록한다" deploy -e swinv_force=true 
 check "[ubuntu] 다시 수집한다" agent ubuntu collect --require-delivery
 
 echo "--- 토큰 비노출"
-says "-vvv 로그를 남겼다" '"module_args"' "$TMP/ansible.log"
+says "-vvv 로그를 남겼다" "SSH: EXEC" "$TMP/ansible.log"
 for n in $TARGETS; do
   on "$n" cat /root/argv >"$TMP/argv-$n"
   says "[$n] 설치 명령의 인자를 기록했다" "--token-file" "$TMP/argv-$n"

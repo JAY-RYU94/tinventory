@@ -111,7 +111,7 @@ quiet on debian mv /root/token.lost /etc/swinventory/token
 token_id=$(admin /v1/tokens | field "next(t['id'] for t in d if t['host_id'] == '$(host_id debian)')")
 quiet admin "/v1/tokens/$token_id" -X DELETE
 exits 6 "[debian] 회수한 토큰으로는 수집하지 못한다" agent debian collect
-check "[debian] 회수한 뒤에는 같은 명령으로 다시 등록한다" on debian sh -c "$COMMAND"
+check "[debian] 회수한 뒤에는 같은 명령으로 다시 등록한다" on debian sh -c "$COMMAND --dmi-serial-file /root/serial"
 
 echo "--- systemd 유닛(ubuntu)"
 check "정기 수집의 다음 실행 시각이 잡혀 있다" on ubuntu sh -c 'systemctl is-active swinventory.timer && systemctl show -p NextElapseUSecRealtime --value swinventory.timer | grep .'
@@ -146,7 +146,7 @@ for n in $HOSTS; do
   check "[$n] 에이전트 계정은 헬퍼 결과를 쓰거나 도커 소켓을 열 수 없다" on "$n" runuser -u swinventory -- \
     sh -c 'cd /var/lib/swinventory-helper && ! touch forged && ! docker ps'
 done
-for n in debian rocky; do   # 컨테이너에는 읽을 수 있는 시리얼이 없어, 설치할 때 준 파일로 저장·보고 경로를 본다
+for n in debian rocky; do   # 컨테이너에 보이는 시리얼은 이 컴퓨터의 것이거나 없다. 설치할 때 준 파일로 저장·보고 경로를 본다
   same "[$n] 설치 때 저장한 시리얼을 비특권 에이전트가 보고한다" "E2E-SN-$n 640 root:swinventory" \
     "$(detail "$n" | field "d['hardware']['serial']") $(on "$n" stat -c '%a %U:%G' /etc/swinventory/dmi_serial)"
 done
@@ -200,7 +200,9 @@ same "  보관한 것부터 차례로 반영된다" "['package_installed', 'pack
   "$(get "/v1/events?limit=1000&host=$(host_id ubuntu)" | field "[e['event_type'] for e in reversed(d) if e['subject_key'] == 'jq']")"
 
 echo "--- 커널 하한선과 AI 리포트"
-quiet send PUT /v1/settings/kernel-policy '{"rules":[{"os_family":"debian","min_kernel":"99.0"}]}'
+# 컨테이너는 이 컴퓨터의 커널을 쓴다. 이름이 붙은 커널(-azure, -linuxkit …)은 그 이름까지 적은 규칙이라야 판정한다
+running=$(get /v1/kernels | field "d[0]['version']")
+quiet send PUT /v1/settings/kernel-policy '{"rules":[{"os":"debian","min_kernel":"99.'"$running"'"}]}'
 same "debian 계열 2대만 하한선에 못 미친다" 2 "$(get /v1/overview | field "d['noncompliant_count']")"
 same "미달 목록도 같다" "['debian', 'ubuntu']" "$(get '/v1/kernels/hosts?compliant=false' | field "sorted(h['hostname'] for h in d)")"
 quiet docker run -d --name "$RUN-llm" --network "$NET" --network-alias llm --user root -v "$PWD/scripts/fake_openai.py:/fake_openai.py:ro" "$RUN-server" \

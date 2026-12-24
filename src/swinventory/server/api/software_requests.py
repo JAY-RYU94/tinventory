@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
+from swinventory.server.api.params import DbInt
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
@@ -39,7 +40,7 @@ class Classification(Input):
     product_name: str = Field(default="", max_length=512)
     publisher: str = Field(default="", max_length=255)
     evidence: str = Field(min_length=1, max_length=1000)
-    expected_revision: int | None = Field(default=None, ge=1)
+    expected_revision: DbInt | None = None
 
     @field_validator("source", "name", "arch", "product_name", "publisher", "evidence")
     @classmethod
@@ -116,7 +117,7 @@ class ActionInput(Input):
 
 
 class RequestAction(ActionInput):
-    expected_revision: int = Field(ge=1)
+    expected_revision: DbInt
 
 
 class BatchItem(Input):
@@ -191,8 +192,8 @@ class NewBatch(Input):
 
 
 class BatchActionItem(Input):
-    request_id: int = Field(ge=1)
-    expected_revision: int = Field(ge=1)
+    request_id: DbInt
+    expected_revision: DbInt
 
 
 class BatchAction(ActionInput):
@@ -310,7 +311,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
 
     @router.get("/software-products", dependencies=read)
     def products(q: str = Query("", max_length=200), category: str | None = Query(None),
-                 page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)):
+                 page: DbInt = 1, page_size: int = Query(50, ge=1, le=200)):
         if category is not None and category not in _CATEGORIES:
             raise HTTPException(422, "분류값을 확인하세요.")
         total, items = repo.list_software_products(q.strip(), category, (page - 1) * page_size, page_size)
@@ -336,7 +337,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return repo.software_classification_history(source, name, arch)
 
     @router.get("/software-preapprovals", dependencies=[Depends(access.signed_in)])
-    def preapprovals(q: str = Query("", max_length=200), page: int = Query(1, ge=1),
+    def preapprovals(q: str = Query("", max_length=200), page: DbInt = 1,
                      page_size: int = Query(50, ge=1, le=200)):
         total, items = repo.list_software_preapprovals(q.strip(), (page - 1) * page_size, page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
@@ -353,7 +354,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             raise HTTPException(409, "이미 중앙 허용 목록에 등록된 소프트웨어입니다.") from None
 
     @router.delete("/software-preapprovals/{rule_id}", dependencies=admin)
-    def revoke_preapproval(rule_id: int, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+    def revoke_preapproval(rule_id: DbInt, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         with accounts.admin(_bearer(authorization)):
             actor = _actor(accounts, authorization, "admin")
             rule = repo.revoke_software_preapproval(rule_id, actor["user_id"], normalize_ts(clock()))
@@ -458,7 +459,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                         security_impact: str | None = Query(None), sort: str | None = Query(None),
                         direction: str = Query("asc", pattern="^(asc|desc)$"),
                         mine: bool = False, assigned_to_me: bool = False,
-                        page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)):
+                        page: DbInt = 1, page_size: int = Query(50, ge=1, le=200)):
         if scope not in {"pending", "all", "assigned", "overdue"}:
             raise HTTPException(422, "조회 범위를 확인하세요.")
         if scope == "assigned" and role != "admin":
@@ -488,7 +489,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     @router.get("/software-request-batches/{batch_id}")
-    def request_batch_detail(batch_id: int, role: str = Depends(approval_role),
+    def request_batch_detail(batch_id: DbInt, role: str = Depends(approval_role),
                              authorization: str | None = Header(None)):
         now = normalize_ts(clock())
         batch = repo.get_software_request_batch(batch_id)
@@ -502,7 +503,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
 
     @router.post("/software-request-batches/{batch_id}/actions")
     @retry_once_on(DeadlockError)
-    def request_batch_action(batch_id: int, body: BatchAction, role: str = Depends(approval_role),
+    def request_batch_action(batch_id: DbInt, body: BatchAction, role: str = Depends(approval_role),
                              authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         now = normalize_ts(clock())
         with refusals(), decision_actor(authorization, role, body.action) as actor_id:
@@ -517,7 +518,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                  assigned_to_me: bool = False, unassigned: bool = False, overdue: bool = False,
                  sort: str | None = Query(None), direction: str = Query("asc", pattern="^(asc|desc)$"),
                  security_impact: str | None = Query(None),
-                 page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)):
+                 page: DbInt = 1, page_size: int = Query(50, ge=1, le=200)):
         if status == "pending":
             pending, status = True, None
         if scope is not None and scope != "pending":
@@ -551,7 +552,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     @router.get("/software-requests/{request_id}")
-    def request_detail(request_id: int, role: str = Depends(approval_role), authorization: str | None = Header(None)):
+    def request_detail(request_id: DbInt, role: str = Depends(approval_role), authorization: str | None = Header(None)):
         item = repo.get_software_request(request_id)
         if item is None:
             raise HTTPException(404, "요청을 찾을 수 없습니다.")
@@ -563,7 +564,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
 
     @router.post("/software-requests/{request_id}/actions")
     @retry_once_on(DeadlockError)
-    def request_action(request_id: int, body: RequestAction, role: str = Depends(approval_role),
+    def request_action(request_id: DbInt, body: RequestAction, role: str = Depends(approval_role),
                        authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         now = normalize_ts(clock())
         with refusals(), decision_actor(authorization, role, body.action) as actor_id:

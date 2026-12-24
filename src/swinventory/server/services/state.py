@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import AbstractSet, ClassVar, Iterable, TypeVar
 
 from swinventory.common.models import OsInfo, PackageRecord, Snapshot
-from swinventory.common.versioning import latest_version
+from swinventory.common.versioning import latest_kernel
 from swinventory.server.diff import ImageDiffer, KernelDiffer, NetworkDiffer, OsDiffer, PackageDiffer
 from swinventory.server.domain import ChangeEvent, HostRecord, software_sources
 from swinventory.server.repo.ingest import IngestRepository
@@ -134,7 +134,7 @@ class KernelSection(SingleSource):
         if kernel is None:
             return []
         before = self._repo.get_kernel_state(host_id)
-        self._repo.save_kernel_state(host_id, kernel, latest_version(kernel.installed) or kernel.running, ctx.at)
+        self._repo.save_kernel_state(host_id, kernel, latest_kernel(kernel.running, kernel.installed), ctx.at)
         return KernelDiffer().diff(before.running if before else None, kernel)
 
     def clear(self, ctx: SyncContext, sources: set[str]) -> None:

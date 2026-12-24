@@ -17,6 +17,7 @@ from swinventory.server.api.intake import (
     MAX_COLLECTORS, MAX_COLLECTOR_NAME, MAX_REASON, Intake, Item, Mend, Tally, Text, Trimmed, clean_text, collector_names, collector_reasons,
     has_control, strip_controls, usable,
 )
+from swinventory.server.containerview import api_host
 from swinventory.server.domain import SOFTWARE_PREFIX, software_collector
 from swinventory.server.timeutil import normalize_ts
 
@@ -31,9 +32,11 @@ MAX_KERNELS = 256
 
 
 def _exact_host_id(value: str) -> str:
-    """host_id 는 권한을 가르는 식별자다. 다듬어서 받으면 다른 호스트의 식별자와 같아질 수 있어 그대로 맞는 것만 받는다."""
-    if value != value.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
-        raise ValueError("host_id 의 앞뒤 공백과 제어문자를 지우고 다시 보내세요.")
+    """host_id 는 권한을 가르는 식별자다. 다듬어서 받으면 다른 호스트의 식별자와 같아질 수 있어 그대로 맞는 것만 받는다.
+
+    API 주소의 한 마디이기도 하다. 주소를 나누거나 옮기는 값을 받으면 그 호스트는 열 수도 지울 수도 없다."""
+    if value != value.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value) or "/" in value or value in (".", ".."):
+        raise ValueError("host_id 에는 앞뒤 공백, 제어문자, '/' 를 쓸 수 없고 '.' 이나 '..' 일 수도 없습니다. 고쳐서 다시 보내세요.")
     return value
 
 
@@ -177,16 +180,23 @@ class ContainerIn(Item):
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _api_server(value: str) -> str:
+    if value and not api_host(value):
+        raise ValueError("http(s)://호스트[:포트][/경로] 형식이 아니다")
+    return value
+
+
 class K8sIn(Item):
     cluster_id: str = Field(default="", max_length=64, description="클러스터 CA 인증서 SHA-256(소문자 hex 64자). 비면 클러스터 미확인")
-    api_server: Annotated[Trimmed, Mend.BLANK] = Field(default="", max_length=255, description="표시용. 자격증명이 섞인 주소는 버린다")
+    api_server: Annotated[Trimmed, AfterValidator(_api_server), Mend.BLANK] = Field(
+        default="", max_length=255, description="표시용. http(s)://호스트[:포트][/경로] 가 아니면 비운다")
     version: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=64)
     runtime: Annotated[Trimmed, Mend.CUT] = Field(default="", max_length=32)
 
     @classmethod
     def normalized(cls, raw: dict[str, Any], tally: Tally) -> dict[str, Any]:
-        cluster, server = (clean_text(raw.get(name)).strip() for name in ("cluster_id", "api_server"))
-        return {**raw, "cluster_id": cluster.lower() if _HEX64.match(cluster.lower()) else "", "api_server": "" if "@" in server else server}
+        cluster = clean_text(raw.get("cluster_id")).strip().lower()
+        return {**raw, "cluster_id": cluster if _HEX64.match(cluster) else ""}
 
 
 @dataclass(frozen=True)

@@ -21,6 +21,7 @@ from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapsho
 from swinventory.server.app import ApiSettings, create_app  # noqa: E402
 from swinventory.server.repo.sql import SqlInventoryRepository  # noqa: E402
 from swinventory.server.services.ingest import IngestService  # noqa: E402
+from tests.server.access import PASSWORD, TEMPORARY  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_A = "a1" * 32
@@ -54,10 +55,11 @@ def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None)
 
 
 def sign_in(base: str, username: str, role: str) -> str:
-    """개인 계정을 만들어 로그인한 토큰. 승인·판정처럼 누가 했는지 남기는 일은 공용 토큰으로 할 수 없다."""
-    account = {"username": username, "password": "correct horse battery staple"}
+    """개인 계정을 만들고 첫 비밀번호까지 바꾼 로그인 토큰. 승인·판정처럼 누가 했는지 남기는 일은 공용 토큰으로 할 수 없다."""
+    account = {"username": username, "password": TEMPORARY}
     call(base, "/v1/users", method="POST", body={**account, "role": role})
-    return call(base, "/v1/auth/login", method="POST", body=account)["access_token"]
+    first = call(base, "/v1/auth/login", method="POST", body=account)["access_token"]
+    return call(base, "/v1/auth/password", first, "POST", {"current_password": TEMPORARY, "new_password": PASSWORD})["access_token"]
 
 
 def host_snapshot(host_id: str, hostname: str, at: datetime, packages=()) -> Snapshot:

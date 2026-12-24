@@ -58,7 +58,7 @@ class AssetIn(BaseModel):
     hostname: str = Field(default="", max_length=255)
     domain: str = Field(default="", max_length=255)
     ip: str = Field(default="", max_length=45, description="관리 IP(대장 값). 수집된 IP 와 다르면 불일치로 표시")
-    parent_asset_id: int | None = Field(default=None, description="VM 이 올라간 물리 장비의 자산 id")
+    parent_asset_id: int | None = Field(default=None, ge=1, le=2**31 - 1, description="VM 이 올라간 물리 장비의 자산 id")
     host_id: str | None = Field(default=None, max_length=128, description="수집 호스트와 자동 연결이 안 될 때 관리자가 지정하는 명시 연결")
     note: str = Field(default="", max_length=500, description="여러 줄을 쓸 수 있다")
     primary_owner: str = Field(default="", max_length=128, description="정 담당자(계정 연결 없이 입력)")

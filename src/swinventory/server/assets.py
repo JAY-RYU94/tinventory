@@ -17,7 +17,7 @@ class AssetService:
     def book(self) -> AssetBook:
         assets, hosts = self._repo.list_assets(), self._repo.list_hosts()
         gone = {a["host_id"] for a in assets if a["host_id"]} - {h["host_id"] for h in hosts}
-        return AssetBook(assets, hosts, self._repo.list_hardware(), {h["host_id"]: set(h["ips"]) for h in hosts},
+        return AssetBook(assets, hosts, self._repo.list_hardware(), {h["host_id"]: set(h["ips"]) - set(h["internal_ips"]) for h in hosts},
                          deleted_hostnames=self._repo.deleted_hostnames(gone) if gone else None)
 
     def annotate(self, rows: Iterable[dict[str, Any]], book: AssetBook | None = None) -> list[dict[str, Any]]:
