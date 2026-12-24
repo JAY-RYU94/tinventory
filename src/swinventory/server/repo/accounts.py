@@ -23,7 +23,7 @@ class AccountRepository(AccountLookup, ABC):
 
     @abstractmethod
     def find_token(self, digest: str) -> dict[str, Any] | None:
-        """토큰의 정보(해시 제외)와 주인의 지금 상태(username, user_active, user_role, user_generation)."""
+        """토큰의 정보(해시 제외)와 주인의 지금 상태(username, user_active, user_role, user_generation, user_must_change_password)."""
 
     @abstractmethod
     def get_token(self, token_id: str) -> dict[str, Any] | None:

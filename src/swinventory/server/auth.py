@@ -2,19 +2,17 @@ from __future__ import annotations
 
 import hmac
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer
 
+from swinventory.server.accounts import PENDING, Accounts
 from swinventory.server.accounts.limits import TokenGuesses, too_many
 from swinventory.server.accounts.tokens import roles_of, was_issued
 from swinventory.server.audit import Actor, AuditTrail, Recorder
 from swinventory.server.errors import CodedError
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
-
-if TYPE_CHECKING:
-    from swinventory.server.accounts import Accounts
 
 
 def client_address(request: Request) -> str:
@@ -78,15 +76,23 @@ class Caller:
 
     roles: frozenset[str]
     principal: dict[str, Any] | None = None
+    pending: str | None = None  # 로그인했지만 먼저 끝내야 하는 일(PENDING 의 키)
 
     @property
     def top_role(self) -> str:
         return next((role for role in ("admin", "request", "read") if role in self.roles), "ingest")
 
+    @property
+    def kind(self) -> str:
+        return self.principal["kind"] if self.principal else "static"
+
+    def refuse(self, *kinds: str) -> None:
+        if self.kind in kinds:
+            raise CodedError(403, "personal_login_required", "토큰으로는 할 수 없는 작업입니다. ID·비밀번호로 로그인한 뒤 다시 시도하세요.")
+
     def refuse_api_token(self) -> None:
         """발급한 토큰으로 계정이나 다른 권한의 토큰을 만들 수 있으면, 그 토큰의 만료와 회수가 소용없어진다."""
-        if self.principal and self.principal["kind"] == "api":
-            raise CodedError(403, "personal_login_required", "API 토큰으로는 할 수 없는 작업입니다. ID·비밀번호로 로그인한 뒤 다시 시도하세요.")
+        self.refuse("api")
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,8 @@ class Access:
     admin: Callable[..., Caller]
     personal_admin: Callable[..., Caller]  # 관리자 본인. 발급한 API 토큰은 막힌다
     signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
+    entering: Callable[..., Caller]        # signed_in 에 더해, 먼저 끝낼 일이 남은 로그인도 받는다
+    changing_password: Callable[..., Caller]  # ID·비밀번호로 로그인한 본인. 먼저 끝낼 일이 남아 있어도 받는다
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
     host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
     ingest: Callable[..., Collector]       # 수집 토큰. 묶인 호스트와 보낸 곳을 돌려준다
@@ -160,16 +168,22 @@ class Authenticator:
                 self._guesses.record(address)
             raise _unauthorized("invalid token")
         self.accounts.tokens.note_use(principal)
-        return Caller(frozenset(roles_of(principal)), principal)
+        return Caller(frozenset(roles_of(principal)), principal, self.accounts.pending(principal))
 
     def check(self, request: Request, *roles: str) -> Caller:
-        """라우트 의존성을 거치지 않는 곳(본문 관문, MCP)의 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
+        """라우트 의존성을 거치지 않는 곳(MCP)의 권한 판정. 나열한 역할 중 하나라도 있으면 통과한다."""
         return self._allow(self._caller(request, request.headers.get("authorization")), roles)
 
+    def may_send_body(self, request: Request, roles: Iterable[str]) -> Caller:
+        """본문을 읽기 전의 판정. 역할만 본다. 먼저 끝낼 일이 남은 로그인도 그 일에는 본문을 보내야 하고, 나머지는 라우트가 막는다."""
+        return self._allow(self._caller(request, request.headers.get("authorization")), roles, tolerates=PENDING)
+
     @staticmethod
-    def _allow(caller: Caller, roles: Iterable[str]) -> Caller:
+    def _allow(caller: Caller, roles: Iterable[str], tolerates: Collection[str] = ()) -> Caller:
         if caller.roles.isdisjoint(roles):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role")
+        if caller.pending and caller.pending not in tolerates:
+            raise CodedError(status.HTTP_403_FORBIDDEN, caller.pending, PENDING[caller.pending])
         return caller
 
     def _caller(self, request: Request, authorization: str | None = Depends(bearer_header)) -> Caller:
@@ -179,13 +193,15 @@ class Authenticator:
     def access(self, trail: AuditTrail) -> Access:
         return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
                       signed_in=self.require("read", "request"),
+                      entering=self.require("read", "request", tolerates=PENDING),
+                      changing_password=self.personal(tolerates=PENDING),
                       caller_role=self.caller_role(), host_scope=self.host_scope(),
                       ingest=self.collector(scoped=self.require_scoped_ingest), enrollment=self.collector(scoped=False),
                       audited=self.recorder(trail))
 
-    def require(self, *roles: str) -> Callable[..., Caller]:
+    def require(self, *roles: str, tolerates: Collection[str] = ()) -> Callable[..., Caller]:
         def dependency(caller: Caller = Depends(self._caller)) -> Caller:
-            return self._allow(caller, roles)
+            return self._allow(caller, roles, tolerates)
 
         dependency.required_role = roles[0]
         return dependency
@@ -196,6 +212,14 @@ class Authenticator:
             return caller
 
         dependency.required_role = "admin"
+        return dependency
+
+    def personal(self, tolerates: Collection[str] = ()) -> Callable[..., Caller]:
+        def dependency(caller: Caller = Depends(self._caller)) -> Caller:
+            self._allow(caller, ("read", "request"), tolerates).refuse("api", "static")
+            return caller
+
+        dependency.required_role = "read"
         return dependency
 
     def caller_role(self) -> Callable[..., str]:

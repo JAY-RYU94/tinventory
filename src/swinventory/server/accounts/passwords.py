@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 from typing import Callable, TypeVar
 
@@ -53,5 +54,56 @@ def password_matches(password: str, encoded: str) -> bool:
 
 
 def check_password(password: str) -> None:
-    if not 12 <= len(password) <= 128 or any(ord(c) < 32 or ord(c) == 127 for c in password):
+    """저장하고 비교할 수 있는 값인가. 쓰이지 않고 남은 설정값에는 이것만 확인한다."""
+    if not 12 <= len(password) <= 128 or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", password):
         raise HTTPException(422, "비밀번호는 제어문자 없이 12~128자로 입력하세요.")
+
+
+# 비밀번호로 먼저 떠올리는 말. 맞혀 보는 쪽도 이것부터 넣는다. 영문 자판으로 친 한국어도 넣는다(qlalfqjsgh = 비밀번호)
+_COMMON = """
+    password passwd pass admin administrator root user guest login welcome hello letmein changeme secret master default
+    test temp iloveyou monkey dragon tiger sunshine princess superman football baseball computer internet server system
+    company office manager korea seoul spring summer autumn winter january february march april june july august
+    september october november december
+    비밀번호 관리자 안녕하세요 사랑해 대한민국 qlalfqjsgh rhksflwk dkssudgktpdy tkfkdgo eogksalsrnr
+""".split()
+_WORDS = re.compile("|".join([*sorted(_COMMON, key=len, reverse=True), "(?:19|20)[0-9]{2}"]))
+_LOOKALIKES = str.maketrans("@4310$5!7", "aaeiossit")
+_ROWS = ("01234567890", "!@#$%^&*()_+", "abcdefghijklmnopqrstuvwxyz", "qwertyuiopasdfghjklzxcvbnm", "가나다라마바사아자차카타파하",
+         "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik,9ol.0p;/", "1q2w3e4r5t6y7u8i9o0p")
+_NEIGHBOURS = {pair for row in _ROWS for line in (row, row[::-1]) for pair in zip(line, line[1:])}
+_ENOUGH_CHARACTERS = 5
+
+
+def _hard_to_guess(password: str) -> set[str]:
+    """흔한 말과, 바로 앞 글자를 되풀이하거나 자판·순서대로 이어지는 글자를 빼고 남는 글자들."""
+    text = password.lower()
+    plain = text.translate(_LOOKALIKES)
+    left: set[str] = set()
+    at = 0
+    while at < len(text):
+        word = _WORDS.match(text, at) or _WORDS.match(plain, at)
+        if word:
+            at = word.end()
+            continue
+        if at == 0 or (text[at] != text[at - 1] and (text[at - 1], text[at]) not in _NEIGHBOURS):
+            left.add(text[at])
+        at += 1
+    return left
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]", "", text.lower())
+
+
+def check_new_password(password: str, username: str) -> None:
+    """새로 정하는 비밀번호의 규칙. 대문자나 기호를 섞으라고 요구하지는 않는다. 그런 규칙은 Password1! 같은 값만 늘린다."""
+    check_password(password)
+    letters, name = _letters(password), _letters(username)
+    if len(name) > 2 and name in letters:
+        raise HTTPException(422, "비밀번호에 사용자 ID 를 넣을 수 없습니다.")
+    if "swinv" in letters:
+        raise HTTPException(422, "비밀번호에 제품 이름(swinventory)을 넣을 수 없습니다.")
+    if len(_hard_to_guess(password)) < _ENOUGH_CHARACTERS:
+        raise HTTPException(422, "쉽게 맞힐 수 있는 비밀번호입니다. 흔히 쓰는 말, 이어지는 숫자나 자판, 같은 글자의 되풀이 대신 "
+                                 "서로 관계없는 낱말을 여러 개 이어 보세요.")

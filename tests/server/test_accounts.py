@@ -3,10 +3,10 @@ import pytest
 from fastapi.testclient import TestClient
 from swinventory.server.app import create_app, ApiSettings
 from swinventory.server.accounts.limits import MAX_PER_ADDRESS
+from tests.server.access import PASSWORD, TEMPORARY, change_password, create_user, session
 from tests.server.test_api import AD, RD, ING
 from tests.server.conftest import make_snapshot
 
-PASSWORD = 'test-password-1234'
 KEY = 'test-signing-key-' + 'x' * 48
 
 @pytest.fixture
@@ -15,10 +15,7 @@ def client(repo, clock):
         env={'SWINV_JWT_SECRET': KEY}))
 
 def account(client, username='alice', role='read'):
-    r = client.post('/v1/users', headers=AD, json={'username': username, 'password': PASSWORD, 'role': role})
-    assert r.status_code == 201, r.text
-    assert 'password' not in r.text and 'hash' not in r.text
-    return r.json()
+    return create_user(client, username, role, admin='adm-tok')
 
 def login(client, username='alice', password=PASSWORD):
     return client.post('/v1/auth/login', json={'username': username, 'password': password})
@@ -114,18 +111,18 @@ def test_malformed_login_json_counts_toward_ip_attempt_limit(client):
     assert limited.status_code == 429
 
 def test_bootstrap_is_once_only_and_last_admin_cannot_be_removed(repo,clock):
-    env={'SWINV_JWT_SECRET':KEY,'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':PASSWORD}
+    env={'SWINV_JWT_SECRET':KEY,'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':TEMPORARY}
     c=TestClient(create_app(repo,ApiSettings(),clock=clock,env=env))
-    h=bearer(login(c,'root').json()['access_token'])
+    h=change_password(c,session(c,'root',TEMPORARY),TEMPORARY,PASSWORD)
     root=c.get('/v1/users',headers=h).json()[0]
     assert c.patch('/v1/users/'+root['id'],headers=h,json={'role':'read'}).status_code == 409
     assert c.patch('/v1/users/'+root['id'],headers=h,json={'active':False}).status_code == 409
     create_app(repo,ApiSettings(),clock=clock,env={**env,'SWINV_ADMIN_PASSWORD':'another-password-123'})
-    assert login(c,'root').status_code == 200
-    changed=c.post('/v1/auth/password',headers=h,json={'current_password':PASSWORD,'new_password':'new-password-1234'})
+    assert login(c,'root').status_code == 200, '재시작해도 바꾼 비밀번호가 그대로다'
+    changed=c.post('/v1/auth/password',headers=h,json={'current_password':PASSWORD,'new_password':'another-password-123'})
     assert changed.status_code == 200
     assert c.get('/v1/hosts',headers=h).status_code == 401
-    assert login(c,'root',password='new-password-1234').status_code == 200
+    assert login(c,'root',password='another-password-123').status_code == 200
 
 
 @pytest.mark.real_kdf
@@ -134,6 +131,8 @@ def test_secrets_are_hashed_and_validation_errors_do_not_reflect_passwords(clien
     u=account(client)
     assert repo.get_user(u['id'])['password_hash'].startswith('pbkdf2_sha256$600000$')
     assert PASSWORD not in repo.get_user(u['id'])['password_hash']
+    listed=client.get('/v1/users',headers=AD).text
+    assert 'pbkdf2' not in listed and 'hash' not in listed and PASSWORD not in listed
     d=login(client).json()
     stored=repo.find_token(hashlib.sha256(d['access_token'].encode()).hexdigest())
     assert stored and d['access_token'] not in str(stored)
@@ -145,7 +144,7 @@ def test_secrets_are_hashed_and_validation_errors_do_not_reflect_passwords(clien
     assert client.post('/v1/tokens',headers=RD,json={'name':'bad','role':'ingest'}).status_code==403
 
 
-@pytest.mark.parametrize('variant',['signature','none','issuer','audience','expiry','future','missing-exp'])
+@pytest.mark.parametrize('variant',['valid','signature','none','issuer','audience','expiry','future','missing-exp'])
 def test_jwt_verification_even_when_token_registry_contains_the_token(client,repo,clock,variant):
     import hashlib,secrets,jwt
     u=account(client)
@@ -159,9 +158,9 @@ def test_jwt_verification_even_when_token_registry_contains_the_token(client,rep
     key='bad-signature-key-'+'x'*40 if variant=='signature' else KEY
     token=jwt.encode(claims,key if variant!='none' else '',algorithm='HS256' if variant!='none' else 'none')
     with repo.auth_lock():
-        repo.add_token(dict(id=tid,token_hash=hashlib.sha256(token.encode()).hexdigest(),user_id=u['id'],generation=1,
-            name='독립 검증',role='read',kind='api',created_at=clock().isoformat(),expires_at=now+7200,revoked=False))
-    assert client.get('/v1/hosts',headers=bearer(token)).status_code==401
+        repo.add_token(dict(id=tid,token_hash=hashlib.sha256(token.encode()).hexdigest(),user_id=u['id'],generation=repo.get_user(u['id'])['generation'],
+            name='독립 검증',role='read',kind='api',created_at=clock().isoformat(),expires_at=claims.get('exp',now+3600),revoked=False))
+    assert client.get('/v1/hosts',headers=bearer(token)).status_code==(200 if variant=='valid' else 401)
 
 
 def test_concurrent_last_admin_updates_are_serialized(client,repo,clock):
@@ -191,7 +190,7 @@ def test_unknown_account_rate_limit_cannot_be_bypassed_with_new_ids(client,clock
 
 def test_persistent_signing_key_and_existing_database_upgrade(tmp_path,clock):
     from swinventory.server.repo.sql import SqlInventoryRepository
-    env={'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':PASSWORD,'SWINV_SECRET_FILE':str(tmp_path/'secret.key')}
+    env={'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':TEMPORARY,'SWINV_SECRET_FILE':str(tmp_path/'secret.key')}
     url=f'sqlite:///{tmp_path}/legacy.db'
     repo=SqlInventoryRepository.from_url(url)
     from tests.server.conftest import make_snapshot
@@ -203,10 +202,10 @@ def test_persistent_signing_key_and_existing_database_upgrade(tmp_path,clock):
         table.drop(repo._engine)
     repo=SqlInventoryRepository.from_url(url)
     c=TestClient(create_app(repo,ApiSettings(),clock=clock,env=env))
-    token=login(c,'root').json()['access_token']
+    h=change_password(c,session(c,'root',TEMPORARY),TEMPORARY,PASSWORD)
     assert (tmp_path/'secret.key').stat().st_mode & 0o777==0o600
     again=TestClient(create_app(SqlInventoryRepository.from_url(url),ApiSettings(),clock=clock,env=env))
-    assert len(again.get('/v1/hosts',headers=bearer(token)).json())==1
+    assert len(again.get('/v1/hosts',headers=h).json())==1
     assert login(again,'root').status_code==200
 
 
@@ -224,10 +223,10 @@ def test_environment_bootstrap_and_account_only_restart(tmp_path):
     from swinventory.server.main import create_app_from_env
     env={'SWINV_DB_URL':f'sqlite:///{tmp_path}/accounts.db','SWINV_JWT_SECRET':KEY}
     with pytest.raises(SystemExit): create_app_from_env(env)
-    first=TestClient(create_app_from_env({**env,'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':PASSWORD}))
-    token=login(first,'root').json()['access_token']
+    first=TestClient(create_app_from_env({**env,'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':TEMPORARY}))
+    h=change_password(first,session(first,'root',TEMPORARY),TEMPORARY,PASSWORD)
     again=TestClient(create_app_from_env(env))
-    assert again.get('/v1/users',headers=bearer(token)).status_code==200
+    assert again.get('/v1/users',headers=h).status_code==200
     assert login(again,'root').status_code==200
 
 

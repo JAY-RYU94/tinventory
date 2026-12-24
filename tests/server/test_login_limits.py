@@ -356,6 +356,36 @@ def test_guesses_calculated_together_get_no_more_answers_than_the_limit(busy_app
     assert login(client).status_code == 429
 
 
+def _change_password(client, headers, current=PASSWORD):
+    return client.post("/v1/auth/password", headers=headers, json={"current_password": current, "new_password": NEW_PASSWORD})
+
+
+@pytest.mark.parametrize("change", [{"role": "read"}, {"active": False}, {"password": "river lamp under table"}])
+def test_a_login_that_ends_during_the_calculation_changes_no_password(busy_app, monkeypatch, change):
+    client = TestClient(busy_app)
+    bob = create_user(client, "bob", "admin")
+    headers = session(client, "bob")
+    with slow_kdf(monkeypatch, only=PASSWORD) as (kdf, send):
+        attempt = send(_change_password, client, headers)
+        kdf.wait_until_started()
+        assert send(client.patch, f"/v1/users/{bob['id']}", headers=ADMIN, json=change).result(10).status_code == 200
+        kdf.release()
+        assert attempt.result(20).status_code == 401
+    assert login(client, "bob", NEW_PASSWORD).status_code == 401
+
+
+def test_confirmations_calculated_together_get_no_more_answers_than_the_limit(busy_app, monkeypatch):
+    client = TestClient(busy_app)
+    headers = session(client, "alice")
+    assert {_change_password(client, headers, "wrong-password").status_code for _ in range(4)} == {400}
+    with slow_kdf(monkeypatch, only="wrong-password") as (kdf, send):
+        guesses = [send(_change_password, client, headers, "wrong-password") for _ in range(4)]
+        for _ in range(min(4, passwords.WORKERS)):
+            kdf.wait_until_started()
+        kdf.release()
+        assert sorted(job.result(20).status_code for job in guesses) == [400, 429, 429, 429]
+
+
 @pytest.mark.parametrize("username", ["alice", "nobody", "disabled", "not a valid id", "관리자 토큰", "nul\x00id"])
 def test_every_refused_login_costs_the_same_calculation(app, monkeypatch, username):
     """계산을 건너뛰면 응답 시간으로 ID 가 있는지 알 수 있다."""

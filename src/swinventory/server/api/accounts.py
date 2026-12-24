@@ -84,23 +84,24 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return await compute(accounts.login, body.username, body.password.get_secret_value(), address)
 
     @router.get("/auth/me")
-    def me(caller: Caller = Depends(access.signed_in)):
+    def me(caller: Caller = Depends(access.entering)):
+        """pending 은 이 로그인이 먼저 끝내야 하는 일의 code. 남아 있으면 그 일을 끝내는 요청 외에는 같은 code 의 403 을 받는다."""
         p = caller.principal
         if p:
-            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"]}
-        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None}
+            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"], "pending": caller.pending}
+        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None, "pending": None}
 
     @router.post("/auth/logout")
-    def logout(caller: Caller = Depends(access.signed_in)):
+    def logout(caller: Caller = Depends(access.entering)):
         if caller.principal:
             with accounts.repo.auth_lock():
                 accounts.repo.revoke_token(caller.principal["id"])
         return {"ok": True}
 
-    @router.post("/auth/password", dependencies=[Depends(access.signed_in)])
+    @router.post("/auth/password", dependencies=[Depends(access.changing_password)])
     async def password(body: Password, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        await compute(accounts.change_password, bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), record)
-        return {"ok": True}
+        """로그인과 같은 응답. 지금 쓰던 로그인도 무효가 되므로 받은 토큰으로 이어서 쓴다."""
+        return await compute(accounts.change_password, bearer(authorization), body.current_password.get_secret_value(), body.new_password.get_secret_value(), record)
 
     @router.get("/users", dependencies=admin)
     def users():

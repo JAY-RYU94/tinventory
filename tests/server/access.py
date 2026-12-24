@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from fastapi.routing import APIRoute
 
 PASSWORD = "correct horse battery staple"
+TEMPORARY = "temporary horse battery staple"  # 관리자가 정해 주는 첫 비밀번호
 STATIC = {"ingest": "ing", "read": "rd", "admin": "ad"}
 
 
@@ -13,14 +14,28 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def create_user(client, username: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=bearer(STATIC["admin"]), json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+def create_user(client, username: str, role: str, *, password: str = PASSWORD, admin: str = STATIC["admin"]) -> dict:
+    """첫 로그인 때 비밀번호를 password 로 바꾼, 바로 쓸 수 있는 계정."""
+    created = client.post("/v1/users", headers=bearer(admin), json={"username": username, "password": TEMPORARY, "role": role})
+    assert created.status_code == 201, created.text
+    first_login(client, username, password)
+    return created.json()
 
 
-def session(client, username: str) -> dict[str, str]:
-    response = client.post("/v1/auth/login", json={"username": username, "password": PASSWORD})
+def first_login(client, username: str, password: str = PASSWORD) -> dict[str, str]:
+    """TEMPORARY 로 만든 계정의 첫 로그인. 비밀번호를 password 로 바꾸고 이어서 쓰는 로그인을 준다."""
+    return change_password(client, session(client, username, TEMPORARY), TEMPORARY, password)
+
+
+def session(client, username: str, password: str = PASSWORD) -> dict[str, str]:
+    response = client.post("/v1/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200, response.text
+    return bearer(response.json()["access_token"])
+
+
+def change_password(client, headers: dict[str, str], current: str, new: str) -> dict[str, str]:
+    """본인이 비밀번호를 바꾸고 이어서 쓰는 새 세션."""
+    response = client.post("/v1/auth/password", headers=headers, json={"current_password": current, "new_password": new})
     assert response.status_code == 200, response.text
     return bearer(response.json()["access_token"])
 

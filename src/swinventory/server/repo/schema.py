@@ -248,6 +248,8 @@ users = Table("users", metadata,
     Column("id", String(32), primary_key=True), Column("username", String(64), nullable=False, unique=True),
     Column("password_hash", Text, nullable=False), Column("role", String(16), nullable=False),
     Column("active", Boolean, nullable=False), Column("generation", Integer, nullable=False),
+    Column("must_change_password", Boolean, nullable=False, default=False),  # 관리자가 정해 준 비밀번호를 아직 바꾸지 않았다
+    Column("previous_password_hash", Text),  # 본인이 바로 전에 쓰던 비밀번호
     Column("created_at", _TS, nullable=False))
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),

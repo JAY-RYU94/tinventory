@@ -181,7 +181,7 @@ class BodyGateMiddleware(HttpMiddleware):
         path = request.scope["path"]
         rule = self._rules.get(path) or (API_BODY if _is_api(path) else PUBLIC_BODY)
         declared = self._declared_length(request)
-        caller = await run_in_threadpool(self._auth.check, request, *rule.roles) if rule.roles else None
+        caller = await run_in_threadpool(self._auth.may_send_body, request, rule.roles) if rule.roles else None
         if declared > rule.limit:
             raise rule.too_large()
         started = time.monotonic()

@@ -30,7 +30,8 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
     def list_users(self) -> list[dict[str, Any]]:
         with self._conn() as c:
             u = S.users.c
-            members = select(u.id, u.username, u.role, u.active, u.generation, u.created_at).where(u.id != ADMIN_TOKEN_ACTOR_ID).order_by(u.username)
+            members = select(u.id, u.username, u.role, u.active, u.generation, u.must_change_password, u.created_at)
+            members = members.where(u.id != ADMIN_TOKEN_ACTOR_ID).order_by(u.username)
             return [dict(row) for row in c.execute(members).mappings()]
 
     def create_user(self, values: dict[str, Any]) -> None:
@@ -53,7 +54,8 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         """토큰과 주인의 지금 상태. 같은 SELECT 에서 읽어 서로 다른 시점의 값이 섞이지 않는다."""
         t, u = S.access_tokens, S.users
         return select(*self._token_columns(), u.c.active.label("user_active"), u.c.generation.label("user_generation"),
-                      u.c.role.label("user_role"), u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
+                      u.c.role.label("user_role"), u.c.must_change_password.label("user_must_change_password"),
+                      u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
 
     def find_token(self, digest: str) -> dict[str, Any] | None:
         with self._conn() as c:

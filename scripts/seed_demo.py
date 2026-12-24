@@ -232,9 +232,11 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
             return client.request(method, f"/v1/{path}", json=payload, headers=headers).raise_for_status().json()
 
         def create_account(username, role):
-            credentials = {"username": username, "password": passwords[username]}
-            account = send("POST", "users", {**credentials, "role": role}, bootstrap)
-            session = send("POST", "auth/login", credentials)
+            """첫 로그인의 비밀번호 변경까지 끝내, 출력한 비밀번호로 바로 쓸 수 있게 한다."""
+            first = {"username": username, "password": secrets.token_urlsafe(18)}
+            account = send("POST", "users", {**first, "role": role}, bootstrap)
+            login = send("POST", "auth/login", first)
+            session = send("POST", "auth/password", {"current_password": first["password"], "new_password": passwords[username]}, login["access_token"])
             return account["id"], session["access_token"]
 
         _, admin = create_account("demo-policy", "admin")

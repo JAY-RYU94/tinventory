@@ -2161,7 +2161,7 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
 
 
 def test_id_password_login_change_password_and_server_logout(site, make_page):
-    username, password = 'ui-personal', 'ui-password-1234'
+    username, password = 'ui-personal', 'ui-river-lamp-1234'
     call(site.base, '/v1/users', method='POST', body={'username':username,'password':password,'role':'read'})
     page = make_page(token=None, width=390)
     page.goto(site.base + '/#/accounts')
@@ -2210,7 +2210,7 @@ def test_admin_issues_host_scoped_ingest_token(site, make_page):
 @pytest.mark.parametrize('width',[390,1360])
 def test_admin_assigns_permissions_and_issues_and_revokes_jwt(site,make_page,width):
     username=f'ui-managed-{width}'
-    password='ui-password-1234'
+    password='ui-river-lamp-1234'
     page=make_page(width=width)
     open_route(page,site.base,'#/users')
     page.get_by_role('button',name='사용자 추가',exact=True).click()
@@ -2332,7 +2332,7 @@ def test_console_overview_prioritizes_actions_over_distribution(site,make_page):
 
 
 def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):
-    created=call(site.base,'/v1/users',method='POST',body={'username':'ux-editor','password':'ux-password-1234','role':'read'})
+    created=call(site.base,'/v1/users',method='POST',body={'username':'ux-editor','password':'ux-river-lamp-1234','role':'read'})
     page=make_page()
     open_route(page,site.base,'#/users')
     expect(page.get_by_label('현재 비밀번호',exact=True)).to_have_count(0)

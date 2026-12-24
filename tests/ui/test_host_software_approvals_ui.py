@@ -22,10 +22,12 @@ from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapsho
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
+from tests.server.access import create_user
 from tests.ui.browser import choose_grid_option, launch_chromium
 
-ADMIN_PASSWORD = "Host-Batch-Admin!2026"
-REQUEST_PASSWORD = "Host-Batch-Request!2026"
+ADMIN_PASSWORD = "Review-Desk-River!2026"
+REQUEST_PASSWORD = "Asking-Desk-River!2026"
+READER_PASSWORD = "Viewing-Desk-River!2026"
 HOST_ID = "d1" * 16
 OUTSIDE_HOST_ID = "d2" * 16
 UNREGISTERED_HOST_ID = "d3" * 16
@@ -76,19 +78,9 @@ def host_batch_site(tmp_path):
     settings = ApiSettings(admin_tokens=("host-batch-static-admin",))
     seed_app = create_app(repo, settings, clock=lambda: now, env=env, agent_dir=root)
     with TestClient(seed_app) as client:
-        static_admin = {"Authorization": "Bearer host-batch-static-admin"}
-        created_admin = client.post("/v1/users", headers=static_admin, json={
-            "username": "host-batch-admin", "password": ADMIN_PASSWORD, "role": "admin",
-        })
-        assert created_admin.status_code == 201, created_admin.text
-        created_requester = client.post("/v1/users", headers=static_admin, json={
-            "username": "host-batch-requester", "password": REQUEST_PASSWORD, "role": "request",
-        })
-        assert created_requester.status_code == 201, created_requester.text
-        created_reader = client.post("/v1/users", headers=static_admin, json={
-            "username": "host-batch-reader", "password": "Host-Batch-Reader!2026", "role": "read",
-        })
-        assert created_reader.status_code == 201, created_reader.text
+        admin_user = create_user(client, "host-batch-admin", "admin", password=ADMIN_PASSWORD, admin="host-batch-static-admin")
+        requester_user = create_user(client, "host-batch-requester", "request", password=REQUEST_PASSWORD, admin="host-batch-static-admin")
+        create_user(client, "host-batch-reader", "read", password=READER_PASSWORD, admin="host-batch-static-admin")
         admin_token = client.post("/v1/auth/login", json={
             "username": "host-batch-admin", "password": ADMIN_PASSWORD,
         }).json()["access_token"]
@@ -96,7 +88,7 @@ def host_batch_site(tmp_path):
             "username": "host-batch-requester", "password": REQUEST_PASSWORD,
         }).json()["access_token"]
         read_token = client.post("/v1/auth/login", json={
-            "username": "host-batch-reader", "password": "Host-Batch-Reader!2026",
+            "username": "host-batch-reader", "password": READER_PASSWORD,
         }).json()["access_token"]
         admin_headers = {"Authorization": f"Bearer {admin_token}"}
         request_headers = {"Authorization": f"Bearer {request_token}"}
@@ -121,7 +113,7 @@ def host_batch_site(tmp_path):
             "host_id": HOST_ID, "primary_owner": "테스트 정 담당자", "secondary_owner": "테스트 부 담당자",
         })
         assert asset.status_code == 201, asset.text
-        scoped = client.put(f"/v1/software-request-scopes/{created_requester.json()['id']}",
+        scoped = client.put(f"/v1/software-request-scopes/{requester_user['id']}",
                             headers=admin_headers, json={"host_ids": [HOST_ID, UNREGISTERED_HOST_ID]})
         assert scoped.status_code == 200, scoped.text
 
@@ -140,7 +132,7 @@ def host_batch_site(tmp_path):
             headers=admin_headers, json={
                 "action": "assign",
                 "items": [{"request_id": seeded_items["approved-demo"]["id"], "expected_revision": 1}],
-                "assignee_id": created_admin.json()["id"],
+                "assignee_id": admin_user["id"],
                 "due_at": "2026-11-30T12:00:00+09:00",
             })
         assert approved_assignment.status_code == 200, approved_assignment.text
@@ -164,7 +156,7 @@ def host_batch_site(tmp_path):
         match = repo.update_vulnerability_match(cve_id, "dpkg", "corp-tool", "amd64", {
             "status": "affected_confirmed", "evidence": "격리 UI 테스트의 정확한 설치 버전과 CVE 연결",
             "conditions": "테스트 전용이며 운영 판정으로 사용하지 않음", "affected_versions": ["1.2.3"],
-        }, created_admin.json()["id"], now.isoformat(), None)
+        }, admin_user["id"], now.isoformat(), None)
         assert match["status"] == "affected_confirmed"
 
     app = create_app(repo, settings, clock=lambda: now, env=env, agent_dir=root)
@@ -173,8 +165,8 @@ def host_batch_site(tmp_path):
         "admin_token": admin_token,
         "request_token": request_token,
         "read_token": read_token,
-        "admin_user_id": created_admin.json()["id"],
-        "request_user_id": created_requester.json()["id"],
+        "admin_user_id": admin_user["id"],
+        "request_user_id": requester_user["id"],
         "host_id": HOST_ID,
         "outside_host_id": OUTSIDE_HOST_ID,
         "unregistered_host_id": UNREGISTERED_HOST_ID,

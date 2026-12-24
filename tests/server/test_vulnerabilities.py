@@ -58,10 +58,9 @@ def _client(repo, clock):
 
 
 def _user(client, username, role):
-    response = client.post("/v1/users", headers=AD,
-        json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    from tests.server.access import create_user
+
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _session(client, username):

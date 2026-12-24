@@ -6,15 +6,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from swinventory.server.auth import Access
+from swinventory.server.auth import Access, Caller
 
 
 def build_router(access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
     @router.get("/whoami")
-    def whoami(role: str = Depends(access.caller_role)) -> dict:
+    def whoami(caller: Caller = Depends(access.entering)) -> dict:
         """{"role": "admin" | "request" | "read"}. 토큰이 없거나 틀리면 401, 수집 전용 토큰이면 403."""
-        return {"role": role}
+        return {"role": caller.top_role}
 
     return router

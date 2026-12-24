@@ -176,7 +176,7 @@ def test_a_requester_cannot_hold_a_token_that_sees_every_host(client, people):
 
 def test_requester_tokens_issued_earlier_are_marked_in_the_list(client, repo, people):
     issue(client, ADMIN, "read", people["viewer"])
-    repo.add_token(dict(id="old", token_hash="x" * 64, user_id=people["asker"], generation=1, name="예전 토큰", role="request", kind="api",
+    repo.add_token(dict(id="old", token_hash="x" * 64, user_id=people["asker"], generation=repo.get_user(people["asker"])["generation"], name="예전 토큰", role="request", kind="api",
                         created_at="2026-11-01T00:00:00.000000Z", expires_at=2_000_000_000, revoked=False, host_id=None, enrolled=False))
     listed = {token["name"]: token for token in client.get("/v1/tokens", headers=ADMIN).json()}
     assert listed["예전 토큰"]["status"] == "유효" and "회수" in listed["예전 토큰"]["notice"]

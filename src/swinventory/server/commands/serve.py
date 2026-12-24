@@ -25,7 +25,7 @@ class ServeCommand(BaseCommand):
 
         try:
             app = create_app_from_env(context.env)
-        except SystemExit as exc:  # 인증 수단이 하나도 없다: 기본 계정으로 기동하지 않는다
+        except SystemExit as exc:  # 인증 수단이 하나도 없거나 최초 관리자를 만들 수 없다: 기본 계정으로 기동하지 않는다
             raise CommandError(str(exc)) from None
         config = ServerConfig.from_env(context.env)
         # 프록시 뒤의 접속 주소는 앱이 SWINV_TRUSTED_PROXIES 로 정한다. uvicorn 의 해석을 켜 두면 127.0.0.1 을 늘 믿는다.
