@@ -5,6 +5,7 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any, Callable
 
 import jwt
@@ -16,8 +17,17 @@ from swinventory.server.timeutil import normalize_ts
 ISSUER, AUDIENCE = "swinventory", "swinventory-api"
 SESSION_HOURS = 8
 USE_RECORD_INTERVAL = timedelta(minutes=30)  # 마지막 사용 시각을 다시 적는 간격
+# 사용자의 역할마다 그 사람의 토큰이 가질 수 있는 역할. 요청자는 지정된 서버만 보므로 조회 토큰을 가질 수 없다
+ROLES_WITHIN = {"admin": {"admin", "read"}, "read": {"read"}, "request": {"request"}}
 
 log = logging.getLogger("swinventory.server")
+
+
+class TokenStatus(StrEnum):
+    VALID = "유효"
+    REVOKED = "회수됨"
+    EXPIRED = "만료"
+    DETACHED = "계정 변경으로 무효"
 
 
 def roles_of(principal: dict[str, Any]) -> set[str]:
@@ -75,19 +85,27 @@ class TokenRegistry(AccountPart):
                 return None
             if (claims.get("scope"), claims.get("kind"), claims["sub"]) != (row["role"], row["kind"], row["user_id"] or "service"):
                 return None
-            if row["user_id"] and (not row["user_active"] or row["generation"] != row["user_generation"] or (row["role"] == "admin" and row["user_role"] != "admin")):
-                return None
             return row
         except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
             return None
 
     def in_force(self, token: dict[str, Any]) -> bool:
-        """회수되지 않았고 기한 안인가. 기한이 없는 토큰은 한 호스트에 고정된 수집 토큰만 인정한다."""
+        return self.status_of(token) is TokenStatus.VALID
+
+    def status_of(self, token: dict[str, Any]) -> TokenStatus:
+        """목록에 보이는 상태이자 인증의 판정. 주인이 있는 토큰은 주인의 지금 상태(user_*)도 함께 읽은 행이어야 한다."""
         if token["revoked"]:
-            return False
-        if token["expires_at"] is None:
-            return token["role"] == "ingest" and token["host_id"] is not None
-        return token["expires_at"] > self.now()
+            return TokenStatus.REVOKED
+        if token["expires_at"] is None:  # 기한이 없는 토큰은 한 호스트에 고정된 수집 토큰만 인정한다
+            expired = token["role"] != "ingest" or token["host_id"] is None
+        else:
+            expired = token["expires_at"] <= self.now()
+        if expired:
+            return TokenStatus.EXPIRED
+        if token["user_id"] and (not token["user_active"] or token["generation"] != token["user_generation"]
+                                 or token["role"] not in ROLES_WITHIN[token["user_role"]]):
+            return TokenStatus.DETACHED
+        return TokenStatus.VALID
 
     def note_use(self, principal: dict[str, Any]) -> None:
         """API 토큰의 마지막 사용 시각. 요청마다 쓰지는 않는다.

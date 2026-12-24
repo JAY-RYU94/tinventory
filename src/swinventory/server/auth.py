@@ -9,6 +9,7 @@ from fastapi.security import HTTPBearer
 
 from swinventory.server.accounts.tokens import roles_of
 from swinventory.server.audit import Actor, AuditTrail, Recorder
+from swinventory.server.errors import CodedError
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
 
 if TYPE_CHECKING:
@@ -81,6 +82,11 @@ class Caller:
     def top_role(self) -> str:
         return next((role for role in ("admin", "request", "read") if role in self.roles), "ingest")
 
+    def refuse_api_token(self) -> None:
+        """발급한 토큰으로 계정이나 다른 권한의 토큰을 만들 수 있으면, 그 토큰의 만료와 회수가 소용없어진다."""
+        if self.principal and self.principal["kind"] == "api":
+            raise CodedError(403, "personal_login_required", "API 토큰으로는 할 수 없는 작업입니다. ID·비밀번호로 로그인한 뒤 다시 시도하세요.")
+
 
 @dataclass(frozen=True)
 class Collector:
@@ -101,6 +107,7 @@ class Access:
 
     read: Callable[..., Caller]            # 조회 역할. 요청자는 막힌다(호스트 범위를 적용하지 않는 조회이므로)
     admin: Callable[..., Caller]
+    personal_admin: Callable[..., Caller]  # 관리자 본인. 발급한 API 토큰은 막힌다
     signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
     host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
@@ -161,7 +168,8 @@ class Authenticator:
         return getattr(request.state, "caller", None) or self.identify(authorization)
 
     def access(self, trail: AuditTrail) -> Access:
-        return Access(read=self.require("read"), admin=self.require("admin"), signed_in=self.require("read", "request"),
+        return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
+                      signed_in=self.require("read", "request"),
                       caller_role=self.caller_role(), host_scope=self.host_scope(),
                       ingest=self.collector(scoped=self.require_scoped_ingest), enrollment=self.collector(scoped=False),
                       audited=self.recorder(trail))
@@ -171,6 +179,14 @@ class Authenticator:
             return self._allow(caller, roles)
 
         dependency.required_role = roles[0]
+        return dependency
+
+    def personal_admin(self) -> Callable[..., Caller]:
+        def dependency(caller: Caller = Depends(self._caller)) -> Caller:
+            self._allow(caller, ("admin",)).refuse_api_token()
+            return caller
+
+        dependency.required_role = "admin"
         return dependency
 
     def caller_role(self) -> Callable[..., str]:

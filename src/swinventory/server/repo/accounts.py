@@ -22,14 +22,16 @@ class AccountRepository(AccountLookup, ABC):
     def add_token(self, values: dict[str, Any]) -> None: ...
 
     @abstractmethod
-    def find_token(self, digest: str) -> dict[str, Any] | None: ...
+    def find_token(self, digest: str) -> dict[str, Any] | None:
+        """토큰의 정보(해시 제외)와 주인의 지금 상태(username, user_active, user_role, user_generation)."""
 
     @abstractmethod
     def get_token(self, token_id: str) -> dict[str, Any] | None:
         """토큰의 정보(해시 제외)."""
 
     @abstractmethod
-    def list_tokens(self) -> list[dict[str, Any]]: ...
+    def list_tokens(self) -> list[dict[str, Any]]:
+        """발급한 API 토큰. 행의 내용은 find_token 과 같다."""
 
     @abstractmethod
     def host_tokens(self, host_id: str) -> list[dict[str, Any]]:

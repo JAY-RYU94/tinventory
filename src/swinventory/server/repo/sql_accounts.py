@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Collection
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import Select, delete, insert, select, update
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
@@ -45,23 +45,25 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         with self._conn(write=True) as c:
             c.execute(insert(S.access_tokens).values(**values))
 
-    def find_token(self, digest: str) -> dict[str, Any] | None:
-        with self._conn() as c:
-            # 계정의 세대·활성·역할도 동일한 SELECT 스냅샷에서 읽는다.
-            t, u = S.access_tokens, S.users
-            row = c.execute(select(t, u.c.active.label("user_active"), u.c.generation.label("user_generation"),
-                u.c.role.label("user_role"), u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
-                .where(t.c.token_hash == digest)).mappings().first()
-            return dict(row) if row else None
-
     @staticmethod
     def _token_columns() -> list[Any]:
         return [column for column in S.access_tokens.c if column.name != "token_hash"]
 
-    def list_tokens(self) -> list[dict[str, Any]]:
+    def _owned_tokens(self) -> Select:
+        """토큰과 주인의 지금 상태. 같은 SELECT 에서 읽어 서로 다른 시점의 값이 섞이지 않는다."""
+        t, u = S.access_tokens, S.users
+        return select(*self._token_columns(), u.c.active.label("user_active"), u.c.generation.label("user_generation"),
+                      u.c.role.label("user_role"), u.c.username).select_from(t.outerjoin(u, t.c.user_id == u.c.id))
+
+    def find_token(self, digest: str) -> dict[str, Any] | None:
         with self._conn() as c:
-            return [dict(row) for row in c.execute(select(*self._token_columns()).where(S.access_tokens.c.kind == "api")
-                .order_by(S.access_tokens.c.created_at.desc())).mappings()]
+            row = c.execute(self._owned_tokens().where(S.access_tokens.c.token_hash == digest)).mappings().first()
+            return dict(row) if row else None
+
+    def list_tokens(self) -> list[dict[str, Any]]:
+        api = self._owned_tokens().where(S.access_tokens.c.kind == "api").order_by(S.access_tokens.c.created_at.desc())
+        with self._conn() as c:
+            return [dict(row) for row in c.execute(api).mappings()]
 
     def get_token(self, token_id: str) -> dict[str, Any] | None:
         with self._conn() as c:

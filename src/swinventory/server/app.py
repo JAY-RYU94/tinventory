@@ -40,6 +40,7 @@ from swinventory.server.assets import AssetService
 from swinventory.server.audit import AuditTrail
 from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.enrollment import HostEnrollment
+from swinventory.server.errors import CodedError, coded_error_handler
 from swinventory.server.mcp import install_mcp
 from swinventory.server.openapi import configure_openapi
 from swinventory.server.middleware import (
@@ -125,10 +126,11 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         return JSONResponse(status_code=503, headers={"Retry-After": "30"},
                             content={"detail": "DB 가 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."})
 
+    app.add_exception_handler(CodedError, coded_error_handler)
     # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 응답으로 바꾼다. 그 바깥에서 던지면 모두 500 이 된다.
     app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes))
     app.add_middleware(RejectNulMiddleware)
-    app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, RepositoryError: repository_error})
+    app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, CodedError: coded_error_handler, RepositoryError: repository_error})
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxies))
 
     @app.get("/healthz", tags=["ops"])

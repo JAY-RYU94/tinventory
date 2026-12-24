@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from swinventory.server.accounts.base import AccountPart
 from swinventory.server.accounts.limits import LoginLimits
 from swinventory.server.accounts.passwords import check_password, password_hash, password_matches
-from swinventory.server.accounts.tokens import TokenRegistry, roles_of
+from swinventory.server.accounts.tokens import ROLES_WITHIN, TokenRegistry, roles_of
 from swinventory.server.audit import Recorder
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, InventoryRepository
 from swinventory.server.secrets import SecretBox
@@ -66,13 +66,17 @@ class Accounts(AccountPart):
         return self.tokens.principal(token)
 
     @contextmanager
-    def admin(self, token: str) -> Iterator[None]:
+    def admin(self, token: str) -> Iterator[str]:
+        """계정 잠금 안의 관리자 작업. 작업하는 사용자의 ID 를 준다(환경변수 토큰이면 ADMIN_TOKEN_ACTOR_ID)."""
         with self.repo.auth_lock():
+            if "admin" in self.legacy_roles(token):
+                yield ADMIN_TOKEN_ACTOR_ID
+                return
             # 의존성 통과 후 잠금을 기다리는 동안 회수·권한 변경됐을 수 있다.
             principal = self.principal(token)
-            if "admin" not in (self.legacy_roles(token) | (roles_of(principal) if principal else set())):
+            if principal is None or "admin" not in roles_of(principal):
                 raise HTTPException(403, "관리자 권한이 필요합니다.")
-            yield
+            yield principal["user_id"]
 
     def ensure_admin_token_actor(self, at: str) -> None:
         """Under auth_lock, create the non-login identity used by configured admin tokens."""
@@ -152,7 +156,7 @@ class Accounts(AccountPart):
             self._member(user_id)
             check_password(changes["password"])
             values["password_hash"] = password_hash(changes["password"])
-        with self.admin(token):
+        with self.admin(token) as actor_id:
             before = self._member(user_id)
             if before["active"] and before["role"] == "admin" and (values.get("active") is False or values.get("role", "admin") != "admin"):
                 if sum(u["active"] and u["role"] == "admin" for u in self.repo.list_users()) <= 1:
@@ -160,7 +164,18 @@ class Accounts(AccountPart):
             after = self._save(before, values)
             record("user.update", "user", user_id, before={k: before[k] for k in _AUDITED},
                    after={**{k: after[k] for k in _AUDITED}, **({"password": "초기화"} if "password" in changes else {})})
+            if before["role"] == "request" != after["role"]:
+                self._empty_scope(user_id, actor_id, record)
         return public_user(after)
+
+    def _empty_scope(self, user_id: str, actor_id: str, record: Recorder) -> None:
+        """요청자가 아니게 된 사람의 서버 범위를 비운다. 남겨 두면 나중에 요청자로 되돌릴 때 아무도 다시 지정하지 않은 서버가 보인다."""
+        assigned = self.repo.get_software_request_scope(user_id)
+        if assigned:
+            if actor_id == ADMIN_TOKEN_ACTOR_ID:
+                self.ensure_admin_token_actor(self.at())
+            self.repo.replace_software_request_scope(user_id, [], actor_id, self.at())
+            record("request_scope.update", "user", user_id, before={"host_ids": sorted(assigned)}, after={"host_ids": []})
 
     def _save(self, user: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
         """계정이 바뀌면 세대를 올려 이미 나간 토큰을 모두 무효로 만든다."""
@@ -198,11 +213,10 @@ class Accounts(AccountPart):
     def issue_api(self, name: str, role: str, user_id: str | None, hours: int | None, host_id: str | None = None) -> dict[str, Any]:
         """hours 를 비우면 호스트에 고정된 수집 토큰은 만료가 없고, 나머지는 하루다."""
         user = self.repo.get_user(user_id) if user_id else None
-        if role != "ingest" and (not user or not user["active"] or (role == "admin" and user["role"] != "admin")
-                                  or (role == "request" and user["role"] not in ("request", "admin"))):
-            raise HTTPException(422, "활성 사용자를 선택하고 사용자 권한 범위 안에서 발급하세요.")
         if role == "ingest" and user_id:
             raise HTTPException(422, "수집 토큰은 사용자 없이 발급하세요.")
+        if role != "ingest" and (not user or not user["active"] or role not in ROLES_WITHIN[user["role"]]):
+            raise HTTPException(422, "활성 사용자를 고르고 그 사용자의 권한 안에서 발급하세요. 요청자에게는 API 토큰을 발급할 수 없습니다.")
         if hours is None and host_id is None:
             hours = DEFAULT_TOKEN_HOURS
         return self.tokens.issue(user, role, "api", name, hours, host_id)

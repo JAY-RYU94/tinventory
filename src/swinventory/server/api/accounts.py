@@ -3,13 +3,17 @@ from typing import Literal
 
 from anyio import sleep
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from swinventory.server.accounts import Accounts, compute
 from swinventory.server.api.models import HostId
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, Caller, client_address
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID
+
+
+Role = Literal["read", "request", "admin"]
+_REQUESTER_TOKEN = "요청자 권한의 토큰은 사용 승인 신청에 쓸 수 없습니다. 회수하고 ID·비밀번호로 로그인해서 신청하세요."
 
 
 class Input(BaseModel):
@@ -24,21 +28,28 @@ class Login(Input):
 class NewUser(Input):
     username: str = Field(min_length=3, max_length=64)
     password: SecretStr
-    role: Literal["read", "request", "admin"] = "read"
+    role: Role = "read"
 
 
 class ChangeUser(Input):
-    role: Literal["read", "admin"] | None = None
+    role: Role | None = None
     active: bool | None = None
     password: SecretStr | None = None
 
 
 class NewToken(Input):
     name: str = Field(min_length=1, max_length=100)
-    role: Literal["ingest", "read", "request", "admin"] = "read"
+    role: Literal["ingest", "read", "admin"] = "read"
     user_id: str | None = Field(None, max_length=32)
     host_id: HostId | None = None
     expires_hours: int | None = Field(None, ge=1, le=720, description="비우면 host_id 를 지정한 수집 토큰은 만료 없음, 나머지는 24시간")
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _requesters_sign_in(cls, role: object) -> object:
+        if role == "request":
+            raise HTTPException(422, "요청자 권한의 API 토큰은 발급하지 않습니다. 사용 승인 신청은 ID·비밀번호로 로그인해서 하세요.")
+        return role
 
 
 class Password(Input):
@@ -59,7 +70,7 @@ def json_only(request: Request) -> None:
 
 def build_router(accounts: Accounts, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    admin = [Depends(access.admin)]
+    admin, personal_admin = [Depends(access.admin)], [Depends(access.personal_admin)]
 
     @router.post("/auth/login", dependencies=[Depends(json_only)])
     async def login(request: Request):
@@ -95,11 +106,11 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     def users():
         return accounts.repo.list_users()
 
-    @router.post("/users", status_code=201, dependencies=admin)
+    @router.post("/users", status_code=201, dependencies=personal_admin)
     async def new_user(body: NewUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         return await compute(accounts.create_user, bearer(authorization), body.username, body.password.get_secret_value(), body.role, record)
 
-    @router.patch("/users/{user_id}", dependencies=admin)
+    @router.patch("/users/{user_id}", dependencies=personal_admin)
     async def change_user(user_id: str, body: ChangeUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         values = body.model_dump(exclude_unset=True)
         if any(v is None for v in values.values()):
@@ -110,17 +121,14 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
 
     @router.get("/tokens", dependencies=admin)
     def tokens():
-        users = {u["id"]: u for u in accounts.repo.list_users()}
-        rows = accounts.repo.list_tokens()
-        for row in rows:
-            user = users.get(row["user_id"])
-            row["status"] = ("회수됨" if row["revoked"] else "만료" if not accounts.tokens.in_force(row)
-                else "계정 변경으로 무효" if row["user_id"] and (not user or not user["active"] or user["generation"] != row["generation"])
-                else "유효")
-        return rows
+        return [{**row, "status": accounts.tokens.status_of(row), "notice": _REQUESTER_TOKEN if row["role"] == "request" else None}
+                for row in accounts.repo.list_tokens()]
 
-    @router.post("/tokens", status_code=201, dependencies=admin)
-    def new_token(body: NewToken, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+    @router.post("/tokens", status_code=201)
+    def new_token(body: NewToken, authorization: str | None = Header(None), caller: Caller = Depends(access.admin),
+                  record: Recorder = Depends(access.audited)):
+        if body.role != "ingest":
+            caller.refuse_api_token()
         if not body.name.strip() or any(ord(c) < 32 for c in body.name):
             raise HTTPException(422, "토큰 이름에 제어문자를 넣을 수 없습니다.")
         if body.host_id is not None and body.role != "ingest":
