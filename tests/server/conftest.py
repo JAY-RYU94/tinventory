@@ -91,6 +91,32 @@ def repo():
     r._engine.dispose()
 
 
+@pytest.fixture(scope="module")
+def shared_repo():
+    """한 파일의 읽기 전용 테스트가 함께 쓰는 저장소. 데이터를 바꾸는 테스트는 repo 를 쓴다(서로 영향을 주지 않게)."""
+    if not (TEST_DB_URL or "").startswith("postgresql"):
+        yield SqlInventoryRepository.from_url("sqlite://")
+        return
+    from uuid import uuid4
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    name, admin = f"test_{uuid4().hex}", create_engine(TEST_DB_URL)
+    with admin.begin() as c:
+        c.execute(text(f'CREATE SCHEMA "{name}"'))
+    query = {k: v for k, v in make_url(TEST_DB_URL).query.items() if k != "options"}
+    url = make_url(TEST_DB_URL).set(query={**query, "options": f"-csearch_path={name}"})
+    repo = SqlInventoryRepository.from_url(url.render_as_string(hide_password=False))
+    try:
+        yield repo
+    finally:
+        repo._engine.dispose()
+        with admin.begin() as c:
+            c.execute(text(f'DROP SCHEMA "{name}" CASCADE'))
+        admin.dispose()
+
+
 @pytest.fixture
 def empty_engines(tmp_path):
     """테이블이 하나도 없는 DB 둘. PostgreSQL 이면 이 테스트만 쓰는 스키마를 만들고 끝나면 지운다."""

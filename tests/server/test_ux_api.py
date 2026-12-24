@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
-from tests.server.conftest import T0, ctr, dpkg, hw, iface, k8s, make_snapshot, port, rpm
+from tests.server.conftest import Clock, T0, ctr, dpkg, hw, iface, k8s, make_snapshot, port, rpm
 from tests.server.test_containers_api import CA, CB, seed as seed_containers
 
 ING, RD, AD = {"Authorization": "Bearer ing-tok"}, {"Authorization": "Bearer read-tok"}, {"Authorization": "Bearer adm-tok"}
@@ -22,10 +22,14 @@ ALL_HOSTS = {"web01", "db01", "cache01", "old01", "bare01"}
 HOSTS_CSV_HEADER = "hostname,host_id,asset_no,kind,domain,ips,os_name,running,kernel_compliant,reboot_required,status,last_seen,tags"
 
 
-@pytest.fixture
-def client(repo, clock):
+def build_client(repo, clock):
     settings = ApiSettings(ingest_tokens=("ing-tok",), read_tokens=("read-tok",), admin_tokens=("adm-tok",))
     return TestClient(create_app(repo, settings, clock=clock))
+
+
+@pytest.fixture
+def client(repo, clock):
+    return build_client(repo, clock)
 
 
 def push(client, snap):
@@ -77,8 +81,17 @@ def seed(client, clock):
         assert client.post("/v1/assets", json=body, headers=AD).status_code == 201
 
 
+@pytest.fixture(scope="module")
+def seeded(shared_repo):
+    """읽기만 하는 테스트가 함께 쓴다. 데이터를 바꾸는 테스트는 editable 을 쓴다."""
+    clock = Clock()
+    client = build_client(shared_repo, clock)
+    seed(client, clock)
+    return client
+
+
 @pytest.fixture
-def seeded(client, clock):
+def editable(client, clock):
     seed(client, clock)
     return client
 
@@ -283,15 +296,15 @@ def test_hosts_without_the_new_params_returns_every_host_as_before(seeded):
     assert get(seeded, "/v1/hosts", q="") == base                                 # 빈 q 는 필터가 아니다
 
 
-def test_hosts_csv_has_exactly_the_documented_columns_and_values(seeded):
-    assert seeded.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
-    r = seeded.get("/v1/hosts", params={"format": "csv"}, headers=RD)
+def test_hosts_csv_has_exactly_the_documented_columns_and_values(editable):
+    assert editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD).status_code == 200
+    r = editable.get("/v1/hosts", params={"format": "csv"}, headers=RD)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert r.headers["content-disposition"] == 'attachment; filename="hosts.csv"'
     text = r.content.decode("utf-8-sig")
     assert text.splitlines()[0] == HOSTS_CSV_HEADER
     rows = {x["hostname"]: x for x in csv.DictReader(io.StringIO(text))}
-    seen = {h["hostname"]: h["last_seen"] for h in get(seeded, "/v1/hosts")}
+    seen = {h["hostname"]: h["last_seen"] for h in get(editable, "/v1/hosts")}
     assert set(rows) == ALL_HOSTS and all(seen.values()) and seen["old01"] != seen["web01"]       # 호스트마다 다른 last_seen 이라 열 위치가 바뀌면 잡힌다
     expected = {
         "web01": dict(host_id=ALPHA, asset_no="AST-0001", kind="physical", domain="corp.example.com", ips="10.0.0.5", os_name="Ubuntu 22.04",
@@ -346,19 +359,19 @@ def test_kernel_hosts_q_matches_hostname_host_id_and_asset_no(seeded, needle, ex
     assert names(get(seeded, "/v1/kernels/hosts", q=needle)) == expected
 
 
-def test_kernel_hosts_q_applies_to_csv_and_combines_with_other_filters(seeded):
-    header = seeded.get("/v1/kernels/hosts", params={"format": "csv", "q": "web"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
+def test_kernel_hosts_q_applies_to_csv_and_combines_with_other_filters(editable):
+    header = editable.get("/v1/kernels/hosts", params={"format": "csv", "q": "web"}, headers=RD).content.decode("utf-8-sig").splitlines()[0]
     assert header == "host_id,hostname,os_family,running,min_kernel,compliant,latest_installed,reboot_required,asset_no,kind,domain,tags"   # 열은 그대로
-    assert {x["hostname"] for x in csv_rows(seeded, "/v1/kernels/hosts", q="web")} == {"web01"}
-    assert {x["hostname"] for x in csv_rows(seeded, "/v1/kernels/hosts", q="ast-")} == {"web01", "db01"}
-    assert {x["hostname"] for x in csv_rows(seeded, "/v1/kernels/hosts", q="no-such-host")} == set()
-    assert len(csv_rows(seeded, "/v1/kernels/hosts")) == 4                           # q 가 없으면 커널 정보가 있는 4대 전부(bare01 은 커널 정보가 없다)
-    seeded.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
-    assert names(get(seeded, "/v1/kernels/hosts", compliant="false", q="old")) == {"old01"}
-    assert names(get(seeded, "/v1/kernels/hosts", compliant="false", q="cache")) == set()       # cache01 은 준수
-    assert names(get(seeded, "/v1/kernels/hosts", reboot_required="true", q="web")) == {"web01"}
-    assert names(get(seeded, "/v1/kernels/hosts", tag="team:infra", q="db")) == set()
-    assert {x["hostname"] for x in csv_rows(seeded, "/v1/kernels/hosts", compliant="false", q="old")} == {"old01"}
+    assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="web")} == {"web01"}
+    assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="ast-")} == {"web01", "db01"}
+    assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", q="no-such-host")} == set()
+    assert len(csv_rows(editable, "/v1/kernels/hosts")) == 4                           # q 가 없으면 커널 정보가 있는 4대 전부(bare01 은 커널 정보가 없다)
+    editable.put("/v1/settings/kernel-policy", json={"rules": [{"os_family": "debian", "min_kernel": "5.15-100"}]}, headers=AD)
+    assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="old")) == {"old01"}
+    assert names(get(editable, "/v1/kernels/hosts", compliant="false", q="cache")) == set()       # cache01 은 준수
+    assert names(get(editable, "/v1/kernels/hosts", reboot_required="true", q="web")) == {"web01"}
+    assert names(get(editable, "/v1/kernels/hosts", tag="team:infra", q="db")) == set()
+    assert {x["hostname"] for x in csv_rows(editable, "/v1/kernels/hosts", compliant="false", q="old")} == {"old01"}
 
 
 def test_kernel_hosts_without_q_is_unchanged(seeded):

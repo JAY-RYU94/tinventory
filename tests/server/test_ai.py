@@ -329,7 +329,7 @@ class _OpenAiHandler(BaseHTTPRequestHandler):
 def openai_server():
     _OpenAiHandler.seen, _OpenAiHandler.seen_get, _OpenAiHandler.seen_headers, _OpenAiHandler.script = [], [], [], []
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _OpenAiHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_port}/v1", _OpenAiHandler
     srv.shutdown()
     srv.server_close()

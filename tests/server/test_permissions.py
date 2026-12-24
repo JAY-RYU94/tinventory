@@ -5,8 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.services.ingest import IngestService
 from tests.server.access import STATIC, api_routes, bearer, create_user, session
-from tests.server.conftest import dpkg, iface, make_snapshot
+from tests.server.conftest import Clock, dpkg, iface, make_snapshot
 
 PUBLIC = {("GET", "/healthz"), ("POST", "/v1/auth/login"), ("GET", "/install/{name}"), ("GET", "/download/{name}")}
 INGEST = {("POST", "/v1/ingest")}
@@ -47,19 +48,12 @@ _SAMPLE = {"host_id": "h1", "user_id": "u", "token_id": "t", "cluster_id": "a" *
            "batch_id": "1", "request_id": "1", "cve_id": "CVE-2026-0001", "name": "bash", "name:path": "bash", "repo_name:path": "nginx"}
 
 
-@pytest.fixture
-def app(repo, clock):
+def _client(repo, clock):
     settings = ApiSettings(ingest_tokens=(STATIC["ingest"],), read_tokens=(STATIC["read"],), admin_tokens=(STATIC["admin"],))
-    return create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": "k" * 40})
+    return TestClient(create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": "k" * 40}), raise_server_exceptions=False)
 
 
-@pytest.fixture
-def client(app):
-    return TestClient(app, raise_server_exceptions=False)
-
-
-@pytest.fixture
-def requester(client, service):
+def _seed_requester(client, service):
     """h1 만 맡은 요청자. h2 는 범위 밖이다."""
     for host_id, name in (("h1", "web01"), ("h2", "db01")):
         service.ingest(make_snapshot(host_id=host_id, hostname=name, packages=[dpkg("bash", "5.2")], interfaces=[iface(addresses=(f"10.0.0.{len(host_id) + ord(host_id[1])}/24",))]))
@@ -70,6 +64,24 @@ def requester(client, service):
     return session(client, "requester")
 
 
+@pytest.fixture
+def client(repo, clock):
+    return _client(repo, clock)
+
+
+@pytest.fixture
+def requester(client, service):
+    return _seed_requester(client, service)
+
+
+@pytest.fixture(scope="module")
+def site(shared_repo):
+    """역할만 확인하는 시험이 함께 쓰는 서버. 거절되거나 빈 본문으로 422 가 되는 요청만 보낸다."""
+    clock = Clock()
+    client = _client(shared_repo, clock)
+    return client, _seed_requester(client, IngestService(shared_repo, clock=clock))
+
+
 def _call(client, method, template, headers=None):
     path = template
     for name, value in _SAMPLE.items():
@@ -77,33 +89,37 @@ def _call(client, method, template, headers=None):
     return client.request(method, path, headers=headers, json={} if method != "GET" else None)
 
 
-def test_every_route_is_listed_with_its_role(app):
+def test_every_route_is_listed_with_its_role(site):
     listed = PUBLIC | INGEST | SIGNED_IN | REQUESTER | READ | ADMIN
-    assert set(api_routes(app)) == listed
+    assert set(api_routes(site[0].app)) == listed
 
 
 @pytest.mark.parametrize("method, template", sorted((INGEST | SIGNED_IN | REQUESTER | READ | ADMIN) - PUBLIC))
-def test_missing_and_unknown_tokens_are_refused(client, method, template):
+def test_missing_and_unknown_tokens_are_refused(site, method, template):
+    client, _ = site
     assert _call(client, method, template).status_code == 401
     assert _call(client, method, template, bearer("wrong")).status_code == 401
 
 
 @pytest.mark.parametrize("method, template", sorted(ADMIN))
-def test_admin_routes_refuse_every_lower_role(client, requester, method, template):
+def test_admin_routes_refuse_every_lower_role(site, method, template):
+    client, requester = site
     for headers in (bearer(STATIC["read"]), bearer(STATIC["ingest"]), requester):
         assert _call(client, method, template, headers).status_code == 403
 
 
 @pytest.mark.parametrize("method, template", sorted(READ))
-def test_read_routes_refuse_requesters_and_collectors(client, requester, method, template):
+def test_read_routes_refuse_requesters_and_collectors(site, method, template):
     """요청자는 지정된 호스트만 볼 수 있으므로, 범위를 적용하지 않는 조회는 모두 막는다."""
+    client, requester = site
     for headers in (bearer(STATIC["ingest"]), requester):
         assert _call(client, method, template, headers).status_code == 403
     assert _call(client, method, template, bearer(STATIC["read"])).status_code != 403
 
 
 @pytest.mark.parametrize("method, template", sorted(REQUESTER))
-def test_requester_routes_accept_requesters_but_not_collectors(client, requester, method, template):
+def test_requester_routes_accept_requesters_but_not_collectors(site, method, template):
+    client, requester = site
     assert _call(client, method, template, bearer(STATIC["ingest"])).status_code == 403
     response = _call(client, method, template, requester)
     assert response.status_code not in (401, 500)
@@ -112,7 +128,8 @@ def test_requester_routes_accept_requesters_but_not_collectors(client, requester
 
 
 @pytest.mark.parametrize("method, template", sorted(APPROVAL))
-def test_approval_routes_refuse_read_only_callers(client, method, template):
+def test_approval_routes_refuse_read_only_callers(site, method, template):
+    client, _ = site
     assert _call(client, method, template, bearer(STATIC["read"])).status_code == 403
 
 
@@ -176,8 +193,8 @@ def test_scope_changes_apply_to_the_next_request(client, requester, clock, servi
     assert client.get("/v1/events?page=1", headers=requester).json()["total"] == 0
 
 
-def test_mcp_refuses_requesters(app, requester):
-    with TestClient(app) as running:
+def test_mcp_refuses_requesters(client, requester):
+    with TestClient(client.app) as running:
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
         headers = {"Accept": "application/json, text/event-stream"}
         assert running.post("/mcp", json=body, headers={**requester, **headers}).status_code == 403
