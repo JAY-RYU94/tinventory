@@ -23,6 +23,21 @@ public class CliTests : IDisposable
     }
 
     [Fact]
+    public void Skipped_and_turned_off_parts_are_reported_next_to_what_was_collected()
+    {
+        _host.Registry.Deny(WindowsKeys.Uninstall + @"\{B}").Deny(WindowsKeys.RebootPending);
+        _host.Env["SWINV_PROJECT_SCAN_ROOTS"] = "";
+        Assert.Equal(0, _host.Run("print"));
+        using var doc = JsonDocument.Parse(_host.Out);
+        var root = doc.RootElement;
+        Assert.Equal("""{"software.win_registry":"읽지 못한 설치 항목 1개"}""", root.GetProperty("warnings").GetRawText());
+        Assert.Equal("""["software.project_dependencies"]""", root.GetProperty("disabled").GetRawText());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("kernel").GetProperty("reboot_required").ValueKind);
+        Assert.Contains("software.win_registry", root.GetProperty("collected").EnumerateArray().Select(name => name.GetString()));
+        Assert.Contains("WARNING 일부만 수집함(계속 진행): software.win_registry: 읽지 못한 설치 항목 1개", _host.Err);
+    }
+
+    [Fact]
     public void Collect_over_https_uses_the_token_file_and_default_endpoint()
     {
         var http = new FakeHttp();

@@ -1,3 +1,4 @@
+using System.Security;
 using System.Text;
 using System.Text.Json;
 using Swinventory.Agent;
@@ -6,6 +7,12 @@ using Swinventory.Agent.Runtime;
 using Swinventory.Agent.Transport;
 
 namespace Swinventory.Agent.Tests;
+
+/// <summary>Windows 에서만 뜻이 있는 시험.</summary>
+internal sealed class WindowsFactAttribute : FactAttribute
+{
+    public WindowsFactAttribute() => Skip = OperatingSystem.IsWindows() ? null : "Windows 에서만 확인할 수 있다";
+}
 
 /// <summary>등록되지 않은 명령은 실제 환경처럼 FileNotFoundException.</summary>
 internal sealed class FakeCommandRunner : ICommandRunner
@@ -37,6 +44,7 @@ internal sealed class FakeCommandRunner : ICommandRunner
 internal sealed class FakeRegistry : IRegistryReader
 {
     private readonly Dictionary<(string, int), (string Path, Dictionary<string, object?> Values)> _keys = new();
+    private readonly Dictionary<(string, int), Exception> _denied = new();
     private static (string, int) Norm(string path, int view) => (path.Trim('\\').ToLowerInvariant(), view);
 
     public FakeRegistry Add(string path, int view, Dictionary<string, object?>? values = null)
@@ -45,11 +53,27 @@ internal sealed class FakeRegistry : IRegistryReader
         return this;
     }
 
-    public IReadOnlyDictionary<string, object?>? Values(string path, int view = 64) =>
-        _keys.TryGetValue(Norm(path, view), out var e) ? new Dictionary<string, object?>(e.Values) : null;
+    /// <summary>부모의 목록에는 보이지만 열면 실패하는 키.</summary>
+    public FakeRegistry Deny(string path, int view = 64, Exception? error = null)
+    {
+        _denied[Norm(path, view)] = error ?? new SecurityException("Requested registry access is not allowed.");
+        return Add(path, view);
+    }
+
+    private void Check(string path, int view)
+    {
+        if (_denied.TryGetValue(Norm(path, view), out var error)) throw error;
+    }
+
+    public IReadOnlyDictionary<string, object?>? Values(string path, int view = 64)
+    {
+        Check(path, view);
+        return _keys.TryGetValue(Norm(path, view), out var e) ? new Dictionary<string, object?>(e.Values, StringComparer.OrdinalIgnoreCase) : null;
+    }
 
     public IReadOnlyList<string> SubKeys(string path, int view = 64)
     {
+        Check(path, view);
         var parent = path.Trim('\\');
         var prefix = parent.ToLowerInvariant() + "\\";
         return _keys.Where(kv => kv.Key.Item2 == view && kv.Key.Item1.StartsWith(prefix, StringComparison.Ordinal)
@@ -57,7 +81,11 @@ internal sealed class FakeRegistry : IRegistryReader
             .Select(kv => kv.Value.Path[(parent.Length + 1)..]).ToList();
     }
 
-    public bool KeyExists(string path, int view = 64) => _keys.ContainsKey(Norm(path, view));
+    public bool KeyExists(string path, int view = 64)
+    {
+        Check(path, view);
+        return _keys.ContainsKey(Norm(path, view));
+    }
 }
 
 internal sealed class FakeProbe : INetworkProbe
@@ -131,7 +159,7 @@ internal sealed class AgentHost : IDisposable
     public AgentHost(bool registry = true)
     {
         if (registry)
-            Registry.Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
+            Registry.Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentMajorVersionNumber"] = 10, ["CurrentMinorVersionNumber"] = 0, ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
                 .Add(WindowsKeys.Uninstall, 64)
                 .Add(WindowsKeys.Uninstall + @"\{A}", 64, new() { ["DisplayName"] = "Git", ["DisplayVersion"] = "2.45.0" })
                 .Add(@"SOFTWARE\Microsoft\Cryptography", 64, new() { ["MachineGuid"] = HostId });

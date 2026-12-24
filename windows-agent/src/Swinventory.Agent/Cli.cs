@@ -206,6 +206,7 @@ public static class Cli
         var version = typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0";
         var snapshot = new SnapshotOrchestrator(rt.Profile(cfg.ProjectScanRoots), rt.Clock, rt.Hostname, version).Collect();
         foreach (var (name, error) in snapshot.Errors) log.Warning($"수집기 실패(계속 진행): {name}: {error}");
+        foreach (var (name, reason) in snapshot.Warnings) log.Warning($"일부만 수집함(계속 진행): {name}: {reason}");
         return snapshot;
     }
 }

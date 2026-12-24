@@ -72,6 +72,29 @@ public class RealEnvironmentTests
         if (OperatingSystem.IsWindows()) return;
         Assert.Throws<PlatformNotSupportedException>(() => new WindowsRegistryReader().Values(WindowsKeys.CurrentVersion));
     }
+
+    [WindowsFact]
+    public void Registry_names_ignore_case_and_missing_keys_are_empty_not_errors()
+    {
+        var registry = new WindowsRegistryReader();
+        Assert.Equal(Environment.OSVersion.Version.Build.ToString(), registry.Values(WindowsKeys.CurrentVersion)!["currentbuildNUMBER"]);
+        const string missing = @"SOFTWARE\swinventory-no-such-key";
+        Assert.Null(registry.Values(missing));
+        Assert.Empty(registry.SubKeys(missing));
+        Assert.False(registry.KeyExists(missing));
+        Assert.Contains("CurrentVersion", registry.SubKeys(@"SOFTWARE\Microsoft\Windows NT"));
+    }
+
+    [WindowsFact]
+    public void Kernel_version_is_the_one_windows_itself_reports()
+    {
+        var b = new SnapshotBuilder();
+        var res = new WinKernel(new WindowsRegistryReader()).Collect(b);
+        Assert.True(res.Ok, res.Error);
+        var ver = new ProcessCommandRunner().Run([Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c", "ver"], TimeSpan.FromSeconds(30));
+        Assert.Contains($" {b.Kernel!.Running}]", ver.Stdout);
+        Assert.NotNull(b.Kernel.RebootRequired);
+    }
 }
 
 /// <summary>C# 에이전트가 만든 스냅샷을 Python 서버 계약 테스트가 읽도록 파일로 내보낸다(SWINV_CONTRACT_OUT 디렉터리가 있을 때만).</summary>
@@ -85,6 +108,7 @@ public class ContractEmitTests
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, "snapshot.windows.json"), SnapshotJson.Serialize(WindowsFixture.Snapshot(Fx.Now)));
         File.WriteAllText(Path.Combine(dir, "snapshot.windows.v2.json"), SnapshotJson.Serialize(WindowsFixture.Snapshot(Fx.Now.AddHours(1), second: true)));
+        File.WriteAllText(Path.Combine(dir, "snapshot.windows.restricted.json"), SnapshotJson.Serialize(WindowsFixture.Snapshot(Fx.Now.AddHours(1), restricted: true)));
     }
 }
 
