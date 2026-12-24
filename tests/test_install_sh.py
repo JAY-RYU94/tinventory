@@ -208,11 +208,14 @@ case "$value" in
   2020-01-01) echo "    Next elapse: never" ;;
   *) echo "Failed to parse calendar specification '$value': Invalid argument" >&2; exit 1 ;;
 esac''',
-    # start 는 유닛의 ExecStart 를 그대로 실행하고 SuccessExitStatus 를 따른다
+    # start 는 유닛의 ExecStart 를 그대로 실행하고 SuccessExitStatus 를 따른다. 켜진 타이머는 timers 에 있고, 유닛 파일이 있어야 켜고 끌 수 있다
     "systemctl": '''
 echo "$*" >> "$BOX/systemctl"
 units=$BOX/root/etc/systemd/system
+for last; do :; done
 case "$1" in
+  enable) [ -e "$units/$last" ] && : > "$BOX/timers/$last" ;;
+  disable) [ -e "$units/$last" ] && rm "$BOX/timers/$last" ;;
   stop) cp "$BOX/root/usr/local/lib/swinventory/swinventory-agent.pyz" "$BOX/stopped-agent" 2>/dev/null || : ;;
   start)
     unit=$units/$2
@@ -220,11 +223,12 @@ case "$1" in
     echo "$status" > "$BOX/$2.status"
     case " 0 $(sed -n 's/^SuccessExitStatus=//p' "$unit") " in *" $status "*) ;; *) echo "Job for $2 failed" >&2; exit 1 ;; esac ;;
   show)
+    value=
     case "$3" in
       ExecMainCode) value=${FAKE_MAIN_CODE:-1} ;;
       ExecMainStatus) value=$(cat "$BOX/$4.status") ;;
       InvocationID) value=0123abcd ;;
-      NextElapseUSecRealtime) grep -q "^enable .* $4$" "$BOX/systemctl" && value=${FAKE_NEXT-Fri 2026-12-25 02:00:00 UTC} || value= ;;
+      NextElapseUSecRealtime) [ ! -e "$BOX/timers/$4" ] || value=${FAKE_NEXT-Fri 2026-12-25 02:00:00 UTC} ;;
     esac
     echo "$3=$value" ;;
 esac''',
@@ -281,6 +285,7 @@ class Box:
             (self.bin / name).write_text(f"#!/bin/sh\n{body.strip()}\n", encoding="utf-8")
             (self.bin / name).chmod(0o755)
         (path / "accounts").touch()
+        (path / "timers").mkdir()
         for folder in ("run/systemd/system", "etc/systemd/system", "usr/local/lib", "var/lib", "sys/class/dmi/id"):
             (self.root / folder).mkdir(parents=True)
         text = re.sub(r"^([A-Z_]+)=/", r"\1=ROOT/", SCRIPT.read_text(encoding="utf-8"), flags=re.M)
@@ -316,6 +321,7 @@ class Box:
         (self.conf / "token").write_text(token + "\n", encoding="utf-8")
         (self.units / "swinventory.service").write_text(f"[Service]\nExecStart=/usr/bin/python3 {self.agent} collect\n", encoding="utf-8")
         (self.units / "swinventory.timer").write_text(f"[Timer]\nOnCalendar={interval}\n", encoding="utf-8")
+        (self.path / "timers" / "swinventory.timer").touch()
         (self.path / "accounts").write_text("swinventory\n", encoding="utf-8")
         return config
 
@@ -327,6 +333,9 @@ class Box:
 
     def tree(self) -> dict:
         return {str(p.relative_to(self.root)): (oct(p.stat().st_mode), p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")}
+
+    def timers(self) -> set:
+        return {timer.name for timer in (self.path / "timers").iterdir()}
 
     def log(self, name: str) -> list:
         path = self.path / name
@@ -776,6 +785,8 @@ def test_the_helper_comes_from_the_verified_agent_and_runs_before_the_first_coll
     steps = box.log("systemctl")
     assert steps.index("start swinventory-containers.service") < steps.index("start swinventory.service")
     assert (box.helper / "collection_status.txt").exists() and "런타임" not in r.stderr
+    assert oct(box.helper.stat().st_mode) == "0o42750"              # setgid 가 없으면 헬퍼가 만든 파일을 에이전트가 읽지 못한다
+    assert box.timers() == {"swinventory.timer", "swinventory-containers.timer"}
     unit = (box.units / "swinventory-containers.service").read_text(encoding="utf-8").splitlines()
     assert {"ProtectSystem=strict", "NoNewPrivileges=true", "RestrictAddressFamilies=AF_UNIX", f"ReadWritePaths={box.helper}", "TimeoutStartSec=300"} <= set(unit)
 
@@ -793,9 +804,10 @@ def test_declining_containers_is_remembered(box):
     for args in (["--no-containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
         assert not box.helper.exists() and not list(box.units.glob("swinventory-containers.*")) and not (box.agent.parent / "containers-helper.sh").exists()
+        assert box.timers() == {"swinventory.timer"}
     for args in (["--containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
-        assert box.helper.exists() and len(list(box.units.glob("swinventory-containers.*"))) == 2
+        assert box.helper.exists() and len(list(box.units.glob("swinventory-containers.*"))) == 2 and len(box.timers()) == 2
 
 
 def test_the_serial_follows_the_firmware_unless_it_has_none(box):
@@ -840,7 +852,7 @@ def test_uninstall_stops_collection_and_keeps_settings_unless_purged(box):
     (box.path / "systemctl").unlink()
     r = box.run("--uninstall")
     assert r.returncode == 0, r.stderr
-    assert not box.agent.parent.exists() and not box.helper.exists() and not list(box.units.iterdir())
+    assert not box.agent.parent.exists() and not box.helper.exists() and not list(box.units.iterdir()) and box.timers() == set()
     assert box.token() == HOST_TOKEN + "\n" and box.state.exists() and not (box.path / "deleted").exists()
     steps = box.log("systemctl")
     assert next(i for i, step in enumerate(steps) if step.startswith("stop ") and "swinventory.service" in step) < steps.index("daemon-reload")

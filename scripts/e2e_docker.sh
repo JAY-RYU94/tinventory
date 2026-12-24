@@ -115,6 +115,7 @@ check "[debian] 회수한 뒤에는 같은 명령으로 다시 등록한다" on 
 
 echo "--- systemd 유닛(ubuntu)"
 check "정기 수집의 다음 실행 시각이 잡혀 있다" on ubuntu sh -c 'systemctl is-active swinventory.timer && systemctl show -p NextElapseUSecRealtime --value swinventory.timer | grep .'
+check "컨테이너 헬퍼의 타이머도 돈다" on ubuntu systemctl is-active swinventory-containers.timer
 same "읽을 수 있는 홈 폴더의 프로젝트를 수집한다" "['4.2.1']" "$(detail ubuntu | field "[p['version'] for p in d['packages'] if (p['source'], p['name']) == ('pypi', 'django')]")"
 put ubuntu /run/systemd/system/swinventory.service.d/probe.conf <<<$'[Service]\nExecStart=\nExecStart=/bin/sh -c \'cat /home/alice/app/requirements.txt && touch /home/alice/app/written\''
 quiet on ubuntu systemctl daemon-reload
@@ -230,7 +231,9 @@ echo "--- 제거"
 check "[debian] 제거한다" on debian sh /root/install.sh --uninstall
 check "  프로그램은 지우고 설정은 남긴다" on debian sh -c '[ ! -e /usr/local/lib/swinventory ] && [ -s /etc/swinventory/token ]'
 check "[ubuntu] 설정까지 제거한다" on ubuntu sh /root/install.sh --uninstall --purge
-check "  유닛·설정·계정이 남지 않는다" on ubuntu sh -c \
-  '! systemctl list-unit-files "swinventory*" | grep swinventory && [ ! -e /etc/swinventory ] && [ ! -e /var/lib/swinventory ] && [ ! -e /var/lib/swinventory-helper ] && ! id swinventory'
+check "  설정·상태·계정이 남지 않는다" on ubuntu sh -c \
+  '[ ! -e /etc/swinventory ] && [ ! -e /var/lib/swinventory ] && [ ! -e /var/lib/swinventory-helper ] && ! id swinventory'
+same "  유닛 파일도, 돌고 있거나 실패한 유닛도 남지 않는다" "" \
+  "$(on ubuntu sh -c 'systemctl list-unit-files --no-legend "swinventory*"; systemctl list-units --all --no-legend "swinventory*"')"
 
 completed=1
