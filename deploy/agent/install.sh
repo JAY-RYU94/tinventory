@@ -356,7 +356,8 @@ command -v ip >/dev/null 2>&1 ||
 
 if ! id -u "$USER_NAME" >/dev/null 2>&1; then
   info "수집 계정을 만듭니다: $USER_NAME (로그인할 수 없는 시스템 계정)"
-  useradd --system --user-group --no-create-home --home-dir "$STATE_DIR" --shell "$(command -v nologin || echo /sbin/nologin)" "$USER_NAME"
+  nologin=/usr/sbin/nologin; [ -x "$nologin" ] || nologin=/sbin/nologin      # busybox 의 command -v 는 경로 없이 이름만 답한다
+  useradd --system --user-group --no-create-home --home-dir "$STATE_DIR" --shell "$nologin" "$USER_NAME"
 fi
 require_agent_account
 

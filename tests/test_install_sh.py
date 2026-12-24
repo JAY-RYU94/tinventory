@@ -182,6 +182,7 @@ case "$1" in
 esac''',
     "useradd": '''
 [ -z "${FAKE_USERADD:-}" ] || exit "$FAKE_USERADD"
+case "$*" in *' --shell /'*) ;; *) echo 'useradd: invalid shell' >&2; exit 3 ;; esac
 for name; do :; done
 echo "$name" >> "$BOX/accounts"''',
     "userdel": 'echo "$1" > "$BOX/deleted"',
@@ -358,14 +359,12 @@ def box(tmp_path, agents):
 
 # --- 처음 설치 -------------------------------------------------------------------
 
-def shells():
-    for shell in (("/bin/sh",), ("bash", "--posix"), ("busybox", "sh")):
-        if shutil.which(shell[0]):
-            own_id = shell[0] == "busybox" and os.geteuid() != 0
-            yield pytest.param(shell, id=Path(shell[0]).name, marks=pytest.mark.skipif(own_id, reason="busybox 는 PATH 의 대역이 아니라 자기 id 를 쓴다. root 로 돌린다"))
+# Debian·Ubuntu 의 busybox 는 PATH 보다 제 안의 명령(id, stat, chown, nologin 등)을 먼저 쓴다. 함수는 그보다 앞서므로 대역을 함수로 부른다
+BUSYBOX = ("busybox", "sh", "-c", "; ".join([*(f'{name}() {{ "$BOX/bin/{name}" "$@"; }}' for name in FAKES if name.isidentifier()), '. "$0"']))
+SHELLS = [shell for shell in (("/bin/sh",), ("bash", "--posix"), BUSYBOX) if shutil.which(shell[0])]
 
 
-@pytest.mark.parametrize("shell", list(shells()))
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda shell: Path(shell[0]).name)
 def test_first_install_stores_the_issued_token_and_starts_collecting(box, shell):
     r = box.install("--interval", "*:0/30", shell=shell)
     assert r.returncode == 0, r.stderr
