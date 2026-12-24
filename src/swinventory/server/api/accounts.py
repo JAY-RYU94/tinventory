@@ -92,6 +92,7 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
     @router.post("/auth/login", dependencies=[Depends(json_only)],
                  openapi_extra={"requestBody": {"required": True, "content": {"application/json": {"schema": Login.model_json_schema()}}}})
     async def login(request: Request):
+        """pending 이 있으면 그 일부터 끝내야 한다(GET /v1/auth/me 의 pending 과 같다)."""
         origin = origin_of(request)
         try:
             body = Login.model_validate(await request.json())
