@@ -122,6 +122,11 @@ def in_review(submit, decide, submitted=lambda response: response):
 batch_in_review, request_in_review = in_review(request_use, act), in_review(request_one, act_one, only)
 
 
+def someone_waits_for(repo, pid):
+    with repo._engine.connect() as c:
+        return c.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"), {"pid": pid}) > 0
+
+
 def overlap(repo, first, second, *, hold_before):
     """first 를 hold_before 로 시작하는 SQL 바로 앞에서 멈추고 second 를 시작한다. second 가 first 를 기다리거나 끝나면 first 를 이어 간다.
 
@@ -138,8 +143,7 @@ def overlap(repo, first, second, *, hold_before):
     def waiting():
         if not on_postgres:  # 기다리는지 물어볼 방법이 없다
             return time.monotonic() > holder[0] + 0.5
-        with repo._engine.connect() as c:
-            return c.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"), {"pid": holder[0]}) > 0
+        return someone_waits_for(repo, holder[0])
 
     def failed(context):
         errors.append(str(context.original_exception))
@@ -164,6 +168,24 @@ def overlap(repo, first, second, *, hold_before):
 
 
 # --- 겹친 요청 ---
+
+@postgres_only
+def test_hosts_are_locked_in_the_same_order_by_everyone(repo, client, clock):
+    """가장 앞선 것을 기다리는 동안 다른 것을 쥐고 있으면, 그것을 먼저 쥔 요청과 서로를 기다릴 수 있다."""
+    service = IngestService(repo, clock)
+    for n in (5, 3, 0, 4, 2):  # 표에 든 순서는 h1 부터다
+        service.ingest(make_snapshot(host_id=f"h{n}", at=clock()))
+    with repo._engine.connect() as holder, repo._engine.connect() as waiter, ThreadPoolExecutor(1) as pool:
+        repo._lock_hosts(holder, ["h0"])
+        waiting = pool.submit(repo._lock_hosts, waiter, [f"h{n}" for n in (3, 1, 5, 0, 2, 4)])
+        deadline = time.monotonic() + 20
+        while not someone_waits_for(repo, holder.connection.dbapi_connection.info.backend_pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with repo._engine.connect() as other:
+            free = set(other.scalars(text("SELECT host_id FROM hosts FOR UPDATE SKIP LOCKED")))
+        holder.rollback()
+        assert waiting.result(20) == {"h0", *free} and free == {"h1", "h2", "h3", "h4", "h5"}
+
 
 @postgres_only
 @pytest.mark.parametrize("hold_before", ["INSERT INTO snapshots", "DELETE FROM installed_packages"])
