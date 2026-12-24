@@ -1,13 +1,14 @@
 import { createRef } from "react";
 import { softwareAccess } from "./approval-actions";
-import { assetLink, assetOwnerDetails, assetOwnerValue, hostLink, interfaceName, interfaceState } from "./cells";
+import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, hostLink, interfaceName, interfaceState } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { CollectionNotices, CollectorTable } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
-  assetStatusBadge, assetStatusLabel, eventBadge, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
+  assetStatusBadge, assetStatusLabel, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
+import { serverSortControl, sortFrom } from "./server-sort";
 import { api, errMsg, isAdmin } from "./session";
 import { timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
@@ -15,13 +16,14 @@ import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 
 const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
   ["network", "네트워크"], ["history", "변경 이력"]];
+const historyColumns = eventColumns(false);
 
 // 탭을 오가도 각 탭의 검색 조건과 쪽이 남도록 모든 탭의 조건을 주소에 함께 싣는다.
 const tabParams = (tab, { back, software, cves, history }) => ({
   return: back, tab, software_q: software.q, software_category: software.category,
   software_approval: software.approval, software_impact: software.impact,
   asset_cve_q: cves.q, asset_cve_impact: cves.impact, asset_cve_page: cves.page > 1 ? cves.page : "",
-  history_page: history.page > 1 ? history.page : "",
+  history_sort: history.sort, history_direction: history.direction, history_page: history.page > 1 ? history.page : "",
 });
 
 export async function viewAssetDetail(id, q) {
@@ -36,7 +38,10 @@ export async function viewAssetDetail(id, q) {
       approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
     },
     cves: { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page: pageNumber(q, "asset_cve_page") },
-    history: { page: pageNumber(q, "history_page") },
+    history: {
+      ...sortFrom(new URLSearchParams({ sort: q.get("history_sort") || "", direction: q.get("history_direction") || "" }), historyColumns),
+      page: pageNumber(q, "history_page"),
+    },
   };
   const tabHref = (key) => hashOf(base, tabParams(key, state));
   const linkTo = (href) => ({ href: href(), onClick: (event) => { event.currentTarget.href = href(); } });
@@ -186,16 +191,17 @@ function networkTab({ host, interfaces, ports }) {
 }
 
 async function historyTab(hostId, base, state) {
-  const { page } = state.history;
-  let result;
-  try { result = await api(`/v1/events?host=${enc(hostId)}&page=${page}&page_size=100`); }
+  const load = async ({ sort, direction, page }) => {
+    const params = new URLSearchParams({ host: hostId, page: String(page), page_size: "100", ...(sort && { sort, direction }) });
+    const { items, total } = await api(`/v1/events?${params}`);
+    return { rows: items, total };
+  };
+  let initialResult;
+  try { initialResult = await load(state.history); }
   catch (err) { return <div className="error" role="alert">이력 조회 실패: {err.message}</div>; }
-  const columns = [
-    { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
-    { title: "변경", render: (row) => eventBadge(row.event_type) }, { title: "대상", render: (row) => row.subject_key },
-    { title: "이전 / 이후", render: (row) => `${row.old_value || "-"} → ${row.new_value || "-"}` },
-  ];
   return <CollectionGrid frame={{ title: "호스트 변경 이력", icon: "events", as: "h2", countUnit: "건" }}
-    initial={{ page }} initialResult={{ rows: result.items, total: result.total }} pageSize={100} columns={columns}
+    initial={state.history} initialResult={initialResult} load={load} pageSize={100}
+    columns={historyColumns} sortControl={serverSortControl(historyColumns)}
+    replace={(criteria) => { state.history = criteria; replaceQuery(base, tabParams("history", state)); }}
     navigate={(history) => setQuery(base, tabParams("history", { ...state, history }))} emptyMessage="이 호스트의 변경 이력이 없습니다." />;
 }

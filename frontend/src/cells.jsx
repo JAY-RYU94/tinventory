@@ -55,13 +55,22 @@ export const interfaceName = (name, internal) => <>{name}
 export const interfaceState = (state) => (state === "up" || state === "down" ? badge(state, state === "up" ? "ok" : "")
   : badge("알 수 없음", ""));
 
-export function eventColumns(withAsset = true) {
+// 대상이 하나뿐인 변경은 서버의 열쇠(running, host_id …) 대신 이름을 적고, 값만으로 뜻을 알 수 없는 변경은 문장으로 적는다.
+const EVENT_SUBJECTS = {
+  kernel_changed: "실행 중 커널", os_changed: "OS", hostname_changed: "호스트명", identity_conflict: "식별자(host_id)", events_omitted: "변경 이력",
+};
+const EVENT_CHANGES = {
+  identity_conflict: (e) => `${e.old_value}, ${e.new_value} 이름으로 번갈아 보고함`,
+  collector_disabled: () => "수집하지 않게 되어 이전 값을 지움",
+  events_omitted: (e) => `하루 한도를 넘어 ${Number(e.new_value).toLocaleString("ko-KR")}건 생략. 현재 상태는 맞음`,
+};
+// 서버 하나의 화면에서는 withHost 를 끈다. serverSort 는 전체를 서버가 정렬하는 목록에서 쓴다.
+export function eventColumns(withHost = true) {
   return [
-    { title: "시각", desc: true, sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-    hostColumn,
-    ...(withAsset ? assetCols : []),
-    { title: "유형", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
-    { title: "대상", mono: true, sort: (e) => e.subject_key, render: (e) => e.subject_key },
-    { title: "변경", mono: true, render: (e) => `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },
+    { title: "시각", desc: true, serverSort: "occurred_at", sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
+    ...(withHost ? [{ ...hostColumn, serverSort: "hostname" }, ...assetCols] : []),
+    { title: "유형", serverSort: "event_type", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
+    { title: "대상", mono: true, cls: "event-subject", serverSort: "subject_key", sort: (e) => e.subject_key, render: (e) => EVENT_SUBJECTS[e.event_type] ?? e.subject_key },
+    { title: "변경", mono: true, cls: "event-change", render: (e) => EVENT_CHANGES[e.event_type]?.(e) ?? `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },
   ];
 }

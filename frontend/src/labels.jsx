@@ -4,6 +4,8 @@ export const EVENT_LABELS = {
   os_changed: ["OS 변경", "warn"], ip_added: ["IP 추가", "ok"], ip_removed: ["IP 제거", "err"],
   mac_changed: ["MAC 변경", "warn"], port_opened: ["포트 열림", "warn"], port_closed: ["포트 닫힘", ""],
   container_image_added: ["이미지 추가", "ok"], container_image_removed: ["이미지 제거", ""], container_image_changed: ["이미지 변경", "warn"],
+  hostname_changed: ["호스트명 변경", "warn"], identity_conflict: ["식별자 중복 의심", "err"],
+  collector_disabled: ["수집 꺼짐", ""], events_omitted: ["이력 생략", "warn"],
 };
 const EXPOSURE = { any: ["모든 인터페이스", "warn"], specific: ["특정 주소", "neutral"], loopback: ["로컬 전용", "ok"] };
 export const STATUS = { ok: ["정상", "ok"], error: ["수집 오류", "warn"], stale: ["수집 끊김", "err"] };
