@@ -4,15 +4,18 @@
 # 컨테이너 런타임 소켓(containerd·docker)은 root 만 쓸 수 있고, 에이전트는 root 없이 돈다. 그래서 이 스크립트가 고정된 조회 명령만
 # 실행해 원본 출력을 $OUT 에 쓰고, **해석은 비특권 에이전트가 한다**(root 로 도는 코드를 이 수십 줄로 한정한다).
 #   - 실행하는 명령: crictl ps|images|version, docker ps|images|container inspect, kubelet|k3s|rke2 --version, sha256sum(CA 인증서), grep(server: 줄, 열린 소켓)
-#   - 쓰는 곳: $OUT 한 곳(root:swinventory 0750, 파일 0640). 다른 곳은 건드리지 않는다.
-#   - 복사하지 않는 것: kubeconfig 의 인증서·토큰·키(server: 줄만 뽑는다), 컨테이너 환경변수·라벨·마운트·명령줄.
+#   - 쓰는 곳: $OUT 한 곳(root:swinventory 2750, 파일 0640). 다른 곳은 건드리지 않는다.
+#   - 복사하지 않는 것: kubeconfig 의 인증서·토큰·키(server: 줄만 뽑는다), 컨테이너 환경변수·마운트. docker 는 고른 필드만 받는다.
+#     crictl 은 필드를 고를 수 없어 kubelet 이 붙인 라벨·주석(preStop 명령줄 포함)이 원본에 섞인다. 에이전트가 파드 이름만 꺼내고 나머지는 서버로 보내지 않는다.
 set -eu
 OUT=${1:-/var/lib/swinventory-helper}
 T=${SWINV_HELPER_TIMEOUT:-30}
-umask 027
+umask 077                      # 잠금 파일을 에이전트 계정이 열 수 있으면 그 계정이 잠금을 쥐고 이 조회를 막을 수 있다
 mkdir -p "$OUT" || exit 1
 exec 9>"$OUT/.lock"
-flock -n 9 || exit 1
+flock -n 9 || { echo "이전 조회가 아직 끝나지 않아 이번 회차를 건너뜁니다." >&2; exit 1; }
+umask 027
+rm -rf "$OUT"/.tmp.*           # 강제로 끝난 회차가 남긴 것
 TMP=$(mktemp -d "$OUT/.tmp.XXXXXX") || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
@@ -23,7 +26,7 @@ run()  { # 결과파일 명령... — 시간 제한. 실패하면 이유를 저�
   "$@" >"$out" 2>"$TMP/.err" 9>&- || { cat "$TMP/.err" >&2; return 1; }
 }
 listening() { # 소켓... — 연 프로세스가 있는가. 데몬이 사라져도 소켓 파일은 재부팅할 때까지 남을 수 있다
-  for sock in "$@"; do grep -q "$sock\$" /proc/net/unix && return; done  # 데몬에 따라 앞에 /var 가 붙는다
+  for sock in "$@"; do [ -S "$sock" ] && grep -q "$sock\$" /proc/net/unix && return; done  # 데몬에 따라 앞에 /var 가 붙는다
   return 1
 }
 publish_status() {
@@ -39,7 +42,7 @@ query_docker() { # 소켓. docker ps 는 태그가 다른 이미지로 옮겨 �
   set -- docker --host "unix://$1"
   run .docker_ids "$@" ps -aq --no-trunc || return
   # 그사이 사라진 컨테이너가 있으면 나머지를 내보내고도 실패로 끝난다. 하나도 얻지 못하면 빈 줄만 나온다
-  run docker_ps.jsonl xargs -r "$@" container inspect --format '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"image_id":{{json .Image}},"state":{{json .State.Status}},"created":{{json .Created}}}' <"$TMP/.docker_ids" ||
+  run docker_ps.jsonl xargs -r "$@" container inspect --format '{"id":{{json .ID}},"name":{{json .Name}},"image":{{json .Config.Image}},"image_id":{{json .Image}},"state":{{json .State.Status}},"created":{{json .Created}}}' <"$TMP/.docker_ids" ||
     grep -q . "$TMP/docker_ps.jsonl" || return
   run docker_images.jsonl "$@" images --digests --no-trunc --format '{"repository":{{json .Repository}},"tag":{{json .Tag}},"digest":{{json .Digest}},"id":{{json .ID}}}'
 }
@@ -58,7 +61,7 @@ collect() { # 명령 소켓... — 런타임 하나를 조회하고 상태(ok·f
     # 쓰던 런타임(지난 결과가 있다)을 조회할 수 없게 됐으면 실패다. 명령도 데몬도 없으면 제거된 것이다
     if have "$cli" || listening "$@"; then ls "$OUT/${cli}_"* >/dev/null 2>&1 && state=failed; fi
   fi
-  [ "$state" != failed ] || echo "$cli 로 컨테이너를 조회하지 못했습니다. 더는 쓰지 않는 런타임이면 $OUT/${cli}_* 파일을 지우세요." >&2
+  [ "$state" != failed ] || echo "$cli 로 컨테이너를 조회하지 못했습니다. 더는 쓰지 않는 런타임이면 $cli 명령을 제거하거나 $OUT/${cli}_* 파일을 지우세요." >&2
   [ -z "$state" ] || STATUS="${STATUS:+$STATUS }$cli=$state"
 }
 

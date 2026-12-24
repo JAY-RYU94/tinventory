@@ -155,6 +155,16 @@ def test_removing_one_of_two_runtimes_keeps_the_other(docker_host):
     assert names(result) == ["web"] and result.warning is None
 
 
+def test_a_socket_of_the_same_name_elsewhere_does_not_keep_a_removed_runtime(docker_host):
+    """어느 사용자든 자기 폴더에 run/docker.sock 이라는 소켓을 열 수 있다."""
+    docker_host.uninstall("docker")
+    docker_host.stop(DOCKERD)
+    docker_host.listen(f"alice{docker_host.root}/run/{DOCKERD}")
+    assert docker_host.run().returncode == 0
+    result = docker_host.collect()
+    assert result.ok and result.value is None
+
+
 def test_removing_the_only_runtime_means_not_applicable(docker_host):
     docker_host.uninstall("docker")
     docker_host.stop(DOCKERD)
@@ -230,11 +240,21 @@ def test_a_process_left_behind_does_not_hold_the_lock(docker_host):
     assert docker_host.run().returncode == 0
 
 
+def test_leftovers_of_a_killed_round_are_removed(docker_host):
+    """서비스의 시간 제한을 넘기면 헬퍼가 스스로 치울 새 없이 죽는다. 그대로 두면 회차마다 쌓인다."""
+    leftover = docker_host.out / ".tmp.killed"
+    leftover.mkdir()
+    (leftover / "docker_ps.jsonl").write_text("{}", encoding="utf-8")
+    assert docker_host.run().returncode == 0
+    assert not leftover.exists()
+
+
 def test_two_rounds_do_not_overlap(docker_host):
     docker_host.answer("docker", **docker_answers("web", "db"))
     with open(docker_host.out / ".lock", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        assert docker_host.run().returncode != 0
+        run = docker_host.run()
+    assert run.returncode != 0 and "끝나지 않" in run.stderr
     assert names(docker_host.collect()) == ["web"]
 
 
@@ -311,3 +331,5 @@ def test_results_are_readable_by_the_agents_group_only(docker_host):
     assert {p.name for p in published} >= {"collection_status.txt", "collected_at.txt", "docker_ps.jsonl", "docker_images.jsonl"}
     assert {p.stat().st_mode & 0o777 for p in published} == {0o640}
     assert not list(docker_host.out.glob(".tmp.*"))
+    # 읽기로 열기만 해도 잠글 수 있다. 에이전트 계정이 잠금을 쥐고 root 의 조회를 막지 못하게 한다
+    assert (docker_host.out / ".lock").stat().st_mode & 0o777 == 0o600
