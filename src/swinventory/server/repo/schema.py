@@ -76,6 +76,7 @@ snapshots = Table(
     Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
 )
+Index("ix_snapshots_received", snapshots.c.received_at)
 
 host_kernel_state = Table(
     "host_kernel_state", metadata,
@@ -127,6 +128,8 @@ change_events = Table(
 Index("ix_events_host_time", change_events.c.host_id, change_events.c.occurred_at)
 Index("ix_events_type_time", change_events.c.event_type, change_events.c.occurred_at)
 Index("ix_events_subject", change_events.c.subject_key)
+Index("ix_events_time", change_events.c.occurred_at)
+Index("ix_events_snapshot", change_events.c.snapshot_id)
 
 # 관리자가 화면에서 바꾸는 설정(커널 하한선, AI 연결 등). 비밀은 SecretBox 로 암호화한 값만 저장한다.
 app_settings = Table(
@@ -312,6 +315,7 @@ software_request_host_scopes = Table("software_request_host_scopes", metadata,
     Column("granted_by", String(32), ForeignKey("users.id"), nullable=False), Column("granted_at", _TS, nullable=False),
     PrimaryKeyConstraint("user_id", "host_id"),
 )
+Index("ix_software_request_scopes_host", software_request_host_scopes.c.host_id)
 software_request_scope_events = Table("software_request_scope_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=False),

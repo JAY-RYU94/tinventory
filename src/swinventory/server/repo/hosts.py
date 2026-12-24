@@ -19,7 +19,10 @@ class HostRepository(ABC):
     @abstractmethod
     def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
-        """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다. at 은 지금 시각이다."""
+        """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다. at 은 지금 시각이다.
+
+        오래됨은 보낸 서버의 시계가 아니라 이 서버가 받은 시각으로 정한다. 그동안 수집이 막히지 않게 나눠서 커밋하므로
+        트랜잭션 안에서 부르지 않는다. 도중에 실패하면 그때까지 지운 것은 지워진 채다."""
 
     @abstractmethod
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...

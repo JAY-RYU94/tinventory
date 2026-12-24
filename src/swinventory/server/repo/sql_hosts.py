@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from time import sleep
 from typing import Any, Collection, Literal
 
-from sqlalchemy import Connection, and_, delete, distinct, exists, func, insert, select, update
+from sqlalchemy import Column, Connection, and_, delete, distinct, exists, func, insert, select, update
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
@@ -17,6 +18,9 @@ from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of
 # 호스트에 딸린 표. 외래 키에서 뽑으므로 표를 더해도 삭제에서 빠지지 않는다. 참조하는 쪽이 앞에 온다.
 _OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables) for column in table.columns
                   if any(key.column is S.hosts.c.host_id for key in column.foreign_keys)]
+
+_PRUNE_BATCH = 2_000         # 한 트랜잭션에서 지우는 행 수. 쓰기 잠금을 쥔 동안에는 수집이 기다린다
+_PRUNE_PAUSE_SECONDS = 0.02  # SQLite 는 기다리는 쪽이 간격을 두고 다시 시도한다. 쉬지 않으면 차례가 가지 않는다
 
 
 class SqlHostMethods(SqlMethods, HostRepository):
@@ -53,20 +57,36 @@ class SqlHostMethods(SqlMethods, HostRepository):
 
     def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
-        out = {"snapshots": 0, "events": 0, "hosts": 0}
-        e, s = S.change_events, S.snapshots
+        h, out = S.hosts, {"snapshots": 0, "events": 0, "hosts": 0}
         if hosts_before:
             with self._conn() as c:
-                silent = list(c.scalars(select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before)))
-            out["hosts"] = sum(self._remove_host(host_id, at, silent_since=hosts_before) for host_id in silent)
-        with self.transaction(), self._conn(write=True) as c:
-            if events_before:
-                out["events"] = c.execute(delete(e).where(e.c.occurred_at < events_before)).rowcount
-            if snapshots_before:
-                old = select(s.c.id).where(s.c.collected_at < snapshots_before)
-                c.execute(update(e).where(e.c.snapshot_id.in_(old)).values(snapshot_id=None))
-                out["snapshots"] = c.execute(delete(s).where(s.c.collected_at < snapshots_before)).rowcount
+                silent = list(c.scalars(select(h.c.host_id).where(h.c.last_seen < hosts_before)))
+            for host_id in silent:
+                out["hosts"] += self._remove_host(host_id, at, silent_since=hosts_before)
+                sleep(_PRUNE_PAUSE_SECONDS)
+        if events_before:
+            out["events"] = self._delete_older(S.change_events.c.occurred_at, events_before)
+        if snapshots_before:
+            out["snapshots"] = self._delete_older(S.snapshots.c.received_at, snapshots_before)
         return out
+
+    def _delete_older(self, column: Column, before: str) -> int:
+        total = 0
+        while deleted := self._delete_batch(column, before):
+            total += deleted
+            sleep(_PRUNE_PAUSE_SECONDS)
+        return total
+
+    @retry_once_on(DeadlockError)
+    def _delete_batch(self, column: Column, before: str) -> int:
+        table, e = column.table, S.change_events
+        with self.transaction(), self._conn(write=True) as c:
+            ids = list(c.scalars(select(table.c.id).where(column < before).order_by(column).limit(_PRUNE_BATCH)))
+            if not ids:
+                return 0
+            if table is S.snapshots:  # 이벤트는 보존 기간이 따로다
+                c.execute(update(e).where(e.c.snapshot_id.in_(ids)).values(snapshot_id=None))
+            return c.execute(delete(table).where(table.c.id.in_(ids))).rowcount
 
     @staticmethod
     def _tags_for(c: Connection, host_ids: list[str]) -> dict[str, dict[str, str]]:
