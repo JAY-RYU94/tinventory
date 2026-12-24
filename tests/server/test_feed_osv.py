@@ -479,6 +479,21 @@ def test_rocky_advisories_match_by_either_name(repo, osv, install, sync, name):
     assert judged(repo, "openssl-libs") == {"CVE-2024-6119": (["1:3.0.7-24.el9"], [])}
 
 
+@pytest.mark.parametrize("fixed", ["2:9.16.23-11.el9", "32:9.16.23-11.el9"])
+def test_rocky_writes_only_the_last_digit_of_an_epoch(repo, osv, install, sync, fixed):
+    """그대로 견주면 32 가 2 보다 커서 고치지 않은 서버도 걸리지 않는다. 공지가 epoch 을 온전히 적게 되면 고친 서버가 걸리지도 않아야 한다."""
+    for system in ("Rocky Linux:9", "AlmaLinux:8"):
+        for state, version in (("old", "32:9.16.23-10.el9"), ("patched", "32:9.16.23-11.el9")):
+            install(f"{system[:4]}-{state}", system, rpm("bind-utils", version, of="bind"))
+    osv.put("RLSA-1", fixed=("Rocky Linux:9", "bind", fixed), upstream=["CVE-2024-1000"])
+    osv.put("RLSA-0", fixed=("Rocky Linux:9", "bind", fixed.replace("-11", "-9")), upstream=["CVE-2023-1000"])  # 두 서버가 모두 고쳤다
+    osv.put("ALSA-1", fixed=("AlmaLinux:8", "bind-utils", "32:9.16.23-11.el9"), upstream=["CVE-2024-1000"])
+    assert sync().records == 1
+    assert on_hosts(repo, "CVE-2024-1000") == {"Rock-old": "confirmed", "Alma-old": "confirmed", "Rock-patched": "no_observed_match", "Alma-patched": "no_observed_match"}
+    assert [row["cve_id"] for row in repo.list_vulnerabilities()[1]] == ["CVE-2024-1000"] and sorted(osv.details) == ["ALSA-1", "RLSA-1"]
+    assert {query[2] for query in osv.queried if query[0] == "AlmaLinux:8"} == {"32:9.16.23-10.el9", "32:9.16.23-11.el9"}
+
+
 @pytest.mark.parametrize("package, asked", [
     (deb("linux-image-6.1.0-21-amd64", "6.1.90-1", of="linux-signed-amd64", source_version="6.1.90+1"), ("linux", "6.1.90-1")),
     (deb("linux-image-6.1.0-21-arm64", "6.1.90-1", of="linux-signed-arm64", source_version="6.1.90+1"), ("linux", "6.1.90-1")),

@@ -180,6 +180,7 @@ def test_real_conditions_are_read_for_every_release(repo, windows, store, sync, 
     # 견줄 수 없는 범위
     ("Windows Server 2019 Standard", "10.0.17763.4000", "windows_server_2019:*", {"versionEndExcluding": "10.0.17763"}, "needs_review"),
     ("Windows Server 2019 Standard", "10.0.17763", "windows_server_2019:*", {"versionEndExcluding": "10.0.17763.5000"}, "needs_review"),
+    ("Windows Server 2012 Standard", "6.2.9200", "windows_server_2012:-", {"versionEndExcluding": "6.2.9200.25031"}, "needs_review"),
     ("Windows Server 2019 Standard", "10.0.17763.4000", "windows_server_2019:*", {"versionEndExcluding": "KB5041578"}, "needs_review"),
 ])
 def test_conditions_of_other_shapes(repo, windows, store, sync, name, build, condition, bounds, expected):
