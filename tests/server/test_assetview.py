@@ -60,6 +60,7 @@ def test_hostname_match_rejected_when_domains_differ():
     (dict(hostname="app.corp.example.com"), dict(hostname="web01", fqdn="app.corp.example.com"), True),           # 호스트명과 FQDN 의 이름이 다른 서버
     (dict(hostname="web01.corp.example.com"), dict(hostname="web01", fqdn="web01.localdomain"), True),           # 배포판이 붙인 localdomain 은 도메인이 아니다
     (dict(hostname="web01.corp.example.com"), dict(hostname="web01.corp.example.com", fqdn="web01.localdomain"), True),
+    (dict(hostname="web01.corp.example.com"), dict(hostname="web01..corp.example.com"), True),
     (dict(hostname="web01.a.example.com"), dict(hostname="web01.b.example.com"), False),
     (dict(hostname="web01", domain="a.example.com"), dict(hostname="web01", fqdn="web01.b.example.com"), False),
     (dict(hostname="web01.a.example.com"), dict(hostname="web01", domain="b.example.com"), False),
@@ -93,8 +94,9 @@ def test_ip_match():
 
 
 def test_ipv6_is_compared_in_canonical_form():
-    b = book([asset(1, "A-1", ip="2001:DB8:0:0:0:0:0:5")], [host("h1", "x")], ips={"h1": {"2001:db8::5"}})
-    assert linked(b, 1) == ("h1", "ip")
+    for ledger, collected in (("2001:DB8:0:0:0:0:0:5", "2001:db8::5"), ("2001:db8::5", "2001:0DB8::0005")):
+        b = book([asset(1, "A-1", ip=ledger)], [host("h1", "x")], ips={"h1": {collected}})
+        assert linked(b, 1) == ("h1", "ip") and b.host_view("h1")["flags"] == []
 
 
 @pytest.mark.parametrize("ledger, hostname, serial, linked_by_ip", [
@@ -132,6 +134,8 @@ def test_ip_used_by_two_hosts_is_not_evidence_and_a_stale_asset_does_not_block_t
     assert linked(b, 1) is None and linked(b, 2) == ("h1", "ip")
     b = book([asset(1, "A", ip="10.0.0.5"), asset(2, "B", ip="10.0.0.6")], [host("h1", "x")], ips={"h1": {"10.0.0.5", "10.0.0.6"}})
     assert linked(b, 1) is None and linked(b, 2) is None, "한 서버의 두 주소가 서로 다른 자산을 가리킨다"
+    b = book([asset(1, "OLD", serial="S1"), asset(2, "NEW", ip="10.0.0.5")], [host("h1", "a"), host("h2", "b")], {"h1": hw(serial="S1")}, both)
+    assert linked(b, 2) == ("h2", "ip"), "다른 자산에 이미 연결된 서버는 후보가 아니다"
 
 
 def test_priority_explicit_then_serial_then_hostname_then_ip():
@@ -149,6 +153,8 @@ def test_priority_explicit_then_serial_then_hostname_then_ip():
 def test_a_host_is_claimed_by_one_asset_only():
     b = book([asset(1, "A", serial="S1"), asset(2, "B", hostname="web01")], [host("h1", "web01")], {"h1": hw(serial="S1")})
     assert linked(b, 1) == ("h1", "serial") and linked(b, 2) is None
+    b = book([asset(1, "A", host_id="h1"), asset(2, "B", host_id="h1")], [host("h1", "web01")])
+    assert linked(b, 1) == ("h1", "explicit") and linked(b, 2) is None and b.host_view("h1")["asset_no"] == "A"
 
 
 def test_ambiguous_serial_is_not_linked_but_hostname_still_can_be():
@@ -199,15 +205,22 @@ def test_host_without_any_hardware_is_unknown():
 
 
 def test_asset_values_override_detected_and_fill_gaps():
-    b = book([asset(1, "A-77", "virtual", serial="LEDGER", hostname="web01", domain="corp.example.com")], [host("h1", "web01")],
-             {"h1": hw("unknown", "", "web01")})
-    v = b.host_view("h1")
-    assert (v["asset_no"], v["kind"], v["kind_source"], v["domain"], v["serial"]) == ("A-77", "virtual", "asset", "corp.example.com", "LEDGER")
+    known = asset(1, "A-77", "virtual", serial="LEDGER", domain="corp.example.com", ip="10.0.0.9", host_id="h1")
+    b = book([known], [host("h1", "web01")], {"h1": hw("physical", "REAL-SN", "web01.old.example.com")}, {"h1": {"10.0.0.5"}})
+    for v in (b.host_view("h1"), b.rows()[0]):
+        assert (v["kind"], v["kind_source"], v["domain"], v["serial"]) == ("virtual", "asset", "corp.example.com", "LEDGER")
+    assert (b.host_view("h1")["asset_no"], b.rows()[0]["ip"]) == ("A-77", "10.0.0.9")
+    b = book([asset(1, "A", hostname="web01")], [host("h1", "web01")], {"h1": hw("physical", "REAL-SN", "web01.corp.example.com")}, {"h1": {"10.0.0.5"}})
+    for v in (b.host_view("h1"), b.rows()[0]):
+        assert (v["domain"], v["serial"]) == ("corp.example.com", "REAL-SN")
+    assert b.rows()[0]["ip"] == "10.0.0.5"
 
 
-def test_collected_serial_is_used_when_ledger_has_none():
-    b = book([asset(1, "A", hostname="web01")], [host("h1", "web01")], {"h1": hw("physical", "REAL-SN", "web01")})
-    assert b.host_view("h1")["serial"] == "REAL-SN"
+def test_collected_values_are_not_mixed_with_the_ledger():
+    known = asset(1, "A", "virtual", serial="LEDGER", hostname="ledger01", domain="ledger.example.com", ip="10.9.9.9", host_id="h1")
+    b = book([known], [host("h1", "web01")], {"h1": hw("physical", "REAL-SN", "web01.corp.example.com")}, {"h1": {"10.0.0.6", "10.0.0.5"}})
+    assert b.collected("h1") == {"host_id": "h1", "hostname": "web01", "kind": "physical", "virt": "", "domain": "corp.example.com",
+                                 "serial": "REAL-SN", "ips": ["10.0.0.5", "10.0.0.6"]}
 
 
 def test_flags_kind_serial_and_ip_mismatch():
@@ -226,11 +239,13 @@ def test_no_flags_when_consistent_or_unknowable():
     b = book([asset(1, "A", "virtual", hostname="web01", ip="10.0.0.5")], [host("h1", "web01")],
              {"h1": hw("container", "", "web01")}, {"h1": {"10.0.0.5"}})
     assert b.host_view("h1")["flags"] == []                  # 컨테이너/unknown 은 VM·물리와 비교하지 않는다
+    b = book([asset(1, "A", serial="S1", ip="10.0.0.5", host_id="h1")], [host("h1", "web01")])
+    assert b.host_view("h1")["flags"] == [], "수집하지 못한 값과는 비교하지 않는다"
 
 
 # --- VM → 물리 호스트 ---
 def test_vm_shows_parent_and_parent_lists_vms():
-    assets = [asset(1, "P-1", "physical", hostname="esx01"), asset(2, "V-1", "virtual", hostname="web01", parent=1)]
+    assets = [asset(1, "P-1", "physical", hostname="예전 이름", host_id="h1"), asset(2, "V-1", "virtual", hostname="web01", parent=1)]
     b = book(assets, [host("h1", "esx01"), host("h2", "web01")])
     v = b.host_view("h2")
     assert (v["parent_asset_no"], v["parent_hostname"]) == ("P-1", "esx01")
@@ -250,6 +265,7 @@ def test_rows_cover_linked_uncollected_and_unregistered():
     by = {r["status"]: r for r in b.rows()}
     assert set(by) == {"linked", "uncollected", "unregistered"}
     assert by["linked"]["host_id"] == "h1" and by["uncollected"]["host_id"] is None and by["unregistered"]["asset"] is None
+    assert [by[status]["kind_source"] for status in ("linked", "uncollected", "unregistered")] == ["asset", "asset", "detected"]
     assert b.summary() == {"assets": 2, "linked": 1, "uncollected": 1, "unregistered": 1, "physical": 2, "virtual": 0,
                            "kind_mismatch": 0, "ip_mismatch": 0, "serial_mismatch": 0, "hostname_mismatch": 0}
 

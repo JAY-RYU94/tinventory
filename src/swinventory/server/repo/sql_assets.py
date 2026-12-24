@@ -66,9 +66,9 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
                       .values(revision=t.c.revision + 1, updated_at=at, **{key: bindparam(key) for key in (*self._ASSET_FIELDS, "asset_no_key")}),
                       [{**self._asset_values(values), "asset_id": asset_id} for asset_id, values in changes])
 
-    def delete_asset(self, asset_id: int) -> bool:
+    def delete_asset(self, asset_id: int) -> None:
         with self.transaction(), self._conn(write=True) as c:
-            return c.execute(delete(S.assets).where(S.assets.c.id == asset_id)).rowcount > 0
+            c.execute(delete(S.assets).where(S.assets.c.id == asset_id))
 
     def release_hosts(self, asset_ids: Sequence[int]) -> None:
         if not asset_ids:

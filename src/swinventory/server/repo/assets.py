@@ -29,7 +29,7 @@ class AssetRepository(ABC):
         """(id, 값)으로 전체를 교체하고 revision 을 올린다. 유일 제약을 어기면 ConflictError."""
 
     @abstractmethod
-    def delete_asset(self, asset_id: int) -> bool: ...
+    def delete_asset(self, asset_id: int) -> None: ...
 
     @abstractmethod
     def release_hosts(self, asset_ids: Sequence[int]) -> None:
