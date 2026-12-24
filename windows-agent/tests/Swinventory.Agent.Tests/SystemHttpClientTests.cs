@@ -187,6 +187,31 @@ public class TlsTests
     }
 
     [Fact]
+    public void A_refused_connection_is_not_blamed_on_an_earlier_certificate()
+    {
+        using var pki = new TestPki();
+        using var other = new TestPki();
+        using var http = new SystemHttpClient(other.CaPem);
+        string Failure(int port) => Assert.Throws<HttpRequestException>(() => Post($"https://127.0.0.1:{port}/", http)).Message;
+        int port;
+        using (var server = pki.Serve(false)) Assert.Contains("인증서", Failure(port = server.Port));
+        Assert.DoesNotContain("인증서", Failure(port));
+    }
+
+    [Fact]
+    public void A_ca_file_may_hold_several_certificates()
+    {
+        using var pki = new TestPki(intermediate: true);
+        using var other = new TestPki(name: "other-ca");
+        using var server = pki.Serve(false, sendIntermediate: false);
+        Assert.Contains("CN=test-intermediate", Refusal(server, new SystemHttpClient(pki.CaPem)));      // 중간 CA 를 아무도 주지 않으면 이을 수 없다
+        var bundle = Path.Combine(pki.Dir, "bundle.pem");
+        File.WriteAllLines(bundle, new[] { File.ReadAllText(other.CaPem), pki.IntermediatePem, File.ReadAllText(pki.CaPem) });
+        using var http = new SystemHttpClient(bundle);
+        Assert.Equal(200, Post($"https://127.0.0.1:{server.Port}/", http));
+    }
+
+    [Fact]
     public void Expired_certificates_are_refused_with_their_dates()
     {
         using var pki = new TestPki(expired: true);
@@ -228,20 +253,29 @@ public class TlsTests
         using var system = new TestPki();
         using var pinned = new TestPki();
         using var server = system.Serve(false);
-        var url = $"https://127.0.0.1:{server.Port}";
-        Assert.Contains("swinventory 서버의 형식이 아닙니다", Doctor(system.CaPem, $$"""{"server_url":"{{url}}","token":"token-0123456789"}"""));      // 연결은 됐다
-        Assert.Contains("ca_file 의 CA 가 발급한 인증서가 아닙니다", Doctor(system.CaPem, $$"""{"server_url":"{{url}}","token":"token-0123456789","ca_file":"{{pinned.CaPem}}"}"""));
+        Assert.Contains("swinventory 서버의 형식이 아닙니다", Doctor(system, server));      // 연결은 됐다
+        Assert.Contains("ca_file 의 CA 가 발급한 인증서가 아닙니다", Doctor(system, server, $$""","ca_file":"{{pinned.CaPem}}" """));
+    }
 
-        string Doctor(string systemStore, string config)
-        {
-            var file = Path.Combine(pinned.Dir, "agent.json");
-            File.WriteAllText(file, config);
-            var psi = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
-            foreach (var arg in new[] { Path.Combine(AppContext.BaseDirectory, "swinventory-agent.dll"), "doctor", "--config", file }) psi.ArgumentList.Add(arg);
-            psi.Environment["SSL_CERT_FILE"] = systemStore;          // .NET 이 시스템 저장소로 읽는 파일
-            using var process = Process.Start(psi)!;
-            return process.StandardOutput.ReadToEnd();
-        }
+    [Fact]
+    public void Revocation_checking_also_applies_to_the_certificate_authorities_of_the_system()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var system = new TestPki();
+        using var server = system.Serve(false);
+        Assert.Contains("폐기 여부를 확인하지 못했습니다", Doctor(system, server, ""","tls_check_revocation":true"""));
+    }
+
+    // 시스템 저장소에 이 CA 만 있는 컴퓨터에서 진단한 결과
+    private static string Doctor(TestPki system, HttpsServer server, string settings = "")
+    {
+        var file = Path.Combine(system.Dir, "agent.json");
+        File.WriteAllText(file, $$"""{"server_url":"https://127.0.0.1:{{server.Port}}","token":"token-0123456789"{{settings}}}""");
+        var psi = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true };
+        foreach (var arg in new[] { Path.Combine(AppContext.BaseDirectory, "swinventory-agent.dll"), "doctor", "--config", file }) psi.ArgumentList.Add(arg);
+        psi.Environment["SSL_CERT_FILE"] = system.CaPem;             // .NET 이 시스템 저장소로 읽는 파일
+        using var process = Process.Start(psi)!;
+        return process.StandardOutput.ReadToEnd();
     }
 
     [Theory]

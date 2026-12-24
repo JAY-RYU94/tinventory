@@ -176,7 +176,7 @@ public static class Cli
     {
         var cfg = Load(options, rt);
         using var api = cfg.ServerUrl is null && cfg.JsonDir is not null ? null : rt.Connect(cfg, log);
-        ITransport transport = api is null ? new JsonFileTransport(cfg.JsonDir!) : Spooling(cfg, api, rt, log);
+        ITransport transport = api is null ? new JsonFileTransport(cfg.JsonDir!) : Spooling(cfg, api, log);
         var snapshot = Take(cfg, rt, log);
         var outcome = transport.Send(snapshot);
         log.Info($"스냅샷 {(outcome == SendOutcome.Sent ? "전송 완료" : "스풀에 보관")} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
@@ -188,7 +188,7 @@ public static class Cli
         using var api = rt.Connect(cfg, log);
         try
         {
-            Spooling(cfg, api, rt, log).Flush();
+            Spooling(cfg, api, log).Flush();
             return Ok;
         }
         catch (Exception ex) when (ex is SpoolException or TransportException and not TokenRejectedException)
@@ -198,8 +198,8 @@ public static class Cli
         }
     }
 
-    private static SpoolingTransport Spooling(AgentConfig cfg, ServerApi api, CliRuntime rt, AgentLog log) =>
-        new(new HttpsTransport(api, cfg.RequireToken()), new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems), log, rt.Clock);
+    private static SpoolingTransport Spooling(AgentConfig cfg, ServerApi api, AgentLog log) =>
+        new(new HttpsTransport(api, cfg.RequireToken()), new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems), log);
 
     private static Snapshot Take(AgentConfig cfg, CliRuntime rt, AgentLog log)
     {
