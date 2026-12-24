@@ -360,13 +360,25 @@ def test_a_long_outage_loses_nothing():
     assert server.sent == list(range(1, 14)) and spool.rejected == []
 
 
-def test_items_that_fail_one_after_another_are_all_passed():
-    """스냅샷은 매번 전체 상태라 문제 파일이 남아 있는 동안 쌓인 것은 모두 막는다. 파일을 지우면 풀려야 한다."""
-    server, spool = PickyServer({1: FAULT, 2: FAULT, 3: FAULT}), FakeSpool()
+def test_the_queue_clears_soon_after_the_cause_is_gone():
+    """스냅샷은 매번 전체 상태라 문제 파일이 있던 하루 동안 쌓인 것이 모두 막는다. 파일을 지운 뒤 또 하루가 걸리면 안 된다."""
+    server, spool = PickyServer({n: FAULT for n in range(1, 25)}), FakeSpool()
     t = SpoolingTransport(server, spool)
-    outcomes = [t.send(snap(n)) for n in range(1, 9)]
-    assert outcomes[-1] is SendOutcome.SENT and server.sent == [4, 5, 6, 7, 8]
-    assert [item for item, _ in spool.rejected] == [1, 2, 3]
+    assert {t.send(snap(n)) for n in range(1, 25)} == {SendOutcome.SPOOLED}
+    assert [t.send(snap(n)) for n in (25, 26)] == [SendOutcome.SPOOLED, SendOutcome.SENT]
+    assert server.sent == [25, 26] and [item for item, _ in spool.rejected] == list(range(1, 25))
+
+
+@pytest.mark.parametrize(("earlier", "tried"), [(0, [1]), (1, [1]), (2, [1, 2]), (3, [1, 2, 3]), (9, [1, 2, 3, 4, 5])])
+def test_each_failed_run_looks_one_item_further(earlier, tried):
+    server, spool = PickyServer(), FakeSpool()
+    server.down = FAULT
+    for n in range(1, 6):
+        spool.put(snap(n), server_errors=earlier if n == 1 else 0)
+    with pytest.raises(ServerFaultError):
+        SpoolingTransport(server, spool).flush()
+    assert server.tried == tried and spool.rejected == []
+    assert waiting(spool) == {n: (n in tried) + (earlier if n == 1 else 0) for n in range(1, 6)}
 
 
 @pytest.mark.parametrize("error", [
