@@ -187,6 +187,19 @@ internal sealed class FakeHttp : IHttpClient
     public void Dispose() => Disposed++;
 }
 
+/// <summary>대역을 빠뜨린 시험이나 결함을 넣은 코드가 바깥 서버에 접속하지 못하게 한다. 에이전트는 접속 실패를 견디므로 예외만으로는 드러나지 않아 outside 로 알린다.</summary>
+internal sealed class LocalHttp(IHttpClient http, Action<Uri> outside) : IHttpClient
+{
+    public HttpResult Request(HttpMethod method, Uri url, IReadOnlyDictionary<string, string> headers, byte[]? body, TimeSpan timeout)
+    {
+        if (url.IsLoopback || url.Host == "host.docker.internal") return http.Request(method, url, headers, body, timeout);
+        outside(url);
+        throw new InvalidOperationException("바깥 서버에는 접속하지 않는다");
+    }
+
+    public void Dispose() => http.Dispose();
+}
+
 /// <summary>가짜 Windows 서버 한 대에서 에이전트를 실행한다. 프로젝트 스캔의 기본 경로도 가짜라 실행하는 사람의 홈 폴더를 훑지 않는다.</summary>
 internal sealed class AgentHost : IDisposable
 {
@@ -226,10 +239,12 @@ internal sealed class AgentHost : IDisposable
     public int Run(params string[] args)
     {
         var (o, e) = (new StringWriter(), new StringWriter());
+        Uri? outside = null;
         var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe, Directories,
-            cfg => Http ?? new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation),
+            cfg => Http ?? new LocalHttp(new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation), url => outside = url),
             IsWindows, duration => { Sleeps.Add(duration); Sleep(duration); }, Env, new StringReader(Stdin), o, e, LogFile, () => Now, Hostname, new[] { Path.Combine(Dir, "projects") }));
         (Out, Err) = (o.ToString(), e.ToString());
+        Assert.True(outside is null, $"시험이 바깥 서버에 접속하려 했다: {outside}");
         return code;
     }
 
