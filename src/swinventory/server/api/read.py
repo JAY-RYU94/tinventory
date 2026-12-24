@@ -11,12 +11,15 @@ from swinventory.server.api.models import has_control
 from swinventory.server.netview import annotate_port, is_internal
 from swinventory.server.assets import AssetService
 from swinventory.server.api.params import FORMAT as _FORMAT
+from swinventory.server.api.params import DbInt, parse_time
 from swinventory.server.api.params import parse_tags as _parse_tags
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
 from swinventory.server.overview import Overview
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import DeadlockError, InventoryRepository, retry_once_on
+from swinventory.server.repo.hosts import EventSort
+from swinventory.server.repo.software import Direction
 from swinventory.server.timeutil import normalize_ts
 
 _HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
@@ -164,17 +167,19 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return rows
 
     @router.get("/events", response_model=None)
-    def events(host: str | None = None, type: str | None = None, since: str | None = None,
-               limit: int = Query(100, ge=1, le=1000), page: int | None = Query(None, ge=1),
+    def events(host: str | None = None, type: str | None = None,
+               since: str | None = Query(None, max_length=64, description="이 시각부터"),
+               until: str | None = Query(None, max_length=64, description="이 시각 전까지"),
+               sort: EventSort = "occurred_at", direction: Direction = "desc",
+               limit: int = Query(100, ge=1, le=1000), page: DbInt | None = None,
                page_size: int | None = Query(None, ge=1, le=500), fmt: str = _FORMAT,
                scope: HostScope = Depends(access.host_scope)) -> Response | list[dict] | dict:
-        try:
-            since_ts = normalize_ts(since) if since else None
-        except ValueError:
-            raise HTTPException(422, "since 는 ISO-8601 형식이어야 한다") from None
-        where = {"host_id": host, "event_type": type, "since": since_ts, "host_ids": scope.host_ids}
+        """변경 이력. 정렬은 조건에 맞는 전체에 걸고 쪽으로 나눈다. CSV 는 같은 조건과 순서로 전체를 내보낸다."""
+        where = {"host_id": host, "event_type": type, "since": parse_time(since, "since"), "until": parse_time(until, "until"),
+                 "host_ids": scope.host_ids}
+        order = {"sort": sort, "direction": direction}
         if fmt == "csv":
-            rows = assets.annotate(repo.list_events(**where, limit=None))
+            rows = assets.annotate(repo.list_events(**where, **order, limit=None))
             response = csv_response(rows, ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
                                            "subject_key", "old_value", "new_value"], "events.csv")
             response.headers["X-Total-Count"] = str(len(rows))
@@ -183,9 +188,9 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         if page is not None or page_size is not None:
             requested_page = page or 1
             requested_size = page_size or min(limit, 200)
-            rows = assets.annotate(repo.list_events(**where, limit=requested_size, offset=(requested_page - 1) * requested_size))
+            rows = assets.annotate(repo.list_events(**where, **order, limit=requested_size, offset=(requested_page - 1) * requested_size))
             return {"items": rows, "total": total, "page": requested_page, "page_size": requested_size}
-        rows = assets.annotate(repo.list_events(**where, limit=limit))
+        rows = assets.annotate(repo.list_events(**where, **order, limit=limit))
         return JSONResponse(content=rows, headers={"X-Total-Count": str(total),
             "X-Result-Truncated": str(total > limit).lower()})
 

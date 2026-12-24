@@ -4,6 +4,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Collection, Literal
 
+from swinventory.server.repo.software import Direction
+
+EventSort = Literal["occurred_at", "hostname", "event_type", "subject_key"]
+
 
 class HostRepository(ABC):
     @abstractmethod
@@ -47,13 +51,15 @@ class HostRepository(ABC):
 
     @abstractmethod
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
-                    since: str | None = None, limit: int | None = 100, offset: int = 0, *,
-                    host_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
-        """host_ids 를 주면 그 호스트의 이력만 본다(빈 목록이면 결과도 없다)."""
+                    since: str | None = None, limit: int | None = 100, offset: int = 0, *, until: str | None = None,
+                    host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
+                    direction: Direction = "desc") -> list[dict[str, Any]]:
+        """since 부터 until 전까지. host_ids 를 주면 그 호스트의 이력만 본다(빈 목록이면 결과도 없다).
+        정렬은 전체에 걸고, 같은 값끼리는 최근 것이 먼저다."""
 
     @abstractmethod
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
-                     since: str | None = None, *, host_ids: Collection[str] | None = None) -> int: ...
+                     since: str | None = None, *, until: str | None = None, host_ids: Collection[str] | None = None) -> int: ...
 
     @abstractmethod
     def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:
