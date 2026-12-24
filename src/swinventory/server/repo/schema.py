@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from sqlalchemy import (
-    Boolean, Column, ForeignKey, Index, Integer, MetaData, PrimaryKeyConstraint,
+    BigInteger, Boolean, Column, ForeignKey, Index, Integer, MetaData, PrimaryKeyConstraint,
     String, Table, Text, UniqueConstraint,
 )
 
@@ -30,6 +30,8 @@ hosts = Table(
     Column("last_snapshot_at", _TS, nullable=False),
     Column("last_errors", Text, nullable=False, default="{}"),    # 마지막 수집에서 실패한 수집기 → 사유(JSON)
     Column("last_warnings", Text, nullable=False, default="{}"),  # 마지막 수집에서 일부만 모은 수집기 → 사유(JSON)
+    Column("clock_skew_seconds", BigInteger, nullable=True),      # 이 서버의 시계보다 앞선 초. 오차가 작거나 모르면 NULL
+    Column("identity_conflict", Text, nullable=True),             # 여러 서버가 이 host_id 를 쓰는 것으로 보이면 그 이름과 시각(JSON)
 )
 
 host_tags = Table(
@@ -65,10 +67,13 @@ snapshots = Table(
     "snapshots", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
-    Column("collected_at", _TS, nullable=False),
-    Column("received_at", _TS, nullable=False),
+    Column("collected_at", _TS, nullable=False),  # 보낸 서버의 시계
+    Column("received_at", _TS, nullable=False),   # 이 서버의 시계
     Column("collected", Text, nullable=False, default="[]"),
     Column("errors", Text, nullable=False, default="{}"),
+    Column("hostname", String(255), nullable=False, default=""),
+    Column("address", String(64), nullable=False, default=""),
+    Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
 )
 

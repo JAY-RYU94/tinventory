@@ -36,6 +36,8 @@ class EventType(str, Enum):
     CONTAINER_IMAGE_REMOVED = "container_image_removed"
     CONTAINER_IMAGE_CHANGED = "container_image_changed"
     COLLECTOR_DISABLED = "collector_disabled"
+    HOSTNAME_CHANGED = "hostname_changed"
+    IDENTITY_CONFLICT = "identity_conflict"
 
 
 @dataclass(frozen=True)
@@ -57,12 +59,14 @@ class HostRecord:
     agent_version: str
     first_seen: str
     last_seen: str
-    last_snapshot_at: str
+    last_snapshot_at: str  # 현재 상태를 모은 시각(이 서버의 시계)
     os_family: str = ""
     os_name: str = ""
     os_version: str = ""
     last_errors: dict[str, str] = field(default_factory=dict)
     last_warnings: dict[str, str] = field(default_factory=dict)
+    clock_skew_seconds: int | None = None
+    identity_conflict: dict[str, Any] | None = None  # hostnames, first_detected_at, last_detected_at
 
 
 @dataclass(frozen=True)

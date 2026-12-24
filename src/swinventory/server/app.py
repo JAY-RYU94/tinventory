@@ -134,7 +134,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         return {"status": "ok"}
 
     access = auth.access(AuditTrail(repo, clock))
-    include_router(ingest_api.build_router(IngestService(repo, clock, max_future_seconds=settings.max_future_seconds), access))
+    include_router(ingest_api.build_router(IngestService(repo, clock), access))
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access, settings.require_scoped_ingest))
     asset_service = AssetService(repo)

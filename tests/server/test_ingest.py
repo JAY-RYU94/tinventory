@@ -95,8 +95,9 @@ def test_duplicate_snapshot_is_ignored(service, repo):
     assert repo.host_detail("h1")["packages"][0]["version"] == "5.1"
 
 
-def test_stale_snapshot_is_recorded_but_does_not_touch_state(service, repo):
-    service.ingest(make_snapshot(at=T0 + timedelta(hours=2), packages=[dpkg("bash", "5.1")]))
+def test_stale_snapshot_is_recorded_but_does_not_touch_state(service, repo, clock):
+    clock.advance(hours=2)
+    service.ingest(make_snapshot(at=clock(), packages=[dpkg("bash", "5.1")]))
     res = service.ingest(make_snapshot(at=T0, packages=[dpkg("bash", "1.0")]))
     assert res.status == "stale" and res.event_count == 0
     assert repo.host_detail("h1")["packages"][0]["version"] == "5.1"

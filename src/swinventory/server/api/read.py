@@ -93,6 +93,13 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             detail["kernel"].update(min_kernel=minimum, compliant=compliant)
         return detail
 
+    @router.get("/hosts/{host_id}/snapshots", dependencies=admin)
+    def snapshots(host_id: str, limit: int = Query(50, ge=1, le=500)) -> list[dict]:
+        """이 호스트로 받은 스냅샷을 누가 어디서 보냈는가. token_id 가 null 이면 환경변수로 정한 공용 토큰이다."""
+        if repo.get_host(host_id) is None:
+            raise HTTPException(404, "host not found")
+        return repo.list_snapshots(host_id, limit)
+
     @router.put("/hosts/{host_id}/tags", dependencies=admin)
     def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):

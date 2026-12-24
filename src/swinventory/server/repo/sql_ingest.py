@@ -10,7 +10,7 @@ from typing import Any, Iterable, Iterator
 
 from sqlalchemy import and_, bindparam, delete, func, insert, select, update
 
-from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
+from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord, Snapshot
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
@@ -35,7 +35,10 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
     def get_host(self, host_id: str) -> HostRecord | None:
         with self._conn() as c:
             row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()
-        return HostRecord(**{**row, "last_errors": json.loads(row["last_errors"]), "last_warnings": json.loads(row["last_warnings"])}) if row else None
+        if row is None:
+            return None
+        return HostRecord(**{**row, "last_errors": json.loads(row["last_errors"]), "last_warnings": json.loads(row["last_warnings"]),
+                             "identity_conflict": json.loads(row["identity_conflict"] or "null")})
 
     def upsert_host(self, host: HostRecord) -> None:
         values = {
@@ -43,6 +46,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             "os_version": host.os_version, "agent_version": host.agent_version,
             "last_seen": host.last_seen, "last_snapshot_at": host.last_snapshot_at,
             "last_errors": json.dumps(host.last_errors, sort_keys=True), "last_warnings": json.dumps(host.last_warnings, sort_keys=True),
+            "clock_skew_seconds": host.clock_skew_seconds,
+            "identity_conflict": json.dumps(host.identity_conflict, sort_keys=True) if host.identity_conflict else None,
         }
         with self._conn(write=True) as c:
             res = c.execute(update(S.hosts).where(S.hosts.c.host_id == host.host_id).values(**values))
@@ -54,13 +59,18 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             return c.execute(select(S.snapshots.c.id).where(and_(
                 S.snapshots.c.host_id == host_id, S.snapshots.c.collected_at == collected_at))).first() is not None
 
-    def insert_snapshot(self, host_id: str, collected_at: str, received_at: str,
-                        collected: list[str], errors: dict[str, str]) -> int:
+    def insert_snapshot(self, snap: Snapshot, *, collected_at: str, received_at: str, token_id: str | None, address: str) -> int:
         with self._conn(write=True) as c:
             res = c.execute(insert(S.snapshots).values(
-                host_id=host_id, collected_at=collected_at, received_at=received_at,
-                collected=json.dumps(collected), errors=json.dumps(errors, sort_keys=True)))
+                host_id=snap.host_id, hostname=snap.hostname, collected_at=collected_at, received_at=received_at, token_id=token_id, address=address,
+                collected=json.dumps(snap.collected), errors=json.dumps(snap.errors, sort_keys=True)))
             return int(res.inserted_primary_key[0])
+
+    def earlier_hostnames(self, snapshot_id: int, since: str) -> set[str]:
+        this, t = S.snapshots.alias("this"), S.snapshots
+        with self._conn() as c:
+            return set(c.execute(select(t.c.hostname).distinct().select_from(t.join(this, t.c.host_id == this.c.host_id))
+                                 .where(this.c.id == snapshot_id, t.c.id < snapshot_id, t.c.received_at >= since)).scalars())
 
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
         t = S.host_source_freshness

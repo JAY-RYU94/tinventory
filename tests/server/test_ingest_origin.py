@@ -1,0 +1,148 @@
+"""누가 보냈는가: 스냅샷마다 이름·토큰·주소를 남기고, 한 식별자를 여러 서버가 쓰면 알린다."""
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.timeutil import normalize_ts
+from tests.server.access import STATIC, bearer
+from tests.server.conftest import dpkg, make_snapshot
+
+ADMIN, READ = bearer(STATIC["admin"]), bearer(STATIC["read"])
+
+
+@pytest.fixture
+def client(repo, clock):
+    settings = ApiSettings(**{f"{role}_tokens": (token,) for role, token in STATIC.items()})
+    return TestClient(create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": "k" * 40}), client=("192.0.2.10", 50000))
+
+
+@pytest.fixture
+def report(client, clock):
+    """한 시간 뒤 정기 수집."""
+    def run(hostname="web01", version=None, *, token=STATIC["ingest"], hours=1, **snapshot):
+        clock.advance(hours=hours)
+        body = make_snapshot(at=clock(), hostname=hostname, packages=[dpkg("bash", version or hostname)], **snapshot).to_dict()
+        response = client.post("/v1/ingest", json=body, headers={**bearer(token), "X-Swinventory-Sent-At": clock().isoformat()})
+        assert response.status_code == 200, response.text
+        return response.json()["event_count"]
+    return run
+
+
+def get(client, path, headers=READ):
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def events(client):
+    """처음 일어난 것부터 (종류, 이전, 이후)."""
+    return [(e["event_type"], e["old_value"], e["new_value"]) for e in reversed(get(client, "/v1/events"))]
+
+
+def conflict_of(client):
+    listed = next(h for h in get(client, "/v1/hosts") if h["host_id"] == "h1")["identity_conflict"]
+    shown = get(client, "/v1/hosts/h1")["host"]["identity_conflict"]
+    assert listed == shown and get(client, "/v1/overview")["identity_conflict_count"] == (shown is not None)
+    return shown
+
+
+# --- 스냅샷의 출처 ---
+
+def test_every_snapshot_keeps_who_sent_it(client, clock, report):
+    issued = client.post("/v1/tokens", headers=ADMIN, json={"name": "web01 수집", "role": "ingest", "host_id": "h1"})
+    assert issued.status_code == 201, issued.text
+    token = issued.json()
+    report("web01", token=token["access_token"])
+    report("db01", errors={"software.rpm": "잠김"})
+    newest, oldest = get(client, "/v1/hosts/h1/snapshots", ADMIN)
+    assert oldest == {"id": oldest["id"], "collected_at": normalize_ts(clock() - timedelta(hours=1)), "received_at": normalize_ts(clock() - timedelta(hours=1)),
+                      "hostname": "web01", "address": "192.0.2.10", "token_id": token["id"], "token_name": "web01 수집",
+                      "collected": ["os", "kernel", "software.dpkg"], "errors": {}}
+    assert (newest["hostname"], newest["token_id"], newest["token_name"], newest["errors"]) == ("db01", None, None, {"software.rpm": "잠김"})
+
+
+def test_snapshots_kept_without_applying_have_an_origin_too(client, clock, report):
+    report("web01")
+    late = make_snapshot(at=clock() - timedelta(hours=5), hostname="forged").to_dict()
+    assert client.post("/v1/ingest", json=late, headers=bearer(STATIC["ingest"])).json()["status"] == "stale"
+    assert [(s["hostname"], s["address"]) for s in get(client, "/v1/hosts/h1/snapshots", ADMIN)] == [("forged", "192.0.2.10"), ("web01", "192.0.2.10")]
+
+
+def test_the_history_is_limited_and_only_for_admins(client, report):
+    for _ in range(3):
+        report()
+    assert len(get(client, "/v1/hosts/h1/snapshots?limit=2", ADMIN)) == 2
+    assert client.get("/v1/hosts/h1/snapshots?limit=501", headers=ADMIN).status_code == 422
+    assert client.get("/v1/hosts/h1/snapshots", headers=READ).status_code == 403
+    assert client.get("/v1/hosts/none/snapshots", headers=ADMIN).status_code == 404
+
+
+# --- 호스트명 변경 ---
+
+def test_a_renamed_host_leaves_one_event(client, report):
+    report("web02", host_id="replaced")  # 이름을 물려준 옛 서버
+    report("web01", "1")
+    assert report("web02", "1") == 1 and report("web02", "1") == 0
+    assert events(client) == [("hostname_changed", "web01", "web02")]
+    assert get(client, "/v1/events")[0]["subject_type"] == "host"
+    assert conflict_of(client) is None
+
+
+# --- 한 machine-id 를 여러 서버가 쓸 때 ---
+
+def test_two_hosts_with_one_id_are_reported_once_and_stop_making_noise(client, clock, report):
+    report("web01")
+    assert report("db01") == 2, "이름이 바뀐 것인지 다른 서버인지 아직 알 수 없다"
+    assert conflict_of(client) is None
+    assert report("web01") == 1
+    first = normalize_ts(clock())
+    assert conflict_of(client) == {"hostnames": ["db01", "web01"], "first_detected_at": first, "last_detected_at": first}
+    assert [report(name) for name in ("db01", "web01", "db01")] == [0, 0, 0], "다른 서버와 비교한 차이는 변경이 아니다"
+    assert events(client)[2:] == [("identity_conflict", "db01", "web01")]
+    assert conflict_of(client) == {"hostnames": ["db01", "web01"], "first_detected_at": first, "last_detected_at": normalize_ts(clock())}
+
+
+def test_changes_between_two_reports_of_the_same_host_are_still_recorded(client, report):
+    for name in ("web01", "db01", "web01"):
+        report(name)
+    assert report("web01", "2") == 1
+    assert events(client)[-1] == ("package_version_changed", "web01", "2")
+
+
+def test_a_third_host_joins_the_same_conflict(client, report):
+    assert [report(name) for name in ("web01", "db01", "web01", "app01", "db01", "app01")] == [0, 2, 1, 0, 0, 0]
+    assert conflict_of(client)["hostnames"] == ["app01", "db01", "web01"]
+
+
+def test_the_mark_goes_away_after_two_quiet_days_and_can_come_back(client, report):
+    for name in ("web01", "db01", "web01"):
+        report(name)
+    report("web01", hours=47)
+    assert conflict_of(client) is not None
+    report("web01", hours=2)
+    assert conflict_of(client) is None
+    assert [report(name) for name in ("db01", "web01")] == [2, 1]
+    assert [e[0] for e in events(client)].count("identity_conflict") == 2
+
+
+def test_going_back_to_an_old_name_much_later_is_only_a_rename(client, report):
+    report("web01", "1")
+    report("web02", "1")
+    report("web02", "1", hours=48)
+    assert report("web01", "1") == 1 and conflict_of(client) is None
+    assert events(client) == [("hostname_changed", "web01", "web02"), ("hostname_changed", "web02", "web01")]
+
+
+def test_short_and_full_names_belong_to_one_host(client, report):
+    for name in ("web01", "web01.corp.example", "web01", "WEB01", "web01.corp.example"):
+        report(name, "1")
+    assert conflict_of(client) is None
+    assert {kind for kind, *_ in events(client)} == {"hostname_changed"}
+
+
+def test_the_number_of_names_kept_is_limited(client, report):
+    for name in ("web01", "db01", "web01", *(f"app{n:03}" for n in range(30))):
+        report(name)
+    assert len(conflict_of(client)["hostnames"]) == 20

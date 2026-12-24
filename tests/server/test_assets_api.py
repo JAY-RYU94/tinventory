@@ -281,13 +281,14 @@ def test_postgresql_existing_assets_get_owner_columns_repeatably_without_losing_
         admin_engine.dispose()
 
 
-def test_software_collector_freshness_keeps_last_success_across_failure(client):
+def test_software_collector_freshness_keeps_last_success_across_failure(client, clock):
     push(client, make_snapshot(host_id="fresh-1", packages=[dpkg("openssl", "3.0.2")]))
     first = client.get("/v1/hosts/fresh-1", headers=RD).json()
     status = next(r for r in first["source_freshness"] if r["source"] == "software.dpkg")
     assert status["state"] == "ok" and status["last_success_at"] == normalize_ts(T0)
 
-    failed_at = T0.replace(hour=1)
+    clock.advance(hours=1)
+    failed_at = clock()
     push(client, make_snapshot(host_id="fresh-1", at=failed_at, packages=[], collected=["os", "kernel"],
                                errors={"software.dpkg": "package manager unavailable"}))
     failed = client.get("/v1/hosts/fresh-1", headers=RD).json()
@@ -296,7 +297,8 @@ def test_software_collector_freshness_keeps_last_success_across_failure(client):
     assert status["last_attempt_at"] == normalize_ts(failed_at) and "unavailable" in status["last_error"]
     assert [(p["name"], p["version"]) for p in failed["packages"]] == [("openssl", "3.0.2")]
 
-    recovered_at = T0.replace(hour=2)
+    clock.advance(hours=1)
+    recovered_at = clock()
     push(client, make_snapshot(host_id="fresh-1", at=recovered_at, packages=[dpkg("openssl", "3.0.2")]))
     recovered = client.get("/v1/hosts/fresh-1", headers=RD).json()
     status = next(r for r in recovered["source_freshness"] if r["source"] == "software.dpkg")

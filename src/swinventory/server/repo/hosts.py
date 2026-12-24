@@ -28,6 +28,10 @@ class HostRepository(ABC):
     def host_detail(self, host_id: str) -> dict[str, Any] | None: ...
 
     @abstractmethod
+    def list_snapshots(self, host_id: str, limit: int) -> list[dict[str, Any]]:
+        """받은 스냅샷의 기록. 최근 것부터: id, collected_at, received_at, hostname, address, token_id, token_name, collected, errors."""
+
+    @abstractmethod
     def overview(self, stale_before: str) -> dict[str, Any]: ...
 
     @abstractmethod

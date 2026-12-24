@@ -4,7 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, ContextManager, Iterable
 
-from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord
+from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord, Snapshot
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo.lookups import HostLookup
 
@@ -21,8 +21,11 @@ class IngestRepository(HostLookup, ABC):
     def snapshot_exists(self, host_id: str, collected_at: str) -> bool: ...
 
     @abstractmethod
-    def insert_snapshot(self, host_id: str, collected_at: str, received_at: str,
-                        collected: list[str], errors: dict[str, str]) -> int: ...
+    def insert_snapshot(self, snap: Snapshot, *, collected_at: str, received_at: str, token_id: str | None, address: str) -> int: ...
+
+    @abstractmethod
+    def earlier_hostnames(self, snapshot_id: int, since: str) -> set[str]:
+        """같은 호스트로 since 뒤에, 이 스냅샷보다 먼저 받은 스냅샷에 적힌 호스트명."""
 
     @abstractmethod
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:

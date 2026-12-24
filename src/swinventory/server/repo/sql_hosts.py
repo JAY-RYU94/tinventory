@@ -74,6 +74,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def _host_dict(row: Any) -> dict[str, Any]:
         d = dict(row)
         d["last_errors"], d["warnings"] = json.loads(d["last_errors"]), json.loads(d.pop("last_warnings"))
+        d["identity_conflict"] = json.loads(d["identity_conflict"] or "null")
         return d
 
     @staticmethod
@@ -134,10 +135,19 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "events": events,
         }
 
+    def list_snapshots(self, host_id: str, limit: int) -> list[dict[str, Any]]:
+        s, t = S.snapshots, S.access_tokens
+        stmt = (select(s.c.id, s.c.collected_at, s.c.received_at, s.c.hostname, s.c.address, s.c.token_id, t.c.name.label("token_name"),
+                       s.c.collected, s.c.errors)
+                .select_from(s.outerjoin(t, t.c.id == s.c.token_id)).where(s.c.host_id == host_id).order_by(s.c.id.desc()).limit(limit))
+        with self._conn() as c:
+            return [{**row, "collected": json.loads(row["collected"]), "errors": json.loads(row["errors"])} for row in c.execute(stmt).mappings()]
+
     def overview(self, stale_before: str) -> dict[str, Any]:
         h, k = S.hosts, S.host_kernel_state
         with self._conn() as c:
-            total = c.execute(select(func.count()).select_from(h)).scalar_one()
+            total, skewed, conflicted = c.execute(
+                select(func.count(), func.count(h.c.clock_skew_seconds), func.count(h.c.identity_conflict)).select_from(h)).one()
             healthy = c.execute(select(func.count()).select_from(h).where(and_(
                 h.c.last_errors == "{}", h.c.last_seen >= stale_before))).scalar_one()
             stale = c.execute(select(func.count()).select_from(h).where(h.c.last_seen < stale_before)).scalar_one()
@@ -148,6 +158,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "stale_count": stale, "error_count": total - healthy - stale,  # error = 최근 수집됐지만 실패한 수집기가 있음
             "healthy_rate": (healthy / total) if total else 0.0,
             "reboot_required_count": reboot, "reboot_unknown_count": undecided,
+            "clock_skew_count": skewed, "identity_conflict_count": conflicted,
             "kernel_distribution": self.kernel_distribution(),
             "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),

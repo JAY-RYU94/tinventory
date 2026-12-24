@@ -37,15 +37,12 @@ class ApiSettings:
     public_url: str | None = None  # 프록시 뒤에서 설치 명령에 넣을 서버 주소(SWINV_PUBLIC_URL)
     ai_endpoint_allowlist: tuple[str, ...] = ()  # 비어 있으면 공식 OpenAI API 외의 AI 대상은 허용하지 않는다
     require_scoped_ingest: bool = False
-    max_future_seconds: int | None = None
     trusted_proxies: tuple[str, ...] = ()  # 이 주소에서 온 요청만 X-Forwarded-* 를 믿는다
     osv_enabled: bool = True               # 끄면 설치된 패키지 이름·버전을 외부(api.osv.dev)로 보내지 않는다
     osv_exclude: tuple[str, ...] = ()      # 외부 조회에서 뺄 패키지 이름 패턴(fnmatch)
     allow_self_approval: bool = True       # 끄면 자기 신청을 스스로 승인할 수 없다
 
     def __post_init__(self) -> None:
-        if self.max_future_seconds is not None and not 0 <= self.max_future_seconds <= 86400:
-            raise ValueError("수집 시각 허용 편차는 0~86400초여야 합니다.")
         for group in (self.ingest_tokens, self.read_tokens, self.admin_tokens):
             if any(not t for t in group):
                 raise ValueError("빈 토큰은 허용하지 않는다")

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_defaults_match_the_documented_values():
     c = ServerConfig.from_env({})
-    assert (c.db_url, c.stale_after_hours, c.max_body_bytes, c.max_future_seconds) == ("sqlite:///swinventory.db", 48.0, 32 * 1024 * 1024, 300)
+    assert (c.db_url, c.stale_after_hours, c.max_body_bytes) == ("sqlite:///swinventory.db", 48.0, 32 * 1024 * 1024)
     assert (c.statement_timeout_ms, c.api_docs_enabled, c.osv_enabled, c.allow_self_approval) == (30_000, False, True, True)
     assert (c.host, c.port, c.trusted_proxies, c.ingest_tokens) == ("127.0.0.1", 8000, (), ())
 
@@ -38,7 +38,7 @@ def test_values_are_parsed_into_types():
 @pytest.mark.parametrize("name, bad", [
     ("SWINV_REQUIRE_SCOPED_INGEST", "enabled"), ("SWINV_API_DOCS_ENABLED", "2"), ("SWINV_OSV_ENABLED", "네"),
     ("SWINV_STALE_AFTER_HOURS", "nan"), ("SWINV_STALE_AFTER_HOURS", "inf"), ("SWINV_STALE_AFTER_HOURS", "0"), ("SWINV_STALE_AFTER_HOURS", "이틀"),
-    ("SWINV_MAX_BODY_BYTES", "-1"), ("SWINV_MAX_BODY_BYTES", "32MB"), ("SWINV_MAX_FUTURE_SECONDS", "86401"), ("SWINV_DB_STATEMENT_TIMEOUT_MS", "-5"),
+    ("SWINV_MAX_BODY_BYTES", "-1"), ("SWINV_MAX_BODY_BYTES", "32MB"), ("SWINV_DB_STATEMENT_TIMEOUT_MS", "-5"),
     ("SWINV_PORT", "70000"), ("SWINV_SECRET_KEY", "not-a-fernet-key"), ("SWINV_SECRET_KEY_PREVIOUS", "not-a-fernet-key"),
     ("SWINV_JWT_SECRET", "short"), ("SWINV_JWT_SECRET_PREVIOUS", "short"), ("SWINV_TRUSTED_PROXIES", "proxy.corp"), ("SWINV_TRUSTED_PROXIES", "10.0.0.1/8"),
     ("SWINV_PUBLIC_URL", "http://inventory.corp.example"), ("SWINV_PUBLIC_URL", "https://u:p@inventory.corp.example"),

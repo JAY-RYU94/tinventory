@@ -220,7 +220,6 @@ class ServerConfig:
     require_scoped_ingest: bool = _env(Flag("SWINV_REQUIRE_SCOPED_INGEST", False))
     stale_after_hours: float = _env(Number("SWINV_STALE_AFTER_HOURS", 48.0, low=0.1, high=8760.0))
     max_body_bytes: int = _env(Number("SWINV_MAX_BODY_BYTES", 32 * 1024 * 1024, low=1024, high=1024 ** 3))
-    max_future_seconds: int = _env(Number("SWINV_MAX_FUTURE_SECONDS", 300, low=0, high=86_400))
     ai_endpoint_allowlist: tuple[str, ...] = _env(Hosts("SWINV_AI_ENDPOINT_ALLOWLIST"))
     openai_api_key: str | None = _env(Secret("OPENAI_API_KEY", None))
     public_url: str | None = _env(PublicUrl("SWINV_PUBLIC_URL", None))
