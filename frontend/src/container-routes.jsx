@@ -5,7 +5,6 @@ import { AdminNote } from "./form-controls";
 import { badge, containerStateBadge, containerStateLabel } from "./labels";
 import { FilterChip, ServerFilter, ViewTabs } from "./list-controls";
 import { enc, hashOf, replaceQuery, setQuery, withFormat } from "./navigation";
-import { Distribution } from "./overview";
 import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 
@@ -21,9 +20,9 @@ const containerTabs = (active) => <ViewTabs label="컨테이너 보기" active={
   ["list", "컨테이너", "#/containers/list"],
 ]} />;
 
-export async function viewContainers(rest, q, alive) {
-  if (rest[0] === "images") return rest[1] ? imageDetail(rest.slice(1).join("/"), q) : imagesView(q, alive);
-  if (rest[0] === "list") return containersList(q, alive);
+export async function viewContainers(rest, q) {
+  if (rest[0] === "images") return rest[1] ? imageDetail(rest.slice(1).join("/"), q) : imagesView(q);
+  if (rest[0] === "list") return containersList(q);
   if (rest[0] === "clusters" && rest[1]) return clusterDetail(rest[1]);
   return clustersView();
 }
@@ -163,9 +162,24 @@ async function imageDetail(repo, q) {
     initial={{}} initialResult={{ rows: detail.containers }} columns={containerColumns()}
     groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
     summary={<>{scope && <div className="toolbar">{scope}</div>}<h2>태그 분포</h2>
-      <Distribution entries={detail.tags} labelOf={(tag) => tag.tag || "(태그 없음)"} countOf={(tag) => tag.host_count}
-        change={(tag) => { location.hash = containerListHash({ image: imageRef(detail.repo, tag.tag), cluster, active: "1" }); }} />
+      <TagDistribution tags={detail.tags}
+        open={(tag) => { location.hash = containerListHash({ image: imageRef(detail.repo, tag), cluster, active: "1" }); }} />
     </>} />;
+}
+
+function TagDistribution({ tags, open }) {
+  const max = Math.max(1, ...tags.map((tag) => tag.host_count));
+  return <div className="panel">
+    {!tags.length && <div className="empty">데이터가 없습니다.</div>}
+    <div className="bars">{tags.map(({ tag, host_count: count }) => {
+      const label = tag || "(태그 없음)";
+      return <button className="bar" key={label} type="button" title={`${label} · ${count}호스트`} onClick={() => open(tag)}>
+        <span className="name" title={label}>{label}</span>
+        <span className="track" aria-hidden="true"><span className="fill" style={{ width: `${count / max * 100}%` }} /></span>
+        <span className="n">{count}</span>
+      </button>;
+    })}</div>
+  </div>;
 }
 
 function containerColumns() {

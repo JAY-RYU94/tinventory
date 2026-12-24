@@ -5,7 +5,7 @@ import { impactLabel } from "./labels";
 import { enc } from "./navigation";
 import { api, errMsg, isAdminSession } from "./session";
 import { compactKstTime, timeEl } from "./time";
-import { SortableGrid } from "./ui-table";
+import { expandCell, SortableGrid } from "./ui-table";
 import { feedTone } from "./vulnerability-feeds";
 
 export const vulnerabilityOptions = {
@@ -13,33 +13,31 @@ export const vulnerabilityOptions = {
   ariaLabel: "CVE 영향 현황", caption: "CVE 영향 현황",
 };
 
-const impacts = [
-  ["영향 확인", "confirmed", (row) => row.confirmed_host_count ?? row.host_count],
-  ["확인 필요", "review", (row) => row.needs_review_host_count],
-  ["영향 없음 판정", "not-affected", (row) => row.not_affected_host_count],
-  ["확정 일치 없음", "unmatched", (row) => row.no_observed_match_host_count],
+// 판정마다 호스트 수를 보여 주는 열: 판정, 열의 CSS 이름, 호스트 수
+const impactCounts = [
+  ["confirmed", "confirmed", (row) => row.confirmed_host_count ?? row.host_count],
+  ["needs_review", "review", (row) => row.needs_review_host_count],
+  ["not_affected", "not-affected", (row) => row.not_affected_host_count],
+  ["no_observed_match", "unmatched", (row) => row.no_observed_match_host_count],
 ];
-const statusKey = { confirmed: "confirmed", review: "needs_review", "not-affected": "not_affected", unmatched: "no_observed_match" };
 
 export function vulnerabilityColumns(detailHref, expandable = false) {
   return [
     { title: "CVE", cls: "vulnerability-id", sort: (row) => row.cve_id,
-      render: (row, { expanded, toggle }) => expandable
-        ? <button type="button" className="row-expand-toggle vulnerability-expand-toggle" aria-expanded={expanded}
-          onClick={toggle}>{row.cve_id}</button>
-        : <a className="workflow-primary-link" href={detailHref(row)}>{row.cve_id}</a> },
+      render: expandable ? expandCell((row) => row.cve_id, "vulnerability-expand-toggle")
+        : (row) => <a className="workflow-primary-link" href={detailHref(row)}>{row.cve_id}</a> },
     { title: "심각도", cls: "vulnerability-severity", sort: (row) => row.cvss_score,
       render: (row) => <span className={row.cvss_severity === "CRITICAL" ? "is-urgent" : undefined}>
         {row.cvss_score == null ? "점수 없음" : `${row.cvss_severity || "CVSS"} ${row.cvss_score}`}</span> },
     { title: "KEV", cls: "vulnerability-kev", sort: (row) => Number(!!row.vendor),
       render: (row) => row.vendor ? <span className="is-urgent">CISA KEV</span> : "—" },
-    ...impacts.map(([title, key, countOf]) => ({
-      title, cls: `vulnerability-${key}`, sort: countOf, align: "right",
+    ...impactCounts.map(([status, name, countOf]) => ({
+      title: impactLabel(status), cls: `vulnerability-${name}`, sort: countOf, align: "right",
       render: (row) => {
         const count = countOf(row);
         if (count == null) return <span className="tabular-nums" title="이 판정의 집계값을 제공하지 않습니다.">—</span>;
-        return Number(count) > 0 ? <a href={detailHref(row, statusKey[key])}
-          className={key === "confirmed" ? "workflow-impact-link is-confirmed" : "workflow-impact-link"}>{count}대</a>
+        return Number(count) > 0 ? <a href={detailHref(row, status)}
+          className={status === "confirmed" ? "workflow-impact-link is-confirmed" : "workflow-impact-link"}>{count}대</a>
           : <span className="tabular-nums">{count}대</span>;
       },
     })),
@@ -48,7 +46,8 @@ export function vulnerabilityColumns(detailHref, expandable = false) {
 }
 
 const productKey = (product) => [product.source, product.name, product.arch || ""].join("\u001f");
-const fallbackStatus = { affected_confirmed: "confirmed", needs_review: "needs_review", not_affected: "not_affected" };
+// 판정 기록의 상태 → 설치 행의 영향 판정
+const fallbackStatus = { needs_review: "needs_review", affected_confirmed: "confirmed", not_affected: "not_affected" };
 
 const matchError = (failure) => failure.status === 409 ? `${failure.message} 최신 판정을 다시 불러오세요.` : errMsg(failure);
 
@@ -104,8 +103,7 @@ function MatchEditor({ match, opener, onClose, searchProducts, save }) {
         {products.map((row) => <option key={productKey(row)} value={productKey(row)}>{row.product_name || row.name} · {row.source} · {row.arch || "-"}</option>)}
       </select></FormField>
       <FormField label="판정"><select value={state} onChange={(event) => setState(event.target.value)}>
-        <option value="needs_review">확인 필요</option><option value="affected_confirmed">영향 확인</option>
-        <option value="not_affected">영향 없음 판정</option>
+        {Object.entries(fallbackStatus).map(([value, impact]) => <option key={value} value={value}>{impactLabel(impact)}</option>)}
       </select></FormField>
       <FormField label="근거"><textarea name="evidence" required minLength={8} maxLength={2000} rows={4}
         placeholder="공식 보안 공지, CVE 적용 조건, 패키지 공급자 확인 등 근거" defaultValue={match?.evidence || ""} /></FormField>
@@ -154,8 +152,7 @@ function VulnerabilityVersions({ product }) {
   const versions = [...versionsByKey.values()];
   const columns = [
     { title: "설치 버전", mono: true, rowHeader: true, sort: (row) => row.version,
-      render: (row, { expanded, toggle }) => <button type="button" className="row-expand-toggle"
-        aria-expanded={expanded} onClick={toggle}>{row.version || "버전 미기록"}</button> },
+      render: expandCell((row) => row.version || "버전 미기록") },
     { title: "영향 판정", sort: (row) => row.impact_status, render: (row) => impactBadge(row.impact_status) },
     { title: "호스트 수", align: "right", sort: (row) => new Set(row.hosts.map((host) => host.host_id)).size,
       render: (row) => `${new Set(row.hosts.map((host) => host.host_id)).size.toLocaleString("ko-KR")}대` },
@@ -177,9 +174,7 @@ function VulnerabilityProducts({ rows }) {
   }
   const products = [...productsByKey.values()];
   const columns = [
-    { title: "소프트웨어", icon: "software", rowHeader: true, sort: (row) => row.name,
-      render: (row, { expanded, toggle }) => <button type="button" className="row-expand-toggle"
-        aria-expanded={expanded} onClick={toggle}>{row.name}</button> },
+    { title: "소프트웨어", icon: "software", rowHeader: true, sort: (row) => row.name, render: expandCell((row) => row.name) },
     { title: "출처", sort: (row) => row.source, render: (row) => row.source || "-" },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },
     { title: "버전 수", align: "right", sort: (row) => new Set(row.installations.map((item) => item.version || "")).size,

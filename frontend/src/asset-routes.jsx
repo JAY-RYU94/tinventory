@@ -4,7 +4,9 @@ import { AssetEditor } from "./asset-editor";
 import { assetLink, assetOwnerCell, hostColumn, hostLink } from "./cells";
 import { AdminNote } from "./form-controls";
 import { InventoryList } from "./inventory-list";
-import { assetStatusBadge, assetStatusLabel, badge, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
+import {
+  ASSET_STATUS, assetStatusBadge, assetStatusLabel, badge, flagBadges, KIND, kindBadge, kindLabel, labelOptions, MATCH_LABELS,
+} from "./labels";
 import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { unsavedAsset } from "./screen-state";
 import { ADMIN_ONLY, adminOnlyReason, api, download, isAdmin } from "./session";
@@ -77,9 +79,9 @@ export async function viewAssets(rest, q, alive) {
     actions={<>{importBtn}{addBtn}</>}
     filters={(apply) => <>
       <GridSelect label="구분" ariaLabel="구분 필터" value={st.kind} onChange={(kind) => apply({ kind })}
-        options={[["", "전체"], ["physical", "물리"], ["virtual", "VM"], ["container", "컨테이너"], ["unknown", "알 수 없음"]]} />
+        options={[["", "전체"], ...labelOptions(KIND)]} />
       <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
-        options={[["", "전체"], ["registered", "등록 자산"], ["linked", "연결됨"], ["uncollected", "미수집"], ["unregistered", "자산 미등록"], ["mismatch", "불일치"]]} />
+        options={[["", "전체"], ["registered", "등록 자산"], ...labelOptions(ASSET_STATUS), ["mismatch", "불일치"]]} />
     </>}
     renderContext={(query) => ({
       navigation: <nav className="asset-views" aria-label="자산 범위">
@@ -136,9 +138,7 @@ async function assetForm(id, q, alive) {
       await api(path, { method: id ? "PUT" : "POST", body: JSON.stringify({ ...data, ...(id ? { expected_revision: revision } : {}) }) });
       if (!alive()) return;
       unsavedAsset.current = null;
-      const requested = q.get("success");
-      const target = requested && /^#\//.test(requested) ? requested : back;
-      const [targetPath, query] = target.split("?");
+      const [targetPath, query] = (returnHash(q, "success") || back).split("?");
       const params = new URLSearchParams(query);
       params.set("saved", "1");
       location.hash = `${targetPath}?${params}`;

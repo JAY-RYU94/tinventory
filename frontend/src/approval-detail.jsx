@@ -44,6 +44,8 @@ const labels = {
 const danger = (action) => action === "reject" || action === "revoke_approval";
 const permitted = (item) => item.allowed_actions || [];
 const blocker = (item, action) => item.blocked_actions?.[action];
+const blockedReasons = (item) => Object.entries(item.blocked_actions || {}).map(([action, reason]) =>
+  <span key={action} className="hint approval-action-reason">{reason}</span>);
 const visibleActions = (items) => Object.keys(labels).filter((action) =>
   items.some((item) => permitted(item).includes(action) || blocker(item, action)));
 
@@ -128,8 +130,7 @@ export function BatchDetail({ initial, admins, back, cveHref, childHref, submit 
         data-batch-action={action} data-request-id={item.id} aria-label={`${item.product_name || item.name} ${labels[action]}`}
         disabled={!!blocker(item, action)} title={blocker(item, action)}
         onClick={(event) => setDialog({ action, items: [item], opener: event.currentTarget })}>{labels[action]}</button>)}
-      {Object.entries(item.blocked_actions || {}).map(([action, reason]) =>
-        <span key={action} className="hint approval-action-reason">{reason}</span>)}
+      {blockedReasons(item)}
     </div> },
   ];
   const selectionTools = <>
@@ -217,8 +218,7 @@ export function RequestDetail({ initial, back, admins, submit }) {
         onClick={(event) => setDialog({ action, opener: event.currentTarget })}>
         {action === "resubmit" ? "같은 요청 번호로 재제출" : action === "revoke_approval" ? "현재 승인 취소" : label(action)}
       </button>)}
-      {Object.entries(item.blocked_actions || {}).map(([action, reason]) =>
-        <span key={action} className="hint approval-action-reason">{reason}</span>)}
+      {blockedReasons(item)}
     </div>
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">

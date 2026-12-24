@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { EditorDialog } from "./form-controls";
 import { impactLabel } from "./labels";
 import { session } from "./session";
 import { utcTime } from "./time";
@@ -12,16 +13,11 @@ export function ApprovalRequestDialog({
   items, hostName, assetNo, submit, onAccepted, onClose, opener, receiptLink, queueLink,
 }) {
   const id = useId();
-  const dialog = useRef(null);
   const receipt = useRef(null);
   const [mode, setMode] = useState("grouped");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [receipts, setReceipts] = useState(null);
-  useLayoutEffect(() => {
-    dialog.current.showModal();
-    return () => { if (opener.isConnected) opener.focus(); };
-  }, [opener]);
   useLayoutEffect(() => {
     if (receipts) receipt.current?.querySelector("a")?.focus();
   }, [receipts]);
@@ -51,14 +47,13 @@ export function ApprovalRequestDialog({
     }
   }
 
-  return <dialog ref={dialog} className="editor-dialog batch-request-dialog" aria-labelledby={id}
-    onCancel={(event) => { if (busy || !canDiscardReasons(event.currentTarget)) event.preventDefault(); }}
+  return <EditorDialog title={receipts ? `SW별 신청 ${receipts.length}건 접수` : `소프트웨어 승인 요청 · ${items.length}개`}
+    className="batch-request-dialog" opener={opener} busy={busy} canClose={canDiscardReasons}
     onClose={() => {
       onClose();
       if (receipts && opener.isConnected) location.hash = queueLink;
     }}>
-    <h2 id={id}>{receipts ? `SW별 신청 ${receipts.length}건 접수` : `소프트웨어 승인 요청 · ${items.length}개`}</h2>
-    {receipts ? <div ref={receipt}>
+    {(close) => receipts ? <div ref={receipt}>
       <p>{hostName}에서 신청한 소프트웨어입니다.</p>
       <ul className="batch-request-summary">{receipts.map((item) => <li key={item.id}>
         <a href={receiptLink(item)}>{item.batch_no}</a> · {item.name} {item.version}
@@ -96,11 +91,11 @@ export function ApprovalRequestDialog({
       </details>
       {error && <div className="error full" role="alert">{error}</div>}
       <div className="dialog-actions full">
-        <button type="button" disabled={busy} onClick={() => { if (canDiscardReasons(dialog.current)) dialog.current.close(); }}>취소</button>
+        <button type="button" disabled={busy} onClick={() => close()}>취소</button>
         <button type="submit" className="primary" data-batch-submit="" disabled={busy}>승인 요청 제출</button>
       </div>
     </form>}
-  </dialog>;
+  </EditorDialog>;
 }
 
 const reasonLabels = {
@@ -143,14 +138,9 @@ function DeadlineField({ id, label, name, initial, days, hint, busy }) {
 
 export function ApprovalActionDialog({ action, label, admins, items, batch, opener, submit, onClose }) {
   const id = useId();
-  const dialog = useRef(null);
   const assignee = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useLayoutEffect(() => {
-    dialog.current.showModal();
-    return () => { if (opener.isConnected) opener.focus(); };
-  }, [opener]);
   const oneItem = items.length === 1;
   const reason = reasonLabels[action];
   const assignedId = commonValue(items, "assignee_id");
@@ -168,10 +158,8 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
     catch (err) { setError(err.message); setBusy(false); }
   }
 
-  return <dialog ref={dialog} className="editor-dialog batch-action-dialog" aria-labelledby={id}
-    onCancel={(event) => { if (busy || !canDiscardReasons(event.currentTarget)) event.preventDefault(); }} onClose={onClose}>
-    <h2 id={id}>{label}</h2>
-    <form className="form batch-action-form" onSubmit={onSubmit}>
+  return <EditorDialog title={label} className="batch-action-dialog" opener={opener} busy={busy} canClose={canDiscardReasons} onClose={onClose}>
+    {(close) => <form className="form batch-action-form" onSubmit={onSubmit}>
       <p className="batch-action-targets">{items.length}개 소프트웨어 요청 · {items.map((item) =>
         `${item.product_name || item.name} ${item.version || ""}`).join(" · ")}</p>
       {action === "assign" && <>
@@ -207,10 +195,10 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
       </>}
       {error && <div className="error full" role="alert">{error}</div>}
       <div className="dialog-actions full">
-        <button type="button" disabled={busy} onClick={() => { if (canDiscardReasons(dialog.current)) dialog.current.close(); }}>취소</button>
+        <button type="button" disabled={busy} onClick={() => close()}>취소</button>
         <button type="submit" className={["reject", "revoke_approval"].includes(action) ? "danger" : "primary"}
           data-batch-action-submit="" disabled={busy}>{label}</button>
       </div>
-    </form>
-  </dialog>;
+    </form>}
+  </EditorDialog>;
 }

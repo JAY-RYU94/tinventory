@@ -6,7 +6,7 @@ import { HostSoftware } from "./host-software";
 import {
   assetStatusBadge, assetStatusLabel, eventBadge, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
-import { enc, hashOf, reloadScreen, replaceQuery, replaceQueryExact, returnHash, setQuery } from "./navigation";
+import { enc, hashOf, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { api, errMsg, isAdmin } from "./session";
 import { compactKstTime, timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
@@ -44,7 +44,7 @@ export async function viewAssetDetail(id, q) {
     cves: { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page },
   };
   const saved = q.get("saved") === "1";
-  if (saved) replaceQueryExact(base, { ...Object.fromEntries(q), return: back, tab });
+  if (saved) replaceQuery(base, { ...Object.fromEntries(q), return: back, tab });
   const retry = () => setQuery(base, { return: back, tab, retry: Date.now() });
 
   let content;

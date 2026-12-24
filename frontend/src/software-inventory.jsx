@@ -3,7 +3,7 @@ import { hostLink, ownerLines } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { ServerFilter } from "./list-controls";
 import { api, errMsg } from "./session";
-import { GridSearch, SortableGrid } from "./ui-table";
+import { expandCell, GridSearch, SortableGrid } from "./ui-table";
 
 const pageSize = 50;
 const catalogSortKeys = ["name", "versions", "hosts"];
@@ -101,8 +101,7 @@ function SoftwareVersions({ name, hostId }) {
 
   const columns = [
     { title: "버전", mono: true, rowHeader: true, sort: (row) => row.version,
-      render: (row, { expanded, toggle }) => <button type="button" className="row-expand-toggle"
-        aria-expanded={expanded} onClick={toggle}>{row.version || "버전 미기록"}</button> },
+      render: expandCell((row) => row.version || "버전 미기록") },
     { title: "호스트 수", align: "right", sort: (row) => row.host_count,
       render: (row) => row.host_count.toLocaleString("ko-KR") },
   ];
@@ -120,8 +119,7 @@ function SoftwareVersions({ name, hostId }) {
 export function SoftwareInventory({ hosts, initialResult, initial, replace, navigate }) {
   const columns = [
     { title: "소프트웨어", cls: "pkg-name", icon: "software", serverSort: true,
-      render: (row, { expanded, toggle }) => <button type="button" className="row-expand-toggle"
-        aria-expanded={expanded} onClick={toggle}>{row.name}</button> },
+      render: expandCell((row) => row.name) },
     { title: "버전 수", align: "right", serverSort: true,
       render: (row) => row.version_count.toLocaleString("ko-KR") },
     { title: "호스트 수", align: "right", serverSort: true,

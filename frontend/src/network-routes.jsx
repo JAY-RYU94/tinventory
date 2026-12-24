@@ -12,9 +12,9 @@ const netTabs = (active) => <ViewTabs label="네트워크 보기" active={active
   ["ips", "IP·MAC", "#/network"], ["ports", "열린 포트", "#/network/ports"],
 ]} />;
 
-export async function viewNetwork(rest, q, alive) {
-  if (rest[0] === "ports") return rest[2] ? portDetail(rest[1], rest[2], q) : portsView(q, alive);
-  return ipsView(q, alive);
+export async function viewNetwork(rest, q) {
+  if (rest[0] === "ports") return rest[2] ? portDetail(rest[1], rest[2], q) : portsView(q);
+  return ipsView(q);
 }
 
 async function ipsView(q) {

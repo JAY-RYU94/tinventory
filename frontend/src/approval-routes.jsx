@@ -5,7 +5,7 @@ import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices } from "./business-dialogs";
 import { CollectionGrid } from "./collection-grid";
 import { PRODUCT_CATEGORIES, productLabel } from "./labels";
-import { currentReturn, enc, hashOf, hashOfExact, replaceQuery, returnHash, setQuery } from "./navigation";
+import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg, isAdminSession, session } from "./session";
 import { fmtTime, timeEl } from "./time";
 import { collator, GridSelect } from "./ui-table";
@@ -181,9 +181,9 @@ export async function viewSoftwareRequests(rest, q, alive) {
   const { role, authKind } = session;
   if (role !== "admin" && role !== "request") return <div><h1>SW 사용 승인</h1><div className="panel">이 계정에는 승인 요청 권한이 없습니다.</div></div>;
   if (role === "request" && authKind !== "session") return <div><h1>SW 사용 승인</h1><div className="panel">승인 요청을 제출하거나 상태를 확인하려면 개인 계정으로 로그인하세요.</div></div>;
-  if (rest[0] === "batches") return rest[1] ? softwareRequestBatchDetail(rest[1], q, alive) : viewSoftwareRequestBatches(q, alive);
+  if (rest[0] === "batches") return rest[1] ? softwareRequestBatchDetail(rest[1], q, alive) : viewSoftwareRequestBatches(q);
   if (rest[0]) return softwareRequestDetail(Number(rest[0]), q, alive);
-  return viewSoftwareRequestBatches(q, alive);
+  return viewSoftwareRequestBatches(q);
 }
 
 async function viewRequestHosts() {
@@ -224,7 +224,7 @@ async function softwareRequestBatchDetail(batchId, q, alive) {
   const [batch, admins] = await Promise.all([api(path), admin ? activeAdmins().catch(() => []) : []]);
   return <BatchDetail initial={batch} admins={admins} back={back}
     childHref={(item) => `#/sw-requests/${enc(item.id)}?return=${enc(batchHash)}`}
-    cveHref={(item, cve, current) => hashOfExact(`#/cves/${enc(cve.cve_id)}`, {
+    cveHref={(item, cve, current) => hashOf(`#/cves/${enc(cve.cve_id)}`, {
       return: batchHash, host: current.host_id,
       product_source: item.source ?? "", product_name: item.name ?? "", product_arch: item.arch ?? "", product_version: item.version ?? "",
       impact: cve.impact_status || "",
