@@ -16,7 +16,7 @@ from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
 from swinventory.server.overview import Overview
 from swinventory.server.policy import KernelPolicy
-from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.repo.base import DeadlockError, InventoryRepository, retry_once_on
 from swinventory.server.timeutil import normalize_ts
 
 _HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
@@ -101,6 +101,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return repo.list_snapshots(host_id, limit)
 
     @router.put("/hosts/{host_id}/tags", dependencies=admin)
+    @retry_once_on(DeadlockError)
     def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):
             raise HTTPException(422, "tag key 1~64자(':' 불가), value 255자 이하")
@@ -114,6 +115,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return {"tags": tags}
 
     @router.delete("/hosts/{host_id}", dependencies=admin)
+    @retry_once_on(DeadlockError)
     def delete_host(host_id: str, record: Recorder = Depends(access.audited)) -> dict:
         """폐기된 서버 정리. 신청·승인 이력은 남는다. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""
         with repo.transaction():

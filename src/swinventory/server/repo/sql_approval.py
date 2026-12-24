@@ -250,6 +250,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def replace_software_request_scope(self, user_id: str, host_ids: list[str], actor_id: str, at: str) -> None:
         t, events = S.software_request_host_scopes, S.software_request_scope_events
         with self.transaction(), self._conn(write=True) as c:
+            self._lock_hosts(c, host_ids)
             old = [r[0] for r in c.execute(select(t.c.host_id).where(t.c.user_id == user_id).order_by(t.c.host_id))]
             c.execute(delete(t).where(t.c.user_id == user_id))
             if host_ids:
@@ -282,6 +283,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                                      S.software_approvals, S.installed_packages)
         statuses = ("submitted", "reviewing", "needs_changes")
         with self.transaction(), self._conn(write=True) as c:
+            self._lock_hosts(c, host_ids)
             if c.scalar(select(self._central_permission(values["source"], values["name"], values["arch"], values["version"]))):
                 raise ConflictError("centrally allowed")
             classified = c.execute(select(S.software_classifications.c.category).where(and_(
@@ -356,7 +358,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         classification, p, approval = S.software_classifications, S.installed_packages, S.software_approvals
         host_id = batch["host_id"]
         with self.transaction(), self._conn(write=True) as c:
-            if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id)).first() is None:
+            if not self._lock_hosts(c, [host_id]):
                 raise ValueError("등록된 호스트가 아닙니다.")
             # Check every selected product before inserting the batch, so a rejected selection
             # cannot leave a parent or an earlier child behind.
@@ -629,6 +631,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             batch = c.execute(select(b.c.host_id).where(b.c.id == batch_id)).scalar_one_or_none()
             if batch is None:
                 raise KeyError("request batch not found")
+            self._lock_hosts(c, [batch])
             request_ids = [action["request_id"] for action in actions]
             memberships = c.execute(select(bi.c.request_id, t.c.revision, t.c.status, t.c.source,
                 t.c.name, t.c.arch, t.c.version).select_from(bi.join(t, t.c.id == bi.c.request_id))
@@ -796,14 +799,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                                 actor_id: str, action: str, reason: str, detail: dict[str, Any],
                                 at: str, approvals: list[dict[str, Any]] | None = None,
                                 revoke_approvals: bool = False) -> None:
-        t, events, a = S.software_requests, S.software_request_events, S.software_approvals
+        t, events, a, targets = S.software_requests, S.software_request_events, S.software_approvals, S.software_request_hosts
         with self.transaction(), self._conn(write=True) as c:
+            self._lock_hosts(c, c.scalars(select(targets.c.host_id).where(targets.c.request_id == request_id)))
             before = c.execute(select(t).where(and_(t.c.id == request_id,
                 t.c.revision == expected_revision)).with_for_update()).mappings().first()
             if before is None:
                 raise ConflictError("software request revision changed")
             if approvals:
-                targets = S.software_request_hosts
                 host_ids = {approval["host_id"] for approval in approvals}
                 requested_hosts = set(c.scalars(select(targets.c.host_id).where(
                     targets.c.request_id == request_id)).all())

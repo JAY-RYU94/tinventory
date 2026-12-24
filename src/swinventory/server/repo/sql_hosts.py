@@ -9,6 +9,7 @@ from sqlalchemy import Connection, and_, delete, distinct, exists, func, insert,
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.errors import DeadlockError, retry_once_on
 from swinventory.server.repo.hosts import HostRepository
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
@@ -21,7 +22,7 @@ _OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables
 class SqlHostMethods(SqlMethods, HostRepository):
     def set_tags(self, host_id: str, tags: dict[str, str]) -> dict[str, str] | None:
         with self.transaction(), self._conn(write=True) as c:
-            if c.execute(select(S.hosts.c.host_id).where(S.hosts.c.host_id == host_id)).first() is None:
+            if not self._lock_hosts(c, [host_id]):
                 return None
             previous = self._tags_for(c, [host_id]).get(host_id, {})
             c.execute(delete(S.host_tags).where(S.host_tags.c.host_id == host_id))
@@ -31,29 +32,34 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return previous
 
     def delete_host(self, host_id: str, at: str) -> bool:
-        with self.transaction(), self._conn(write=True) as c:
-            return self._remove_host(c, host_id, at)
+        return self._remove_host(host_id, at)
 
-    def _remove_host(self, c: Connection, host_id: str, at: str) -> bool:
-        hostname = c.execute(select(S.hosts.c.hostname).where(S.hosts.c.host_id == host_id)).scalar_one_or_none()
-        if hostname is None:
-            return False
-        self.close_host_requests(host_id, at)
-        for table, column in _OWNED_BY_HOST:
-            c.execute(delete(table).where(column == host_id))
-        c.execute(delete(S.hosts).where(S.hosts.c.host_id == host_id))
-        name = {"hostname": hostname, "deleted_at": at}
-        c.execute(upsert(c, S.deleted_hosts).values(host_id=host_id, **name).on_conflict_do_update(index_elements=["host_id"], set_=name))
-        return True
+    @retry_once_on(DeadlockError)
+    def _remove_host(self, host_id: str, at: str, *, silent_since: str | None = None) -> bool:
+        """silent_since 를 주면 그 뒤에 보고한 호스트는 지우지 않는다."""
+        h = S.hosts
+        with self.transaction(), self._conn(write=True) as c:
+            self._lock_hosts(c, [host_id])
+            host = c.execute(select(h.c.hostname, h.c.last_seen).where(h.c.host_id == host_id)).first()
+            if host is None or (silent_since and host.last_seen >= silent_since):
+                return False
+            self.close_host_requests(host_id, at)
+            for table, column in _OWNED_BY_HOST:
+                c.execute(delete(table).where(column == host_id))
+            c.execute(delete(h).where(h.c.host_id == host_id))
+            name = {"hostname": host.hostname, "deleted_at": at}
+            c.execute(upsert(c, S.deleted_hosts).values(host_id=host_id, **name).on_conflict_do_update(index_elements=["host_id"], set_=name))
+            return True
 
     def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
         out = {"snapshots": 0, "events": 0, "hosts": 0}
         e, s = S.change_events, S.snapshots
+        if hosts_before:
+            with self._conn() as c:
+                silent = list(c.scalars(select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before)))
+            out["hosts"] = sum(self._remove_host(host_id, at, silent_since=hosts_before) for host_id in silent)
         with self.transaction(), self._conn(write=True) as c:
-            if hosts_before:
-                ids = [r[0] for r in c.execute(select(S.hosts.c.host_id).where(S.hosts.c.last_seen < hosts_before))]
-                out["hosts"] = sum(self._remove_host(c, host_id, at) for host_id in ids)
             if events_before:
                 out["events"] = c.execute(delete(e).where(e.c.occurred_at < events_before)).rowcount
             if snapshots_before:

@@ -6,7 +6,7 @@ from typing import Callable, Iterable
 
 from swinventory.common.models import Snapshot
 from swinventory.server.domain import ChangeEvent, EventType, HostRecord
-from swinventory.server.repo.base import ConflictError, InventoryRepository
+from swinventory.server.repo.base import ConflictError, DeadlockError, InventoryRepository, retry_once_on
 from swinventory.server.services.identity import IdentityWatch
 from swinventory.server.services.state import SECTIONS, SyncContext
 from swinventory.server.services.timing import Timing
@@ -46,15 +46,10 @@ class IngestService:
         self._sections = [section(repo) for section in SECTIONS]
         self._identity = IdentityWatch(repo)
 
+    @retry_once_on(ConflictError, DeadlockError)
     def ingest(self, snap: Snapshot, reception: Reception = Reception()) -> IngestResult:
-        """동시 요청(재전송·같은 호스트 중복 기동)이 유니크 제약에 부딪히면 롤백 후 한 번 재시도한다.
-        재시도에서는 상대가 만든 행이 보이므로 duplicate/applied 로 자연스럽게 수렴한다."""
-        try:
-            return self._ingest_once(snap, reception)
-        except ConflictError:
-            return self._ingest_once(snap, reception)
-
-    def _ingest_once(self, snap: Snapshot, reception: Reception) -> IngestResult:
+        """동시 요청(재전송·같은 호스트 중복 기동)이 유니크 제약에 부딪히면 되돌리고 한 번 다시 한다.
+        다시 할 때는 상대가 만든 행이 보이므로 duplicate/applied 로 자연스럽게 수렴한다."""
         repo, timing = self._repo, Timing.of(snap.collected_at, reception.sent_at, self._clock())
         received = normalize_ts(timing.received)
         with repo.ingest_transaction(snap.host_id):

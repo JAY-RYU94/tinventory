@@ -22,14 +22,12 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
     @contextmanager
     def ingest_transaction(self, host_id: str) -> Iterator[None]:
         postgres = self._engine.dialect.name == "postgresql"
-        # SQLite 인메모리 연결은 스레드가 공유한다. 파일 DB에서도 읽기 전에 쓰기 잠금을 건다.
+        # SQLite 인메모리 연결은 스레드가 공유한다.
         with (nullcontext() if postgres else self._auth_thread_lock), self.transaction(), self._conn(write=True) as conn:
-            if postgres:
+            if postgres:  # 처음 보고하는 호스트는 잠글 행이 없다
                 key = int.from_bytes(hashlib.sha256(host_id.encode()).digest()[:8], "big", signed=True)
                 conn.execute(select(func.pg_advisory_xact_lock(key)))
-            else:
-                conn.execute(update(S.hosts).where(S.hosts.c.host_id == host_id)
-                             .values(last_snapshot_at=S.hosts.c.last_snapshot_at))
+            self._lock_hosts(conn, [host_id])
             yield
 
     def get_host(self, host_id: str) -> HostRecord | None:

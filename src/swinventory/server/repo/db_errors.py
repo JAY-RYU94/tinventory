@@ -6,11 +6,12 @@ from typing import Iterator
 
 from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, OperationalError, TimeoutError as PoolTimeoutError
 
-from swinventory.server.repo.errors import ConflictError, InvalidDataError, RepositoryBusyError, RepositoryError
+from swinventory.server.repo.errors import ConflictError, DeadlockError, InvalidDataError, RepositoryBusyError, RepositoryError
 
 # PostgreSQL SQLSTATE. 앞 두 자리가 분류다(22 데이터 예외, 40 트랜잭션 롤백, 53 자원 부족, 57 운영자 개입).
 _INVALID_CLASSES = ("22",)
 _INVALID_CODES = {"23502", "23514", "54000"}  # 필수값 누락, CHECK 위반, 색인 한 행의 크기 상한 초과
+_DEADLOCK_CODES = {"40P01", "40001"}         # 교착, 직렬화 실패
 _BUSY_CLASSES = ("40", "53", "57", "08")
 _BUSY_CODES = {"55P03"}                       # 잠금 대기 시간 초과
 
@@ -30,6 +31,8 @@ def translate(exc: BaseException) -> RepositoryError | None:
     code = _sqlstate(exc)
     if code in _INVALID_CODES or code[:2] in _INVALID_CLASSES or isinstance(exc, DataError):
         return InvalidDataError("DB 가 값을 거절했습니다")
+    if code in _DEADLOCK_CODES:
+        return DeadlockError("DB 가 겹친 요청을 취소했습니다")
     if code in _BUSY_CODES or code[:2] in _BUSY_CLASSES:
         return RepositoryBusyError("DB 가 요청을 제시간에 처리하지 못했습니다")
     if isinstance(exc, IntegrityError):
