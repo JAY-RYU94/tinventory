@@ -1,6 +1,7 @@
 """보존 기간 정리. 명령줄과 예약 실행이 함께 쓴다."""
 from __future__ import annotations
 
+import logging
 from dataclasses import astuple, dataclass
 from datetime import datetime, timedelta
 from typing import Callable
@@ -10,6 +11,8 @@ from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 MAX_DAYS = 36_500
+
+log = logging.getLogger("swinventory.jobs")
 
 
 @dataclass(frozen=True)
@@ -30,7 +33,7 @@ class Retention:
 
 
 class PruneJob(Job):
-    """감사 기록은 지우지 않는다. 지운 토큰과 호스트의 번호와 이름이 거기에 남는다."""
+    """감사 기록은 지우지 않는다. 지운 토큰의 번호와 이름이 거기에 남는다."""
 
     name, title = "prune", "보존 기간 정리"
 
@@ -44,4 +47,5 @@ class PruneJob(Job):
         removed = self._repo.prune(normalize_ts(now), **cutoffs)
         if keep.tokens is not None:
             removed["tokens"] = self._repo.delete_ended_tokens("api", now - timedelta(days=keep.tokens))
+        log.info("%s: %s", self.title, ", ".join(f"{name} {count}" for name, count in removed.items()))
         return JobResult("ok", removed)

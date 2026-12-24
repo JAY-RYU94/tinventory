@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,10 +35,12 @@ def last_run(repo, clock) -> dict:
     return row
 
 
-def test_result_of_the_command_is_recorded(repo, service, clock, capsys):
+def test_result_of_the_command_is_recorded(repo, service, clock, capsys, caplog):
     service.ingest(make_snapshot(packages=[dpkg("bash", "1")]))
     clock.advance(days=40)
-    assert prune(repo, clock, "--snapshot-days", "30") == 0
+    with caplog.at_level(logging.INFO, logger="swinventory.jobs"):
+        assert prune(repo, clock, "--snapshot-days", "30") == 0
+    assert caplog.messages == ["보존 기간 정리: snapshots 1, events 0, hosts 0"], "실행 기록은 다음 실행이 덮어쓴다"
     row = last_run(repo, clock)
     assert (row["name"], row["state"], row["actor_name"], row["error"]) == ("prune", "ok", "서버 명령", "")
     assert row["detail"] == json.loads(capsys.readouterr().out) == {"snapshots": 1, "events": 0, "hosts": 0}
