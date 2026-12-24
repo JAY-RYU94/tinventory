@@ -39,6 +39,11 @@ class Schedule:
         # 시계가 앞서 있던 서버가 남긴 기록도 그만큼 떨어져 있으면 때가 된 것으로 본다. 그러지 않으면 그 시각까지 멈춘다
         return abs(now - datetime.fromisoformat(since)) >= pause
 
+    def is_overdue(self, last: Mapping[str, Any], now: datetime) -> bool:
+        """마지막으로 성공한 지, 성공한 적이 없으면 이 실행을 시작한 지 간격의 두 배가 지났다. 돌고 있어도 그렇다고 본다.
+        끝나지 않는 실행은 실패로 남지 않는다."""
+        return now - datetime.fromisoformat(last["last_success_at"] or last["started_at"]) >= 2 * self.every
+
 
 class Scheduler:
     def __init__(self, runner: JobRunner, schedules: Sequence[Schedule], clock: Callable[[], datetime], *, poll: timedelta = timedelta(minutes=1)):

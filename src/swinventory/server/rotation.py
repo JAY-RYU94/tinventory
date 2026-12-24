@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from swinventory.server.ai.config import SETTING_KEY
-from swinventory.server.audit import SYSTEM, AuditedChange, AuditTrail
+from swinventory.server.audit import SYSTEM, AuditTrail, Recorder
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.secrets import SecretBox, SecretError
 from swinventory.server.timeutil import normalize_ts
@@ -30,8 +30,8 @@ class SecretRotation:
             settings, members = self._ai_settings(), self._mfa_secrets()
             result = Rotated(settings.reencrypted + members.reencrypted, settings.unreadable + members.unreadable)
             if result.reencrypted:
-                AuditTrail(self._repo, self._clock).write(SYSTEM, AuditedChange(
-                    "secrets.rotate", "setting", "encryption_key", after={"reencrypted": result.reencrypted, "unreadable": len(result.unreadable)}))
+                record = Recorder(AuditTrail(self._repo, self._clock), SYSTEM)
+                record("secrets.rotate", "setting", "encryption_key", after={"reencrypted": result.reencrypted, "unreadable": len(result.unreadable)})
         return result
 
     def _renewed(self, value: str, place: str, result: Rotated) -> str:

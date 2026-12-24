@@ -4,10 +4,10 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Callable, Sequence
 
 from fastapi import Request
-from starlette.types import ASGIApp, Message, Receive, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from swinventory.server.auth import Sender, client_address
 from swinventory.server.middleware import HttpMiddleware
@@ -21,6 +21,7 @@ class Served:
 
     method: str
     path: str             # 쿼리를 뺀 경로. 보낸 쪽이 정하는 값이다
+    route: str | None      # 요청을 맡은 API 의 경로 틀(/v1/hosts/{host_id}). 정적 파일이거나 없는 주소이면 None
     status: int
     seconds: float
     address: str
@@ -37,9 +38,9 @@ class RequestObserver(ABC):
 class ObserverMiddleware(HttpMiddleware):
     """어느 층이 답했든 빠지지 않게 가장 바깥에 둔다."""
 
-    def __init__(self, app: ASGIApp, observers: Sequence[RequestObserver]):
+    def __init__(self, app: ASGIApp, observers: Sequence[RequestObserver], route_of: Callable[[Scope], str | None]):
         super().__init__(app)
-        self._observers = observers
+        self._observers, self._route_of = observers, route_of
 
     async def handle(self, request: Request, receive: Receive, send: Send) -> None:
         started, status = time.perf_counter(), CLOSED
@@ -53,10 +54,10 @@ class ObserverMiddleware(HttpMiddleware):
         try:
             await self.app(request.scope, receive, watch)
         finally:
-            # 접속 주소와 토큰의 주인은 안쪽 층이 알아내 scope 에 적는다. 끝난 뒤에 읽어야 한다
+            # 접속 주소와 토큰의 주인, 라우트는 안쪽 층이 알아내 scope 에 적는다. 끝난 뒤에 읽어야 한다
             scope = request.scope
-            served = Served(method=scope["method"], path=scope["path"], status=status, seconds=time.perf_counter() - started,
-                            address=client_address(request), credentials="authorization" in request.headers,
-                            sender=getattr(request.state, "sender", None))
+            served = Served(method=scope["method"], path=scope["path"], route=self._route_of(scope), status=status,
+                            seconds=time.perf_counter() - started, address=client_address(request),
+                            credentials="authorization" in request.headers, sender=getattr(request.state, "sender", None))
             for observer in self._observers:
                 observer.served(served)
