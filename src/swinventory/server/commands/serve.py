@@ -31,7 +31,8 @@ class ServeCommand(BaseCommand):
         config = ServerConfig.from_env(context.env)
         # 프록시 뒤의 접속 주소는 앱이 SWINV_TRUSTED_PROXIES 로 정한다. uvicorn 의 해석을 켜 두면 127.0.0.1 을 늘 믿는다.
         # 로그의 형식(logs.py)과 접근 로그도 앱이 맡는다. uvicorn 의 접근 로그는 쿼리까지 적는다.
-        options = {"host": args.host or config.host, "port": args.port or config.port,
+        # httptools 가 깔려 있으면 uvicorn 이 그것을 고르는데, 머리글의 길이를 제한하지 않는다.
+        options = {"host": args.host or config.host, "port": args.port or config.port, "http": "h11",
                    "proxy_headers": False, "log_level": args.log_level, "log_config": None, "access_log": False}
         if args.ssl_certfile:
             options.update(ssl_certfile=args.ssl_certfile, ssl_keyfile=args.ssl_keyfile)
