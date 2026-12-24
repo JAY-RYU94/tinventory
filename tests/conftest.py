@@ -5,6 +5,9 @@
 """
 from __future__ import annotations
 
+import ipaddress
+import socket
+
 import pytest
 
 try:
@@ -48,3 +51,32 @@ def pytest_terminal_summary(terminalreporter, config):
 def _production_kdf(request, monkeypatch):
     if "real_kdf" in request.keywords and passwords:
         monkeypatch.setattr(passwords, "ITERATIONS", PRODUCTION_KDF_ITERATIONS)
+
+
+def _is_local(host) -> bool:
+    if host in (None, "", b"", "localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host.decode() if isinstance(host, bytes) else host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    """밖으로 접속하는 시험은 실패한다. 대역을 빠뜨렸거나, 이 컴퓨터의 프록시 설정을 따라간 것이다."""
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    lookup, outside = socket.getaddrinfo, []
+
+    def local_only(host, *args, **kwargs):
+        if _is_local(host):
+            return lookup(host, *args, **kwargs)
+        outside.append(host)
+        raise socket.gaierror(socket.EAI_NONAME, "시험에서는 밖으로 접속하지 않는다")
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_only)
+    yield
+    assert not outside, f"시험이 밖으로 접속하려 했다: {outside}"
