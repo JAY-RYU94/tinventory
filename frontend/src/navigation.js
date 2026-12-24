@@ -17,6 +17,11 @@ export function parseHash() {
   const path = i < 0 ? raw.slice(1) : raw.slice(1, i);
   return { segments: path.split("/").filter(Boolean).map(safeDecode), query: new URLSearchParams(i < 0 ? "" : raw.slice(i + 1)) };
 }
+// 주소의 쪽 번호. 숫자가 아니거나 서버가 받는 범위를 벗어나면 첫 쪽을 연다.
+export function pageNumber(query, name = "page") {
+  const page = Number(query.get(name) || 1);
+  return Number.isInteger(page) && page >= 1 && page <= 2147483647 ? page : 1;
+}
 // 빈 조건은 주소에서 뺀다. 빈 문자열이 '조건 없음'과 다른 이름(예: 아키텍처가 없는 제품)만 keepEmpty 로 남긴다.
 export function hashOf(base, params, keepEmpty = []) {
   const q = new URLSearchParams();

@@ -21,7 +21,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from cryptography.fernet import Fernet
 from tests.ui.browser import (
-    choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_route, press_and_wait_for_rerender, settle,
+    choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_and_stop_timers, open_route,
+    press_and_wait_for_rerender, settle,
 )
 from tests.ui.site import ADM, BIG_HOST, CLUSTER_A, ING, RD, REPO_ROOT, Site, call, host_snapshot, host_tags, serving
 
@@ -1441,13 +1442,12 @@ def test_asset_owner_draft_and_revision_conflicts_keep_or_restore_the_selected_v
 
 def test_asset_detail_tabs_keep_each_others_search_conditions(site, make_page):
     page = make_page()
-    open_route(page, site.base, f"#/assets/{site.linked_asset}?tab=software", expand_inventory=False)
+    open_and_stop_timers(page, site.base, f"#/assets/{site.linked_asset}?tab=software")      # 검색어를 서버에 묻기 전에 탭을 옮겨도 남는다
     tabs = page.get_by_role("navigation", name="자산 상세 보기")
     software, cves = page.get_by_label("설치 소프트웨어 검색", exact=True), page.get_by_label("자산 CVE 검색", exact=True)
     software.fill("ssl")
     tabs.get_by_role("link", name="취약점", exact=True).click()
     cves.fill("CVE-2026")
-    expect(page).to_have_url(re.compile("asset_cve_q=CVE-2026"))
     tabs.get_by_role("link", name="변경 이력", exact=True).click()
     expect(page.get_by_role("heading", name=re.compile("호스트 변경 이력"))).to_be_visible()
     tabs.get_by_role("link", name="설치 소프트웨어", exact=True).click()

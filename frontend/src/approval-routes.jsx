@@ -5,15 +5,15 @@ import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices } from "./business-dialogs";
 import { CollectionGrid } from "./collection-grid";
 import { PRODUCT_CATEGORIES, productLabel } from "./labels";
-import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery } from "./navigation";
+import { currentReturn, enc, hashOf, pageNumber, replaceQuery, returnHash, setQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg, isAdminSession, session } from "./session";
 import { fmtTime, timeEl } from "./time";
 import { collator, GridSelect } from "./ui-table";
 import { closeDialog, showDialog } from "./workspace";
 
-async function viewPreapprovals(q) {
+async function viewPreapprovals(q, alive) {
   const base = "#/business-apps/allowlist";
-  const initial = { q: q.get("q") || "", page: Math.max(1, Number(q.get("page")) || 1) };
+  const initial = { q: q.get("q") || "", page: pageNumber(q) };
   const pageSize = 50;
   const load = async (criteria) => {
     const result = await api(`/v1/software-preapprovals?${new URLSearchParams(criteria)}`);
@@ -22,7 +22,7 @@ async function viewPreapprovals(q) {
     return { rows: result.items, total: result.total, page: criteria.page };
   };
   const initialResult = await load(initial);
-  if (initialResult.page !== initial.page) replaceQuery(base, { ...initial, page: initialResult.page });
+  if (alive() && initialResult.page !== initial.page) replaceQuery(base, { ...initial, page: initialResult.page });
   const columns = (refresh, notify) => [
     { title: "패키지명", icon: "software", sort: (row) => row.name, render: (row) => <strong>{row.name}</strong> },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version },
@@ -66,8 +66,8 @@ async function viewPreapprovals(q) {
 }
 
 export async function viewBusinessSoftware(rest, q, alive) {
-  if (rest[0] === "allowlist") return viewPreapprovals(q);
-  const initial = { q: q.get("q") || "", category: q.get("category") || "", page: Math.max(1, Number(q.get("page") || 1)) };
+  if (rest[0] === "allowlist") return viewPreapprovals(q, alive);
+  const initial = { q: q.get("q") || "", category: q.get("category") || "", page: pageNumber(q) };
   const base = "#/business-apps";
   const pageSize = 50;
   const load = async ({ page, q: term, category }) => {
@@ -207,7 +207,7 @@ function viewSoftwareRequestBatches(q) {
   const initialFilters = {
     q: q.get("q") || "", host: q.get("host") || "", status, security: q.get("security_impact") || "",
     scope: scope === "pending" && status ? "all" : scope, sort: q.get("sort") || "",
-    direction: q.get("direction") || "asc", page: Math.max(1, Number(q.get("page") || 1)),
+    direction: q.get("direction") || "asc", page: pageNumber(q),
   };
   return <ApprovalQueue initialFilters={initialFilters} allowedScopes={allowedScopes}
     href={(row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`} />;
