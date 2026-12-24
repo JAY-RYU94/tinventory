@@ -151,7 +151,6 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "healthy_rate": (healthy / total) if total else 0.0,
             "reboot_required_count": reboot,
             "kernel_distribution": self.kernel_distribution(),
-            "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),
         }
 

@@ -2,14 +2,22 @@
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Iterable, Sequence
 
-from sqlalchemy import Connection, Table
+from sqlalchemy import CTE, JSON, Connection, Table, column, func, literal, select
 from sqlalchemy.dialects import postgresql, sqlite
 
 
 def upsert(conn: Connection, table: Table):
     """ON CONFLICT 를 지원하는 INSERT. 두 DB 의 문법은 같지만 SQLAlchemy 가 방언별 함수로 나눠 둔다."""
     return (postgresql if conn.dialect.name == "postgresql" else sqlite).insert(table)
+
+
+def table_of(conn: Connection, name: str, columns: Sequence[str], rows: Iterable[Sequence[str]]) -> CTE:
+    """파이썬에서 만든 작은 표를 쿼리 안에서 쓴다. 값마다 바인드 변수를 두면 행 수만큼 SQL 이 길어져 JSON 하나로 보낸다."""
+    expand = func.json_array_elements if conn.dialect.name == "postgresql" else func.json_each
+    items = expand(literal(list(rows), JSON)).table_valued(column("value", JSON), name=f"{name}_rows")
+    return select(*(items.c.value[index].as_string().label(label) for index, label in enumerate(columns))).cte(name)
 
 
 def escape_like(text: str) -> str:

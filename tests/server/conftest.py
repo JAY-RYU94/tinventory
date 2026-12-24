@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -8,6 +9,17 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 
 T0 = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
+SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트가 보내는 OS. 뒤의 셋은 판정하지 못하는 OS 다
+    "Debian:12": OsInfo("debian", "Debian GNU/Linux 12 (bookworm)", "12"),
+    "Debian:11": OsInfo("debian", "Debian GNU/Linux 11 (bullseye)", "11"),
+    "Ubuntu:22.04:LTS": OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04"),
+    "Ubuntu:23.10": OsInfo("debian", "Ubuntu 23.10", "23.10"),
+    "Rocky Linux:9": OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4"),
+    "AlmaLinux:8": OsInfo("rhel", "AlmaLinux 8.10 (Cerulean Leopard)", "8.10"),
+    "RHEL": OsInfo("rhel", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4"),
+    "Amazon": OsInfo("rhel", "Amazon Linux 2023", "2023"),
+    "Unknown": OsInfo("linux", "Corp Linux", "1.0"),
+}
 
 
 class Clock:
@@ -151,6 +163,16 @@ def empty_engines(tmp_path):
 @pytest.fixture
 def service(repo, clock):
     return IngestService(repo, clock=clock)
+
+
+@pytest.fixture
+def install(service, clock):
+    """SYSTEMS 의 OS 로 서버 한 대를 만들고 패키지를 설치한다. 같은 서버로 다시 부르면 목록을 바꾼다."""
+    def run(host_id, system, *packages):
+        clock.advance(minutes=1)
+        sources = {package.source for package in packages} | {"dpkg", "rpm", "npm"}
+        service.ingest(replace(make_snapshot(host_id=host_id, hostname=host_id, at=clock(), packages=packages, sources=sorted(sources)), os=SYSTEMS[system]))
+    return run
 
 
 def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel="5.15-91",

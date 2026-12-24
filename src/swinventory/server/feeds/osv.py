@@ -1,6 +1,7 @@
 """OSV 공지로 설치된 패키지의 취약점을 판정한다. 패키지 이름과 버전이 외부로 나가는 유일한 피드다."""
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -11,13 +12,15 @@ from typing import Any
 
 from swinventory.server.feeds.base import BaseFeed, DownloadFeed, FeedResult, Report, clean_date, clean_links, clean_text, dicts, log, strings
 from swinventory.server.feeds.fetcher import FeedError, JsonFetcher, Timer
-from swinventory.server.feeds.osv_assessment import Plan, Query, assess, cve_numbers, ecosystem, lacks_source, plan
+from swinventory.server.feeds.osv_assessment import Advisory, Query, Question, assess, installed_products, lacks_source, question
 from swinventory.server.feeds.osv_client import OsvClient
+from swinventory.server.impact import Product
 
 _WORKERS = 12
 _SAVED_AT_ONCE = 100
 _OUTAGE = 20            # 공지를 연달아 이만큼 받지 못하면 OSV 가 멈춘 것으로 본다
 _SHOWN_FAILURES = 10
+_DISTRIBUTION_NOTICES = ("RLSA-", "RXSA-", "ALSA-", "DSA-", "DLA-", "DTSA-", "USN-")
 
 
 class OsvDisabled(BaseFeed):
@@ -26,7 +29,7 @@ class OsvDisabled(BaseFeed):
     source, title = "osv", "OSV"
 
     def _run(self, report: Report) -> FeedResult:
-        self._repo.replace_automated_vulnerability_matches((), self._started, self.source)
+        self._repo.replace_assessments(self.source, (), self._started)
         return FeedResult("disabled", records=0, data_version="")
 
 
@@ -37,16 +40,16 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         super().__init__(repo, clock)
         self._client = OsvClient(web, timer)
         self._exclude = [pattern.casefold() for pattern in exclude]
-        self._plan: Plan = {}
-        self._listed: dict[Query, list[str]] = {}
+        self._questions: dict[Product, Question] = {}
+        self._listed: dict[Query, tuple[str, ...]] = {}  # 답을 받은 질의 → 걸린 공지. 거절당한 질의는 없다
         self._modified: dict[str, str] = {}             # 걸린 공지 → 조회가 준 수정 시각
         self._refused: dict[str, FeedError] = {}        # OSV 가 거절한 생태계
         self._missed: list[str] = []                    # 받지 못한 공지
         self._cause: FeedError | None = None
 
     def _fetch(self, report: Report) -> Iterator[tuple[dict[str, Any], ...]]:
-        self._plan = self._questions()
-        self._ask({query for queries in self._plan.values() for query in queries if query})
+        self._questions = self._plan()
+        self._ask({query for asked in self._questions.values() for query in asked.queries})
         saved = {row["id"]: row["modified"] for row in self._repo.osv_advisories(self._modified, "modified")}
         wanted = [advisory_id for advisory_id, modified in self._modified.items() if not modified or saved.get(advisory_id) != modified]
         done = 0
@@ -55,26 +58,29 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
             done += len(received)
             report(done, len(wanted))
 
-    def _questions(self) -> Plan:
+    def _plan(self) -> dict[Product, Question]:
         """외부로 나갈 이름을 정하는 곳. 제외한 이름은 어느 요청에도 싣지 않는다."""
-        rows = [row for row in self._repo.vulnerability_mapping_inputs() if not self._excluded((row["name"], row["source_name"]))]
-        binaries = sorted({(ecosystem(row), row["name"]) for row in rows if lacks_source(row)})
-        sources = {}
-        for release, group in groupby(binaries, key=itemgetter(0)):
+        products = installed_products(self._repo.vulnerability_mapping_inputs())
+        hidden = lambda product: self._excluded((product[2], *(name for name, _ in products[product])))  # noqa: E731
+        unknown = sorted(product for product, packages in products.items() if lacks_source(product, packages) and not hidden(product))
+        for release, group in groupby(unknown, key=itemgetter(0)):
+            asked = list(group)
             with self._tolerating(release):
-                for name, found in self._client.ubuntu_sources(release, [name for _, name in group]).items():
-                    sources[release, name] = [source for source in found if not self._excluded((source,))]
-        return plan(rows, sources)
+                sources = self._client.ubuntu_sources(release, sorted({name for _, _, name, _ in asked}))
+                products.update({product: {(source, product[3]) for source in sources.get(product[2], ())} for product in asked})
+        return {product: Question() if hidden(product) else question(product, packages) for product, packages in products.items()}
 
     def _excluded(self, names: Iterable[str]) -> bool:
         return any(fnmatchcase(name.casefold(), pattern) for name in names for pattern in self._exclude)
 
     def _ask(self, queries: Collection[Query]) -> None:
         for name, group in groupby(sorted(queries), key=itemgetter(0)):
+            answers: dict[Query, set[str]] = defaultdict(set)
             with self._tolerating(name):
                 for query, found in self._client.listed(group):
-                    self._listed.setdefault(query, []).extend(found)
+                    answers[query].update(found)
                     self._modified.update(found)
+                self._listed.update({query: tuple(sorted(found)) for query, found in answers.items()})
         if self._refused and not self._listed:
             raise next(iter(self._refused.values()))
 
@@ -118,23 +124,32 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
 
     def _finish(self) -> FeedResult:
         # 받지 못한 공지라도 예전에 받아 둔 것이 있으면 그것으로 판정한다.
-        cves = {row["id"]: cve_numbers(row) for row in self._repo.osv_advisories(self._modified, "withdrawn", "aliases", "upstream")}
+        saved = self._repo.osv_advisories(self._modified, "withdrawn", "aliases", "upstream", "severity", "severity_label")
+        advisories = {row["id"]: Advisory.read(row) for row in saved}
         with self._repo.transaction():
-            self._repo.fill_vulnerabilities(self._descriptions(cves))
-            records = self._repo.replace_automated_vulnerability_matches(assess(self._plan, self._listed, cves), self._started, self.source)
+            self._repo.fill_vulnerabilities(self._vulnerabilities(advisories))
+            records = self._repo.replace_assessments(self.source, assess(self._questions, self._listed, advisories), self._started)
         problems = self._problems()
         return FeedResult("partial" if problems else "ok", records=records, data_version="", error=" ".join(problems))
 
-    def _descriptions(self, cves: dict[str, frozenset[str]]) -> Iterator[dict[str, Any]]:
-        """CVE 마다 공지 하나의 설명을 쓴다. 여러 CVE 를 묶은 공지보다 그 CVE 만 다룬 공지가 정확하다."""
-        chosen: dict[str, str] = {}
-        for advisory_id in sorted(cves, key=lambda advisory_id: (-len(cves[advisory_id]), advisory_id)):
-            chosen.update(dict.fromkeys(cves[advisory_id], advisory_id))
-        for chunk in batched(sorted(chosen.items()), _SAVED_AT_ONCE):
+    def _vulnerabilities(self, advisories: dict[str, Advisory]) -> Iterator[dict[str, Any]]:
+        """취약점마다 설명과 점수를 공지 하나에서 빌려 온다. 여러 취약점을 묶은 공지보다 그것만 다룬 공지가 정확하다."""
+        described: dict[str, str] = {}
+        scored: dict[str, str] = {}
+        malicious = {number for advisory in advisories.values() if advisory.malicious for number in advisory.numbers}
+        for advisory_id, advisory in sorted(advisories.items(), key=lambda item: (-len(item[1].numbers), item[0])):
+            described.update(dict.fromkeys(advisory.numbers, advisory_id))
+        for advisory_id, advisory in sorted(advisories.items(), key=lambda item: (
+                item[1].score is not None, -len(item[1].numbers), item[1].score or 0, item[0])):
+            if advisory.severity:
+                scored.update(dict.fromkeys(advisory.numbers, advisory_id))
+        for chunk in batched(sorted(described.items()), _SAVED_AT_ONCE):
             texts = {row["id"]: row for row in self._repo.osv_advisories({advisory_id for _, advisory_id in chunk}, "modified", "summary", "links")}
-            for cve_id, advisory_id in chunk:
-                text = texts[advisory_id]
-                yield {"cve_id": cve_id, "description": text["summary"], "modified_at": clean_date(text["modified"]), "references": text["links"]}
+            for number, advisory_id in chunk:
+                text, rating = texts[advisory_id], advisories.get(scored.get(number, ""))
+                yield {"cve_id": number, "description": text["summary"], "modified_at": clean_date(text["modified"]), "references": text["links"],
+                       "cvss_score": None if rating is None or rating.score is None else str(rating.score),
+                       "cvss_severity": rating.severity if rating else None, "cvss_source": scored.get(number, ""), "malicious": number in malicious}
 
     def _problems(self) -> list[str]:
         problems = []
@@ -153,8 +168,10 @@ def _row(advisory: dict[str, Any], modified: str) -> dict[str, Any]:
     """modified 는 조회가 준 문자열 그대로 둔다. 다음 조회의 값과 같은지만 본다."""
     specific = advisory.get("database_specific")
     page = {"url": f"https://osv.dev/vulnerability/{advisory['id']}"}
-    return {"id": advisory["id"], "modified": modified,
-            "aliases": strings(advisory.get("aliases")), "upstream": strings(advisory.get("upstream")),
+    aliases, upstream = strings(advisory.get("aliases")), strings(advisory.get("upstream"))
+    if advisory["id"].startswith(_DISTRIBUTION_NOTICES) and not any("CVE-" in name for name in (*aliases, *upstream)):
+        upstream += strings(advisory.get("related"))  # 배포판 공지 일부는 고친 CVE 를 여기에만 적는다. GitHub 공지의 related 는 다른 취약점이다
+    return {"id": advisory["id"], "modified": modified, "aliases": aliases, "upstream": upstream,
             "withdrawn": clean_date(advisory.get("withdrawn")), "published": clean_date(advisory.get("published")),
             "severity": [{key: clean_text(item.get(key), 255) for key in ("type", "score")} for item in dicts(advisory.get("severity"))],
             "severity_label": clean_text(specific.get("severity"), 32) if isinstance(specific, dict) else "",

@@ -1,55 +1,83 @@
-"""CVE/KEV 조회와 근거가 있는 제품 영향 평가 API."""
+"""취약점·KEV 조회와 근거가 있는 제품 영향 판정 API."""
 from __future__ import annotations
 
-import re
-from typing import Any, Callable, Literal
+from contextlib import contextmanager
+from typing import Annotated, Any, Callable, Iterator, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic_core import PydanticCustomError
 
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
+from swinventory.server.impact import MAX_ID_LENGTH, VULNERABILITY_ID, Impact
 from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
-_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
-_IMPACT = {"affected", "confirmed", "needs_review", "no_observed_match", "not_assessed", "not_affected"}
+ImpactFilter = Literal["affected", "all", Impact]
+_AUDITED = ("status", "match_source", "affected_versions", "unaffected_versions", "evidence", "conditions")
+_OWNERSHIP = ("asset_id", "asset_no", "primary_owner", "secondary_owner")
+_NOT_FOUND = {"vulnerability": "취약점을 찾을 수 없습니다. 번호를 확인하세요.",
+              "product": "지금 설치된 서버가 없는 소프트웨어입니다. 제품을 다시 검색해 고르세요.",
+              "match": "되돌릴 판정이 없습니다. 이미 자동 판정을 따르고 있습니다."}
 
 
-class Input(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+def _printable(value: str) -> str:
+    if has_control(value):
+        raise PydanticCustomError("control_character", "제어문자를 사용할 수 없습니다.")
+    return value
 
 
-class ProductMatch(Input):
-    cve_id: str = Field(pattern=r"^CVE-[0-9]{4}-[0-9]{4,}$", max_length=32)
-    source: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=512)
-    arch: str = Field(max_length=32)
+def _vulnerability_id(value: str) -> str:
+    if len(value) > MAX_ID_LENGTH or not VULNERABILITY_ID.fullmatch(value):
+        raise PydanticCustomError("vulnerability_id", "취약점 번호의 형식을 확인하세요. 예: CVE-2026-0001")
+    return value
+
+
+Text = Annotated[str, AfterValidator(_printable)]
+Versions = Annotated[list[Annotated[Text, Field(min_length=1, max_length=256)]], Field(max_length=500)]
+
+
+class ProductKey(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    cve_id: Annotated[str, AfterValidator(_vulnerability_id)]
+    source: Text = Field(min_length=1, max_length=64)
+    name: Text = Field(min_length=1, max_length=512)
+    arch: Text = Field(max_length=32)
+
+    @property
+    def key(self) -> tuple[str, str, str, str]:
+        return self.cve_id, self.source, self.name, self.arch
+
+
+class ProductMatch(ProductKey):
+    """affected_versions 와 unaffected_versions 에 없는 버전은 자동 판정을 따른다."""
+
     status: Literal["affected_confirmed", "needs_review", "not_affected"]
-    evidence: str = Field(min_length=8, max_length=2000)
-    conditions: str = Field(default="", max_length=1000)
-    affected_versions: list[str] = Field(default_factory=list, max_length=100)
-    expected_revision: int | None = Field(default=None, ge=1)
+    evidence: Text = Field(min_length=8, max_length=2000)
+    conditions: Text = Field(default="", max_length=1000)
+    affected_versions: Versions = []
+    unaffected_versions: Versions = []
+    expected_revision: str | None = Field(default=None, max_length=64)
 
-    @field_validator("source", "name", "arch", "evidence", "conditions")
-    @classmethod
-    def clean_text(cls, value: str) -> str:
-        value = value.strip()
-        if has_control(value):
-            raise ValueError("제어문자를 사용할 수 없습니다.")
-        return value
+    def contradiction(self) -> str | None:
+        """판정과 버전 목록이 서로 맞지 않는 점."""
+        if self.status == "affected_confirmed" and not self.affected_versions:
+            return "영향을 확인한 정확한 설치 버전을 한 개 이상 입력하세요."
+        if self.status != "affected_confirmed" and (self.affected_versions or self.unaffected_versions):
+            return "버전 목록은 영향 확인 판정에만 입력할 수 있습니다."
+        if both := set(self.affected_versions) & set(self.unaffected_versions):
+            return f"같은 버전이 영향 있음과 영향 없음에 모두 있습니다: {', '.join(sorted(both)[:5])}"
+        return None
 
-    @field_validator("affected_versions")
-    @classmethod
-    def versions_unique(cls, values: list[str]) -> list[str]:
-        cleaned = [v.strip() for v in values]
-        if any(not v or len(v) > 256 or has_control(v) for v in cleaned) or len(cleaned) != len(set(cleaned)):
-            raise ValueError("영향 버전 목록을 확인하세요.")
-        return cleaned
+
+class RevertedMatch(ProductKey):
+    expected_revision: str = Field(max_length=64)
 
 
 def _bearer(authorization: str | None) -> str:
@@ -65,6 +93,30 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
     def last_sync() -> dict[str, Any] | None:
         return next((row for row in jobs.status() if row["name"] == feed_sync.name), None)
 
+    @contextmanager
+    def personal_admin(authorization: str | None) -> Iterator[str]:
+        """로그인한 관리자의 ID. 누가 했는지 남아야 하는 일이라 여럿이 쓰는 토큰은 받지 않는다."""
+        token = _bearer(authorization)
+        principal = accounts.principal(token)
+        if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
+            raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
+        with accounts.admin(token):
+            yield principal["user_id"]
+
+    def judged(action: str, body: ProductMatch | RevertedMatch, record: Recorder, change: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """판정을 바꾸고 바뀐 내용을 감사 기록에 남긴다."""
+        before = repo.get_vulnerability_match(*body.key)
+        try:
+            after = change()
+        except KeyError as exc:
+            raise HTTPException(404, _NOT_FOUND[exc.args[0]]) from None
+        except ConflictError:
+            raise HTTPException(409, "이미 판정이 있는 제품입니다. 목록에서 그 판정을 열어 고치세요." if body.expected_revision is None else
+                                "보고 있던 판정이 그사이 바뀌었습니다. 새로 불러온 뒤 다시 저장하세요.") from None
+        record(action, "vulnerability", f"{body.cve_id} {body.source}/{body.name}/{body.arch}",
+               before={key: before[key] for key in _AUDITED}, after={key: after[key] for key in _AUDITED})
+        return after
+
     @router.get("/vulnerability-feeds", dependencies=read)
     def feeds_status():
         """피드별 마지막 결과(feeds)와 마지막 동기화 실행(job). 실행 중이면 job.detail.feeds 에 피드별 진행 상황이 있다."""
@@ -77,10 +129,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
     @router.post("/vulnerabilities/sync", dependencies=admin, status_code=202)
     def sync(authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         """동기화를 백그라운드에서 시작한다. 이미 실행 중이면 새로 시작하지 않고 started 가 false 다."""
-        principal = accounts.principal(_bearer(authorization))
-        if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
-            raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
-        with accounts.admin(_bearer(authorization)):
+        with personal_admin(authorization):
             begin = jobs.reserve(feed_sync, record.actor.name)
             if begin is not None:
                 record("vulnerability.sync", "vulnerability_feed", "all")
@@ -90,69 +139,53 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
 
     @router.get("/vulnerabilities")
     def vulnerabilities(q: str = Query("", max_length=200), kev: bool = False,
-                        impact: str | None = Query(None), host: str | None = Query(None, max_length=128),
+                        impact: ImpactFilter = "affected", host: str | None = Query(None, max_length=128),
                         product_source: str | None = Query(None, min_length=1, max_length=64),
                         product_name: str | None = Query(None, min_length=1, max_length=512),
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
-                        page: int = Query(1, ge=1),
-                        page_size: int = Query(50, ge=1, le=200), scope: HostScope = Depends(access.host_scope)):
-        """요청자는 지정된 호스트 하나를 host 로 골라야 한다(전체 집계에는 다른 호스트의 수가 섞인다)."""
+                        page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                        scope: HostScope = Depends(access.host_scope)):
+        """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
+
+        요청자는 지정된 호스트 하나를 host 로 골라야 한다(전체 집계에는 다른 호스트의 수가 섞인다).
+        """
         if scope.host_ids is not None and (host is None or not scope.allows(host)):
             raise HTTPException(403, "요청 권한 범위에 포함된 호스트를 host 로 지정하세요.")
-        if impact is not None and impact not in _IMPACT:
-            raise HTTPException(422, "영향 상태를 확인하세요.")
-        total, items = repo.list_vulnerabilities(q=q.strip(), kev_only=kev, impact_status=impact,
-            offset=(page - 1) * page_size, limit=page_size, host_id=host,
-            product_source=product_source, product_name=product_name, product_arch=product_arch,
-            product_version=product_version)
-        return {"items": items, "total": total, "page": page, "page_size": page_size,
-                "feeds": repo.vulnerability_feed_status()}
+        total, items = repo.list_vulnerabilities(
+            q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact,
+            offset=(page - 1) * page_size, limit=page_size, host_id=host, product_source=product_source, product_name=product_name,
+            product_arch=product_arch, product_version=product_version)
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "feeds": repo.vulnerability_feed_status()}
 
     @router.get("/vulnerabilities/{cve_id}")
-    def vulnerability(cve_id: str, scope: HostScope = Depends(access.host_scope)):
-        if not _CVE.fullmatch(cve_id):
-            raise HTTPException(422, "CVE ID 형식을 확인하세요.")
-        row = repo.vulnerability_detail(cve_id)
+    def vulnerability(cve_id: Annotated[str, AfterValidator(_vulnerability_id)], scope: HostScope = Depends(access.host_scope)):
+        """요청자에게는 지정된 호스트에 설치된 제품과 그 설치만 보인다."""
+        row = repo.vulnerability_detail(cve_id, scope.host_ids)
         if row is None:
-            raise HTTPException(404, "CVE를 찾을 수 없습니다.")
-        if scope.host_ids is not None:  # 요청자에게는 지정된 호스트에 설치된 제품만 보인다
-            for match in row["matches"]:
-                for field in ("installations", "observed_installations"):
-                    match[field] = scope.filter(match[field])
-            row["matches"] = [match for match in row["matches"] if match["observed_installations"]]
+            raise HTTPException(404, _NOT_FOUND["vulnerability"])
         book = AssetService(repo).book()
         for match in row["matches"]:
-            for field in ("installations", "observed_installations"):
-                for installation in match[field]:
-                    asset = book.host_view(installation["host_id"])
-                    installation.update({key: asset[key] for key in
-                        ("asset_id", "asset_no", "primary_owner", "secondary_owner")})
+            for installation in (*match["installations"], *match["observed_installations"]):
+                asset = book.host_view(installation["host_id"])
+                installation.update({key: asset[key] for key in _OWNERSHIP})
         return row
 
     @router.put("/vulnerabilities/matches", dependencies=admin)
     def set_match(body: ProductMatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        if body.status == "affected_confirmed" and not body.affected_versions:
-            raise HTTPException(422, "영향을 확인한 정확한 설치 버전을 한 개 이상 입력하세요.")
-        if body.status != "affected_confirmed" and body.affected_versions:
-            raise HTTPException(422, "확정 영향 이외의 판정에는 영향 버전을 등록할 수 없습니다.")
-        principal = accounts.principal(_bearer(authorization))
-        if not principal or principal.get("kind") != "session" or principal.get("user_role") != "admin":
-            raise HTTPException(403, "개인 관리자 로그인 세션이 필요합니다.")
-        values = {k: getattr(body, k) for k in ("status", "evidence", "conditions", "affected_versions")}
-        try:
-            with accounts.admin(_bearer(authorization)):
-                previous = repo.get_vulnerability_match(body.cve_id, body.source, body.name, body.arch)
-                saved = repo.update_vulnerability_match(body.cve_id, body.source, body.name, body.arch, values,
-                    principal["user_id"], normalize_ts(clock()), body.expected_revision)
-                record("vulnerability.match", "vulnerability", f"{body.cve_id} {body.source}/{body.name}/{body.arch}",
-                       before={k: previous[k] for k in values} if previous else {}, after=values)
-                return saved
-        except KeyError as exc:
-            if str(exc) == "'CVE not found'":
-                raise HTTPException(404, "CVE를 찾을 수 없습니다.") from None
-            raise HTTPException(404, "설치 소프트웨어를 찾을 수 없습니다.") from None
-        except ConflictError:
-            raise HTTPException(409, "영향 판정이 다른 관리자로부터 변경되었습니다. 최신 근거를 다시 불러오세요.") from None
+        """판정을 저장한다. 상태와 버전이 자동 판정 그대로면 근거 문구만 저장하고 판정은 계속 자동으로 갱신된다."""
+        if reason := body.contradiction():
+            raise HTTPException(422, reason)
+        values = body.model_dump(include={"status", "evidence", "conditions", "affected_versions", "unaffected_versions"})
+        with personal_admin(authorization) as user_id:
+            return judged("vulnerability.match", body, record, lambda: repo.update_vulnerability_match(
+                *body.key, values, user_id, normalize_ts(clock()), body.expected_revision))
+
+    @router.post("/vulnerabilities/matches/revert", dependencies=admin)
+    def revert_match(body: RevertedMatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """사람이 남긴 판정과 문구를 지우고 자동 판정을 따르게 한다."""
+        with personal_admin(authorization) as user_id:
+            return judged("vulnerability.match.revert", body, record, lambda: repo.revert_vulnerability_match(
+                *body.key, user_id, normalize_ts(clock()), body.expected_revision))
 
     return router

@@ -59,9 +59,9 @@ def test_everything_is_received_before_the_single_judgement(repo, installed, job
     web.nvd.page_size = 2
     for n in range(2, 8):
         web.nvd.put(f"CVE-2026-000{n}", modified=clock())
-    steps, judge = [], repo.replace_automated_vulnerability_matches
-    monkeypatch.setattr(repo, "replace_automated_vulnerability_matches",
-                        lambda values, at, source: steps.append((source, len(web.nvd.requests), web.kev.requests)) or judge(values, at, source))
+    steps, judge = [], repo.replace_assessments
+    monkeypatch.setattr(repo, "replace_assessments",
+                        lambda source, values, at: steps.append((source, len(web.nvd.requests), web.kev.requests)) or judge(source, values, at))
     result = job().run(lambda detail: None)
     assert result.state == "ok" and result.error == ""
     assert steps == [("osv", 4, 1), ("nvd_cpe", 4, 1)], "NVD 를 네 쪽 받는 동안 판정하지 않고 끝에 한 번씩만 한다"

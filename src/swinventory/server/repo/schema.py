@@ -377,14 +377,16 @@ software_approvals = Table("software_approvals", metadata,
 Index("ix_software_approval_scope", software_approvals.c.source, software_approvals.c.name,
       software_approvals.c.arch, software_approvals.c.version, software_approvals.c.host_id, software_approvals.c.state)
 
-# CVE 원자료, CISA KEV 기준일, 신선도 상태, 제품별 근거 평가를 인벤토리와 분리해 보관한다.
+# 취약점 원자료, CISA KEV 기준일, 신선도 상태, 제품별 판정을 인벤토리와 분리해 보관한다. cve_id 에는 CVE 가 없는 공지의 번호도 들어간다.
 vulnerability_cves = Table("vulnerability_cves", metadata,
     Column("cve_id", String(32), primary_key=True), Column("description", Text, nullable=False, default=""),
     Column("published_at", _TS, nullable=True), Column("modified_at", _TS, nullable=True),
     Column("cvss_score", String(16), nullable=True), Column("cvss_severity", String(24), nullable=True),
+    Column("cvss_source", String(128), nullable=False, default=""),  # nvd 또는 점수를 빌려 온 공지 번호
     Column("cvss_metrics", Text, nullable=False, default="{}"), Column("nvd_status", String(32), nullable=False, default=""),
     Column("references", Text, nullable=False, default="[]"),
     Column("configurations", Text, nullable=False, default="[]"), Column("nvd_fetched_at", _TS, nullable=True),
+    Column("malicious", Boolean, nullable=False, default=False),  # 취약한 것이 아니라 공격용으로 올린 패키지
 )
 kev_entries = Table("kev_entries", metadata,
     Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), primary_key=True),
@@ -408,14 +410,32 @@ vulnerability_feed_status = Table("vulnerability_feed_status", metadata,
     Column("last_error", String(500), nullable=False, default=""), Column("data_version", Text, nullable=False, default=""),
     Column("records", Integer, nullable=False, default=0),
 )
+# 설치된 제품 버전마다 피드에 물은 기록. 행이 없으면 아직 묻지 않은 버전이다. 같은 답을 받은 버전들은 finding_set 하나를 함께 쓴다.
+vulnerability_lookups = Table("vulnerability_lookups", metadata,
+    Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
+    Column("version", String(256), nullable=False), Column("ecosystem", String(96), nullable=False),
+    Column("match_source", String(16), nullable=False),
+    Column("finding_set", Integer, nullable=True),
+    Column("otherwise", String(24), nullable=False),  # 걸리지 않은 취약점의 판정. 답을 다 받지 못했으면 '일치 없음'이 아니다
+    Column("checked_at", _TS, nullable=False),
+    PrimaryKeyConstraint("source", "name", "version", "ecosystem"),
+)
+Index("ix_vulnerability_lookups_set", vulnerability_lookups.c.finding_set)
+vulnerability_findings = Table("vulnerability_findings", metadata,
+    Column("finding_set", Integer, nullable=False),
+    Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), nullable=False),
+    Column("status", String(24), nullable=False), Column("grounds", Text, nullable=False),
+    PrimaryKeyConstraint("finding_set", "cve_id"),
+)
+Index("ix_vulnerability_findings_cve", vulnerability_findings.c.cve_id)
+# 사람의 판정(match_source=manual)과, 피드의 판정에 사람이 붙인 근거 문구(match_source=피드 이름).
 vulnerability_product_matches = Table("vulnerability_product_matches", metadata,
     Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("status", String(24), nullable=False),
     Column("evidence", String(2000), nullable=False), Column("conditions", String(1000), nullable=False, default=""),
-    Column("affected_versions", Text, nullable=False, default="[]"),
     Column("match_source", String(16), nullable=False, default="manual"),
-    Column("updated_by", String(32), ForeignKey("users.id"), nullable=True),  # 자동 판정에는 사람이 없다
+    Column("updated_by", String(32), ForeignKey("users.id"), nullable=True),
     Column("updated_at", _TS, nullable=False),
     Column("revision", Integer, nullable=False, default=1),
     PrimaryKeyConstraint("cve_id", "source", "name", "arch"),
@@ -424,7 +444,7 @@ vulnerability_match_events = Table("vulnerability_match_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True), Column("cve_id", String(32), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False), Column("arch", String(32), nullable=False),
     Column("old_status", String(24), nullable=True), Column("new_status", String(24), nullable=False),
-    Column("evidence", String(2000), nullable=False), Column("changed_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("evidence", String(2000), nullable=False), Column("changed_by", String(32), ForeignKey("users.id"), nullable=True),
     Column("changed_at", _TS, nullable=False),
 )
 vulnerability_match_versions = Table("vulnerability_match_versions", metadata,

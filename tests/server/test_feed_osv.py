@@ -1,25 +1,17 @@
 """OSV 동기화. 공지를 받아 두는 방법, 외부로 나가는 이름, 판정 결과를 확인한다."""
 import json
-from dataclasses import replace
+import tracemalloc
 
 import pytest
+from sqlalchemy import func, select
 
-from swinventory.common.models import OsInfo, PackageRecord
+from swinventory.common.models import PackageRecord
 from swinventory.server.feeds.fetcher import FeedError
+from swinventory.server.feeds.kev import KevFeed
 from swinventory.server.feeds.nvd import NvdFeed
 from swinventory.server.feeds.osv import OsvDisabled, OsvFeed
-from tests.server.conftest import make_snapshot
+from swinventory.server.repo import schema as S
 from tests.server.feed_fakes import FakeTimer, FakeWeb, unavailable
-
-SYSTEMS = {
-    "Debian:12": OsInfo("debian", "Debian GNU/Linux 12 (bookworm)", "12"),
-    "Debian:11": OsInfo("debian", "Debian GNU/Linux 11 (bullseye)", "11"),
-    "Ubuntu:22.04:LTS": OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04"),
-    "Ubuntu:23.10": OsInfo("debian", "Ubuntu 23.10", "23.10"),
-    "Rocky Linux:9": OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4"),
-    "AlmaLinux:8": OsInfo("rhel", "AlmaLinux 8.10 (Cerulean Leopard)", "8.10"),
-    "RHEL": OsInfo("rhel", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4"),
-}
 
 
 @pytest.fixture
@@ -27,16 +19,6 @@ def osv(clock):
     web = FakeWeb(clock)
     web.osv.web = web
     return web.osv
-
-
-@pytest.fixture
-def install(service, clock):
-    """배포판 서버 한 대를 만들고 패키지를 설치한다. 같은 이름으로 다시 부르면 목록을 바꾼다."""
-    def run(host_id, system, *packages):
-        clock.advance(minutes=1)
-        sources = {package.source for package in packages} | {"dpkg", "npm"}
-        service.ingest(replace(make_snapshot(host_id=host_id, at=clock(), packages=packages, sources=sorted(sources)), os=SYSTEMS[system]))
-    return run
 
 
 @pytest.fixture
@@ -51,6 +33,10 @@ def deb(name, version, *, of="", source_version=""):
     return PackageRecord("dpkg", name, version, "amd64", of or name, source_version)
 
 
+def rpm(name, version, *, of=""):
+    return PackageRecord("rpm", name, version, "x86_64", of, version if of else "")
+
+
 def npm(name, version):
     return PackageRecord("npm", name, version)
 
@@ -63,6 +49,21 @@ def judged(repo, name):
             if match["name"] == name:
                 found[cve_id] = (match["affected_versions"], match["needs_review_versions"])
     return found
+
+
+def on_hosts(repo, cve_id):
+    """취약점 하나의 서버별 판정."""
+    return {row["host_id"]: row["impact_status"] for match in repo.vulnerability_detail(cve_id)["matches"] for row in match["observed_installations"]}
+
+
+def on_tab(repo, host_id):
+    """서버의 소프트웨어 탭에 보이는 판정: 제품 → (판정, 취약점 수)."""
+    return {row["name"]: (row["impact_status"], row["impact_cve_count"]) for row in repo.host_software_summary(host_id, "2026-11-05T00:00:00.000000Z")}
+
+
+def score(repo, cve_id):
+    row = repo.vulnerability_detail(cve_id)
+    return row["cvss_score"], row["cvss_severity"], row["cvss_source"]
 
 
 def status(repo):
@@ -118,6 +119,118 @@ def test_only_advisories_naming_the_cve_are_given_as_evidence(repo, osv, install
     assert evidence["CVE-2024-1000"].endswith("조회: DEBIAN-CVE-2024-1000")
     assert evidence["CVE-2024-1003"].endswith("조회: DEBIAN-CVE-2024-1003, DSA-9")
     assert evidence["CVE-2024-1005"].endswith("DLA-6 외 3건")
+
+
+def test_kernel_advisories_cost_in_proportion_to_their_number(repo, osv, install, sync):
+    """커널 하나에 공지가 1만 건 넘게 걸리고, 같은 소스의 바이너리 패키지 여럿이 그 공지를 함께 쓴다."""
+    def cost(advisories, binaries):
+        install("h1", "Debian:12", *(deb(f"linux-part-{n}", "6.1.90-1", of="linux") for n in range(binaries)))
+        for n in range(len(osv.advisories), advisories):
+            osv.put(f"DEBIAN-CVE-2024-{10_000 + n}", ("Debian:12", "linux", "6.1.90-1"), upstream=[f"CVE-2024-{10_000 + n}"])
+        sync()  # 공지를 받아 두는 비용은 빼고 잰다
+        tracemalloc.start()
+        try:
+            assert sync().records == advisories
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        with repo._conn() as conn:
+            return peak, conn.scalar(select(func.count()).select_from(S.vulnerability_findings))
+
+    (small, stored), (large, twice), (_, shared) = cost(500, 2), cost(1000, 2), cost(1000, 40)
+    assert (stored, twice, shared) == (500, 1000, 1000), "패키지가 늘어도 같은 공지를 되풀이해 저장하지 않는다"
+    assert large < 2.5 * small, f"공지가 두 배일 때 메모리가 {large / small:.1f}배다"
+
+
+# ---- CVE 가 없는 공지와 심각도
+
+@pytest.mark.parametrize("advisory_id, fields, number", [
+    ("GHSA-jfh8-c2jp-5v3q", {}, "GHSA-jfh8-c2jp-5v3q"),
+    ("MAL-2024-1234", {}, "MAL-2024-1234"),
+    ("RUSTSEC-2024-0388", {"aliases": ["GHSA-jfh8-c2jp-5v3q"]}, "GHSA-jfh8-c2jp-5v3q"),
+    ("DRUPAL-CONTRIB-2024-001", {}, "DRUPAL-CONTRIB-2024-001"),
+    ("GHSA-jfh8-c2jp-5v3q", {"related": ["CVE-2024-1000"]}, "GHSA-jfh8-c2jp-5v3q"),  # GitHub 공지의 related 는 다른 취약점이다
+    ("GHSA-jfh8-c2jp-5v3q", {"aliases": ["CVE-2024-1000", "MAL-2024-1"]}, "CVE-2024-1000"),
+])
+def test_an_advisory_without_a_cve_keeps_its_own_number(repo, osv, install, sync, advisory_id, fields, number):
+    install("h1", "Debian:12", npm("left-pad", "1.0.0"))
+    osv.put(advisory_id, ("npm", "left-pad", "1.0.0"), **fields)
+    assert sync().records == 1
+    [row] = repo.list_vulnerabilities(impact_status="affected")[1]
+    assert (row["cve_id"], row["impact_status"], row["description"]) == (number, "confirmed", f"{advisory_id} 요약")
+    [match] = repo.vulnerability_detail(number)["matches"]
+    assert advisory_id in match["evidence"] and on_tab(repo, "h1") == {"left-pad": ("confirmed", 1)}
+
+
+@pytest.mark.parametrize("system, package, advisory_id, fields, found", [
+    ("Rocky Linux:9", "tzdata", "RLSA-2024:1610", {}, {"RLSA-2024:1610"}),
+    ("Rocky Linux:9", "tzdata", "RLSA-2024:1610", {"related": ["CVE-2024-1000", "CVE-2024-2000"]}, {"CVE-2024-1000", "CVE-2024-2000"}),
+    ("Rocky Linux:9", "tzdata", "RLSA-2024:1610", {"upstream": ["CVE-2024-1000"], "related": ["CVE-2024-2000"]}, {"CVE-2024-1000"}),
+    ("Rocky Linux:9", "tzdata", "RLBA-2024:1610", {}, set()),                                # 버그 수정 공지
+    ("AlmaLinux:8", "tzdata", "ALEA-2024:1610", {}, set()),                                  # 기능 추가 공지
+    ("AlmaLinux:8", "tzdata", "ALBA-2024:1610", {"upstream": ["CVE-2024-1000"]}, {"CVE-2024-1000"}),
+])
+def test_only_notices_about_a_flaw_become_vulnerabilities(repo, osv, install, sync, system, package, advisory_id, fields, found):
+    install("h1", system, rpm(package, "2024a-1", of=package))
+    osv.put(advisory_id, (system, package, "2024a-1"), **fields)
+    assert sync().records == len(found)
+    assert {row["cve_id"] for row in repo.list_vulnerabilities(impact_status="affected")[1]} == found
+
+
+def test_a_malicious_package_comes_before_everything_else(repo, osv, install, sync, clock):
+    install("h1", "Debian:12", npm("left-pad", "1.0.0"), npm("evil", "1.0.0"))
+    osv.put("GHSA-0000-0000-0001", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-4242"])
+    osv.put("MAL-2026-9", ("npm", "evil", "1.0.0"), aliases=["GHSA-ffff-ffff-ffff"])
+    osv.put("GHSA-ffff-ffff-ffff", ("npm", "evil", "1.0.0"), aliases=["MAL-2026-9"])
+    KevFeed(repo, clock, osv.web, FakeTimer(clock)).sync(lambda done, total: None)  # CVE-2026-4242 는 실제로 악용되는 취약점이다
+    assert sync().records == 2, "같은 패키지를 다룬 두 공지는 한 줄이다"
+    rows = repo.list_vulnerabilities(impact_status="affected")[1]
+    assert [(row["cve_id"], row["malicious"]) for row in rows] == [("MAL-2026-9", True), ("CVE-2026-4242", False)]
+    assert repo.vulnerability_overview()["malicious_count"] == 1
+
+
+V3, V4 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({"severity": [{"type": "CVSS_V3", "score": V3}]}, ("9.1", "CRITICAL", "GHSA-1")),
+    ({"severity": [{"type": "CVSS_V3", "score": V3}], "database_specific": {"severity": "HIGH"}}, ("9.1", "CRITICAL", "GHSA-1")),
+    ({"severity": [{"type": "CVSS_V4", "score": V4}], "database_specific": {"severity": "HIGH"}}, (None, "HIGH", "GHSA-1")),  # 점수 계산은 3 판만 안다
+    ({"database_specific": {"severity": "MODERATE"}}, (None, "MEDIUM", "GHSA-1")),
+    ({"severity": [{"type": "Ubuntu", "score": "negligible"}]}, (None, "LOW", "GHSA-1")),
+    ({"severity": [{"type": "Ubuntu", "score": "untriaged"}]}, (None, None, "")),
+    ({"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N"}]}, (None, None, "")),
+    ({}, (None, None, "")),
+])
+def test_severity_is_borrowed_from_the_advisory(repo, osv, install, sync, fields, expected):
+    install("h1", "Debian:12", npm("left-pad", "1.0.0"))
+    osv.put("GHSA-1", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-1000"], **fields)
+    sync()
+    assert score(repo, "CVE-2026-1000") == expected
+
+
+def test_a_score_shared_by_several_flaws_is_the_last_resort(repo, osv, install, sync):
+    install("h1", "Debian:12", deb("openssl", "3.0.11-1"))
+    query = ("Debian:12", "openssl", "3.0.11-1")
+    osv.put("DSA-1", query, upstream=["CVE-2024-1000", "CVE-2024-2000"], severity=[{"type": "CVSS_V3", "score": V3}])
+    osv.put("DEBIAN-CVE-2024-1000", query, upstream=["CVE-2024-1000"], severity=[{"type": "CVSS_V3", "score": V3.replace("C:H", "C:N")}])
+    sync()
+    assert score(repo, "CVE-2024-1000") == ("7.5", "HIGH", "DEBIAN-CVE-2024-1000")
+    assert score(repo, "CVE-2024-2000") == ("9.1", "CRITICAL", "DSA-1")
+
+
+def test_a_borrowed_score_gives_way_to_nvd(repo, osv, install, sync, clock):
+    install("h1", "Debian:12", npm("left-pad", "1.0.0"))
+    osv.put("GHSA-1", ("npm", "left-pad", "1.0.0"), aliases=["CVE-2026-1000"], severity=[{"type": "CVSS_V3", "score": V3}])
+    nvd = {"cve_id": "CVE-2026-1000", "description": "NVD", "published_at": None, "modified_at": None, "cvss_metrics": {}, "nvd_status": "Received",
+           "references": [], "configurations": []}
+    sync()
+    repo.upsert_nvd_vulnerabilities([{**nvd, "cvss_score": None, "cvss_severity": None}], clock().isoformat())
+    assert score(repo, "CVE-2026-1000") == ("9.1", "CRITICAL", "GHSA-1"), "NVD 가 아직 점수를 매기지 않았다"
+    repo.upsert_nvd_vulnerabilities([{**nvd, "cvss_score": "5.3", "cvss_severity": "MEDIUM"}], clock().isoformat())
+    assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd")
+    sync()
+    assert score(repo, "CVE-2026-1000") == ("5.3", "MEDIUM", "nvd") and repo.vulnerability_detail("CVE-2026-1000")["description"] == "NVD"
 
 
 # ---- 공지를 받아 두고 바뀐 것만 다시 받는다
@@ -338,18 +451,168 @@ def test_when_disabled_nothing_is_sent_and_nothing_stale_remains(repo, clock, os
     assert sync().records == 1 and osv.details == [], "다시 켜면 받아 둔 공지를 쓴다"
 
 
+# ---- 배포판마다 공지에 적는 이름이 다르다
+
+@pytest.mark.parametrize("system, package, asked", [
+    ("Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9", of="openssl"), {"openssl", "openssl-libs"}),  # 두 이름이 섞여 있다
+    ("Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9"), {"openssl-libs"}),
+    ("AlmaLinux:8", rpm("vim-minimal", "2:8.0.1763-19.el8", of="vim"), {"vim-minimal"}),                  # 소스 이름이 없는 공지가 있다
+    ("Debian:12", deb("libssl3", "3.0.11-1", of="openssl"), {"openssl"}),
+    ("Ubuntu:22.04:LTS", deb("libssl3", "3.0.2-0", of="openssl"), {"openssl"}),
+])
+def test_each_distribution_is_asked_with_the_names_its_advisories_use(osv, install, sync, system, package, asked):
+    install("h1", system, package)
+    sync()
+    assert {(place, version) for place, _, version in osv.queried} == {(system, package.version)}
+    assert {name for _, name, _ in osv.queried} == asked
+
+
+@pytest.mark.parametrize("name", ["openssl", "openssl-libs"])
+def test_rocky_advisories_match_by_either_name(repo, osv, install, sync, name):
+    install("h1", "Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9", of="openssl"))
+    osv.put("RLSA-2024:6783", ("Rocky Linux:9", name, "1:3.0.7-24.el9"), upstream=["CVE-2024-6119"])
+    sync()
+    assert judged(repo, "openssl-libs") == {"CVE-2024-6119": (["1:3.0.7-24.el9"], [])}
+
+
+@pytest.mark.parametrize("package, asked", [
+    (deb("linux-image-6.1.0-21-amd64", "6.1.90-1", of="linux-signed-amd64", source_version="6.1.90+1"), ("linux", "6.1.90-1")),
+    (deb("linux-image-6.1.0-21-arm64", "6.1.90-1", of="linux-signed-arm64", source_version="6.1.90+1"), ("linux", "6.1.90-1")),
+    (deb("linux-image-6.8.0-40-generic", "6.8.0-40.40", of="linux-signed", source_version="6.8.0-40.40"), ("linux", "6.8.0-40.40")),
+    (deb("linux-image-6.8.0-1014-aws", "6.8.0-1014.15", of="linux-signed-aws", source_version="6.8.0-1014.15"), ("linux-aws", "6.8.0-1014.15")),
+    (deb("linux-image-6.5.0-44-generic", "6.5.0-44.44~22.04.1", of="linux-signed-hwe-6.5", source_version="6.5.0-44.44~22.04.1"), ("linux-hwe-6.5", "6.5.0-44.44~22.04.1")),
+    (deb("linux-headers-6.1.0-21-amd64", "6.1.90-1", of="linux"), ("linux", "6.1.90-1")),
+    (deb("linux-signed-tools", "1.0", of="linux-signature-checker"), ("linux-signature-checker", "1.0")),
+])
+def test_a_signed_kernel_image_is_asked_as_the_original_source(repo, osv, install, sync, package, asked):
+    """실행 중인 커널 이미지는 서명용 소스에서 나오는데 공지는 원본 소스에만 있다."""
+    install("h1", "Debian:12", package)
+    osv.put("DEBIAN-CVE-2024-1086", ("Debian:12", *asked), upstream=["CVE-2024-1086"])
+    sync()
+    assert osv.queried == {("Debian:12", *asked)}
+    assert judged(repo, package.name) == {"CVE-2024-1086": ([package.version], [])}
+
+
+def test_a_binary_from_several_ubuntu_sources_is_confirmed_only_when_all_are_affected(repo, osv, install, sync):
+    install("h1", "Ubuntu:22.04:LTS", PackageRecord("dpkg", "linux-image-generic", "5.15.0-100.110", "amd64"))
+    osv.sources["linux-image-generic"] = ["linux-meta", "linux-meta-hwe"]
+    osv.put("USN-1", ("Ubuntu:22.04:LTS", "linux-meta", "5.15.0-100.110"), upstream=["CVE-2024-1000", "CVE-2024-2000"])
+    osv.put("USN-2", ("Ubuntu:22.04:LTS", "linux-meta-hwe", "5.15.0-100.110"), upstream=["CVE-2024-2000"])
+    sync()
+    assert judged(repo, "linux-image-generic") == {"CVE-2024-1000": ([], ["5.15.0-100.110"]), "CVE-2024-2000": (["5.15.0-100.110"], [])}
+
+
+def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, install, sync):
+    """데비안 공지는 소스 이름으로만 적혀 있다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
+    install("h1", "Debian:12", PackageRecord("dpkg", "libssl3", "3.0.11-1", "amd64"), PackageRecord("dpkg", "curl", "7.88-1", "amd64"))
+    osv.put("DSA-1", ("Debian:12", "curl", "7.88-1"), upstream=["CVE-2024-1000"])
+    sync()
+    assert on_tab(repo, "h1") == {"libssl3": ("not_assessed", 0), "curl": ("confirmed", 1)}
+
+
 # ---- 판정
 
-def test_a_version_is_confirmed_only_when_every_distribution_is_affected(repo, osv, install, sync):
+def test_the_same_version_is_judged_for_each_distribution(repo, osv, install, sync):
     package = deb("openssl", "3.0.11-1")
     install("h1", "Debian:12", package)
     install("h2", "Debian:11", package)
     osv.put("DSA-1", ("Debian:12", "openssl", "3.0.11-1"), upstream=["CVE-2024-1000", "CVE-2024-2000"])
     osv.put("DLA-1", ("Debian:11", "openssl", "3.0.11-1"), upstream=["CVE-2024-2000"])
     sync()
-    assert judged(repo, "openssl") == {"CVE-2024-1000": ([], ["3.0.11-1"]), "CVE-2024-2000": (["3.0.11-1"], [])}
+    assert on_hosts(repo, "CVE-2024-1000") == {"h1": "confirmed", "h2": "no_observed_match"}
+    assert on_hosts(repo, "CVE-2024-2000") == {"h1": "confirmed", "h2": "confirmed"}
     conditions = repo.vulnerability_detail("CVE-2024-2000")["matches"][0]["conditions"]
     assert "Debian:11, Debian:12" in conditions
+
+
+def test_distributions_that_are_never_asked_stay_unassessed(repo, osv, install, sync):
+    """로키 한 대를 조회했다고 같은 버전의 레드햇·아마존 리눅스가 안전해지는 것은 아니다."""
+    version = "1:3.0.7-24.el9"
+    for host_id, system in (("rocky", "Rocky Linux:9"), ("rhel", "RHEL"), ("amazon", "Amazon")):
+        install(host_id, system, rpm("openssl", version, of="openssl"), rpm("bash", "5.1.8-9.el9", of="bash"))
+    osv.put("RLSA-1", ("Rocky Linux:9", "openssl", version), upstream=["CVE-2024-1000"])
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"rocky": "confirmed", "rhel": "not_assessed", "amazon": "not_assessed"}
+    assert on_tab(repo, "rocky") == {"openssl": ("confirmed", 1), "bash": ("no_observed_match", 0)}
+    assert on_tab(repo, "rhel") == on_tab(repo, "amazon") == {"openssl": ("not_assessed", 0), "bash": ("not_assessed", 0)}
+    install("rocky", "Rocky Linux:9", rpm("openssl", "1:3.0.7-25.el9", of="openssl"))
+    install("rhel", "RHEL", rpm("openssl", "1:3.0.7-25.el9", of="openssl"))
+    sync()
+    assert on_tab(repo, "rocky") == {"openssl": ("no_observed_match", 0)} and on_tab(repo, "rhel") == {"openssl": ("not_assessed", 0)}
+    overview = repo.vulnerability_overview()
+    assert overview["unassessed_host_count"] == 2
+    assert overview["unassessed_systems"] == [{"os_name": "Amazon Linux 2023", "os_version": "2023", "host_count": 1},
+                                              {"os_name": "Red Hat Enterprise Linux 9.4 (Plow)", "os_version": "9.4", "host_count": 1}]
+
+
+def test_a_server_of_an_unknown_system_does_not_weaken_the_others(repo, osv, install, sync):
+    install("known", "Debian:12", deb("openssl", "3.0.11-1"))
+    install("unknown", "Unknown", deb("openssl", "3.0.11-1"))
+    osv.put("DSA-1", ("Debian:12", "openssl", "3.0.11-1"), upstream=["CVE-2024-1000"])
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"known": "confirmed", "unknown": "not_assessed"}
+    [row] = repo.list_vulnerabilities()[1]
+    assert (row["impact_status"], row["confirmed_host_count"], row["needs_review_host_count"]) == ("confirmed", 1, 0)
+
+
+def test_libraries_are_judged_the_same_on_every_system(repo, osv, install, sync):
+    install("known", "Debian:12", npm("lodash", "4.17.20"))
+    install("unknown", "Unknown", npm("lodash", "4.17.20"))
+    osv.put("GHSA-1", ("npm", "lodash", "4.17.20"), aliases=["CVE-2024-1000"])
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"known": "confirmed", "unknown": "confirmed"}
+
+
+def test_a_version_that_was_not_asked_about_waits_for_the_next_run(repo, osv, install, sync):
+    """취약한 버전을 다른 취약한 버전으로 올린 직후다. 묻지 않은 것을 '일치 없음'으로 보이면 안 된다."""
+    osv.put("GHSA-1", ("npm", "left-pad", "1.0.1"), ("npm", "left-pad", "1.0.2"), aliases=["CVE-2024-1000"])
+    install("h1", "Debian:12", npm("left-pad", "1.0.1"))
+    sync()
+    assert on_tab(repo, "h1") == {"left-pad": ("confirmed", 1)}
+
+    install("h1", "Debian:12", npm("left-pad", "1.0.2"))
+    assert on_tab(repo, "h1") == {"left-pad": ("pending", 1)} and on_hosts(repo, "CVE-2024-1000") == {"h1": "pending"}
+    [row] = repo.list_vulnerabilities(impact_status="affected")[1]
+    assert (row["impact_status"], row["host_count"], row["pending_host_count"]) == ("pending", 1, 1)
+    assert repo.vulnerability_overview()["pending_host_count"] == 1
+    sync()
+    assert on_tab(repo, "h1") == {"left-pad": ("confirmed", 1)}
+
+    install("h1", "Debian:12", npm("left-pad", "2.0.0"))
+    assert on_tab(repo, "h1") == {"left-pad": ("pending", 1)}
+    sync()
+    assert on_tab(repo, "h1") == {"left-pad": ("no_observed_match", 0)} and repo.list_vulnerabilities(impact_status="affected")[0] == 0
+    assert repo.vulnerability_overview()["pending_host_count"] == 0
+
+
+def test_a_refused_release_is_unassessed_and_the_rest_is_judged(repo, osv, install, sync):
+    install("h1", "Debian:12", deb("curl", "8.2.1-1"))
+    install("h2", "Ubuntu:23.10", deb("curl", "8.2.1-1"))
+    osv.put("DSA-1", ("Debian:12", "curl", "8.2.1-1"), upstream=["CVE-2024-1000"])
+    osv.unknown = {"Ubuntu:23.10"}
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"h1": "confirmed", "h2": "not_assessed"}
+    assert repo.vulnerability_overview()["unassessed_systems"] == [{"os_name": "Ubuntu 23.10", "os_version": "23.10", "host_count": 1}]
+
+
+def test_a_product_waits_while_one_of_its_advisories_cannot_be_read(repo, osv, install, sync):
+    query = ("Debian:12", "openssl", "3.0.11-1")
+    install("h1", "Debian:12", deb("openssl", "3.0.11-1"))
+    osv.put("DSA-1", query, upstream=["CVE-2024-1000"])
+    osv.broken["DSA-1"] = FeedError("없음", status=404)
+    sync()
+    assert on_tab(repo, "h1") == {"openssl": ("pending", 0)} and repo.vulnerability_overview()["pending_host_count"] == 1
+    osv.broken.clear()
+    sync()
+    assert on_tab(repo, "h1") == {"openssl": ("confirmed", 1)}
+
+
+def test_excluded_and_disabled_lookups_are_not_shown_as_safe(repo, clock, osv, install, sync):
+    install("h1", "Debian:12", npm("@corp/app", "1.0.0"), npm("lodash", "4.17.21"))
+    sync(exclude=("@corp/*",))
+    assert on_tab(repo, "h1") == {"@corp/app": ("not_assessed", 0), "lodash": ("no_observed_match", 0)}
+    OsvDisabled(repo, clock).sync(lambda done, total: None)
+    assert on_tab(repo, "h1") == {"@corp/app": ("not_assessed", 0), "lodash": ("not_assessed", 0)}
 
 
 def test_the_same_package_on_more_servers_is_not_more_work(repo, install):
@@ -419,8 +682,9 @@ def test_what_a_person_decided_is_left_alone(repo, osv, install, sync, clock):
     repo.create_user(dict(id=admin, username="alice", password_hash="-", role="admin", active=True, generation=1, failed_logins=0,
                           locked_until=0, created_at=clock().isoformat()))
     values = {"status": "not_affected", "evidence": "취약한 기능을 끔", "conditions": "", "affected_versions": []}
-    repo.update_vulnerability_match("CVE-2024-1000", "dpkg", "openssl", "amd64", values, admin, clock().isoformat(), 1)
-    assert sync().records == 1
+    product = ("CVE-2024-1000", "dpkg", "openssl", "amd64")
+    repo.update_vulnerability_match(*product, values, admin, clock().isoformat(), repo.get_vulnerability_match(*product)["revision"])
+    assert sync().records == 2, "피드가 찾은 것은 그대로 세어 사람의 판정과 견줄 수 있게 한다"
     match = repo.get_vulnerability_match("CVE-2024-1000", "dpkg", "openssl", "amd64")
     assert (match["status"], match["match_source"], match["updated_by"]) == ("not_affected", "manual", admin)
     assert judged(repo, "openssl") == {"CVE-2024-1000": ([], []), "CVE-2024-2000": (["3.0.11-1"], [])}
