@@ -222,3 +222,9 @@ def ctr(name="app", image="nginx:1.25", *, cid=None, state="running", pod="", na
 
 def k8s(cluster="a" * 64, api="https://10.0.0.1:6443", version="v1.29.3", runtime="containerd"):
     return K8sNodeInfo(cluster, api, version, runtime)
+
+
+@pytest.fixture
+def file_repo(repo, tmp_path):
+    """동시 요청 시험용. 인메모리 SQLite 는 연결 하나를 스레드가 함께 써서 한 요청이 다른 요청의 트랜잭션을 되돌린다."""
+    return repo if TEST_DB_URL else SqlInventoryRepository.from_url(f"sqlite:///{tmp_path / 'server.db'}")
