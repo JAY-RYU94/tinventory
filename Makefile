@@ -48,7 +48,7 @@ windows-publish: ## windows-agent/artifacts/win-x64/swinventory-agent.exe (self-
 windows-e2e:     ## C# 클라이언트 ↔ 실제 서버, Linux 트리밍 바이너리 doctor 실행 검증
 	scripts/e2e_windows_agent.sh
 
-pwsh-image:      ## install.ps1 의 다운로드·해시 검증 테스트용 PowerShell 이미지(swinv-pwsh)
+pwsh-image:      ## install.ps1 을 실제로 실행하는 시험용 PowerShell 이미지(swinv-pwsh)
 	docker build -t swinv-pwsh -f tests/tools/pwsh.Dockerfile tests/tools
 ansible-e2e:     ## Ansible 역할 ↔ 실제 Linux 컨테이너(SSH) 배포·멱등·제거 검증
 	scripts/e2e_ansible.sh
