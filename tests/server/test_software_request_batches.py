@@ -8,6 +8,7 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.base import ConflictError
 from swinventory.server.repo.schema import software_request_batches, software_requests
 from swinventory.server.repo.sql import SqlInventoryRepository
+from tests.server.access import create_user
 from tests.server.conftest import make_snapshot
 from tests.server.test_api import AD, ING, RD
 
@@ -22,10 +23,7 @@ def client(repo, clock):
 
 
 def _user(client, username: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD,
-        json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, username: str) -> dict:

@@ -12,8 +12,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.responses import JSONResponse
+from starlette.middleware.exceptions import ExceptionMiddleware
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from swinventory.server.agents import AgentCatalog
 from swinventory.server.ai.config import AiConfigStore
@@ -39,9 +41,12 @@ from swinventory.server.assets import AssetService
 from swinventory.server.audit import AuditTrail
 from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.enrollment import HostEnrollment
+from swinventory.server.errors import CodedError, coded_error_handler
 from swinventory.server.mcp import install_mcp
 from swinventory.server.openapi import configure_openapi
-from swinventory.server.middleware import BodySizeLimitMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware
+from swinventory.server.middleware import (
+    BodyGateMiddleware, LingeringCloseMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware, body_rules,
+)
 from swinventory.server.overview import InventorySection, Overview
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
@@ -57,12 +62,11 @@ WEB_DIR = Path(__file__).parent / "web"
 
 
 class InventoryApp(FastAPI):
-    """본문 상한 미들웨어를 ServerErrorMiddleware 바깥에 둔다(그 안쪽에서는 413 이 500 으로 바뀐다)."""
-
-    max_body_bytes: int = 32 * 1024 * 1024
+    """모든 응답에 적용할 층은 FastAPI 가 500 을 만드는 층보다 바깥에 둔다."""
 
     def build_middleware_stack(self):  # noqa: ANN201
-        return RejectNulMiddleware(BodySizeLimitMiddleware(super().build_middleware_stack(), self.max_body_bytes))
+        app = LingeringCloseMiddleware(super().build_middleware_stack())
+        return SecurityHeadersMiddleware(app, docs_paths={self.docs_url, self.redoc_url})
 
 
 def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
@@ -89,7 +93,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     policy_store = KernelPolicyStore(repo, clock)
     ai_store = AiConfigStore(repo, box, env, settings.ai_endpoint_allowlist, clock)
     reports = ReportService(repo, ai_store, policy_store.load, llm_factory, clock, settings.stale_after_hours)
-    accounts = Accounts(repo, clock, box, env)
+    accounts = Accounts(repo, clock, box, env, settings.require_mfa)
     auth = Authenticator(settings, accounts)
     accounts.legacy_roles = auth.static_roles_of
     app = InventoryApp(title="swinventory", version="0.1.0",
@@ -100,8 +104,6 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         redoc_url="/redoc" if api_docs_enabled else None,
         openapi_url="/openapi.json" if api_docs_enabled else None,
         swagger_ui_parameters={"persistAuthorization": False})
-    app.max_body_bytes = settings.max_body_bytes
-    app.add_middleware(SecurityHeadersMiddleware)
 
     def include_router(router):
         # 포함 전에 설정해야 지연 라우터를 쓰는 FastAPI에서도 문서 계약이 유지된다.
@@ -125,6 +127,13 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         log.warning("%s %s: %s", request.method, request.url.path, exc, exc_info=exc)
         return JSONResponse(status_code=503, headers={"Retry-After": "30"},
                             content={"detail": "DB 가 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."})
+
+    app.add_exception_handler(CodedError, coded_error_handler)
+    # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 응답으로 바꾼다. 그 바깥에서 던지면 모두 500 이 된다.
+    app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes))
+    app.add_middleware(RejectNulMiddleware)
+    app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, CodedError: coded_error_handler, RepositoryError: repository_error})
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxies))
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict:

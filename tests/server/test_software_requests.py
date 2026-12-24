@@ -4,10 +4,11 @@ from fastapi.testclient import TestClient
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
+from tests.server.access import create_user
 from tests.server.test_api import AD, ING, RD
 from tests.server.conftest import make_snapshot
 
-PASSWORD = "long-test-password-2026"
+PASSWORD = "software-approval-test-2026"
 KEY = "software-request-test-key-" + "x" * 40
 
 
@@ -18,9 +19,7 @@ def client(repo, clock):
 
 
 def _user(client, username: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD, json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, username: str) -> dict:

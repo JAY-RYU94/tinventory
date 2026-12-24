@@ -6,8 +6,9 @@ from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.timeutil import normalize_ts
 from swinventory.server.repo.schema import software_approvals
+from tests.server.access import create_user
 from tests.server.conftest import make_snapshot, hw
-from tests.server.test_api import AD, ING, RD
+from tests.server.test_api import ING, RD
 
 PASSWORD = "v4-projection-test-password"
 JWT_KEY = "v4-projection-test-key-" + "q" * 40
@@ -19,10 +20,7 @@ def _client(repo, clock):
 
 
 def _user(client, name: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD,
-        json={"username": name, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, name, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, name: str) -> dict:

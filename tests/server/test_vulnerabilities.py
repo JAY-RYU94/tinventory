@@ -7,8 +7,9 @@ from sqlalchemy import inspect, text
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.vulnerabilities import KEV_URL, NVD_URL, VulnerabilityFeedService
+from tests.server.access import create_user
 from tests.server.conftest import make_snapshot
-from tests.server.test_api import AD, ING, RD
+from tests.server.test_api import ING, RD
 
 PASSWORD = "vulnerability-test-password"
 KEY = "vulnerability-test-key-" + "y" * 40
@@ -58,10 +59,7 @@ def _client(repo, clock):
 
 
 def _user(client, username, role):
-    response = client.post("/v1/users", headers=AD,
-        json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _session(client, username):

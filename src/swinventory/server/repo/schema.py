@@ -248,22 +248,30 @@ users = Table("users", metadata,
     Column("id", String(32), primary_key=True), Column("username", String(64), nullable=False, unique=True),
     Column("password_hash", Text, nullable=False), Column("role", String(16), nullable=False),
     Column("active", Boolean, nullable=False), Column("generation", Integer, nullable=False),
-    Column("failed_logins", Integer, nullable=False), Column("locked_until", Integer, nullable=False),
+    Column("must_change_password", Boolean, nullable=False, default=False),  # 관리자가 정해 준 비밀번호를 아직 바꾸지 않았다
+    Column("previous_password_hash", Text),  # 본인이 바로 전에 쓰던 비밀번호
+    Column("mfa_secret", Text),              # 인증 앱과 나눈 비밀(암호문). mfa_enabled_at 이 비어 있으면 등록하는 중이다
+    Column("mfa_enabled_at", _TS),
+    Column("mfa_last_step", Integer, nullable=False, default=0),  # 마지막으로 쓴 코드의 시각 단계. 그때까지의 코드는 다시 받지 않는다
+    Column("mfa_recovery_codes", Text, nullable=False, default="[]"),  # 남은 복구 코드의 해시(JSON 목록)
     Column("created_at", _TS, nullable=False))
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=True),
     Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
-    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),
+    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),  # 로그인(session)이면 브라우저 이름
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
+    Column("address", String(64), nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
     Column("created_at", _TS, nullable=False),
     Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
     Column("revoked", Boolean, nullable=False),
     Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
     Column("last_used_at", _TS))
 Index("ix_access_tokens_host", access_tokens.c.host_id)
+# 비밀번호 확인에 실패한 횟수. key 는 세는 단위(주소, 사용자와 주소 …)의 해시, subject 는 사용자 ID 의 해시(사용자와 무관하면 빈 값)다.
 login_attempts = Table("login_attempts", metadata,
-    Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+    Column("key", String(64), primary_key=True), Column("subject", String(64), nullable=False, default=""),
+    Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
 
 # 관리자가 지정한 업무용 분류가 자동 수집된 패키지 유형보다 우선한다.
 software_preapprovals = Table("software_preapprovals", metadata,

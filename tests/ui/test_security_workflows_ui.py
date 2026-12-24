@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import pytest
+from tests.server.access import TEMPORARY, first_login
 from tests.ui.browser import choose_grid_option, launch_chromium
 
 pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
@@ -29,8 +30,8 @@ from swinventory.server.vulnerabilities import VulnerabilityFeedService  # noqa:
 
 ADMIN_TOKEN = "security-ui-admin-token"
 READ_TOKEN = "security-ui-read-token"
-ADMIN_PASSWORD = "Security-UI-Admin!234"
-REQUEST_PASSWORD = "Security-UI-Request!234"
+ADMIN_PASSWORD = "Review-Desk-River!234"
+REQUEST_PASSWORD = "Asking-Desk-River!234"
 HOST_ID = "ab" * 16
 PRODUCT = "corp-tool"
 CVE_ID = "CVE-2026-12345"
@@ -60,14 +61,14 @@ def app_site(tmp_path_factory):
     with TestClient(setup_app) as client:
         headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
         created_admin = client.post("/v1/users", headers=headers,
-            json={"username": "ui-admin", "password": ADMIN_PASSWORD, "role": "admin"})
+            json={"username": "ui-admin", "password": TEMPORARY, "role": "admin"})
         assert created_admin.status_code == 201, created_admin.text
         created_requester = client.post("/v1/users", headers=headers,
-            json={"username": "ui-requester", "password": REQUEST_PASSWORD, "role": "request"})
+            json={"username": "ui-requester", "password": TEMPORARY, "role": "request"})
         assert created_requester.status_code == 201, created_requester.text
-        admin_session = client.post("/v1/auth/login", json={"username": "ui-admin", "password": ADMIN_PASSWORD}).json()["access_token"]
-        request_session = client.post("/v1/auth/login", json={"username": "ui-requester", "password": REQUEST_PASSWORD}).json()["access_token"]
-        admin_headers = {"Authorization": f"Bearer {admin_session}"}
+        admin_headers = first_login(client, "ui-admin", ADMIN_PASSWORD)
+        admin_session = admin_headers["Authorization"].removeprefix("Bearer ")
+        request_session = first_login(client, "ui-requester", REQUEST_PASSWORD)["Authorization"].removeprefix("Bearer ")
         parent_asset = client.post("/v1/assets", headers=headers, json={"asset_no": "UI-PHYS-01", "kind": "physical", "hostname": "physical-ui"})
         assert parent_asset.status_code == 201, parent_asset.text
         vm_asset = client.post("/v1/assets", headers=headers, json={"asset_no": "UI-VM-01", "kind": "virtual", "hostname": "ui01.corp.example",
