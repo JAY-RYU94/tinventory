@@ -1,5 +1,5 @@
 import { AssetCsvImportDialog } from "./asset-csv-import";
-import { assetDetail } from "./asset-detail-routes";
+import { viewAssetDetail } from "./asset-detail-routes";
 import { AssetEditor } from "./asset-editor";
 import { assetLink, assetOwnerCell, hostColumn, hostLink } from "./cells";
 import { AdminNote } from "./form-controls";
@@ -9,12 +9,12 @@ import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery, withFor
 import { unsavedAsset } from "./screen-state";
 import { ADMIN_ONLY, adminOnlyReason, api, download, isAdmin } from "./session";
 import { GridSelect } from "./ui-table";
-import { Icon, showDialog } from "./workspace";
+import { closeDialog, Icon, showDialog } from "./workspace";
 
 export async function viewAssets(rest, q, alive) {
   if (rest[0] === "new") return assetForm(null, q, alive);
   if (rest[0] && rest[1] === "edit") return assetForm(rest[0], q, alive);
-  if (rest[0]) return assetDetail(rest[0], q);
+  if (rest[0]) return viewAssetDetail(rest[0], q);
   const st = { kind: q.get("kind") || "", status: q.get("status") || "", q: q.get("q") || "" };
   const saved = q.get("saved") === "1";
   const imported = q.get("imported") === "1";
@@ -45,7 +45,7 @@ export async function viewAssets(rest, q, alive) {
     onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget}
       submit={(payload) => api("/v1/assets/import", { method: "POST", body: JSON.stringify(payload) })}
       onClose={(value) => {
-        showDialog(null);
+        closeDialog();
         if (value === "imported") location.hash = hashOf("#/assets", { ...st, imported: "1" });
       }} />)}>CSV 가져오기</button>;
   const columns = [
