@@ -193,8 +193,7 @@ def test_nothing_starts_when_the_request_cannot_be_recorded(serve, repo, monkeyp
         raise RuntimeError("감사 기록 실패")
 
     monkeypatch.setattr(repo, "add_audit", broken)
-    with pytest.raises(RuntimeError):
-        client.post("/v1/vulnerabilities/sync", headers=admin)
+    assert client.post("/v1/vulnerabilities/sync", headers=admin).status_code == 500
     monkeypatch.undo()
     assert started == [] and client.get("/v1/vulnerability-feeds", headers=admin).json()["job"] is None
     assert client.post("/v1/vulnerabilities/sync", headers=admin).json()["started"] is True

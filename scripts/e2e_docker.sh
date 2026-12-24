@@ -19,12 +19,7 @@ spooled() { on "$1" runuser -u swinventory -- python3 -c "import sqlite3; print(
 events() { get "/v1/events?limit=1000&type=$1" | field "sorted(((e['hostname'], e['subject_key'], e['old_value'], e['new_value']) for e in d), key=str)"; }
 listen() {   # 이름 포트 주소   받을 준비가 될 때까지 기다린다
   docker exec -d "$RUN-$1" sh -c "echo \$\$ >/run/port-$2; exec python3 -m http.server $2 --bind $3"
-  quiet on "$1" python3 -c "
-import socket, time
-for _ in range(100):
-    if socket.socket().connect_ex(('127.0.0.1', $2)) == 0: break
-    time.sleep(0.1)
-else: raise SystemExit('포트 $2 가 열리지 않는다')"
+  quiet within 300 on "$1" python3 -c "import socket; socket.create_connection(('127.0.0.1', $2)).close()"
 }
 
 echo "서버 이미지를 만들고 서버를 띄웁니다. 처음에는 몇 분 걸립니다."
@@ -86,7 +81,7 @@ says "  이유를 알린다" "does not match the SHA-256 in this command. Nothin
 exits 1 "에이전트가 명령의 해시와 다르면 설치하지 않는다" on debian sh -c "${COMMAND/$AGENT_SHA/$ZEROS}"
 says "  이유를 알린다" "에이전트의 SHA-256 이 다릅니다"
 check "거절한 설치는 서버에 아무것도 남기지 않는다" on debian sh -c '! id swinventory && [ ! -e /usr/local/lib/swinventory ] && [ ! -e /etc/swinventory ]'
-same "거절한 설치는 토큰도 받지 않는다" 0 "$(admin /v1/tokens | field "len(d)")"
+same "거절한 설치는 토큰도 받지 않는다" 0 "$(admin /v1/tokens | field "d['total']")"
 
 echo "--- 설치"
 check "[ubuntu] 서버가 만든 명령을 그대로 실행해 설치하고 첫 수집을 보낸다" on ubuntu sh -c "$COMMAND"
@@ -95,10 +90,11 @@ check "[rocky] 내려받은 파일로 설치한다" on rocky sh /root/install.sh
   --pyz /root/agent.pyz --sha256 "$AGENT_SHA" --dmi-serial-file /root/serial
 same "서버 3대가 등록된다" "debian rocky ubuntu" "$(get /v1/hosts | field "' '.join(sorted(h['hostname'] for h in d))")"
 same "첫 수집은 기준선이라 이벤트가 없다" 0 "$(get /v1/events | field "len(d)")"
-same "서버마다 자기에게만 쓰는 수집 토큰을 받는다" "$(get /v1/hosts | field "sorted(h['host_id'] for h in d)")" "$(admin /v1/tokens | field "sorted(t['host_id'] for t in d)")"
+same "서버마다 자기에게만 쓰는 수집 토큰을 받는다" "$(get /v1/hosts | field "sorted(h['host_id'] for h in d)")" "$(admin /v1/tokens | field "sorted(t['host_id'] for t in d['items'])")"
 for n in $HOSTS; do
   same "[$n] 모든 수집기가 성공한다" "{}" "$(detail "$n" | field "d['host']['last_errors']")"
   check "[$n] 등록 토큰과 임시 폴더를 남기지 않는다" no_enrollment_leftovers "$n"
+  check "[$n] 수집 계정은 시스템 계정이다" on "$n" sh -c '[ "$(id -u swinventory)" -lt 1000 ]'
   same "[$n] 토큰과 설정은 에이전트 계정만 읽을 수 있다" "640 root:swinventory 640 root:swinventory 600 swinventory:swinventory" \
     "$(on "$n" stat -c '%a %U:%G' /etc/swinventory/token /etc/swinventory/agent.json /var/lib/swinventory/spool.db | paste -sd ' ' -)"
 done
@@ -108,7 +104,7 @@ quiet on debian mv /etc/swinventory/token /root/token.lost
 exits 4 "[debian] 쓰고 있는 토큰이 있는 서버는 다시 등록하지 않는다" on debian sh -c "$COMMAND"
 says "  관리자가 할 일을 알린다" "이 서버의 수집 토큰을 회수한 뒤"
 quiet on debian mv /root/token.lost /etc/swinventory/token
-token_id=$(admin /v1/tokens | field "next(t['id'] for t in d if t['host_id'] == '$(host_id debian)')")
+token_id=$(admin "/v1/tokens?host_id=$(host_id debian)" | field "d['items'][0]['id']")
 quiet admin "/v1/tokens/$token_id" -X DELETE
 exits 6 "[debian] 회수한 토큰으로는 수집하지 못한다" agent debian collect
 check "[debian] 회수한 뒤에는 같은 명령으로 다시 등록한다" on debian sh -c "$COMMAND --dmi-serial-file /root/serial"

@@ -1,7 +1,8 @@
-"""uvicorn 진입점: uvicorn swinventory.server.main:create_app_from_env --factory --no-proxy-headers
+"""uvicorn 진입점: uvicorn swinventory.server.main:create_app_from_env --factory --no-proxy-headers --no-access-log
 
 환경변수의 이름·기본값·허용 범위는 config.py 의 ServerConfig 가 정의한다.
 프록시 뒤의 접속 주소는 앱이 SWINV_TRUSTED_PROXIES 로 정하므로 uvicorn 의 해석은 끈다.
+uvicorn 의 접근 로그는 주소의 쿼리까지 적으므로 끈다. 로그의 형식과 접근 로그(logs.py)는 serve 명령이 켠다.
 """
 from __future__ import annotations
 

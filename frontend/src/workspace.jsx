@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
@@ -32,6 +32,18 @@ const roleLabels = {
 
 export function Icon({ name }) {
   return <svg className="icon" aria-hidden="true" focusable="false"><use href={`/icons.svg#${name}`} /></svg>;
+}
+
+export const SCREEN_BROKEN = "화면을 표시하지 못했습니다. 다시 시도해도 같으면 관리자에게 알려 주세요.";
+const ScreenError = ({ message, retry }) => <>
+  <div className="error" role="alert">{message}</div><button type="button" onClick={retry}>다시 시도</button>
+</>;
+
+// 화면이나 창을 그리다 난 오류가 메뉴까지 지우지 않게 한다. 다음 화면은 '불러오는 중'을 거쳐 새로 만들어지므로 오류가 남지 않는다.
+class ScreenBoundary extends Component {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  render() { return this.state.broken ? <ScreenError message={SCREEN_BROKEN} retry={this.props.retry} /> : this.props.children; }
 }
 
 function Brand() {
@@ -206,9 +218,8 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
         <main id="app" className="app-content" tabIndex={-1} ref={main}>
           {view.login && <Login key={view.login.id} {...view.login} />}
           {view.loading && <div className="muted" role="status">불러오는 중…</div>}
-          {view.error && <><div className="error" role="alert">불러오지 못했습니다: {view.error}</div><button type="button" onClick={retry}>다시 시도</button></>}
-          {view.element}
-          {dialog}
+          {view.error && <ScreenError message={view.error} retry={retry} />}
+          {view.element && <ScreenBoundary retry={retry}>{view.element}{dialog}</ScreenBoundary>}
         </main>
       </div>
     </div>

@@ -8,7 +8,7 @@ import {
   ASSET_STATUS, assetStatusBadge, assetStatusLabel, badge, flagBadges, KIND, kindBadge, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
 import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
-import { unsavedAsset } from "./screen-state";
+import { formDrafts, unsavedAsset } from "./screen-state";
 import { ADMIN_ONLY, adminOnlyReason, api, download, isAdmin } from "./session";
 import { GridSelect } from "./ui-table";
 import { closeDialog, Icon, showDialog } from "./workspace";
@@ -128,9 +128,11 @@ async function assetForm(id, q, alive) {
   return <AssetEditor asset={asset} title={title} back={back} backLabel={explicitBack ? "← 돌아가기" : "← 자산 목록"}
     kindUnclear={kindUnclear} hosts={hosts} physical={physical.filter((item) => item.asset && String(item.asset.id) !== String(id))}
     collected={collected}
-    registerDraft={(isDirty) => {
-      const guard = { hash: location.hash, isDirty };
+    kept={formDrafts.get(location.hash)}
+    registerDraft={(form) => {
+      const guard = { hash: location.hash, ...form };
       unsavedAsset.current = guard;
+      formDrafts.delete(guard.hash);
       return () => { if (unsavedAsset.current === guard) unsavedAsset.current = null; };
     }}
     getLatest={id ? () => api(path) : null}

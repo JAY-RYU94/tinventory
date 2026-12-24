@@ -30,6 +30,16 @@ def test_golden_snapshot_is_accepted_by_server_model():
     IngestSnapshot.model_validate(golden)
 
 
+def test_golden_snapshots_are_what_the_current_agent_writes():
+    """필드를 더하면 예시에도 더한다. 옛 에이전트의 모양은 *-legacy 만 보여 준다."""
+    from swinventory.common.models import Snapshot
+
+    not_on_windows = {"containers": [], "k8s": None}
+    for name in ("snapshot.debian.json", "snapshot.debian.containers.json"):
+        golden = json.loads((SCHEMA.parent / "golden" / name).read_text(encoding="utf-8"))
+        assert Snapshot.from_dict(golden).to_dict() == not_on_windows | golden, name
+
+
 def test_legacy_v1_snapshot_without_network_sections_is_still_accepted():
     """네트워크 수집이 없던 에이전트(0.1.x)가 먼저 배포돼 있어도 서버가 받아야 한다 — 서버를 먼저 올리고 에이전트를 점진 교체한다."""
     from swinventory.server.api.models import IngestSnapshot

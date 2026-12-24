@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from typing import Any, Callable, Sequence
 
+from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server import containerview
 from swinventory.server.assets import AssetService
 from swinventory.server.netview import annotate_port, ip_conflicts
@@ -57,7 +58,7 @@ class InventorySection(OverviewSection):
         repo, policy, book = self._repo, self._load_policy(), self._assets.book()
         data = repo.overview(normalize_ts(now - timedelta(hours=self._stale_after_hours)))
         self._assets.annotate(data["recent_events"], book)
-        ports = [annotate_port(row) for row in repo.list_ports()]
+        ports = [annotate_port(row) for row in repo.list_ports(ports=NOTABLE_PORTS)]
         kernels = [policy.evaluate(host).compliant for host in repo.kernel_hosts()] if policy.active else []
         return {
             **data,

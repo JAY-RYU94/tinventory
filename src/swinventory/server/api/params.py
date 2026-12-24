@@ -19,7 +19,7 @@ def parse_tags(tag: list[str]) -> dict[str, str]:
     for item in tag:
         key, sep, value = item.partition(":")
         if not sep or not key:
-            raise HTTPException(422, "tag 는 key:value 형식이어야 한다")
+            raise HTTPException(422, "tag 는 이름:값 형식으로 적으세요(예: env:prod).")
         out[key] = value
     return out
 

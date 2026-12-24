@@ -13,7 +13,7 @@ const softwareOptions = {
 };
 const approval = { active: "승인됨", not_active: "미승인", not_required: "대상 제외", classification_required: "분류 확인 필요" };
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
-const impacts = { confirmed: 0, needs_review: 1, not_assessed: 2, no_observed_match: 3, not_affected: 4 };
+const impacts = { confirmed: 0, needs_review: 1, pending: 2, no_observed_match: 3, not_affected: 4, not_assessed: 5 };
 
 const detailHref = (hostId, row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash });
 
@@ -51,13 +51,13 @@ function softwareColumns(hostId, onPreapproved) {
         return statusAccess ? <span className="workflow-state">요청 없음</span>
           : <span className="workflow-state" title="요청 이력은 권한 범위에 따라 표시됩니다.">—</span>;
       } },
-    { title: "취약점 영향", cls: "software-impact", sort: (row) => impacts[row.impact_status] ?? 5,
+    { title: "취약점 영향", cls: "software-impact", sort: (row) => impacts[row.impact_status] ?? 6,
       render: (row) => {
         const label = impactLabel(row.impact_status);
         const state = row.impact_status === "confirmed" ? " is-confirmed" : "";
         if (!(row.impact_cve_count > 0)) return <span className={`workflow-impact${state}`}>{label}</span>;
         const params = new URLSearchParams({
-          impact: "all", host: hostId, product_source: row.source || "", product_name: row.name || "",
+          impact: row.impact_status, host: hostId, product_source: row.source || "", product_name: row.name || "",
           product_arch: row.arch || "", product_version: row.version || "",
         });
         const count = `연결된 CVE ${row.impact_cve_count}건`;

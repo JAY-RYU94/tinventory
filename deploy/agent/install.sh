@@ -221,16 +221,12 @@ fi
 
 # --- 확인과 준비(설치된 것은 아직 바꾸지 않는다) -----------------------------------
 
-if id -u "$USER_NAME" >/dev/null 2>&1; then require_agent_account; fi
 command -v runuser >/dev/null 2>&1 || die "runuser 명령이 없습니다. util-linux 패키지를 설치한 뒤 다시 실행하세요."
 find_python
 "$PYTHON" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||
   die "$PYTHON 은 Python $("$PYTHON" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])') 입니다. 3.9 이상을 설치하고 --python 으로 지정하세요."
 
-if [ -z "$AGENT_URL$PYZ" ]; then
-  here=$(dirname "$0")
-  for PYZ in "$here/swinventory-agent.pyz" "$here/../../dist/swinventory-agent.pyz" ./swinventory-agent.pyz; do [ ! -f "$PYZ" ] || break; done
-fi
+[ -n "$AGENT_URL$PYZ" ] || PYZ=$(dirname "$0")/swinventory-agent.pyz      # root 가 읽을 코드라 스크립트 옆에서만 찾는다
 [ -n "$AGENT_URL" ] || [ -f "$PYZ" ] || die "에이전트 파일이 없습니다: $PYZ. --pyz 나 --agent-url 로 지정하세요." 2
 check_source
 

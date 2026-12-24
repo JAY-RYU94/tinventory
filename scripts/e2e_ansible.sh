@@ -22,8 +22,8 @@ up --build
 
 echo "--- 컨트롤 노드와 대상 서버 준비"
 quiet docker build -t "$RUN-control:1" - <<'DOCKERFILE'
-FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client openssl && pip install ansible-core ansible-lint
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client openssl && pip install ansible-core==2.22.1 ansible-lint==26.11.1
 DOCKERFILE
 quiet docker run -d --name "$RUN-control" --network "$NET" -v "$PWD/deploy:/repo/deploy:ro" "$RUN-control:1" sleep infinity
 quiet on control ssh-keygen -q -t ed25519 -N '' -f /root/id
@@ -57,12 +57,7 @@ says "  이유를 알린다" "swinv_server_url 에 https:// 로 시작하는 서
 exits 2 "처음 설치하는 서버에 등록 토큰이 없으면 멈춘다" deploy -e swinv_ingest_token=
 says "  할 일을 알린다" "swinv_ingest_token 에 서버 등록 화면에서 받은 등록 토큰을 지정하세요"
 quiet docker run -d --name "$RUN-empty" --network "$NET" -e SWINV_AGENT_DIR=/nowhere -e SWINV_READ_TOKENS="$READ_TOKEN" "$RUN-server"
-quiet on empty python -c "
-import time, urllib.request
-for _ in range(60):
-    try: urllib.request.urlopen('http://127.0.0.1:8000/healthz'); break
-    except OSError: time.sleep(0.5)
-else: raise SystemExit('서버가 뜨지 않는다')"
+quiet within 300 on empty python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"
 exits 2 "서버에 에이전트 파일이 없으면 멈춘다" deploy -e "swinv_server_url=http://$RUN-empty:8000" -e swinv_allow_insecure_http=true
 says "  할 일을 알린다" "서버에 Linux 에이전트(swinventory-agent.pyz)가 없습니다"
 
@@ -100,7 +95,7 @@ says "  이유를 알린다" "에이전트의 SHA-256 이 다릅니다"
 same "  설치된 에이전트·설정·토큰은 그대로다" "$before" "$(for n in $TARGETS; do installed "$n"; done)"
 
 echo "--- 재등록"
-token_id=$(admin /v1/tokens | field "next(t['id'] for t in d if t['host_id'] == '$(host_id ubuntu)')")
+token_id=$(admin "/v1/tokens?host_id=$(host_id ubuntu)" | field "d['items'][0]['id']")
 quiet admin "/v1/tokens/$token_id" -X DELETE
 exits 6 "[ubuntu] 회수한 토큰으로는 수집하지 못한다" agent ubuntu collect
 check "[ubuntu] swinv_force 로 다시 등록한다" deploy -e swinv_force=true --limit ubuntu -vvv
@@ -117,6 +112,9 @@ not_exposed 등록 "$ENROLL_TOKEN"
 for n in $TARGETS; do not_exposed "[$n] 수집" "$(on "$n" cat /etc/swinventory/token)"; done
 
 echo "--- 제거"
+check "제거할 때도 --check 로 미리 본다" play -e swinv_state=absent --check
+changed "  제거가 필요하다고 알린다"
+for n in $TARGETS; do check "  [$n] 아무것도 지우지 않는다" on "$n" test -s "$AGENT"; done
 check "서버 주소와 토큰 없이 제거한다" play -e swinv_state=absent
 for n in $TARGETS; do check "  [$n] 프로그램은 지우고 설정은 남긴다" on "$n" sh -c '[ ! -e /usr/local/lib/swinventory ] && [ -s /etc/swinventory/token ]'; done
 check "설정까지 제거한다" play -e swinv_state=absent -e swinv_purge=true

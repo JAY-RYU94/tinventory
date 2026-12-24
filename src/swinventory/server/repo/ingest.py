@@ -118,3 +118,7 @@ class IngestRepository(HostLookup, ABC):
     @abstractmethod
     def add_events(self, host_id: str, snapshot_id: int | None, occurred_at: str,
                    events: list[ChangeEvent]) -> None: ...
+
+    @abstractmethod
+    def events_received_since(self, host_id: str, since: str) -> int:
+        """since 부터 받은 스냅샷이 남긴 이벤트의 수."""

@@ -27,12 +27,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_A = "a1" * 32
 BIG_HOST = "b" * 32
 RD, ADM, ING = "rd", "adm", "ing"
+PASSWORD = "correct horse battery staple"
 
 
 @contextmanager
 def serving(app) -> Iterator[str]:
     """127.0.0.1 의 빈 포트에서 앱을 돌리고 그 주소를 준다."""
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:

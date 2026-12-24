@@ -123,7 +123,7 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
         버전(행) 단위로 거르고, 일치하는 행이 없어도 패키지가 있으면 200(빈 hosts)이다. 404 는 패키지가 아예 없을 때만."""
         detail = repo.software_detail(name, source=source, host=host)
         if detail is None:
-            raise HTTPException(404, "package not found")
+            raise HTTPException(404, "이 이름으로 설치된 소프트웨어를 찾을 수 없습니다. 목록에서 다시 고르세요.")
         version, below = version or None, below or None   # 빈 값은 필터가 아니다
         sources = sorted({row["source"] for row in detail["hosts"]})
         if below is not None and len(sources) > 1:

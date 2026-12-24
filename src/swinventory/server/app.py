@@ -19,7 +19,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.routing import BaseRoute, Route
 from starlette.types import Scope
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from swinventory.server.agents import AgentCatalog
 from swinventory.server.ai.config import AiConfigStore
@@ -52,20 +51,23 @@ from swinventory.server.enrollment import HostEnrollment
 from swinventory.server.errors import CodedError, coded_error_handler
 from swinventory.server.feeds.sync import FeedSyncJob
 from swinventory.server.jobs import Job, JobRunner
+from swinventory.server.logs import AccessLog
 from swinventory.server.mcp import install_mcp
 from swinventory.server.metrics import FleetMetrics, RequestMetrics
 from swinventory.server.observe import ObserverMiddleware, RequestObserver
 from swinventory.server.openapi import configure_openapi
 from swinventory.server.opsview import FeedSection, JobSection, RefusedSection, TokenSection
 from swinventory.server.middleware import (
-    BodyGateMiddleware, LingeringCloseMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware, body_rules,
+    BodyGateMiddleware, LingeringCloseMiddleware, RejectNulMiddleware, SecurityHeadersMiddleware, TrustedProxyMiddleware,
+    UnexpectedErrorMiddleware, body_rules,
 )
 from swinventory.server.overview import InventorySection, Overview, VulnerabilitySection
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.refusals import RefusedReports
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
 from swinventory.server.scheduler import Schedule, Scheduler
-from swinventory.server.secrets import SecretBox
+from swinventory.server.secrets import SecretBox, SecretError
+from swinventory.server.sender_limits import SenderLimits
 from swinventory.server.services.approval_overview import ApprovalSection
 from swinventory.server.services.assets import AssetLedgerService
 from swinventory.server.services.ingest import IngestService
@@ -145,7 +147,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     accounts.legacy_roles = auth.static_roles_of
     refused = RefusedReports(clock, timedelta(hours=settings.stale_after_hours))
     requests = RequestMetrics()
-    app = InventoryApp([requests, refused], title="swinventory", version="0.1.0",
+    app = InventoryApp([AccessLog(), requests, refused], title="swinventory", version="0.1.0",
         description="서버·소프트웨어·네트워크·컨테이너 인벤토리 API. "
         "로그인은 /v1/auth/login, 인증은 Authorize에 Bearer 토큰을 입력하세요. "
         "MCP 조회 연동 주소는 /mcp 입니다.",
@@ -179,12 +181,19 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
         return JSONResponse(status_code=503, headers={"Retry-After": "30"},
                             content={"detail": "DB 가 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."})
 
+    @app.exception_handler(SecretError)
+    async def secret_error(request, exc):
+        """비밀을 저장하는 라우트(다중 인증, AI 키)가 암호화 키를 쓰지 못했다. 고치는 방법은 서버 로그에 적는다."""
+        log.error("%s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(status_code=503, content={"detail": "서버가 암호화 키를 쓸 수 없어 요청을 처리하지 못했습니다. 서버 관리자에게 로그를 확인해 달라고 요청하세요."})
+
     app.add_exception_handler(CodedError, coded_error_handler)
     # 나중에 더한 층이 바깥이다. 관문이 던진 예외는 ExceptionMiddleware 가 응답으로 바꾼다. 그 바깥에서 던지면 모두 500 이 된다.
-    app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes))
+    app.add_middleware(BodyGateMiddleware, auth=auth, rules=body_rules(settings.max_body_bytes), senders=SenderLimits(clock))
     app.add_middleware(RejectNulMiddleware)
     app.add_middleware(ExceptionMiddleware, handlers={HTTPException: http_exception_handler, CodedError: coded_error_handler, RepositoryError: repository_error})
-    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(settings.trusted_proxies))
+    app.add_middleware(TrustedProxyMiddleware, trusted_hosts=list(settings.trusted_proxies))
+    app.add_middleware(UnexpectedErrorMiddleware)
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict:

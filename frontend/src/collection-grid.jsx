@@ -4,7 +4,7 @@ import { HostGroups, orderGroups } from "./host-groups";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
 
-function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error }) {
+function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emptyMessage }) {
   const [sort, setSort] = useState("");
   const byHost = new Map();
   for (const row of rows) {
@@ -18,7 +18,7 @@ function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error }) {
     <HostGroupSort value={sort} onChange={setSort} />{toolbar}
   </>}>
     {error || notice}
-    {!error && <HostGroups entries={orderGroups(entries, sort)} {...groups}
+    {!error && <HostGroups entries={orderGroups(entries, sort)} {...groups} emptyMessage={emptyMessage}
       renderGroup={({ items }) => <SortableGrid columns={columns} rows={items} />} />}
   </GridFrame>;
 }
@@ -110,7 +110,7 @@ export function CollectionGrid({
     {tabs}
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
-      notice={notice?.(result.rows, criteria, apply)} error={errorView} /> :
+      notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyMessage} footer={pager} pageKey={criteria.q} status={errorView} />}

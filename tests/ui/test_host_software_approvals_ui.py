@@ -182,7 +182,7 @@ def host_batch_server(host_batch_site):
     """Chrome용 loopback 서버는 브라우저 테스트에서만 실행한다."""
     app = host_batch_site["app"]
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20
@@ -583,7 +583,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             # 범위 밖 호스트는 존재 여부도 알리지 않는다. 자산 미등록이어도 허용 범위면 선택할 수 있다.
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['outside_host_id']}?section=software")
-            expect(page.get_by_role("alert")).to_contain_text("host not found")
+            expect(page.get_by_role("alert")).to_contain_text("호스트를 찾을 수 없습니다")
             expect(page.get_by_text("batch-ui-02.corp.example")).to_have_count(0)
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}?section=software")
             expect(page.get_by_role("heading", name="batch-ui-unregistered.corp.example")).to_be_visible()

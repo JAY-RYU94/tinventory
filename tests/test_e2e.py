@@ -63,8 +63,8 @@ def test_moving_an_image_tag_is_not_an_image_change(tmp_path):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="tok", spool_path=str(tmp_path / "spool.db"))
     old, new = f"sha256:{'a' * 64}", f"sha256:{'b' * 64}"
 
-    def collect(image: str, image_id: str, *, tag_points_to: str):
-        container = {"id": "c" * 64, "name": "/web", "image": image, "image_id": image_id, "state": "running", "created": "2026-12-24T09:24:17Z"}
+    def collect(image: str, image_id: str, *, tag_points_to: str, container_id: str = "c" * 64):
+        container = {"id": container_id, "name": "/web", "image": image, "image_id": image_id, "state": "running", "created": "2026-12-24T09:24:17Z"}
         listed = {"repository": "team/web", "tag": "1.0", "digest": tag_points_to, "id": tag_points_to}
         env = debian_env()
         env["fs"].files.update(published("docker=ok", collected_at__txt=str(int(time.time())), docker_ps__jsonl=json.dumps(container),
@@ -77,7 +77,7 @@ def test_moving_an_image_tag_is_not_an_image_change(tmp_path):
 
     assert collect("team/web:1.0", old, tag_points_to=old) == (old, [])
     assert collect("team/web:1.0", old, tag_points_to=new) == (old, [])
-    assert collect("team/web:2.0", new, tag_points_to=new) == (new, [("container_image_changed", "1.0", "2.0")])
+    assert collect("team/web:2.0", new, tag_points_to=new, container_id="d" * 64) == (new, [("container_image_changed", "1.0", "2.0")])
 
 
 def test_turning_a_collection_off_empties_the_server_with_one_event_each(tmp_path):
@@ -148,8 +148,8 @@ class Site:
 
     def revoke(self, host_id):
         admin = {"Authorization": "Bearer ad"}
-        for row in self.client.get("/v1/tokens", headers=admin).json():
-            if row["host_id"] == host_id and row["status"] == "유효":
+        for row in self.client.get("/v1/tokens", headers=admin).json()["items"]:
+            if row["host_id"] == host_id and row["revoked_at"] is None:
                 assert self.client.delete(f"/v1/tokens/{row['id']}", headers=admin).status_code == 200
 
     def kept(self, home="home"):

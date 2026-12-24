@@ -15,7 +15,7 @@ from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
+from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, upsert
 
 
 class SqlIngestMethods(SqlMethods, IngestRepository):
@@ -255,9 +255,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
     def list_containers(self) -> list[dict[str, Any]]:
         t, h = S.host_containers, S.hosts
         with self._conn() as c:
-            rows = c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
-                             .order_by(h.c.hostname, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)).mappings().all()
-        return [dict(r) for r in rows]
+            return as_dicts(c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
+                                      .order_by(h.c.hostname, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)))
 
     def list_k8s_nodes(self) -> list[dict[str, Any]]:
         t, h = S.host_k8s, S.hosts
@@ -276,3 +275,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 "event_type": e.event_type.value, "subject_type": e.subject_type,
                 "subject_key": e.subject_key, "old_value": e.old_value, "new_value": e.new_value,
                 "detail": json.dumps(e.detail, sort_keys=True)} for e in events])
+
+    def events_received_since(self, host_id: str, since: str) -> int:
+        e, s = S.change_events, S.snapshots
+        with self._conn() as c:
+            return c.scalar(select(func.count()).select_from(s.join(e, e.c.snapshot_id == s.c.id)).where(s.c.host_id == host_id, s.c.received_at >= since)) or 0

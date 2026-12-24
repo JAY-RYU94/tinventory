@@ -181,7 +181,7 @@ public class TlsTests
         using var pki = new TestPki();
         using var other = new TestPki(name: "other-ca");
         using var server = pki.Serve(false);
-        Assert.Matches("ca_file 의 CA 가 발급한 인증서가 아닙니다.*test-ca", Refusal(server, new SystemHttpClient(other.CaPem)));
+        Assert.Matches("발급자의 인증서가 ca_file 에 없습니다.*test-ca", Refusal(server, new SystemHttpClient(other.CaPem)));
         Assert.Matches("신뢰하지 않는 발급자입니다.*test-ca.*ca_file", Refusal(server, new SystemHttpClient()));
         Assert.Equal(0, server.Handled);
     }
@@ -206,6 +206,8 @@ public class TlsTests
         using var server = pki.Serve(false, sendIntermediate: false);
         Assert.Contains("CN=test-intermediate", Refusal(server, new SystemHttpClient(pki.CaPem)));      // 중간 CA 를 아무도 주지 않으면 이을 수 없다
         var bundle = Path.Combine(pki.Dir, "bundle.pem");
+        File.WriteAllText(bundle, pki.IntermediatePem);
+        Assert.Matches("발급자의 인증서가 ca_file 에 없습니다.*CN=test-ca", Refusal(server, new SystemHttpClient(bundle)));
         File.WriteAllLines(bundle, new[] { File.ReadAllText(other.CaPem), pki.IntermediatePem, File.ReadAllText(pki.CaPem) });
         using var http = new SystemHttpClient(bundle);
         Assert.Equal(200, Post($"https://127.0.0.1:{server.Port}/", http));

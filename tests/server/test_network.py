@@ -2,12 +2,15 @@
 import csv
 import io
 import json
+from collections import defaultdict
 from datetime import timedelta
+from itertools import product
 
 import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.common.models import ListeningPort, NetworkInterface
+from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.diff import NetworkDiffer
 from swinventory.server.domain import EventType
@@ -214,6 +217,40 @@ def test_ports_summary_counts_hosts_and_exposure(client):
     assert top[0]["port"] == 22 and top[0]["host_count"] == 2                                  # 호스트 수 많은 순
     only_any = client.get("/v1/network/ports", params={"exposure": "any"}, headers=RD).json()
     assert {(r["proto"], r["port"]) for r in only_any} == {("tcp", 22), ("tcp", 23), ("udp", 161)}
+
+
+EXPOSURES = {None: ("any", "specific", "loopback"), "any": ("any",), "specific": ("specific",), "loopback": ("loopback",), "exposed": ("any", "specific")}
+
+
+@pytest.fixture
+def ask(client):
+    """seed 에 같은 포트를 여러 주소로 연 호스트를 더하고, 값이 있는 조건만 붙여 묻는다."""
+    seed(client)
+    push(client, host_id="e", hostname="mix01", ports=[
+        port("tcp", 22, "127.0.0.1"), port("tcp", 22, "10.0.0.9"), port("udp", 22), port("udp", 5432), port("tcp", 5432, "127.0.0.53"),
+        port("tcp", 5432, "::1"), port("tcp", 6379), port("tcp", 6379, "::"), port("tcp", 6379, "10.0.0.9"), port("tcp", 6379, "::1")])
+    return lambda path, **where: client.get(f"/v1/network/{path}", params={k: v for k, v in where.items() if v is not None}, headers=RD).json()
+
+
+def test_a_narrowed_port_list_has_the_rows_of_the_whole_list(ask):
+    everything = ask("listening")
+    for number, proto, host, notable, exposure in product((None, 22, 5432, 80), (None, "udp"), (None, "a", "e"), (None, True, False), (None, "exposed")):
+        expected = [r for r in everything if number in (None, r["port"]) and proto in (None, r["proto"]) and host in (None, r["host_id"])
+                    and notable in (None, r["notable"]) and r["exposure"] in EXPOSURES[exposure]]
+        assert ask("listening", port=number, proto=proto, host=host, notable=notable, exposure=exposure) == expected
+
+
+def test_port_counts_are_the_hosts_of_the_matching_rows(ask):
+    everything = ask("listening")
+    for exposure, proto, host, tag in product(EXPOSURES, (None, "udp"), (None, "a", "e"), (None, "team:infra")):
+        hosts, exposed = defaultdict(set), defaultdict(set)
+        for r in everything:
+            if r["exposure"] in EXPOSURES[exposure] and proto in (None, r["proto"]) and host in (None, r["host_id"]) and (tag is None or r["host_id"] == "a"):
+                hosts[r["proto"], r["port"]].add(r["host_id"])
+                exposed[r["proto"], r["port"]].update([r["host_id"]] if r["exposure"] != "loopback" else [])
+        counts = {(r["proto"], r["port"]): (r["host_count"], r["exposed_count"], r["notable"])
+                  for r in ask("ports", exposure=exposure, proto=proto, host=host, tag=tag)}
+        assert counts == {key: (len(hosts[key]), len(exposed[key]), bool(exposed[key]) and key in NOTABLE_PORTS) for key in hosts}
 
 
 def test_listening_filters_and_csv(client):

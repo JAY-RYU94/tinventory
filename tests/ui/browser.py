@@ -40,10 +40,13 @@ def choose_grid_option(scope, label: str, option: str | None = None, *, search: 
 
 _seq = itertools.count(1)
 READY = "#app table, #app .server-groups, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
+LOADING = "#app > [role=status]"
 
 
 def settle(page) -> None:
-    """화면이 그려졌다는 신호(제목 + 표/빈 상태/오류/폼/패널) — 고정 대기 없이 선언적으로 기다린다."""
+    """지금 주소의 화면이 그려질 때까지 기다린다(제목 + 표/빈 상태/오류/폼/패널)."""
+    page.evaluate("() => new Promise((done) => setTimeout(done))")   # 주소를 바꾼 직후에는 옛 화면이 그대로다. 앱이 hashchange 를 받은 뒤에 본다
+    expect(page.locator(LOADING)).to_have_count(0)
     expect(page.locator("#app h1").first).to_be_visible()
     expect(page.locator(READY).first).to_be_visible()
 
@@ -60,23 +63,34 @@ def open_route(page, base: str, route: str, *, expand_inventory: bool = True) ->
         expand_groups(page)
 
 
-def expand_groups(page):
-    """기존 표 동작 검사는 사용자가 요약을 펼친 후 진행한다."""
-    for details in page.locator("details.server-group, details.inventory-section").all():
-        if details.get_attribute("open") is None:
-            details.locator(":scope > summary").click()
-    for body in page.locator(".server-group-body").all():
-        expect(body.locator("table, .empty, .error").first).to_be_visible()
+EXPAND_JS = """(loading) => new Promise((done, fail) => {
+  const giveUp = performance.now() + 10000;
+  setTimeout(function expand() {
+    const groups = [...document.querySelectorAll('#app details:is(.server-group, .inventory-section)')];
+    const closed = groups.filter((group) => !group.open);
+    const unfinished = groups.filter((group) => group.matches('.server-group') && !group.querySelector('.server-group-body :is(table, .empty, .error)'));
+    if (!document.querySelector(loading) && !closed.length && !unfinished.length) return done();
+    if (performance.now() > giveUp) return fail(new Error(`닫힌 묶음 ${closed.length}개, 내용이 없는 묶음 ${unfinished.length}개`));
+    for (const group of closed) group.querySelector(':scope > summary').click();
+    setTimeout(expand, 20);
+  });
+})"""
+
+
+def expand_groups(page) -> None:
+    """모든 묶음을 펼치고 내용이 그려질 때까지 기다린다. 그 사이 화면이 새로 그려지면 새 화면의 묶음을 다시 편다."""
+    page.evaluate(EXPAND_JS, LOADING)
 
 
 SPILLED_CELLS_JS = """() => {
   const spilled = [];
   for (const cell of document.querySelectorAll('#app table th, #app table td')) {
     const box = cell.getBoundingClientRect(), texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-    for (let text; box.height && (text = texts.nextNode());) {
+    for (let text; (text = texts.nextNode());) {
       if (!text.data.trim() || text.parentElement.closest('.sr-only')) continue;
       const range = document.createRange();
       range.selectNodeContents(text);
+      if (!range.getClientRects().length) continue;                       // 접힌 메뉴처럼 그려지지 않은 글자
       let { left, right } = range.getBoundingClientRect();
       for (let el = text.parentElement; el !== cell; el = el.parentElement) {
         if (getComputedStyle(el).overflowX === 'visible') continue;
@@ -84,14 +98,24 @@ SPILLED_CELLS_JS = """() => {
         left = Math.max(left, clip.left); right = Math.min(right, clip.right);
       }
       if (left < box.left - 1 || right > box.right + 1) spilled.push([text.data.trim(), Math.round(box.width), Math.round(right - box.right)]);
+      if (/^\\d{4}-\\d\\d-\\d\\d /.test(text.data)) {
+        range.setEnd(text, 10);
+        if (range.getClientRects().length > 1) spilled.push([text.data, Math.round(box.width), 0]);
+      }
     }
   }
   return spilled;
 }"""
 
 
+def log_in(page, username: str, password: str) -> None:
+    page.get_by_label("ID", exact=True).fill(username)
+    page.get_by_label("비밀번호", exact=True).fill(password)
+    page.get_by_role("button", name="로그인", exact=True).click()
+
+
 def spilled_cells(page) -> list[list]:
-    """글자가 칸 밖으로 나와 옆 칸과 겹치는 표 칸: [글자, 칸의 너비, 넘친 폭]"""
+    """글자가 옆 칸과 겹치거나 날짜 중간에서 줄이 바뀐 표 칸: [글자, 칸의 너비, 넘친 폭]"""
     return page.evaluate(SPILLED_CELLS_JS)
 
 

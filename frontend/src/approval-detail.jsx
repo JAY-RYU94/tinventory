@@ -2,28 +2,17 @@ import { useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
 import { impactLabel, requestLabel } from "./labels";
 import { enc } from "./navigation";
-import { compactKstTime, timeEl } from "./time";
+import { deadlineEl, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
 const num = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
-const counts = (batch) => batch.status_counts || {};
 const impactCounts = (batch) => batch.security_impact_counts || {};
 
+// 섞여 있는 상태를 모두 적는다. 하나만 고르면 관리자가 처리할 신청이 다른 상태에 가려진다.
 export function batchStatusSummary(batch) {
-  const c = counts(batch);
-  const total = num(batch.item_count);
-  const approved = num(c.approved), rejected = num(c.rejected), withdrawn = num(c.withdrawn);
-  const needsChanges = num(c.needs_changes);
-  const pending = num(c.submitted) + num(c.reviewing);
-  const terminal = num(batch.terminal_count);
-  if (total > 0 && terminal === total) {
-    return `처리 완료 · 승인 ${approved} / 반려 ${rejected} / 철회 ${withdrawn}`;
-  }
-  const handled = approved + rejected + withdrawn;
-  if (handled > 0) return `일부 처리 · 승인 ${approved} / 반려 ${rejected} · 남은 요청 ${pending + needsChanges}건`;
-  if (needsChanges > 0) return `요청자 보완 대기 ${needsChanges}건`;
-  if (pending > 0) return `검토 중 ${pending}건`;
-  return batch.status === "mixed" ? "요청별 처리 상태 확인" : requestLabel(batch.status);
+  const present = Object.entries(batch.status_counts).filter(([, count]) => count);
+  const summary = present.map(([status, count]) => `${requestLabel(status)} ${count}건`).join(" · ");
+  return batch.terminal_count === batch.item_count ? `처리 완료 · ${summary}` : summary;
 }
 
 export function batchSecuritySummary(batch) {
@@ -110,7 +99,8 @@ export function BatchDetail({ initial, admins, back, cveHref, childHref, submit 
       </details>}
     </> },
     { title: "현재 승인", cls: "batch-item-approval", render: (row) => row.centrally_allowed ? "중앙 사전 허용"
-      : row.approval_status === "active" ? <>승인됨{row.current_approval_until && <> · {compactKstTime(row.current_approval_until)}</>}</>
+      : row.approval_status === "active" ? <>승인됨{row.current_approval_until &&
+        <span className="batch-item-sub">{timeEl(row.current_approval_until)}까지</span>}</>
         : row.approval_status === "not_active" ? "미승인" : "확인 필요" },
     { title: "보안 영향", cls: "batch-item-impact", render: (row) => {
       const status = row.security_impact?.status || row.security_impact;
@@ -123,7 +113,7 @@ export function BatchDetail({ initial, admins, back, cveHref, childHref, submit 
       </span>)}
     </span> : "매핑 없음" },
     { title: "담당 / 기한", cls: "batch-item-assignment", render: (row) => <>
-      {row.assignee_name || "미배정"}<span className="batch-item-sub">{compactKstTime(row.due_at)}</span>
+      {row.assignee_name || "미배정"}<span className="batch-item-sub">{deadlineEl(row.due_at)}</span>
     </> },
     { title: "작업", cls: "batch-item-actions", render: (item) => <div className="batch-item-action-list">
       {visibleActions([item]).map((action) => <button type="button" key={action} className={`batch-item-action${danger(action) ? " danger" : ""}`}
@@ -158,7 +148,7 @@ export function BatchDetail({ initial, admins, back, cveHref, childHref, submit 
       {hostName}{host.asset_no ? ` · 자산 ${host.asset_no}` : ""}</p></div></div>
     <div className="batch-detail-context">
       <div><strong><a href={`#/hosts/${enc(batch.host_id)}?section=software`}>{hostName}</a></strong>
-        <span className="batch-detail-meta">{host.asset_no ? `자산 ${host.asset_no} · ` : ""}{batch.requester_name || "요청자 미상"} · {compactKstTime(batch.created_at)}</span>
+        <span className="batch-detail-meta">{host.asset_no ? `자산 ${host.asset_no} · ` : ""}{batch.requester_name || "요청자 미상"} · {timeEl(batch.created_at)}</span>
       </div>
       <div className="batch-detail-status"><strong>{batchStatusSummary(batch)}</strong>
         <span className="batch-detail-meta">소프트웨어 {batch.item_count || items.length}개 · {batch.batch_no || `요청 ${batch.id}`}</span>
@@ -226,7 +216,7 @@ export function RequestDetail({ initial, back, admins, submit }) {
         <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
         <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <a key={host.host_id} href={`#/hosts/${enc(host.host_id)}`}>{host.hostname}</a>)}</dd>
         <dt>요청 사유</dt><dd>{item.purpose}</dd>
-        <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {timeEl(item.due_at)}</dd>
+        <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {deadlineEl(item.due_at)}</dd>
         <dt>승인 유효 기한</dt><dd>{timeEl(item.approval_until)}</dd>
         <dt>최근 판정 사유</dt><dd>{item.decision_reason || "-"}</dd>
         <dt>생성 / 갱신</dt><dd>{timeEl(item.created_at)} · {timeEl(item.updated_at)}</dd>

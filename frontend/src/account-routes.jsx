@@ -68,7 +68,7 @@ export async function viewUsers(_, q, alive) {
 
 export async function viewTokens(_, q, alive) {
   if (!isAdmin()) return <div><h1>API 토큰</h1><div className="panel">{ADMIN_ONLY}</div></div>;
-  const loadRows = () => api("/v1/tokens");
+  const loadRows = async () => (await api("/v1/tokens?page_size=200")).items;
   const [users, tokens] = await Promise.all([api("/v1/users"), loadRows()]);
   const ownerName = (row) => row.role === "ingest" ? row.host_id || "공용 수집"
     : users.find((user) => user.id === row.user_id)?.username || "—";

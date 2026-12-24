@@ -15,6 +15,7 @@ from swinventory.server.jobs import Job, JobResult, JobRunner
 from swinventory.server.main import create_app_from_env, schedules
 from swinventory.server.repo.base import RepositoryBusyError
 from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.retention import Retention
 from swinventory.server.scheduler import Schedule, Scheduler
 from swinventory.server.services.ingest import IngestService
 from tests.server.conftest import TEST_DB_URL, make_snapshot
@@ -209,6 +210,11 @@ def test_nothing_is_removed_or_downloaded_unless_the_operator_asks(repo, clock):
     assert planned(repo, clock, SWINV_FEED_SYNC_HOURS="6") == [("sample", 6 * HOUR)]
     for name in ("SNAPSHOT", "EVENT", "HOST", "TOKEN"):
         assert planned(repo, clock, **{f"SWINV_PRUNE_{name}_DAYS": "90"}) == [("prune", DAY)]
+
+
+def test_each_period_applies_to_its_own_history():
+    env = {"SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_PRUNE_EVENT_DAYS": "3", "SWINV_PRUNE_HOST_DAYS": "4", "SWINV_PRUNE_TOKEN_DAYS": "5"}
+    assert ServerConfig.from_env(env).retention() == Retention(snapshots=2, events=3, hosts=4, tokens=5)
 
 
 def test_configured_cleanup_removes_only_what_was_named(tmp_path, repo, clock):

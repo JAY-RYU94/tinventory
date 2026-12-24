@@ -7,8 +7,7 @@ namespace Swinventory.Agent.Tests;
 
 public class HardwareTests
 {
-    private static JsonElement Vectors() =>
-        JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "contracts", "hardware-vectors.json"))).RootElement;
+    private static JsonElement Vectors() => SharedVectors.Load("hardware-vectors.json");
 
     private static string S(JsonElement e, string name, string fallback = "") => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : fallback;
 
