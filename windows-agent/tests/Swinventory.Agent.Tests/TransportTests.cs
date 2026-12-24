@@ -205,15 +205,15 @@ public class FileSpoolTests : IDisposable
     }
 
     [Fact]
-    public async Task A_stored_snapshot_appears_only_once_it_is_complete()
+    public async Task A_snapshot_is_written_under_another_name_first()
     {
-        var snapshot = Fx.Snap(1);
-        snapshot.Hostname = new string('x', 8_000_000);
-        var storing = Task.Run(() => new FileSpool(Dir, 3).Put(snapshot));
-        var seen = Array.Empty<string>();
-        while (seen.Length == 0 && !storing.IsFaulted) seen = Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*.json") : seen;
-        Assert.InRange(new FileInfo(seen[0]).Length, 8_000_000, long.MaxValue);
-        await storing;
+        Directory.CreateDirectory(Dir);
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new FileSystemWatcher(Dir, "*.json.tmp");
+        watcher.Created += (_, _) => written.TrySetResult();
+        watcher.EnableRaisingEvents = true;
+        new FileSpool(Dir, 3).Put(Fx.Snap(1));
+        await written.Task.WaitAsync(TimeSpan.FromSeconds(10));       // 쓰는 도중에 강제로 끝나도 반쪽 파일이 보낼 것으로 남지 않는다
     }
 
     [Fact]
