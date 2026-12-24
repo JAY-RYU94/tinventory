@@ -279,9 +279,12 @@ def test_urllib_client_uses_the_proxy_from_the_environment(monkeypatch):
     assert seen[1].startswith("CONNECT 127.0.0.1:1 HTTP/1.") and "Bearer" not in seen[1]
 
 
-def test_urllib_client_unreachable_raises_oserror():
-    with pytest.raises(OSError):
-        UrllibClient().request("POST", "http://127.0.0.1:1/x", {}, b"{}", 2)
+def test_a_failed_connection_raises_the_cause_itself():
+    """장애 때 매시간 로그에 남는 줄이다. urllib 이 덧씌운 <urlopen error …> 는 원인을 찾는 데 도움이 되지 않는다."""
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+    with pytest.raises(ConnectionRefusedError):
+        UrllibClient().request("GET", f"http://127.0.0.1:{port}/", {}, timeout=2)
 
 
 # --- JsonFileTransport ----------------------------------------------------

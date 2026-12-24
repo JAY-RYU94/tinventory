@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import ssl
 import time
+import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -76,8 +77,13 @@ class UrllibClient(HttpClient):
     def request(self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None,
                 timeout: float = 30.0) -> HttpResponse:
         req = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
-        with self._opener.open(req, timeout=timeout) as resp:
-            return HttpResponse(resp.status, self._read(resp, timeout))
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                return HttpResponse(resp.status, self._read(resp, timeout))
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, OSError):
+                raise exc.reason from None  # 연결 거부, 인증서 검증 실패, 이름 해석 실패처럼 진짜 원인
+            raise
 
     @staticmethod
     def _read(resp: http.client.HTTPResponse, timeout: float) -> bytes:
