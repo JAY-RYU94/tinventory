@@ -11,7 +11,7 @@ from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.hosts import HostRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, upsert
+from swinventory.server.repo.sql_query import bind_sort_key, ip_sort_key, one_of, upsert
 
 # 호스트에 딸린 표. 외래 키에서 뽑으므로 표를 더해도 삭제에서 빠지지 않는다. 참조하는 쪽이 앞에 온다.
 _OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables) for column in table.columns
@@ -66,7 +66,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def _tags_for(c: Connection, host_ids: list[str]) -> dict[str, dict[str, str]]:
         out: dict[str, dict[str, str]] = defaultdict(dict)
         if host_ids:
-            for r in c.execute(select(S.host_tags).where(S.host_tags.c.host_id.in_(host_ids))):
+            for r in c.execute(select(S.host_tags).where(one_of(S.host_tags.c.host_id, host_ids))):
                 out[r.host_id][r.key] = r.value
         return out
 
@@ -199,7 +199,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
         if since:
             where.append(e.c.occurred_at >= since)
         if host_ids is not None:
-            where.append(e.c.host_id.in_(sorted(host_ids)))
+            where.append(one_of(e.c.host_id, host_ids))
         return where
 
     def list_events(self, host_id: str | None = None, event_type: str | None = None,

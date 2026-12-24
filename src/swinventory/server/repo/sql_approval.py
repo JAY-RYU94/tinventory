@@ -12,7 +12,7 @@ from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import ApprovalTarget, SoftwareApprovalRepository
 from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like
+from swinventory.server.repo.sql_query import escape_like, one_of
 
 OPEN_STATUSES = ("submitted", "reviewing", "needs_changes")
 HOST_DELETED = "대상 서버가 삭제되었습니다."
@@ -274,7 +274,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         p = S.installed_packages
         with self._conn() as c:
             rows = c.execute(select(p.c.host_id).distinct().where(and_(p.c.source == source, p.c.name == name,
-                p.c.arch == arch, p.c.version == version, p.c.host_id.in_(host_ids)))).all()
+                p.c.arch == arch, p.c.version == version, one_of(p.c.host_id, host_ids)))).all()
         return {r[0] for r in rows} == set(host_ids)
 
     def create_software_request(self, values: dict[str, Any], host_ids: list[str], actor_id: str, at: str) -> int:
@@ -298,12 +298,12 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             duplicate = c.execute(select(t.c.id).select_from(t.join(targets, targets.c.request_id == t.c.id)).where(and_(
                 t.c.requester_id == values["requester_id"],
                 t.c.source == values["source"], t.c.name == values["name"], t.c.arch == values["arch"],
-                t.c.version == values["version"], t.c.status.in_(statuses), targets.c.host_id.in_(host_ids))).limit(1)).first()
+                t.c.version == values["version"], t.c.status.in_(statuses), one_of(targets.c.host_id, host_ids))).limit(1)).first()
             if duplicate:
                 raise ConflictError("overlapping request")
             approved = c.execute(select(a.c.id, a.c.request_id).where(and_(a.c.source == values["source"],
                 a.c.name == values["name"], a.c.arch == values["arch"], a.c.version == values["version"],
-                a.c.host_id.in_(host_ids), a.c.state == "active", a.c.valid_until >= at)).limit(1)).first()
+                one_of(a.c.host_id, host_ids), a.c.state == "active", a.c.valid_until >= at)).limit(1)).first()
             if approved:
                 raise ConflictError("already approved")
             for host_id in host_ids:
@@ -864,10 +864,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
 
         category = check(select(classification.c.category).where(*product(classification))).scalar_one_or_none()
         installed = set(check(select(packages.c.host_id).where(
-            *product(packages), packages.c.version == item["version"], packages.c.host_id.in_(host_ids),
+            *product(packages), packages.c.version == item["version"], one_of(packages.c.host_id, host_ids),
         )).scalars())
         active = check(select(approvals.c.id).where(
-            *product(approvals), approvals.c.version == item["version"], approvals.c.host_id.in_(host_ids),
+            *product(approvals), approvals.c.version == item["version"], one_of(approvals.c.host_id, host_ids),
             approvals.c.state == "active", approvals.c.valid_from <= at, approvals.c.valid_until >= at,
             approvals.c.ended_at.is_(None),
         ).limit(1)).first()
