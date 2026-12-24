@@ -25,8 +25,12 @@ class IngestRepository(HostLookup, ABC):
                         collected: list[str], errors: dict[str, str]) -> int: ...
 
     @abstractmethod
-    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None:
-        """수집기별 마지막 결과를 남긴다. 실패한 수집기의 마지막 성공 시각은 그대로 둔다."""
+    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
+        """수집기별 마지막 결과를 남긴다. 성공하지 못한 수집기의 마지막 성공 시각은 그대로 둔다."""
+
+    @abstractmethod
+    def source_freshness(self, host_id: str) -> list[dict[str, Any]]:
+        """수집기별 마지막 결과: source, state(ok | failed | disabled), last_success_at, last_attempt_at, last_error."""
 
     @abstractmethod
     def synced_sources(self, host_id: str) -> set[str]:
@@ -48,10 +52,16 @@ class IngestRepository(HostLookup, ABC):
         """described 는 이미 있는 항목 중 키가 아닌 값(소스 패키지, 유형)만 바뀐 것이다."""
 
     @abstractmethod
+    def clear_packages(self, host_id: str, sources: Iterable[str]) -> None: ...
+
+    @abstractmethod
     def get_kernel_state(self, host_id: str) -> KernelState | None: ...
 
     @abstractmethod
     def save_kernel_state(self, host_id: str, kernel: KernelInfo, latest_installed: str, at: str) -> None: ...
+
+    @abstractmethod
+    def clear_kernel_state(self, host_id: str) -> None: ...
 
     @abstractmethod
     def get_interfaces(self, host_id: str) -> list[NetworkInterface]: ...
@@ -67,6 +77,9 @@ class IngestRepository(HostLookup, ABC):
 
     @abstractmethod
     def save_hardware(self, host_id: str, hardware: HardwareInfo, at: str) -> None: ...
+
+    @abstractmethod
+    def clear_hardware(self, host_id: str) -> None: ...
 
     @abstractmethod
     def get_hardware(self, host_id: str) -> HardwareInfo | None: ...

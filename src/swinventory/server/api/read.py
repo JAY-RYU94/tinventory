@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
@@ -82,7 +82,10 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         detail = repo.host_detail(host_id) if scope.allows(host_id) else None
         if detail is None:
             raise HTTPException(404, "host not found")
-        with_status(detail["host"], stale_before())
+        cutoff = stale_before()
+        with_status(detail["host"], cutoff)
+        for row in detail["source_freshness"]:  # 지금 보이는 값이 오래된 수집기. 꺼진 수집기는 보이는 값이 없다
+            row["stale"] = row["state"] != "disabled" and row["last_success_at"] is not None and row["last_success_at"] < cutoff
         detail["ports"] = [annotate_port(p) for p in detail["ports"]]
         detail["asset"] = assets.book().host_view(host_id)
         if detail["kernel"]:
@@ -119,7 +122,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return repo.kernel_distribution()
 
     @router.get("/kernels/hosts", dependencies=read, response_model=None)
-    def kernel_hosts(reboot_required: bool | None = None, running: str | None = None, compliant: bool | None = None,
+    def kernel_hosts(reboot_required: bool | Literal["unknown"] | None = Query(None, description="unknown=판정 불가(실행 중 커널이 설치 목록에 없음)"),
+                     running: str | None = None, compliant: bool | None = None,
                      platform: str | None = Query(None, pattern="^(windows|linux|unknown)$"),
                      distribution: str | None = Query(None, max_length=255),
                      tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·자산번호 부분 일치(대소문자 무시)"),

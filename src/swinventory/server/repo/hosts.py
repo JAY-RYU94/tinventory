@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Collection
+from typing import Any, Collection, Literal
 
 
 class HostRepository(ABC):
@@ -34,8 +34,9 @@ class HostRepository(ABC):
     def kernel_distribution(self) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def kernel_hosts(self, reboot_required: bool | None = None, running: str | None = None,
-                     tags: dict[str, str] | None = None) -> list[dict[str, Any]]: ...
+    def kernel_hosts(self, reboot_required: bool | Literal["unknown"] | None = None, running: str | None = None,
+                     tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        """reboot_required="unknown" 은 재부팅이 필요한지 판정하지 못한 호스트다."""
 
     @abstractmethod
     def list_events(self, host_id: str | None = None, event_type: str | None = None,

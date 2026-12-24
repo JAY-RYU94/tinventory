@@ -1,0 +1,153 @@
+"""수집기별 상태: 꺼진 수집기의 값은 현재 상태에서 빼고, 오래 성공하지 못한 수집기와 판정하지 못한 값을 '정상'과 구분한다."""
+import pytest
+from fastapi.testclient import TestClient
+
+from swinventory.common.models import PackageRecord
+from swinventory.server.app import ApiSettings, create_app
+from tests.server.access import STATIC, bearer
+from tests.server.conftest import ctr, dpkg, hw, iface, k8s, make_snapshot, port
+
+READ = bearer(STATIC["read"])
+EVERYTHING = dict(packages=[dpkg("bash", "5.1"), PackageRecord("npm", "left-pad", "1.3.0")], sources=("dpkg", "project_dependencies"),
+                  interfaces=[iface()], ports=[port("tcp", 22)], hardware=hw(serial="SN-1"), containers=[ctr("web")], k8s=k8s())
+
+
+@pytest.fixture
+def client(repo, clock):
+    settings = ApiSettings(**{f"{role}_tokens": (token,) for role, token in STATIC.items()}, stale_after_hours=3)
+    return TestClient(create_app(repo, settings, clock=clock, env={}))
+
+
+@pytest.fixture
+def collect(service, clock):
+    """한 시간 뒤에 온 정기 수집."""
+    def run(**snapshot):
+        clock.advance(hours=1)
+        return service.ingest(make_snapshot(at=clock(), **snapshot))
+    return run
+
+
+def get(client, path, **params):
+    response = client.get(path, params=params, headers=READ)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def freshness(client):
+    return {row["source"]: row for row in get(client, "/v1/hosts/h1")["source_freshness"]}
+
+
+# --- 꺼진 수집기 ---
+
+@pytest.mark.parametrize("collector, emptied, value", [
+    ("containers", "containers", []), ("containers", "k8s", None), ("network.interfaces", "interfaces", []), ("network.ports", "ports", []),
+    ("hardware", "hardware", None), ("kernel", "kernel", None), ("kernel", "kernels", []),
+])
+def test_a_disabled_collector_leaves_no_current_state(client, collect, collector, emptied, value):
+    collect(**EVERYTHING)
+    before = get(client, "/v1/hosts/h1")
+    assert before[emptied] not in ([], None)
+    collect(collected=["os"], disabled=[collector])
+    after = get(client, "/v1/hosts/h1")
+    assert after[emptied] == value
+    untouched = {"packages", "interfaces", "ports", "hardware", "containers", "k8s", "kernels"} - {emptied}
+    untouched -= {"containers": {"containers", "k8s"}, "kernel": {"kernel", "kernels"}}.get(collector, set())
+    assert {key: after[key] for key in untouched} == {key: before[key] for key in untouched}
+
+
+def test_a_disabled_software_collector_only_clears_its_own_packages(client, collect):
+    collect(**EVERYTHING)
+    collect(collected=["os", "kernel"], errors={"software.dpkg": "잠김"}, disabled=["software.project_dependencies"])
+    assert [p["name"] for p in get(client, "/v1/hosts/h1")["packages"]] == ["bash"]
+    collect(collected=["kernel"], disabled=["software.dpkg", "os"])
+    shown = get(client, "/v1/hosts/h1")
+    assert shown["packages"] == [] and (shown["host"]["os_family"], shown["host"]["os_name"], shown["host"]["os_version"]) == ("", "", "")
+
+
+def test_turning_a_collector_off_is_one_event_not_one_per_item(client, collect):
+    collect(**EVERYTHING)
+    off = dict(collected=["os", "kernel"], disabled=["containers", "network.ports", "software.dpkg", "software.project_dependencies", "software.rpm"])
+    assert collect(**off).event_count == 4, "한 번도 모은 적이 없는 rpm 은 꺼졌다고 알릴 것이 없다"
+    assert collect(**off).event_count == 0
+    events = get(client, "/v1/events")
+    assert {(e["event_type"], e["subject_type"]) for e in events} == {("collector_disabled", "collector")}
+    assert sorted(e["subject_key"] for e in events) == ["containers", "network.ports", "software.dpkg", "software.project_dependencies"]
+
+
+def test_turning_it_on_again_starts_from_a_new_baseline(client, collect):
+    collect(**EVERYTHING)
+    collect(collected=[], disabled=["os", "kernel", "containers", "network.interfaces", "network.ports", "software.dpkg", "software.project_dependencies"])
+    changed = {**EVERYTHING, "packages": [dpkg("bash", "5.2"), dpkg("vim", "9")], "interfaces": [iface(addresses=("10.0.0.9/24",))],
+               "ports": [port("tcp", 443)], "containers": [ctr("api", "redis:7")], "kernel": "6.1-1", "os_family": "rhel"}
+    assert collect(**changed).event_count == 0
+    assert collect(**{**changed, "ports": []}).event_count == 1, "기준선을 잡은 뒤에는 다시 비교한다"
+    assert get(client, "/v1/events", type="port_closed")[0]["subject_key"] == "tcp/443"
+
+
+def test_a_collector_that_was_never_on_adds_nothing(client, collect):
+    collect(collected=["os", "kernel"], disabled=["containers"])
+    assert get(client, "/v1/events") == []
+    assert freshness(client)["containers"] | {"last_attempt_at": ""} == {"host_id": "h1", "source": "containers", "state": "disabled", "last_success_at": None,
+                                                                        "last_attempt_at": "", "last_error": "", "stale": False}
+
+
+def test_values_left_by_a_server_that_ignored_disabled_are_cleared(client, collect, repo):
+    """옛 서버가 꺼진 수집기의 값을 남겨 둔 DB 도 다음 수집에서 정리된다. 신선도 행이 없어도 마찬가지다."""
+    from sqlalchemy import delete
+
+    from swinventory.server.repo import schema
+
+    collect(**EVERYTHING)
+    with repo._conn(write=True) as c:
+        c.execute(delete(schema.host_source_freshness))
+    collect(collected=["os", "kernel"], disabled=["containers"])
+    assert get(client, "/v1/hosts/h1")["containers"] == []
+
+
+# --- 신선도 ---
+
+def test_freshness_tells_disabled_failed_and_outdated_collectors_apart(client, collect, clock):
+    collect(**EVERYTHING)
+    for _ in range(4):
+        collect(collected=["os", "kernel"], errors={"network.ports": "읽지 못함"}, disabled=["containers"])
+    rows = freshness(client)
+    assert {name: (rows[name]["state"], rows[name]["stale"]) for name in ("os", "network.ports", "software.dpkg", "containers")} == {
+        "os": ("ok", False), "network.ports": ("failed", True), "software.dpkg": ("ok", True), "containers": ("disabled", False)}
+    assert rows["containers"]["last_success_at"] == rows["software.dpkg"]["last_success_at"], "언제까지 모았는지는 남는다"
+    collect(**EVERYTHING)
+    assert {(row["state"], row["stale"]) for row in freshness(client).values()} == {("ok", False)}
+
+
+# --- 재부팅 판정 불가 ---
+
+@pytest.fixture
+def kernels(service):
+    for host_id, reboot in (("needs", True), ("fine", False), ("fresh", False), ("unknown", None)):
+        service.ingest(make_snapshot(host_id=host_id, hostname=host_id, reboot=reboot))
+
+
+def test_an_undecided_reboot_is_not_shown_as_not_needed(client, kernels):
+    assert {h["host_id"]: h["reboot_required"] for h in get(client, "/v1/hosts")} == {"needs": True, "fine": False, "fresh": False, "unknown": None}
+    assert {h["host_id"]: h["reboot_required"] for h in get(client, "/v1/kernels/hosts")} == {"needs": True, "fine": False, "fresh": False, "unknown": None}
+    assert get(client, "/v1/hosts/unknown")["kernel"]["reboot_required"] is None
+    assert get(client, "/v1/hosts/fine")["kernel"]["reboot_required"] is False
+
+
+def test_reboot_states_are_counted_and_filtered_separately(client, kernels):
+    overview = get(client, "/v1/overview")
+    assert (overview["reboot_required_count"], overview["reboot_unknown_count"]) == (1, 1)
+    for wanted, hosts in (("true", ["needs"]), ("false", ["fine", "fresh"]), ("unknown", ["unknown"])):
+        assert [h["host_id"] for h in get(client, "/v1/kernels/hosts", reboot_required=wanted)] == hosts
+    assert client.get("/v1/kernels/hosts", params={"reboot_required": "maybe"}, headers=READ).status_code == 422
+
+
+def test_csv_leaves_an_undecided_reboot_blank(client, kernels):
+    header, *rows = client.get("/v1/kernels/hosts", params={"format": "csv"}, headers=READ).text.lstrip("\ufeff").splitlines()
+    column = header.split(",").index("reboot_required")
+    assert {row.split(",")[0]: row.split(",")[column] for row in rows} == {"needs": "true", "fine": "false", "fresh": "false", "unknown": ""}
+
+
+def test_a_decision_can_become_undecided_and_back(client, collect):
+    for reboot in (True, None, False):
+        collect(reboot=reboot)
+        assert get(client, "/v1/hosts/h1")["kernel"]["reboot_required"] is reboot

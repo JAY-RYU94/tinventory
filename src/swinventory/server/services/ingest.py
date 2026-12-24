@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable
 
 from swinventory.common.models import Snapshot
-from swinventory.server.domain import ChangeEvent, HostRecord
+from swinventory.server.domain import ChangeEvent, EventType, HostRecord
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.services.state import SECTIONS, SyncContext
 from swinventory.server.timeutil import normalize_ts
@@ -35,6 +35,7 @@ class IngestService:
     - collected 에 없는(=실패한) source 는 동기화하지 않는다 → 일시 오류로 '전부 삭제됨'이 쏟아지지 않는다.
     - 호스트에서 처음 성공한 source 도 그 source 의 기준선이다(첫 회차에 실패했던 경우).
     - 상한에서 잘린 목록은 저장하되 비교하지 않는다. 다음 온전한 회차가 새 기준선이다.
+    - 꺼진 수집기의 값은 지운다. 제거된 것이 아니라 더는 알 수 없는 것이라 항목마다 이벤트를 남기지 않는다.
     """
 
     def __init__(self, repo: InventoryRepository,
@@ -73,25 +74,30 @@ class IngestService:
             if collected_at < host.last_snapshot_at:
                 return IngestResult("stale")  # 늦게 도착한 옛 스냅샷은 보관만 한다
 
-            repo.record_source_results(snap.host_id, snap.collected, snap.errors, collected_at)
             events = self._sync(snap, host, reception.truncated, received)
+            repo.record_source_results(snap.host_id, snap.collected, snap.errors, snap.disabled, collected_at)
             self._update_host(snap, host, collected_at, received)
             repo.add_events(snap.host_id, snapshot_id, collected_at, events)
             return IngestResult("baseline" if is_new else "applied", len(events))
 
     def _sync(self, snap: Snapshot, host: HostRecord, truncated: Iterable[str], at: str) -> list[ChangeEvent]:
-        repo, events = self._repo, []
-        known, partial, synced = repo.synced_sources(snap.host_id), set(), set()
-        for section in self._sections:
-            partial.update(source for collector in truncated for source in section.sources(collector))
+        repo, host_id, events = self._repo, snap.host_id, []
+        known, partial = repo.synced_sources(host_id), self._sources_of(truncated)
+        results = {row["source"]: row for row in repo.source_freshness(host_id)}
+        turned_off = [collector for collector in snap.disabled if results.get(collector, {}).get("state") != "disabled"]
         ctx = SyncContext(snap, host, known - partial, at)
         for section in self._sections:
-            if sources := {source for collector in snap.collected for source in section.sources(collector)}:
+            if sources := section.sources_of(turned_off):
+                section.clear(ctx, sources)
+            if sources := section.sources_of(snap.collected):
                 events += section.sync(ctx, sources)
-                synced |= sources
-        repo.mark_sources_synced(snap.host_id, synced - partial - known, at)
-        repo.forget_sources(snap.host_id, partial & known)
-        return events
+        repo.forget_sources(host_id, (partial | self._sources_of(turned_off)) & known)
+        repo.mark_sources_synced(host_id, self._sources_of(snap.collected) - partial - known, at)
+        return events + [ChangeEvent(EventType.COLLECTOR_DISABLED, "collector", collector)
+                         for collector in turned_off if results.get(collector, {}).get("last_success_at")]
+
+    def _sources_of(self, collectors: Iterable[str]) -> set[str]:
+        return set().union(*(section.sources_of(collectors) for section in self._sections))
 
     def _update_host(self, snap: Snapshot, host: HostRecord, collected_at: str, received: str) -> None:
         host.hostname = snap.hostname

@@ -62,9 +62,10 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 collected=json.dumps(collected), errors=json.dumps(errors, sort_keys=True)))
             return int(res.inserted_primary_key[0])
 
-    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], at: str) -> None:
+    def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
         t = S.host_source_freshness
-        results = {**{source: ("failed", error) for source, error in errors.items()}, **{source: ("ok", "") for source in collected}}
+        results = {**{source: ("disabled", "") for source in disabled}, **{source: ("failed", error) for source, error in errors.items()},
+                   **{source: ("ok", "") for source in collected}}
         if not results:
             return
         rows = [{"host_id": host_id, "source": source, "last_attempt_at": at, "last_success_at": at if state == "ok" else None,
@@ -75,6 +76,11 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             c.execute(stmt.on_conflict_do_update(index_elements=[t.c.host_id, t.c.source], set_={
                 "last_attempt_at": new.last_attempt_at, "state": new.state, "last_error": new.last_error,
                 "last_success_at": func.coalesce(new.last_success_at, t.c.last_success_at)}))
+
+    def source_freshness(self, host_id: str) -> list[dict[str, Any]]:
+        t = S.host_source_freshness
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(select(t).where(t.c.host_id == host_id).order_by(t.c.source)).mappings()]
 
     def synced_sources(self, host_id: str) -> set[str]:
         with self._conn() as c:
@@ -123,13 +129,18 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 c.execute(update(t).where(this_one), [{**target(p), "source_name": p.source_name, "source_version": p.source_version,
                                                        "package_type": p.package_type, "dependency_scope": p.dependency_scope} for p in described])
 
+    def clear_packages(self, host_id: str, sources: Iterable[str]) -> None:
+        t = S.installed_packages
+        with self._conn(write=True) as c:
+            c.execute(delete(t).where(t.c.host_id == host_id, t.c.source.in_(sorted(sources))))
+
     def get_kernel_state(self, host_id: str) -> KernelState | None:
         t = S.host_kernel_state
         with self._conn() as c:
             r = c.execute(select(t).where(t.c.host_id == host_id)).mappings().first()
         if r is None:
             return None
-        return KernelState(r["running"], r["latest_installed"], bool(r["reboot_required"]))
+        return KernelState(r["running"], r["latest_installed"], r["reboot_required"])
 
     def save_kernel_state(self, host_id: str, kernel: KernelInfo, latest_installed: str, at: str) -> None:
         st, hk = S.host_kernel_state, S.host_kernels
@@ -141,6 +152,11 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             c.execute(delete(hk).where(hk.c.host_id == host_id))
             if versions := dict.fromkeys(kernel.installed):
                 c.execute(insert(hk), [{"host_id": host_id, "version": v, "is_running": v == kernel.running} for v in versions])
+
+    def clear_kernel_state(self, host_id: str) -> None:
+        with self._conn(write=True) as c:
+            for t in (S.host_kernels, S.host_kernel_state):
+                c.execute(delete(t).where(t.c.host_id == host_id))
 
     def get_interfaces(self, host_id: str) -> list[NetworkInterface]:
         interfaces, addresses = S.host_interfaces, S.host_addresses
@@ -184,6 +200,10 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             res = c.execute(update(S.host_hardware).where(S.host_hardware.c.host_id == host_id).values(**values))
             if res.rowcount == 0:
                 c.execute(insert(S.host_hardware).values(host_id=host_id, **values))
+
+    def clear_hardware(self, host_id: str) -> None:
+        with self._conn(write=True) as c:
+            c.execute(delete(S.host_hardware).where(S.host_hardware.c.host_id == host_id))
 
     def get_hardware(self, host_id: str) -> HardwareInfo | None:
         with self._conn() as c:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from typing import Any, Collection
+from typing import Any, Collection, Literal
 
 from sqlalchemy import Connection, and_, delete, distinct, exists, func, insert, select, update
 
@@ -114,8 +114,6 @@ class SqlHostMethods(SqlMethods, HostRepository):
             pkgs = c.execute(select(p.c.source, p.c.name, p.c.version, p.c.arch)
                              .where(p.c.host_id == host_id).order_by(p.c.name, p.c.version)).mappings().all()
             tags = self._tags_for(c, [host_id]).get(host_id, {})
-            freshness = [dict(r) for r in c.execute(select(S.host_source_freshness).where(
-                S.host_source_freshness.c.host_id == host_id).order_by(S.host_source_freshness.c.source)).mappings()]
             events = self.list_events(host_id=host_id, limit=50)
         hardware = self.get_hardware(host_id)
         k8s = self.get_k8s(host_id)
@@ -127,11 +125,11 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "ports": [p.to_dict() for p in self.get_ports(host_id)],
             "host": self._host_dict(host),
             "kernel": ({"running": ks["running"], "latest_installed": ks["latest_installed"],
-                        "reboot_required": bool(ks["reboot_required"])} if ks else None),
+                        "reboot_required": ks["reboot_required"]} if ks else None),
             "kernels": sorted(({"version": k["version"], "is_running": bool(k["is_running"])} for k in kernels),
                               key=lambda k: version_key(k["version"]), reverse=True),
             "packages": [dict(r) for r in pkgs],
-            "source_freshness": freshness,
+            "source_freshness": self.source_freshness(host_id),
             "tags": tags,
             "events": events,
         }
@@ -143,12 +141,13 @@ class SqlHostMethods(SqlMethods, HostRepository):
             healthy = c.execute(select(func.count()).select_from(h).where(and_(
                 h.c.last_errors == "{}", h.c.last_seen >= stale_before))).scalar_one()
             stale = c.execute(select(func.count()).select_from(h).where(h.c.last_seen < stale_before)).scalar_one()
-            reboot = c.execute(select(func.count()).select_from(k).where(k.c.reboot_required.is_(True))).scalar_one()
+            reboot, undecided = (c.execute(select(func.count()).select_from(k).where(k.c.reboot_required.is_(state))).scalar_one()
+                                 for state in (True, None))
         return {
             "host_count": total, "healthy_count": healthy,
             "stale_count": stale, "error_count": total - healthy - stale,  # error = 최근 수집됐지만 실패한 수집기가 있음
             "healthy_rate": (healthy / total) if total else 0.0,
-            "reboot_required_count": reboot,
+            "reboot_required_count": reboot, "reboot_unknown_count": undecided,
             "kernel_distribution": self.kernel_distribution(),
             "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),
@@ -161,14 +160,14 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return [{"version": r.running, "host_count": r.n}
                 for r in sorted(rows, key=lambda r: (-r.n, r.running))]
 
-    def kernel_hosts(self, reboot_required: bool | None = None, running: str | None = None,
+    def kernel_hosts(self, reboot_required: bool | Literal["unknown"] | None = None, running: str | None = None,
                      tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
         q = (select(h.c.host_id, h.c.hostname, h.c.os_family, h.c.os_name, h.c.os_version,
                     k.c.running, k.c.latest_installed, k.c.reboot_required)
              .select_from(h.join(k, k.c.host_id == h.c.host_id)).order_by(h.c.host_id))
         if reboot_required is not None:
-            q = q.where(k.c.reboot_required.is_(reboot_required))
+            q = q.where(k.c.reboot_required.is_(None if reboot_required == "unknown" else reboot_required))
         if running is not None:
             q = q.where(k.c.running == running)
         for cond in self._tag_filters(h.c.host_id, tags):
@@ -176,8 +175,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
         with self._conn() as c:
             rows = c.execute(q).mappings().all()
             host_tags = self._tags_for(c, [r["host_id"] for r in rows])
-        return [{**dict(r), "reboot_required": bool(r["reboot_required"]),
-                 "tags": host_tags.get(r["host_id"], {})} for r in rows]
+        return [{**r, "tags": host_tags.get(r["host_id"], {})} for r in rows]
 
     @staticmethod
     def _event_filters(host_id: str | None, event_type: str | None, since: str | None, host_ids: Collection[str] | None) -> list[Any]:

@@ -1,9 +1,9 @@
-"""수집기가 채우는 호스트의 현재 상태. 부분마다 이전 상태와 비교해 반영하는 방법을 안다."""
+"""수집기가 채우는 호스트의 현재 상태. 부분마다 이전 상태와 비교해 반영하는 방법과 비우는 방법을 안다."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from typing import AbstractSet, ClassVar
+from typing import AbstractSet, ClassVar, Iterable
 
 from swinventory.common.models import OsInfo, PackageRecord, Snapshot
 from swinventory.common.versioning import latest_version
@@ -30,9 +30,16 @@ class StateSection(ABC):
     def sources(self, collector: str) -> tuple[str, ...]:
         """이 수집기가 채우는 source(기준선을 따로 두는 단위). 이 부분의 수집기가 아니면 비어 있다."""
 
+    def sources_of(self, collectors: Iterable[str]) -> set[str]:
+        return {source for collector in collectors for source in self.sources(collector)}
+
     @abstractmethod
     def sync(self, ctx: SyncContext, sources: set[str]) -> list[ChangeEvent]:
         """sources 의 현재 상태를 스냅샷 값으로 바꾸고, 비교할 수 있는 것의 변경을 돌려준다."""
+
+    @abstractmethod
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        """sources 의 현재 상태를 비운다."""
 
 
 class SoftwareSection(StateSection):
@@ -59,6 +66,9 @@ class SoftwareSection(StateSection):
         return replace(new, source_name=new.source_name or old.source_name, source_version=new.source_version or old.source_version,
                        package_type=new.package_type or old.package_type, dependency_scope=new.dependency_scope or old.dependency_scope)
 
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        self._repo.clear_packages(ctx.snap.host_id, sources)
+
 
 class SingleSource(StateSection):
     """수집기 이름이 곧 source 인 부분."""
@@ -77,6 +87,9 @@ class InterfaceSection(SingleSource):
         self._repo.replace_interfaces(ctx.snap.host_id, ctx.snap.interfaces)
         return NetworkDiffer().diff_interfaces(before, ctx.snap.interfaces) if self.collector in ctx.comparable else []
 
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        self._repo.replace_interfaces(ctx.snap.host_id, [])
+
 
 class PortSection(SingleSource):
     collector = "network.ports"
@@ -85,6 +98,9 @@ class PortSection(SingleSource):
         before = self._repo.get_ports(ctx.snap.host_id)
         self._repo.replace_ports(ctx.snap.host_id, ctx.snap.ports)
         return NetworkDiffer().diff_ports(before, ctx.snap.ports) if self.collector in ctx.comparable else []
+
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        self._repo.replace_ports(ctx.snap.host_id, [])
 
 
 class ContainerSection(SingleSource):
@@ -98,6 +114,10 @@ class ContainerSection(SingleSource):
         self._repo.save_k8s(ctx.snap.host_id, ctx.snap.k8s, ctx.at)
         return ImageDiffer().diff(before, ctx.snap.containers) if self.collector in ctx.comparable else []
 
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        self._repo.replace_containers(ctx.snap.host_id, [])
+        self._repo.save_k8s(ctx.snap.host_id, None, ctx.at)
+
 
 class KernelSection(SingleSource):
     collector = "kernel"
@@ -110,6 +130,9 @@ class KernelSection(SingleSource):
         self._repo.save_kernel_state(host_id, kernel, latest_version(kernel.installed) or kernel.running, ctx.at)
         return KernelDiffer().diff(before.running if before else None, kernel)
 
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        self._repo.clear_kernel_state(ctx.snap.host_id)
+
 
 class HardwareSection(SingleSource):
     """부가 정보라 이력 없이 현재 값만 바꾼다."""
@@ -120,6 +143,9 @@ class HardwareSection(SingleSource):
         if ctx.snap.hardware is not None:
             self._repo.save_hardware(ctx.snap.host_id, ctx.snap.hardware, ctx.at)
         return []
+
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        self._repo.clear_hardware(ctx.snap.host_id)
 
 
 class OsSection(SingleSource):
@@ -132,6 +158,9 @@ class OsSection(SingleSource):
         before = OsInfo(host.os_family, host.os_name, host.os_version) if host.os_name else None
         host.os_family, host.os_name, host.os_version = os.family, os.name, os.version
         return OsDiffer().diff(before, os)
+
+    def clear(self, ctx: SyncContext, sources: set[str]) -> None:
+        ctx.host.os_family = ctx.host.os_name = ctx.host.os_version = ""
 
 
 SECTIONS: tuple[type[StateSection], ...] = (SoftwareSection, InterfaceSection, PortSection, ContainerSection, KernelSection, HardwareSection, OsSection)

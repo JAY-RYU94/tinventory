@@ -49,7 +49,7 @@ host_sources = Table(
     PrimaryKeyConstraint("host_id", "source"),
 )
 
-# collector 단위 수집 신선도. 실패 시 last_success_at 과 현재 설치 인벤토리는 유지한다.
+# collector 단위 수집 신선도. state: ok | failed(현재 값과 last_success_at 을 유지) | disabled(현재 값을 비움)
 host_source_freshness = Table(
     "host_source_freshness", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
@@ -77,7 +77,7 @@ host_kernel_state = Table(
     Column("host_id", String(128), ForeignKey("hosts.host_id"), primary_key=True),
     Column("running", String(128), nullable=False),
     Column("latest_installed", String(128), nullable=False),
-    Column("reboot_required", Boolean, nullable=False),
+    Column("reboot_required", Boolean, nullable=True),  # NULL: 판정 불가
     Column("updated_at", _TS, nullable=False),
 )
 Index("ix_kernel_state_running", host_kernel_state.c.running)

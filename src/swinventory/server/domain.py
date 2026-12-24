@@ -35,6 +35,7 @@ class EventType(str, Enum):
     CONTAINER_IMAGE_ADDED = "container_image_added"
     CONTAINER_IMAGE_REMOVED = "container_image_removed"
     CONTAINER_IMAGE_CHANGED = "container_image_changed"
+    COLLECTOR_DISABLED = "collector_disabled"
 
 
 @dataclass(frozen=True)
@@ -68,4 +69,4 @@ class HostRecord:
 class KernelState:
     running: str
     latest_installed: str
-    reboot_required: bool
+    reboot_required: bool | None  # None: 판정 불가
