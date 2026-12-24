@@ -134,6 +134,16 @@ class SqlHostMethods(SqlMethods, HostRepository):
             out.append(d)
         return out
 
+    def host_addresses(self) -> list[dict[str, Any]]:
+        h, a = S.hosts, S.host_addresses
+        ips: dict[str, set[str]] = defaultdict(set)
+        with self._conn() as c:
+            hosts = c.execute(select(h.c.host_id, h.c.hostname).order_by(h.c.host_id)).all()
+            for host_id, ip, interface in c.execute(select(a.c.host_id, a.c.ip, a.c.interface)):
+                if not is_internal(interface):
+                    ips[host_id].add(ip)
+        return [{"host_id": host_id, "hostname": hostname, "ips": ips.get(host_id, set())} for host_id, hostname in hosts]
+
     def host_detail(self, host_id: str) -> dict[str, Any] | None:
         with self._conn() as c:
             host = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()

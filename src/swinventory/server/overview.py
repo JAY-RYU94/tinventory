@@ -48,7 +48,7 @@ class InventorySection(OverviewSection):
         data = repo.overview(normalize_ts(now - timedelta(hours=self._stale_after_hours)))
         self._assets.annotate(data["recent_events"], book)
         ports = [annotate_port(row) for row in repo.list_ports()]
-        kernels = [policy.evaluate(host).compliant for host in repo.list_hosts() if host["running"]] if policy.active else []
+        kernels = [policy.evaluate(host).compliant for host in repo.kernel_hosts()] if policy.active else []
         return {
             **data,
             "stale_after_hours": self._stale_after_hours,

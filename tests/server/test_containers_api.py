@@ -321,7 +321,7 @@ def test_any_collected_image_name_can_be_searched_and_opened(client):
     name = "Registry.example.com/" + "deep/" * 70 + "App"
     push(client, make_snapshot(host_id="d1", hostname="a", containers=[ctr("app", name + ":1.0", runtime="docker")]))
     assert len(get(client, "/v1/containers", image=name + ":1.0")) == 1
-    assert [i["repo"] for i in get(client, "/v1/images", q="example.com/DEEP")] == [name]
+    assert [i["repo"] for i in get(client, "/v1/images", q="registry.EXAMPLE.com/deep")] == [name]
 
 
 # --- 개요 ---

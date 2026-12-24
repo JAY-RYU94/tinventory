@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 
 from swinventory.common.ports import notable_reason, service_name
 from swinventory.server.api.csvutil import csv_response
@@ -50,7 +51,7 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
             out = [r for r in out if any(needle in str(r.get(k) or "").lower() for k in _IP_SEARCH)]
         if fmt == "csv":
             return csv_response(out, ["ip", "cidr", "region", "region_cidr", "family", "interface", "mac", "state", "hostname", "host_id", "asset_no", "kind", "duplicate", "internal"], "ips.csv")
-        return out
+        return JSONResponse(out)
 
     @router.get("/ip-ranges")
     def ip_ranges() -> IpRangeSettings:
@@ -111,6 +112,6 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "proto", "port", "service", "bind", "exposure", "notable", "notable_reason"],
                                 "listening-ports.csv")
-        return rows
+        return JSONResponse(rows)
 
     return router
