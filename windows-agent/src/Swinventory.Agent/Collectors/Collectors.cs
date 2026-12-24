@@ -153,7 +153,7 @@ public sealed class WinHotfixSoftware(ICommandRunner runner) : SoftwareCollector
 }
 
 /// <summary>Bounded lockfile scanner. It sends package names, exact versions and scope, never project paths or file contents.</summary>
-public sealed class ProjectDependencySoftware(IReadOnlyList<string>? roots) : SoftwareCollector
+public sealed class ProjectDependencySoftware(IReadOnlyList<string>? roots, IReadOnlyList<string> defaultRoots) : SoftwareCollector
 {
     protected override string Source => "project_dependencies";
     private const int MaxDepth = 8, MaxDirectories = 6000, MaxLockFiles = 2000, MaxFileBytes = 8 * 1024 * 1024, MaxPackages = 50000;
@@ -167,11 +167,11 @@ public sealed class ProjectDependencySoftware(IReadOnlyList<string>? roots) : So
     private static readonly Regex Requirement = new(@"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^]]+\])?\s*==\s*([^\s;#]+)", RegexOptions.CultureInvariant);
     private static readonly Regex Pep503 = new(@"[-_.]+", RegexOptions.CultureInvariant);
 
-    private static IEnumerable<string> DefaultRoots()
+    public static IReadOnlyList<string> DefaultRoots()
     {
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return new[] { user, @"C:\src", @"C:\workspace", @"C:\workspaces", @"C:\inetpub\wwwroot" }
-            .Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase);
+            .Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     protected override object Run()
@@ -181,8 +181,7 @@ public sealed class ProjectDependencySoftware(IReadOnlyList<string>? roots) : So
               "Cargo.lock", "composer.lock", "packages.lock.json", "Gemfile.lock", "gradle.lockfile" };
         var found = new List<string>();
         var visited = 0;
-        IEnumerable<string> scanRoots = roots ?? DefaultRoots().ToArray();
-        foreach (var rawRoot in scanRoots)
+        foreach (var rawRoot in roots ?? defaultRoots)
         {
             if (!Directory.Exists(rawRoot))
             {

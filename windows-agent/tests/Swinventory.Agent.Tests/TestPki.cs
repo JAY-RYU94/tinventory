@@ -16,55 +16,64 @@ internal sealed class TestPki : IDisposable
     public string ClientKey => Path.Combine(Dir, "client.key");
     public X509Certificate2 Server { get; }
     private readonly X509Certificate2 _ca;
+    private readonly X509Certificate2? _intermediate;
 
-    public TestPki(bool serverAuth = true)
+    public TestPki(bool serverAuth = true, string name = "test-ca", bool expired = false, bool intermediate = false, bool rsaClient = false)
     {
-        using var caKey = RSA.Create(2048);
-        var caReq = new CertificateRequest("CN=test-ca", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-        _ca = caReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(2));
+        _ca = Authority(name, null);
         File.WriteAllText(CaPem, _ca.ExportCertificatePem());
+        _intermediate = intermediate ? Authority("test-intermediate", _ca) : null;
 
-        Server = Issue("CN=server", serverAuth, san: sb => sb.AddIpAddress(IPAddress.Loopback), keyOut: null);      // SAN 은 IP 127.0.0.1 만(localhost 없음)
-        var clientCert = Issue("CN=client", serverAuth: false, san: null, keyOut: ClientKey);
-        File.WriteAllText(ClientPem, clientCert.ExportCertificatePem());
+        Server = Issue("CN=server", serverAuth ? ServerAuth : ClientAuth, NewKey(), expired, sb => sb.AddIpAddress(IPAddress.Loopback));      // SAN 은 IP 127.0.0.1 만(localhost 없음)
+        AsymmetricAlgorithm clientKey = rsaClient ? RSA.Create(2048) : NewKey();
+        File.WriteAllText(ClientKey, clientKey.ExportPkcs8PrivateKeyPem());
+        File.WriteAllText(ClientPem, Issue("CN=client", ClientAuth, clientKey).ExportCertificatePem());
     }
 
-    private X509Certificate2 Issue(string subject, bool serverAuth, Action<SubjectAlternativeNameBuilder>? san, string? keyOut)
+    private const string ServerAuth = "1.3.6.1.5.5.7.3.1", ClientAuth = "1.3.6.1.5.5.7.3.2";
+
+    private static ECDsa NewKey() => ECDsa.Create(ECCurve.NamedCurves.nistP256);   // RSA 키를 만드는 시간이 시험 시간의 대부분이었다
+
+    private static X509Certificate2 Authority(string name, X509Certificate2? issuer)
     {
-        var key = RSA.Create(2048);
-        var req = new CertificateRequest(subject, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-        req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection
-            { new(serverAuth ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2") }, true));
-        req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
+        var key = NewKey();
+        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        if (issuer is null) return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-10), DateTimeOffset.UtcNow.AddDays(2));
+        using var issued = request.Create(issuer, DateTimeOffset.UtcNow.AddDays(-9), DateTimeOffset.UtcNow.AddDays(1), RandomNumberGenerator.GetBytes(8));
+        return issued.CopyWithPrivateKey(key);
+    }
+
+    private X509Certificate2 Issue(string subject, string purpose, AsymmetricAlgorithm key, bool expired = false, Action<SubjectAlternativeNameBuilder>? san = null)
+    {
+        var request = key is RSA rsa ? new CertificateRequest(subject, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            : new CertificateRequest(subject, (ECDsa)key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | (key is RSA ? X509KeyUsageFlags.KeyEncipherment : 0), true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new(purpose) }, true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
         if (san is not null)
         {
             var sb = new SubjectAlternativeNameBuilder();
             san(sb);
-            req.CertificateExtensions.Add(sb.Build());
+            request.CertificateExtensions.Add(sb.Build());
         }
-        using var issued = req.Create(_ca.CopyWithPrivateKeyIfNeeded(), DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), RandomNumberGenerator.GetBytes(8));
-        if (keyOut is not null) File.WriteAllText(keyOut, key.ExportPkcs8PrivateKeyPem());
-        return issued.CopyWithPrivateKey(key);
+        var issuer = _intermediate ?? _ca;
+        var generator = X509SignatureGenerator.CreateForECDsa(issuer.GetECDsaPrivateKey()!);
+        using var issued = request.Create(issuer.SubjectName, generator, DateTimeOffset.UtcNow.AddDays(-8), DateTimeOffset.UtcNow.AddDays(expired ? -3 : 1), RandomNumberGenerator.GetBytes(8));
+        return key is RSA r ? issued.CopyWithPrivateKey(r) : issued.CopyWithPrivateKey((ECDsa)key);
     }
 
-    public HttpsServer Serve(bool requireClientCert) => new(Server, _ca, requireClientCert);
+    public HttpsServer Serve(bool requireClientCert) => new(Server, _ca, _intermediate, requireClientCert);
 
     public void Dispose()
     {
         Server.Dispose();
         _ca.Dispose();
-        try { Directory.Delete(Dir, true); } catch (IOException) { }
+        _intermediate?.Dispose();
+        Fx.Remove(Dir);
     }
-}
-
-internal static class PkiExtensions
-{
-    // CA 개인키는 자체서명 생성 시 핸들이 닫히므로 서명용으로 다시 만들지 않고 CA 인증서가 키를 들고 있게 한다.
-    public static X509Certificate2 CopyWithPrivateKeyIfNeeded(this X509Certificate2 ca) => ca;
 }
 
 internal sealed class HttpsServer : IDisposable
@@ -75,14 +84,15 @@ internal sealed class HttpsServer : IDisposable
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public int Handled;
 
-    public HttpsServer(X509Certificate2 cert, X509Certificate2 ca, bool requireClientCert)
+    public HttpsServer(X509Certificate2 cert, X509Certificate2 ca, X509Certificate2? intermediate, bool requireClientCert)
     {
+        var identity = SslStreamCertificateContext.Create(Usable(cert), intermediate is null ? null : new X509Certificate2Collection(intermediate), offline: true);
         _listener.Start();
         _thread = new Thread(() =>
         {
             while (!_stop)
             {
-                try { Handle(_listener.AcceptTcpClient(), cert, ca, requireClientCert); }
+                try { Handle(_listener.AcceptTcpClient(), identity, ca, requireClientCert); }
                 catch (Exception) when (_stop) { return; }
                 catch (Exception) { /* 핸드셰이크 실패 등 — 다음 연결로 */ }
             }
@@ -90,7 +100,11 @@ internal sealed class HttpsServer : IDisposable
         _thread.Start();
     }
 
-    private void Handle(TcpClient tcp, X509Certificate2 cert, X509Certificate2 ca, bool requireClientCert)
+    // Windows 의 TLS 는 메모리에만 있는 키로 서버 노릇을 할 수 없다
+    private static X509Certificate2 Usable(X509Certificate2 cert) =>
+        OperatingSystem.IsWindows() ? X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null) : cert;
+
+    private void Handle(TcpClient tcp, SslStreamCertificateContext identity, X509Certificate2 ca, bool requireClientCert)
     {
         using (tcp)
         using (var ssl = new SslStream(tcp.GetStream(), false, (_, c, chain, _) =>
@@ -104,7 +118,7 @@ internal sealed class HttpsServer : IDisposable
                    return ch.Build(new X509Certificate2(c));
                }))
         {
-            ssl.AuthenticateAsServer(cert, requireClientCert, false);
+            ssl.AuthenticateAsServer(new SslServerAuthenticationOptions { ServerCertificateContext = identity, ClientCertificateRequired = requireClientCert });
             var buf = new List<byte>();
             var one = new byte[1];
             while (!(buf.Count >= 4 && buf[^4] == '\r' && buf[^3] == '\n' && buf[^2] == '\r' && buf[^1] == '\n'))
@@ -115,6 +129,7 @@ internal sealed class HttpsServer : IDisposable
             var head = Encoding.ASCII.GetString(buf.ToArray());
             var len = head.Split("\r\n").Where(l => l.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                 .Select(l => int.Parse(l.Split(':')[1].Trim())).FirstOrDefault();
+            if (head.Contains("Expect: 100-continue", StringComparison.Ordinal)) ssl.Write("HTTP/1.1 100 Continue\r\n\r\n"u8);
             var body = new byte[len];
             for (var read = 0; read < len;) { var n = ssl.Read(body, read, len - read); if (n == 0) break; read += n; }
             Interlocked.Increment(ref Handled);

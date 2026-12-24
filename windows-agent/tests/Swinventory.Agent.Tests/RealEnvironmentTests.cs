@@ -88,18 +88,47 @@ public class ContractEmitTests
     }
 }
 
-/// <summary>실제로 떠 있는 Python 서버에 HTTP 로 올린다(SWINV_E2E_SERVER·SWINV_E2E_TOKEN 이 있을 때만). 검증은 호출한 스크립트가 서버 API 로 한다.</summary>
-public class ServerInteropTests
+/// <summary>실제로 떠 있는 Python 서버에 등록하고 스냅샷을 올린다(SWINV_E2E_SERVER·SWINV_E2E_TOKEN 이 있을 때만).
+/// 등록 토큰은 여러 서버가 함께 쓰는 것이라, 교환한 토큰이 아니면 서버가 수집을 거부한다. 저장된 내용은 호출한 스크립트가 서버 API 로 확인한다.</summary>
+public class ServerInteropTests : IDisposable
 {
+    private readonly AgentHost _host = new(registry: false);
+    public void Dispose() => _host.Dispose();
+
     [Fact]
-    public void Post_windows_snapshots_to_a_real_server_over_http()
+    public void Enroll_with_a_real_server_then_deliver_snapshots_with_the_exchanged_token()
     {
         var url = Environment.GetEnvironmentVariable("SWINV_E2E_SERVER");
-        var token = Environment.GetEnvironmentVariable("SWINV_E2E_TOKEN");
-        if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(token)) return;
-        using var poster = new HttpClientPoster(null, null, null);
-        var transport = new HttpsTransport(url, token, poster, TimeSpan.FromSeconds(30));
-        Assert.Equal(SendOutcome.Sent, transport.Send(WindowsFixture.Snapshot(Fx.Now)));
-        Assert.Equal(SendOutcome.Sent, transport.Send(WindowsFixture.Snapshot(Fx.Now.AddHours(1), second: true)));
+        var shared = Environment.GetEnvironmentVariable("SWINV_E2E_TOKEN");
+        if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(shared)) return;
+        _host.Registry.Add(@"SOFTWARE\Microsoft\Cryptography", 64, new() { ["MachineGuid"] = WindowsFixture.HostId });
+        _host.Env["SWINV_ALLOW_INSECURE_HTTP"] = "true";
+        var file = Path.Combine(_host.Dir, "token");
+        var config = _host.Config(new { server_url = url, token_file = file });
+
+        _host.Stdin = shared;
+        Assert.True(_host.Run("enroll", "--token-stdin", "--config", config) == 0, _host.Err);
+        File.WriteAllText(file, _host.Out);
+        Assert.NotEqual(shared, AgentToken.ReadFile(file));
+        using (var transport = new Delivery(url, AgentToken.ReadFile(file)))
+        {
+            Assert.Equal(SendOutcome.Sent, transport.Send(WindowsFixture.Snapshot(Fx.Now)));
+            Assert.Equal(SendOutcome.Sent, transport.Send(WindowsFixture.Snapshot(Fx.Now.AddHours(1), second: true)));
+        }
+        Assert.True(_host.Run("enroll", "--token-stdin", "--config", config) == 0, _host.Err);      // 다시 설치해도 같은 토큰을 쓴다
+        Assert.Equal(AgentToken.ReadFile(file), _host.Out.Trim());
+
+        using var other = new Delivery(url, shared);
+        Assert.Throws<TokenRejectedException>(() => other.Send(WindowsFixture.Snapshot(Fx.Now.AddHours(2))));
+        File.Delete(file);
+        Assert.Equal(4, _host.Run("enroll", "--token-stdin", "--config", config));                  // 쓰고 있는 토큰이 있으면 자리를 빼앗지 못한다
+        Assert.Contains("이미 등록된 서버입니다", _host.Err);
+    }
+
+    private sealed class Delivery(string url, string token) : IDisposable
+    {
+        private readonly ServerApi _api = new(new Uri(url), new SystemHttpClient(), TimeSpan.FromSeconds(30), () => DateTimeOffset.UtcNow, new Redactor());
+        public SendOutcome Send(Snapshot snapshot) => new HttpsTransport(_api, token).Send(snapshot);
+        public void Dispose() => _api.Dispose();
     }
 }

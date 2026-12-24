@@ -1,188 +1,263 @@
 using System.Text;
 using System.Text.Json;
 using Swinventory.Agent.Models;
+using Swinventory.Agent.Runtime;
 using Swinventory.Agent.Transport;
 
 namespace Swinventory.Agent.Tests;
 
 public class HttpsTransportTests
 {
+    private DateTimeOffset _now = Fx.Now;
+
+    private HttpsTransport Make(FakeHttp http, string token = "tok-1234", string url = "https://x") =>
+        new(new ServerApi(new Uri(url), http, TimeSpan.FromSeconds(7), () => _now, new Redactor()), token);
+
+    private TransportException Fails(object answer, string token = "tok-1234") =>
+        Assert.ThrowsAny<TransportException>(() => Make(new FakeHttp(answer), token).Send(Fx.Snap(1)));
+
     [Fact]
     public void Posts_json_with_bearer_token_to_the_ingest_endpoint()
     {
-        var poster = new FakePoster(FakePoster.Ok());
-        var t = new HttpsTransport("https://inv.example.com:8443/", "secret-token", poster, TimeSpan.FromSeconds(7));
-        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(1)));
-        var req = poster.Requests.Single();
-        Assert.Equal("https://inv.example.com:8443/v1/ingest", req.Url.ToString());
-        Assert.Equal("Bearer secret-token", req.Headers["Authorization"]);
-        Assert.Equal("application/json", req.Headers["Content-Type"]);
-        Assert.Equal(TimeSpan.FromSeconds(7), req.Timeout);
-        Assert.Equal(SnapshotJson.Serialize(Fx.Snap(1)), Encoding.UTF8.GetString(req.Body));
+        var http = new FakeHttp();
+        Assert.Equal(SendOutcome.Sent, Make(http, "secret-token", "https://inv.example.com:8443/base/").Send(Fx.Snap(1)));
+        var request = http.Requests.Single();
+        Assert.Equal((HttpMethod.Post, "https://inv.example.com:8443/base/v1/ingest", "secret-token"), (request.Method, request.Url.ToString(), request.Token));
+        Assert.Equal("application/json", request.Headers["Content-Type"]);
+        Assert.Equal(TimeSpan.FromSeconds(7), request.Timeout);
+        Assert.Equal(SnapshotJson.Serialize(Fx.Snap(1)), request.Text);
+    }
+
+    [Fact]
+    public void Every_request_carries_the_moment_it_was_sent_in_utc()
+    {
+        var http = new FakeHttp();
+        var transport = Make(http);
+        _now = new DateTimeOffset(2026, 11, 5, 10, 2, 3, 456, TimeSpan.FromHours(9));
+        transport.Send(Fx.Snap(1));
+        _now = _now.AddHours(1);
+        transport.Send(Fx.Snap(1));
+        Assert.Equal(new[] { "2026-11-05T01:02:03.456Z", "2026-11-05T02:02:03.456Z" }, http.Requests.Select(r => r.Headers["X-Swinventory-Sent-At"]));
     }
 
     [Theory]
-    [InlineData(401)] [InlineData(403)] [InlineData(404)] [InlineData(408)] [InlineData(429)]
-    [InlineData(500)] [InlineData(502)] [InlineData(503)] [InlineData(302)]
-    public void Retryable_statuses(int status)
+    [InlineData(400, typeof(PermanentTransportException))] [InlineData(413, typeof(PermanentTransportException))] [InlineData(422, typeof(PermanentTransportException))]
+    [InlineData(401, typeof(TokenRejectedException))] [InlineData(403, typeof(TokenRejectedException))]
+    [InlineData(500, typeof(ServerErrorException))] [InlineData(502, typeof(ServerErrorException))] [InlineData(503, typeof(ServerErrorException))]
+    [InlineData(302, typeof(TransportException))] [InlineData(404, typeof(TransportException))] [InlineData(408, typeof(TransportException))] [InlineData(429, typeof(TransportException))]
+    public void Statuses_decide_whether_a_snapshot_is_retried(int status, Type expected)
     {
-        var t = new HttpsTransport("https://x", "tok", new FakePoster(FakePoster.Status(status, "nope")), TimeSpan.FromSeconds(5));
-        var ex = Assert.Throws<TransportException>(() => t.Send(Fx.Snap(1)));
-        Assert.IsNotType<PermanentTransportException>(ex);
+        var error = Fails(FakeHttp.Status(status, "nope"));
+        Assert.Equal(expected, error.GetType());
+        Assert.EndsWith($"(HTTP {status}: nope)", error.Message);
+    }
+
+    [Fact]
+    public void Network_errors_and_timeouts_are_retryable_and_say_why()
+    {
+        var refused = Fails(new HttpRequestException("An error occurred while sending the request.", new IOException("connection reset for super-secret")), "super-secret");
+        Assert.Equal(typeof(TransportException), refused.GetType());
+        Assert.Contains("connection reset for ***", refused.Message);
+        Assert.Contains("7초", Fails(new TaskCanceledException("A task was canceled.")).Message);
+        foreach (Exception e in new Exception[] { new IOException("reset"), new System.Security.Authentication.AuthenticationException("tls"), new InvalidOperationException("odd") })
+            Assert.Equal(typeof(TransportException), Fails(e).GetType());
+    }
+
+    [Fact]
+    public void A_body_that_is_too_large_names_its_size_and_the_proxy_limit()
+    {
+        var big = Fx.Snap(1);
+        for (var i = 0; i < 20000; i++) big.Packages.Add(new PackageRecord("win_registry", $"package-with-a-fairly-long-name-{i}", "1.2.3"));
+        var error = Assert.Throws<PermanentTransportException>(() => Make(new FakeHttp(FakeHttp.Status(413, "<html>413 Request Entity Too Large</html>"))).Send(big)).Message;
+        Assert.Contains($"보낸 크기는 {Encoding.UTF8.GetByteCount(SnapshotJson.Serialize(big)):N0}바이트", error);
+        Assert.Contains("프록시(nginx 는 client_max_body_size)의 본문 크기 제한", error);
+    }
+
+    [Fact]
+    public void Error_details_are_the_servers_sentence_on_one_short_line()
+    {
+        Assert.EndsWith("(HTTP 422: 이름이 너무 깁니다.)", Fails(FakeHttp.Status(422, "{\"detail\":\"이름이 너무 깁니다.\"}")).Message);
+        Assert.EndsWith("(HTTP 502: <h1>Bad</h1> gateway)", Fails(FakeHttp.Status(502, "<h1>Bad</h1>\r\n\u001b gateway\u0000")).Message);
+        Assert.True(Fails(FakeHttp.Status(500, new string('x', 5000))).Message.Length < 400);
+        Assert.EndsWith("(HTTP 500)", Fails(FakeHttp.Status(500)).Message);
     }
 
     [Theory]
-    [InlineData(400)] [InlineData(413)] [InlineData(422)]
-    public void Permanent_statuses(int status)
+    [InlineData("super-secret-token-0123456789")] [InlineData("Authorization: Bearer other-proxy-token-0123456789")]
+    public void Secrets_are_masked_before_the_text_is_shortened(string leak)
     {
-        var t = new HttpsTransport("https://x", "tok", new FakePoster(FakePoster.Status(status, "bad")), TimeSpan.FromSeconds(5));
-        Assert.Throws<PermanentTransportException>(() => t.Send(Fx.Snap(1)));
-    }
-
-    [Fact]
-    public void Network_errors_are_retryable_and_never_leak_the_token()
-    {
-        var t = new HttpsTransport("https://x", "super-secret", new FakePoster(new HttpRequestException("refused super-secret?")), TimeSpan.FromSeconds(5));
-        var ex = Assert.Throws<TransportException>(() => t.Send(Fx.Snap(1)));
-        Assert.IsNotType<PermanentTransportException>(ex);
-        Assert.DoesNotContain("super-secret", ex.Message);
-    }
-
-    [Fact]
-    public void Timeouts_and_io_errors_are_retryable()
-    {
-        foreach (Exception e in new Exception[] { new TaskCanceledException("timeout"), new IOException("reset"), new System.Security.Authentication.AuthenticationException("tls") })
-        {
-            var t = new HttpsTransport("https://x", "tok", new FakePoster(e), TimeSpan.FromSeconds(5));
-            Assert.IsNotType<PermanentTransportException>(Assert.Throws<TransportException>(() => t.Send(Fx.Snap(1))));
-        }
-    }
-
-    [Fact]
-    public void Error_message_truncates_the_response_body()
-    {
-        var t = new HttpsTransport("https://x", "tok", new FakePoster(FakePoster.Status(500, new string('x', 5000))), TimeSpan.FromSeconds(5));
-        Assert.True(Assert.Throws<TransportException>(() => t.Send(Fx.Snap(1))).Message.Length < 400);
+        for (var padding = 150; padding < 200; padding += 7)      // 토큰이 잘리는 경계에 걸리게 한다
+            Assert.DoesNotMatch("super-sec|other-pro", Fails(FakeHttp.Status(500, new string('x', padding) + " " + leak + " tail"), "super-secret-token-0123456789").Message);
     }
 }
 
 public class FileSpoolTests : IDisposable
 {
     private readonly string _dir = Fx.TempDir();
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    private string Dir => Path.Combine(_dir, "s");
+    public void Dispose() => Fx.Remove(_dir);
 
-    private static string Second(Snapshot s) => s.CollectedAt.Substring(17, 2);
+    private static string Second(Snapshot? s) => s!.CollectedAt.Substring(17, 2);
+    private static IEnumerable<string> Seconds(FileSpool spool) => spool.Pending().Select(spool.Read).Where(s => s is not null).Select(Second);
 
     [Fact]
     public void Oldest_first_by_collected_at_regardless_of_insertion_order_and_delete()
     {
-        var sp = new FileSpool(Path.Combine(_dir, "s"), 10);
+        var sp = new FileSpool(Dir, 10);
         foreach (var n in new[] { 3, 1, 2 }) sp.Put(Fx.Snap(n));
-        Assert.Equal(new[] { "01", "02", "03" }, sp.Oldest(10).Select(i => Second(i.Snapshot)));
-        sp.Delete(sp.Oldest(1)[0]);
-        Assert.Equal(2, sp.Count);
+        Assert.Equal(new[] { "01", "02", "03" }, Seconds(sp));
+        sp.Delete(sp.Pending()[0]);
+        Assert.Equal(new[] { "02", "03" }, Seconds(sp));
     }
 
     [Fact]
-    public void Cap_drops_the_oldest_items()
+    public void Cap_drops_the_oldest_items_and_reports_how_many()
     {
-        var sp = new FileSpool(Path.Combine(_dir, "s"), 3);
-        for (var n = 1; n <= 5; n++) sp.Put(Fx.Snap(n));
-        Assert.Equal(3, sp.Count);
-        Assert.Equal("03", Second(sp.Oldest(10)[0].Snapshot));
+        var sp = new FileSpool(Dir, 3);
+        Assert.Equal(new[] { 0, 0, 0, 1, 1 }, Enumerable.Range(1, 5).Select(n => sp.Put(Fx.Snap(n))));
+        Assert.Equal(new[] { "03", "04", "05" }, Seconds(sp));
     }
 
     [Fact]
     public void Pending_and_rejected_payloads_have_separate_size_budgets()
     {
         var size = Encoding.UTF8.GetByteCount(SnapshotJson.Serialize(Fx.Snap(1)));
-        var spool = new FileSpool(Path.Combine(_dir, "s"), 10, size * 2 + 10);
+        var spool = new FileSpool(Dir, 10, size * 2 + 10);
         for (var index = 1; index <= 4; index++) spool.Put(Fx.Snap(index));
-        Assert.Equal(new[] { "03", "04" }, spool.Oldest(10).Select(item => Second(item.Snapshot)));
+        Assert.Equal(new[] { "03", "04" }, Seconds(spool));
         for (var index = 5; index <= 9; index++)
         {
             spool.Put(Fx.Snap(index));
-            spool.Reject(spool.Oldest(1)[0], "422");
+            spool.Reject(spool.Pending()[0], "422");
         }
         Assert.Equal(2, spool.RejectedCount);
+        Assert.Throws<SpoolException>(() => new FileSpool(Dir, 10, size - 1).Put(Fx.Snap(1)));
     }
 
     [Fact]
-    public void Reject_moves_to_dead_letter_and_corrupt_files_are_quarantined()
+    public void Rejected_items_keep_their_reason_and_expire_after_two_weeks()
     {
-        var path = Path.Combine(_dir, "s");
-        var sp = new FileSpool(path, 10);
-        sp.Put(Fx.Snap(1));
+        var sp = new FileSpool(Dir, 10);
+        sp.Put(Fx.Snap(1)); sp.Put(Fx.Snap(2));
+        foreach (var item in sp.Pending()) sp.Reject(item, "서버 응답 422");
+        var files = Directory.GetFiles(Path.Combine(Dir, "rejected"), "*.json");
+        Assert.All(files, f => Assert.Equal("서버 응답 422", File.ReadAllText(f + ".reason.txt")));
+        File.SetLastWriteTimeUtc(files[0], DateTime.UtcNow.AddDays(-15));
+        sp.Pending();
+        Assert.Equal(files[1..], Directory.GetFiles(Path.Combine(Dir, "rejected"), "*.json"));
+        Assert.Single(Directory.GetFiles(Path.Combine(Dir, "rejected"), "*.reason.txt"));
+    }
+
+    [Theory]
+    [InlineData("{broken")] [InlineData("")] [InlineData("null")] [InlineData("[]")]
+    public void Corrupt_files_are_quarantined(string content)
+    {
+        var sp = new FileSpool(Dir, 10);
         sp.Put(Fx.Snap(2));
-        sp.Reject(sp.Oldest(1)[0], "422");
+        File.WriteAllText(Path.Combine(Dir, "00000000T000000000000Z-broken.json"), content);
+        Assert.Equal(new[] { "02" }, Seconds(sp));
         Assert.Equal((1, 1), (sp.Count, sp.RejectedCount));
-        File.WriteAllText(Path.Combine(path, "00000000T000000000000Z-broken.json"), "{broken");
-        Assert.Equal(new[] { "02" }, sp.Oldest(10).Select(i => Second(i.Snapshot)));
-        Assert.Equal(2, sp.RejectedCount);
     }
 
     [Fact]
     public void Same_timestamp_snapshots_do_not_overwrite_each_other()
     {
-        var sp = new FileSpool(Path.Combine(_dir, "s"), 10);
+        var sp = new FileSpool(Dir, 10);
         sp.Put(Fx.Snap(1)); sp.Put(Fx.Snap(1));
         Assert.Equal(2, sp.Count);
     }
 
     [Fact]
-    public void Spool_directory_is_private_on_unix()
+    public void Failure_counts_survive_a_restart_without_changing_the_order()
     {
+        var sp = new FileSpool(Dir, 10);
+        for (var n = 1; n <= 3; n++) sp.Put(Fx.Snap(n));             // 횟수가 없는 이름은 옛 버전이 남긴 파일과 같다
+        sp.RecordFailure(sp.RecordFailure(sp.Pending()[1]));
+        sp.Put(Fx.Snap(4), failures: 1);
+        var reopened = new FileSpool(Dir, 10);
+        Assert.Equal(new[] { 0, 2, 0, 1 }, reopened.Pending().Select(i => i.Failures));
+        Assert.Equal(new[] { "01", "02", "03", "04" }, Seconds(reopened));
+    }
+
+    [Fact]
+    public void Spool_directory_is_private_on_unix_and_created_only_when_something_is_stored()
+    {
+        var sp = new FileSpool(Dir, 3);
+        Assert.Empty(sp.Pending());
+        Assert.False(Directory.Exists(Dir));
+        sp.Put(Fx.Snap(1));
         if (OperatingSystem.IsWindows()) return;     // Windows 는 설치 스크립트가 ACL 로 제한한다
-        var path = Path.Combine(_dir, "private");
-        new FileSpool(path, 3).Put(Fx.Snap(1));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(path));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Dir));
     }
 
     [Fact]
     public void Invalid_collected_at_still_spools_and_does_not_crash()
     {
-        var sp = new FileSpool(Path.Combine(_dir, "s"), 3);
+        var sp = new FileSpool(Dir, 3);
         var s = Fx.Snap(1);
         s.CollectedAt = "not-a-date";
         sp.Put(s);
         Assert.Equal(1, sp.Count);
+    }
+
+    [Fact]
+    public void A_full_disk_is_a_spool_error_and_leaves_no_partial_file()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(Dir);
+        var full = new FileSpool("/dev/full/spool", 3);              // 폴더를 만들 수 없는 위치
+        Assert.Contains("스풀을 쓰지 못했습니다", Assert.Throws<SpoolException>(() => full.Put(Fx.Snap(1))).Message);
+        Assert.Empty(Directory.GetFiles(Dir));
     }
 }
 
 public class SpoolingTransportTests : IDisposable
 {
     private readonly string _dir = Fx.TempDir();
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+    private readonly StringWriter _log = new();
+    private DateTimeOffset _now = Fx.Now;
+    public void Dispose() => Fx.Remove(_dir);
 
-    private sealed class Scripted(params Exception?[] steps) : ITransport
+    private sealed class Server(Func<Snapshot, Exception?> answer) : ITransport
     {
-        private readonly Queue<Exception?> _steps = new(steps);
         public List<string> Sent { get; } = new();
+        public List<string> Tried { get; } = new();
         public SendOutcome Send(Snapshot snapshot)
         {
-            var step = _steps.Count > 0 ? _steps.Dequeue() : null;
-            if (step is not null) throw step;
-            Sent.Add(snapshot.CollectedAt.Substring(17, 2));
+            Tried.Add(Second(snapshot));
+            if (answer(snapshot) is { } error) throw error;
+            Sent.Add(Second(snapshot));
             return SendOutcome.Sent;
         }
     }
 
-    private (SpoolingTransport T, Scripted Inner, FileSpool Spool) Make(params Exception?[] steps)
+    private static string Second(Snapshot s) => s.CollectedAt.Substring(17, 2);
+    private static TransportException Down() => new("down");
+    private static ServerErrorException Error500() => new("서버 응답 500: boom");
+
+    private (SpoolingTransport T, Server Inner, FileSpool Spool) Make(Func<Snapshot, Exception?> answer, string? dir = null)
     {
-        var inner = new Scripted(steps);
-        var spool = new FileSpool(Path.Combine(_dir, "s"), 10);
-        return (new SpoolingTransport(inner, spool), inner, spool);
+        var inner = new Server(answer);
+        var spool = new FileSpool(dir ?? Path.Combine(_dir, "s"), 50);
+        return (new SpoolingTransport(inner, spool, new AgentLog(() => _now, new ConsoleSink(_log)), () => _now), inner, spool);
     }
 
-    private static TransportException Down(string m = "down") => new(m);
+    private (SpoolingTransport T, Server Inner, FileSpool Spool) Script(params Exception?[] steps)
+    {
+        var queue = new Queue<Exception?>(steps);
+        return Make(_ => queue.Count > 0 ? queue.Dequeue() : null);
+    }
+
+    private static IEnumerable<string> Waiting(FileSpool spool) => spool.Pending().Select(i => Second(spool.Read(i)!));
 
     [Fact]
     public void Failure_spools_and_the_next_send_flushes_oldest_first()
     {
-        var (t, inner, sp) = Make(Down(), Down());
+        var (t, inner, sp) = Script(Down(), Down());
         Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(1)));
         Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(2)));
         Assert.Equal(2, sp.Count);
+        Assert.Contains("전송하지 못해 스풀에 보관했습니다(대기 2건): down", _log.ToString());
         Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(3)));
         Assert.Equal(new[] { "01", "02", "03" }, inner.Sent);
         Assert.Equal(0, sp.Count);
@@ -191,40 +266,186 @@ public class SpoolingTransportTests : IDisposable
     [Fact]
     public void Flush_stops_at_the_first_retryable_failure_and_keeps_order()
     {
-        var (t, inner, sp) = Make(Down(), Down(), null, Down());
+        var (t, inner, sp) = Script(Down(), Down(), null, Down());
         t.Send(Fx.Snap(1)); t.Send(Fx.Snap(2));
         Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(3)));      // 01 성공, 02 실패 → 03 은 02 뒤에 보관
         Assert.Equal(new[] { "01" }, inner.Sent);
-        Assert.Equal(new[] { "02", "03" }, sp.Oldest(10).Select(i => i.Snapshot.CollectedAt.Substring(17, 2)));
+        Assert.Equal(new[] { "02", "03" }, Waiting(sp));
     }
 
     [Fact]
     public void Permanent_error_during_flush_is_dead_lettered_and_flush_continues()
     {
-        var (t, inner, sp) = Make(Down(), Down(), new PermanentTransportException("422"));
+        var (t, inner, sp) = Script(Down(), Down(), new PermanentTransportException("서버 응답 422"));
         t.Send(Fx.Snap(1)); t.Send(Fx.Snap(2));
         Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(3)));
         Assert.Equal(new[] { "02", "03" }, inner.Sent);
         Assert.Equal((0, 1), (sp.Count, sp.RejectedCount));
+        Assert.Contains("격리합니다: 서버 응답 422", _log.ToString());
     }
 
     [Fact]
     public void Permanent_error_on_the_current_snapshot_is_raised_not_spooled()
     {
-        var (t, _, sp) = Make(new PermanentTransportException("422"));
+        var (t, _, sp) = Script(new PermanentTransportException("422"));
         Assert.Throws<PermanentTransportException>(() => t.Send(Fx.Snap(1)));
         Assert.Equal(0, sp.Count);
     }
 
     [Fact]
-    public void Explicit_flush_reports_whether_the_spool_drained()
+    public void Explicit_flush_raises_the_reason_it_stopped()
     {
-        var (t, _, sp) = Make(Down(), Down("still down"));
+        var (t, _, sp) = Script(Down(), new TransportException("still down"));
         t.Send(Fx.Snap(1));
-        Assert.False(t.Flush());
+        Assert.Equal("still down", Assert.Throws<TransportException>(t.Flush).Message);
         Assert.Equal(1, sp.Count);
-        Assert.True(t.Flush());
+        t.Flush();
         Assert.Equal(0, sp.Count);
+    }
+
+    [Fact]
+    public void A_rejected_token_stores_the_snapshot_and_is_still_raised()
+    {
+        var (t, inner, sp) = Make(_ => new TokenRejectedException("HTTP 401", 401));
+        Assert.Throws<TokenRejectedException>(() => t.Send(Fx.Snap(1)));
+        Assert.Throws<TokenRejectedException>(() => t.Send(Fx.Snap(2)));
+        Assert.Equal(new[] { "01", "01" }, inner.Tried);             // 토큰이 거부되면 나머지도 거부된다. 더 보내지 않는다
+        Assert.Equal(new[] { "01", "02" }, Waiting(sp));
+    }
+
+    [Fact]
+    public void A_snapshot_the_server_cannot_process_is_quarantined_once_a_later_one_succeeds()
+    {
+        var poison = new[] { "01", "02", "03" };                     // 스냅샷은 매번 전체 상태라 문제가 있던 동안 쌓인 것이 모두 막는다
+        var (t, inner, sp) = Make(s => poison.Contains(Second(s)) ? Error500() : null);
+        for (var run = 1; run <= 4; run++) Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(run)));
+        Assert.Equal((4, 0), (sp.Count, sp.RejectedCount));          // 04 는 정상이지만 아직 순서가 오지 않았다
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(5)));
+        Assert.Equal(new[] { "04", "05" }, inner.Sent);
+        Assert.Equal((0, 3), (sp.Count, sp.RejectedCount));
+        Assert.Contains("이 스냅샷만 처리하지 못해 격리합니다", _log.ToString());
+    }
+
+    [Fact]
+    public void An_outage_never_quarantines_healthy_snapshots()
+    {
+        var down = true;
+        var (t, inner, sp) = Make(_ => down ? Error500() : null);
+        var tried = new List<string>();
+        for (var run = 1; run <= 12; run++)
+        {
+            Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(run)));
+            tried.Add(string.Join(" ", inner.Tried));
+            inner.Tried.Clear();
+        }
+        Assert.Equal("01|01|01 02|01 02 03|01 02 03 04", string.Join("|", tried.Take(5)));     // 고장이 길어질수록 조금씩 더 내다본다
+        Assert.Equal((12, 0), (sp.Count, sp.RejectedCount));
+        down = false;
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(13)));
+        Assert.Equal(Enumerable.Range(1, 13).Select(n => n.ToString("00")), inner.Sent);
+        Assert.Equal((0, 0), (sp.Count, sp.RejectedCount));
+    }
+
+    [Fact]
+    public void An_item_is_only_suspected_after_failing_in_three_different_runs()
+    {
+        var (t, inner, sp) = Make(s => Second(s) == "01" ? Error500() : null);
+        t.Send(Fx.Snap(1));                                          // 1회: 보내다 실패해 보관
+        t.Send(Fx.Snap(2));                                          // 2회: 맨 앞에서 막힌다
+        Assert.Equal(new[] { "01", "01" }, inner.Tried);
+        Assert.Equal((2, 0), (sp.Count, sp.RejectedCount));
+        t.Send(Fx.Snap(3));                                          // 3회: 건너뛰고 다음 것이 성공
+        Assert.Equal(new[] { "02", "03" }, inner.Sent);
+        Assert.Equal((0, 1), (sp.Count, sp.RejectedCount));
+    }
+
+    [Fact]
+    public void The_current_snapshot_can_be_the_one_that_proves_the_server_works()
+    {
+        var (t, inner, sp) = Make(s => Second(s) == "01" ? Error500() : null);
+        t.Send(Fx.Snap(1));
+        Assert.Throws<ServerErrorException>(t.Flush);
+        Assert.Throws<ServerErrorException>(t.Flush);                // 뒤에 성공한 것이 없으면 의심만 하고 남긴다
+        Assert.Equal((1, 0), (sp.Count, sp.RejectedCount));
+        t.Send(Fx.Snap(2));
+        Assert.Equal(new[] { "02" }, inner.Sent);
+        Assert.Equal((0, 1), (sp.Count, sp.RejectedCount));
+    }
+
+    [Fact]
+    public void Only_server_errors_count_towards_suspicion()
+    {
+        foreach (var failure in new Func<TransportException>[] { Down, () => new TokenRejectedException("HTTP 401", 401), () => new TokenRejectedException("HTTP 403", 403) })
+        {
+            var (t, _, sp) = Make(s => Second(s) == "01" ? failure() : null, Path.Combine(_dir, Guid.NewGuid().ToString("N")));
+            for (var run = 1; run <= 6; run++)
+                try { t.Send(Fx.Snap(run)); } catch (TokenRejectedException) { }
+            Assert.Equal((6, 0), (sp.Count, sp.RejectedCount));
+            Assert.All(sp.Pending(), i => Assert.Equal(0, i.Failures));
+        }
+    }
+
+    [Fact]
+    public void Snapshots_of_a_former_host_id_do_not_block_the_new_one()
+    {
+        // 복제한 서버의 ID 를 새로 만들어 등록하면 토큰이 새 ID 에 고정된다
+        var (t, inner, sp) = Make(s => s.HostId == "old" ? new TokenRejectedException("HTTP 403", 403) : null);
+        foreach (var n in new[] { 1, 2 }) sp.Put(Fx.Snap(n, host: "old"));
+        Assert.Throws<TokenRejectedException>(t.Flush);               // 지금 ID 를 모르면 버리지 않는다
+        Assert.Equal((2, 0), (sp.Count, sp.RejectedCount));
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(3, host: "new")));
+        Assert.Equal(new[] { "03" }, inner.Sent);
+        Assert.Equal((0, 2), (sp.Count, sp.RejectedCount));
+    }
+
+    [Fact]
+    public void An_invalid_token_never_quarantines_the_snapshots_of_a_former_host_id()
+    {
+        var (t, _, sp) = Make(_ => new TokenRejectedException("HTTP 401", 401));
+        sp.Put(Fx.Snap(1, host: "old"));
+        Assert.Throws<TokenRejectedException>(() => t.Send(Fx.Snap(2, host: "new")));
+        Assert.Equal((2, 0), (sp.Count, sp.RejectedCount));
+    }
+
+    [Fact]
+    public void A_slow_backlog_leaves_time_to_store_the_current_snapshot()
+    {
+        var (t, inner, sp) = Make(s => { _now += TimeSpan.FromSeconds(50); return null; });
+        for (var n = 1; n <= 8; n++) sp.Put(Fx.Snap(n));
+        Assert.Equal(SendOutcome.Spooled, t.Send(Fx.Snap(9)));
+        Assert.Equal(new[] { "01", "02", "03", "04" }, inner.Sent);
+        Assert.Equal(new[] { "05", "06", "07", "08", "09" }, Waiting(sp));
+        t.Flush();                                                   // 사람이 부른 flush 는 끝까지 보낸다
+        Assert.Equal(0, sp.Count);
+    }
+
+    [Fact]
+    public void When_the_spool_cannot_store_the_current_snapshot_is_sent_out_of_order()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (t, inner, sp) = Make(s => Second(s) == "01" ? Down() : null);
+        t.Send(Fx.Snap(1));
+        var dir = Path.Combine(_dir, "s");
+        var big = Fx.Snap(2);
+        var limited = new SpoolingTransport(inner, new FileSpool(dir, 50, maxBytes: 10), new AgentLog(() => _now, new ConsoleSink(_log)), () => _now);
+        Assert.Equal(SendOutcome.Sent, limited.Send(big));
+        Assert.Equal(new[] { "02" }, inner.Sent);
+        Assert.Equal(new[] { "01" }, Waiting(sp));
+        Assert.Contains("순서를 건너뛰고 바로 보냅니다", _log.ToString());
+    }
+
+    [Fact]
+    public void One_unreadable_file_does_not_hold_back_the_rest()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (t, inner, sp) = Make(_ => null);
+        Directory.CreateDirectory(Path.Combine(_dir, "s"));
+        File.CreateSymbolicLink(Path.Combine(_dir, "s", "00000000T000000000000Z-gone.json"), "/nonexistent/target");
+        sp.Put(Fx.Snap(1));
+        Assert.Equal(SendOutcome.Sent, t.Send(Fx.Snap(2)));
+        Assert.Equal(new[] { "01", "02" }, inner.Sent);
+        Assert.Contains("스풀을 읽지 못했습니다", _log.ToString());
+        Assert.Throws<TransportException>(t.Flush);
     }
 
     [Fact]

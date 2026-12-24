@@ -1,28 +1,40 @@
 using System.Globalization;
+using System.Net;
+using System.Text;
+using Swinventory.Agent.Collectors;
 using Swinventory.Agent.Models;
 using Swinventory.Agent.Runtime;
 using Swinventory.Agent.Transport;
 
 namespace Swinventory.Agent;
 
-/// <summary>모든 외부 접근(레지스트리·명령·네트워크·HTTP·시계·출력)을 주입할 수 있다(테스트용).</summary>
+/// <summary>모든 외부 접근(레지스트리·명령·네트워크·HTTP·시계·입출력)을 주입할 수 있다(테스트용).</summary>
 public sealed record CliRuntime(
-    IRegistryReader Registry, ICommandRunner Runner, INetworkProbe Probe, IHttpPoster? Poster, bool IsWindows,
-    Action<TimeSpan> Sleep, IReadOnlyDictionary<string, string> Env, TextWriter Out, TextWriter Err,
-    Func<DateTimeOffset> Clock, Func<string> Hostname)
+    IRegistryReader Registry, ICommandRunner Runner, INetworkProbe Probe, Func<AgentConfig, IHttpClient> Http, bool IsWindows,
+    Action<TimeSpan> Sleep, IReadOnlyDictionary<string, string> Env, TextReader In, TextWriter Out, TextWriter Err, string? LogFile,
+    Func<DateTimeOffset> Clock, Func<string> Hostname, IReadOnlyList<string> DefaultScanRoots)
 {
     public static CliRuntime Default() => new(
-        new WindowsRegistryReader(), new ProcessCommandRunner(), new SystemNetworkProbe(), null, OperatingSystem.IsWindows(),
+        new WindowsRegistryReader(), new ProcessCommandRunner(), new SystemNetworkProbe(),
+        cfg => new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation), OperatingSystem.IsWindows(),
         Thread.Sleep, Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
             .Where(e => e.Key is string s && s.StartsWith("SWINV_", StringComparison.Ordinal))
             .ToDictionary(e => (string)e.Key, e => e.Value?.ToString() ?? ""),
-        Console.Out, Console.Error, () => DateTimeOffset.UtcNow, () => Environment.MachineName);
+        new StreamReader(Console.OpenStandardInput(), Encoding.UTF8),   // Console.In 은 콘솔 코드 페이지로 읽어 BOM 이 글자로 바뀐다
+        Console.Out, Console.Error, OperatingSystem.IsWindows() ? AgentPaths.LogFile : null,
+        () => DateTimeOffset.UtcNow, Dns.GetHostName,   // Environment.MachineName 은 15자에서 잘린 NetBIOS 이름이다
+        ProjectDependencySoftware.DefaultRoots());
+
+    public WindowsProfile Profile(IReadOnlyList<string>? scanRoots = null) => new(Registry, Runner, Probe, scanRoots, DefaultScanRoots);
+
+    public ServerApi Connect(AgentConfig cfg, AgentLog log) => new(cfg.RequireServer(), Http(cfg), cfg.Timeout, Clock, log.Redactor);
 }
 
-/// <summary>종료 코드: 0 성공(스풀 보관 포함) · 1 수집/실행 실패 · 2 설정·인자 오류 · 3 지원하지 않는 플랫폼 · 4 서버가 영구 거절 · 5 flush 미완료</summary>
+/// <summary>종료 코드: 0 성공(스풀 보관 포함) · 1 수집·전송·보관 실패 · 2 설정·인자 오류 · 3 지원하지 않는 플랫폼 ·
+/// 4 서버가 내용을 거절 · 5 보내지 못한 스냅샷이 남음(flush, collect --require-delivery) · 6 서버가 토큰을 거부</summary>
 public static class Cli
 {
-    public const int Ok = 0, Failed = 1, ConfigError = 2, Unsupported = 3, Rejected = 4, FlushIncomplete = 5;
+    public const int Ok = 0, Failed = 1, ConfigError = 2, Unsupported = 3, Rejected = 4, Undelivered = 5, TokenRejected = 6;
 
     private const string Usage = """
         swinventory-agent (Windows) — 설치 소프트웨어·커널·IP·열린 포트 수집 에이전트
@@ -36,124 +48,143 @@ public static class Cli
 
         옵션: --config <파일>  --server-url <URL>  --json-dir <디렉터리>  --spool-path <디렉터리>
               --interval <초>  --max-runs <횟수>  -v  --help
-        종료 코드: 0 성공 · 1 실패 · 2 설정 오류 · 3 미지원 플랫폼 · 4 서버 거절 · 5 flush 미완료
+              --require-delivery   collect 에서 서버에 닿지 않아 스풀에만 보관했으면 5 로 끝낸다
+        종료 코드: 0 성공(스풀 보관 포함) · 1 실패 · 2 설정 오류 · 3 미지원 플랫폼
+                   4 서버 거절 · 5 보내지 못한 스냅샷이 남음 · 6 토큰 거부
         """;
 
-    private sealed record Options(string Command, string? Config, string? ServerUrl, string? JsonDir, string? SpoolPath, double Interval, int? MaxRuns, bool Help);
-
-    private static Options? Parse(string[] args, CliRuntime rt)
+    private sealed class Options
     {
-        string command = "collect", cmdSeen = "";
-        string? config = null, server = null, json = null, spool = null;
-        double interval = 3600;
-        int? maxRuns = null;
-        bool help = false;
-        for (var i = 0; i < args.Length; i++)
-        {
-            string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} 에 값이 필요하다");
-            switch (args[i])
-            {
-                case "--config": config = Next(); break;
-                case "--server-url": server = Next(); break;
-                case "--json-dir": json = Next(); break;
-                case "--spool-path": spool = Next(); break;
-                case "--interval": interval = double.Parse(Next(), CultureInfo.InvariantCulture); break;
-                case "--max-runs": maxRuns = int.Parse(Next(), CultureInfo.InvariantCulture); break;
-                case "-v": case "--verbose": break;
-                case "-h": case "--help": help = true; break;
-                case "collect": case "print": case "flush": case "run": case "doctor":
-                    if (cmdSeen.Length > 0) throw new ArgumentException("명령은 하나만 지정한다");
-                    command = cmdSeen = args[i]; break;
-                default: throw new ArgumentException($"알 수 없는 인자: {args[i]}");
-            }
-        }
-        return new Options(command, config, server, json, spool, interval, maxRuns, help);
+        public string? Command;
+        public string? Config;
+        public readonly Dictionary<string, string?> Overrides = new();
+        public double Interval = 3600;
+        public int? MaxRuns;
+        public bool RequireDelivery;
+        public bool Help;
     }
 
-    private static void Log(CliRuntime rt, string level, string message) =>
-        rt.Err.WriteLine($"{rt.Clock().ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} {level} {message}");
+    private static Options Parse(string[] args)
+    {
+        var options = new Options();
+        for (var i = 0; i < args.Length; i++)
+        {
+            string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} 에 값이 필요합니다");
+            switch (args[i])
+            {
+                case "--config": options.Config = Next(); break;
+                case "--server-url": options.Overrides["server_url"] = Next(); break;
+                case "--json-dir": options.Overrides["json_dir"] = Next(); break;
+                case "--spool-path": options.Overrides["spool_path"] = Next(); break;
+                case "--interval": options.Interval = Number(args[i], Next(), 1, 604800); break;
+                case "--max-runs": options.MaxRuns = (int)Number(args[i], Next(), 1, int.MaxValue); break;
+                case "--require-delivery": options.RequireDelivery = true; break;
+                case "-v": case "--verbose": break;
+                case "-h": case "--help": options.Help = true; break;
+                case "collect": case "print": case "flush": case "run": case "doctor":
+                    if (options.Command is not null) throw new ArgumentException("명령은 하나만 지정합니다");
+                    options.Command = args[i]; break;
+                default: throw new ArgumentException($"알 수 없는 인자입니다: {args[i]}");
+            }
+        }
+        if (options.RequireDelivery && options.Command is not (null or "collect"))
+            throw new ArgumentException("--require-delivery 는 collect 명령과 함께 씁니다");
+        return options;
+    }
+
+    private static double Number(string name, string text, double min, double max) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && n >= min && n <= max ? n
+            : throw new ArgumentException($"{name} 는 {min:0} 이상 {max:0} 이하의 숫자여야 합니다");
 
     public static int Run(string[] args, CliRuntime rt)
     {
-        Options opt;
-        try { opt = Parse(args, rt)!; }
-        catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+        Options options;
+        try { options = Parse(args); }
+        catch (ArgumentException ex)
         {
             rt.Err.WriteLine(ex.Message);
             rt.Err.WriteLine(Usage);
             return ConfigError;
         }
-        if (opt.Help) { rt.Out.WriteLine(Usage); return Ok; }
+        if (options.Help) { rt.Out.WriteLine(Usage); return Ok; }
 
-        if (opt.Command == "doctor") return Doctor.Run(rt, opt.Config, new Dictionary<string, string?>
-            { ["server_url"] = opt.ServerUrl, ["json_dir"] = opt.JsonDir, ["spool_path"] = opt.SpoolPath });
+        var sinks = new List<ILogSink>();
+        if (options.Command != "doctor") sinks.Add(new ConsoleSink(rt.Err));   // doctor 는 결과를 표로 보여 준다
+        if (rt.LogFile is { } file) sinks.Add(new RotatingFileSink(file));
+        var log = new AgentLog(rt.Clock, sinks.ToArray());
+        try { return Execute(options, rt, log); }
+        catch (ConfigException ex) { log.Error($"설정 오류: {ex.Message}"); return ConfigError; }
+        catch (Exception ex) { log.Error($"예상하지 못한 오류로 멈췄습니다: {ex.GetType().Name}: {ex.Message}"); return Failed; }
+    }
 
-        ITransport? transport = null;
-        AgentConfig cfg;
-        try
-        {
-            cfg = AgentConfig.Load(opt.Config, rt.Env, new Dictionary<string, string?>
-                { ["server_url"] = opt.ServerUrl, ["json_dir"] = opt.JsonDir, ["spool_path"] = opt.SpoolPath });
-            if (opt.Command != "print")
-            {
-                cfg.Validate(needServer: opt.Command == "flush");
-                transport = BuildTransport(cfg, rt);
-            }
-        }
-        catch (Exception ex) when (ex is ConfigException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or ArgumentException)
-        {
-            Log(rt, "ERROR", $"설정 오류: {ex.Message}");   // 메시지에 토큰·키 내용은 담지 않는다
-            return ConfigError;
-        }
+    private static int Execute(Options options, CliRuntime rt, AgentLog log)
+    {
+        if (options.Command == "doctor") return new Doctor(rt, log).Run(options.Config, options.Overrides);
 
-        if (opt.Command == "flush")
-            return ((SpoolingTransport)transport!).Flush() ? Ok : FlushIncomplete;
-        if (opt.Command != "run") return CollectOnce(opt.Command == "print", transport, rt, cfg.ProjectScanRoots);
+        var cfg = AgentConfig.Load(options.Config, rt.Env, options.Overrides);
+        if (options.Command == "print") return Collect(options, cfg, null, rt, log);
+        if (cfg.ServerUrl is null && cfg.JsonDir is { } dir && options.Command != "flush") return Repeat(options, cfg, new JsonFileTransport(dir), rt, log);
 
+        using var api = rt.Connect(cfg, log);
+        var transport = new SpoolingTransport(new HttpsTransport(api, cfg.RequireToken()), new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems), log, rt.Clock);
+        return options.Command == "flush" ? Flush(transport, log) : Repeat(options, cfg, transport, rt, log);
+    }
+
+    private static int Repeat(Options options, AgentConfig cfg, ITransport transport, CliRuntime rt, AgentLog log)
+    {
+        if (options.Command != "run") return Collect(options, cfg, transport, rt, log);
         var worst = Ok;
         for (var runs = 1; ; runs++)
         {
-            worst = Math.Max(worst, CollectOnce(false, transport, rt, cfg.ProjectScanRoots));
-            if (opt.MaxRuns is { } max && runs >= max) return worst;
-            rt.Sleep(TimeSpan.FromSeconds(opt.Interval));
+            worst = Math.Max(worst, Collect(options, cfg, transport, rt, log));
+            if (runs >= options.MaxRuns) return worst;
+            rt.Sleep(TimeSpan.FromSeconds(options.Interval));
         }
     }
 
-    private static ITransport BuildTransport(AgentConfig cfg, CliRuntime rt)
+    private static int Flush(SpoolingTransport transport, AgentLog log)
     {
-        if (cfg.ServerUrl is null) return new JsonFileTransport(cfg.JsonDir!);   // Validate() 가 json_dir 존재를 보장
-        var poster = rt.Poster ?? new HttpClientPoster(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation);
-        var https = new HttpsTransport(cfg.ServerUrl, cfg.Token!, poster, TimeSpan.FromSeconds(cfg.Timeout));
-        return new SpoolingTransport(https, new FileSpool(cfg.SpoolPath, cfg.SpoolMaxItems));
+        try
+        {
+            transport.Flush();
+            return Ok;
+        }
+        catch (TokenRejectedException ex) { return Refused(ex, log); }
+        catch (Exception ex) when (ex is TransportException or SpoolException) { log.Error($"스풀을 다 비우지 못했습니다: {ex.Message}"); return Undelivered; }
     }
 
-    private static int CollectOnce(bool print, ITransport? transport, CliRuntime rt, IReadOnlyList<string>? projectScanRoots)
+    /// <summary>한 번 수집해 보낸다(transport 가 없으면 출력만). run 이 다음 회차를 계속하도록 어떤 예외도 새어 나가지 않는다.</summary>
+    private static int Collect(Options options, AgentConfig cfg, ITransport? transport, CliRuntime rt, AgentLog log)
     {
         if (!rt.IsWindows)
         {
-            Log(rt, "ERROR", "이 에이전트는 Windows 전용이다(Linux 서버는 Python 에이전트를 사용한다)");
+            log.Error("이 에이전트는 Windows 전용입니다(Linux 서버는 Python 에이전트를 사용합니다)");
             return Unsupported;
-        }
-        Snapshot snapshot;
-        try { snapshot = new SnapshotOrchestrator(new WindowsProfile(rt.Registry, rt.Runner, rt.Probe, projectScanRoots), rt.Clock, rt.Hostname, typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0").Collect(); }
-        catch (Exception ex)   // host_id 조회 실패 등. run 루프를 죽이지 않는다
-        {
-            Log(rt, "ERROR", $"수집 실패: {ex.GetType().Name}: {ex.Message}");
-            return Failed;
-        }
-        foreach (var (name, error) in snapshot.Errors) Log(rt, "WARNING", $"수집기 실패(계속 진행): {name}: {error}");
-        if (print)
-        {
-            rt.Out.WriteLine(SnapshotJson.Serialize(snapshot));
-            return Ok;
         }
         try
         {
-            var outcome = transport!.Send(snapshot);
-            Log(rt, "INFO", $"스냅샷 {(outcome == SendOutcome.Sent ? "전송 완료" : "스풀에 보관")} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
-            return Ok;
+            var version = typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "0";
+            var snapshot = new SnapshotOrchestrator(rt.Profile(cfg.ProjectScanRoots), rt.Clock, rt.Hostname, version).Collect();
+            foreach (var (name, error) in snapshot.Errors) log.Warning($"수집기 실패(계속 진행): {name}: {error}");
+            if (transport is null)
+            {
+                rt.Out.WriteLine(SnapshotJson.Serialize(snapshot));
+                return Ok;
+            }
+            var outcome = transport.Send(snapshot);
+            log.Info($"스냅샷 {(outcome == SendOutcome.Sent ? "전송 완료" : "스풀에 보관")} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
+            return outcome == SendOutcome.Spooled && options.RequireDelivery ? Undelivered : Ok;
         }
-        catch (PermanentTransportException ex) { Log(rt, "ERROR", $"서버가 스냅샷을 거절했다: {ex.Message}"); return Rejected; }
-        catch (TransportException ex) { Log(rt, "ERROR", $"전송 실패: {ex.Message}"); return Failed; }
+        catch (PermanentTransportException ex) { log.Error($"스냅샷을 보내지 못했습니다: {ex.Message}"); return Rejected; }
+        catch (TokenRejectedException ex) { return Refused(ex, log); }
+        catch (TransportException ex) { log.Error($"스냅샷을 보내지도 보관하지도 못했습니다: {ex.Message}"); return Failed; }
+        catch (Exception ex) { log.Error($"수집하지 못했습니다: {ex.GetType().Name}: {ex.Message}"); return Failed; }
+    }
+
+    private static int Refused(TokenRejectedException ex, AgentLog log)
+    {
+        log.Error("서버가 수집 토큰을 거부했습니다. 등록을 다시 하세요: 관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤, " +
+                  $"새 등록 토큰으로 설치 명령을 다시 실행합니다. {ex.Message}");
+        return TokenRejected;
     }
 }

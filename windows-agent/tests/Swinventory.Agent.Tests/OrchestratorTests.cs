@@ -76,7 +76,7 @@ public class OrchestratorTests
             .Add(HardwareCommands.Bios, 0, "{\"SerialNumber\":\"7XK2M3\"}");
         var probe = new FakeProbe();
         probe.Tcp.Add(new Runtime.ProbeEndpoint("0.0.0.0", 135));
-        var profile = new WindowsProfile(reg, runner, probe);
+        var profile = new WindowsProfile(reg, runner, probe, Array.Empty<string>(), Array.Empty<string>());
         Assert.Equal("GUID-1", profile.HostId());
         var snap = Orch(profile).Collect();
         Assert.Empty(snap.Errors);
@@ -91,7 +91,7 @@ public class OrchestratorTests
     [Fact]
     public void Missing_machine_guid_is_a_clear_error()
     {
-        var profile = new WindowsProfile(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe());
+        var profile = new WindowsProfile(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe(), null, Array.Empty<string>());
         var ex = Assert.Throws<InvalidOperationException>(() => profile.HostId());
         Assert.Contains("MachineGuid", ex.Message);
     }

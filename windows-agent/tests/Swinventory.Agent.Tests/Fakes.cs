@@ -1,5 +1,7 @@
 using System.Text;
+using System.Text.Json;
 using Swinventory.Agent;
+using Swinventory.Agent.Collectors;
 using Swinventory.Agent.Runtime;
 using Swinventory.Agent.Transport;
 
@@ -70,29 +72,99 @@ internal sealed class FakeProbe : INetworkProbe
     public IReadOnlyList<ProbeEndpoint> UdpListeners() => Fail is null ? Udp : throw Fail;
 }
 
-/// <summary>응답(HttpResult) 또는 예외를 순서대로 돌려준다. 마지막 항목은 반복된다.</summary>
-internal sealed class FakePoster : IHttpPoster
+internal sealed record SentRequest(HttpMethod Method, Uri Url, IReadOnlyDictionary<string, string> Headers, byte[]? Body, TimeSpan Timeout)
+{
+    public string Token => Headers["Authorization"]["Bearer ".Length..];
+    public string Text => Body is null ? "" : Encoding.UTF8.GetString(Body);
+}
+
+/// <summary>응답(HttpResult)·예외·요청을 보고 답하는 함수를 순서대로 쓴다. 마지막 항목은 반복된다.</summary>
+internal sealed class FakeHttp : IHttpClient
 {
     private readonly Queue<object> _script;
     private object _last;
-    public List<(Uri Url, byte[] Body, IReadOnlyDictionary<string, string> Headers, TimeSpan Timeout)> Requests { get; } = new();
+    public List<SentRequest> Requests { get; } = new();
+    public int Disposed { get; private set; }
 
-    public FakePoster(params object[] script)
+    public FakeHttp(params object[] script)
     {
         _script = new Queue<object>(script);
-        _last = script.Length > 0 ? script[^1] : new HttpResult(200, Array.Empty<byte>());
+        _last = script.Length > 0 ? script[^1] : Ok();
     }
 
-    public static HttpResult Ok() => new(200, Encoding.UTF8.GetBytes("{}"));
+    public static HttpResult Ok() => Status(200, "{}");
     public static HttpResult Status(int code, string body = "") => new(code, Encoding.UTF8.GetBytes(body));
 
-    public HttpResult Post(Uri url, byte[] body, IReadOnlyDictionary<string, string> headers, TimeSpan timeout)
+    public HttpResult Request(HttpMethod method, Uri url, IReadOnlyDictionary<string, string> headers, byte[]? body, TimeSpan timeout)
     {
-        Requests.Add((url, body, headers, timeout));
-        var next = _script.Count > 0 ? _script.Dequeue() : _last;
-        _last = next;
-        return next is Exception e ? throw e : (HttpResult)next;
+        var request = new SentRequest(method, url, headers, body, timeout);
+        Requests.Add(request);
+        if (_script.Count > 0) _last = _script.Dequeue();
+        return _last switch { Exception e => throw e, Func<SentRequest, HttpResult> answer => answer(request), var result => (HttpResult)result };
     }
+
+    public void Dispose() => Disposed++;
+}
+
+/// <summary>가짜 Windows 서버 한 대에서 에이전트를 실행한다. 프로젝트 스캔의 기본 경로도 가짜라 실행하는 사람의 홈 폴더를 훑지 않는다.</summary>
+internal sealed class AgentHost : IDisposable
+{
+    public const string HostId = "GUID-1";
+    public string Dir { get; } = Fx.TempDir();
+    public FakeRegistry Registry { get; } = new();
+    public ICommandRunner Runner { get; set; } = new FakeCommandRunner().Add(WindowsCommands.Hotfix, 0, "[{\"HotFixID\":\"KB1\"}]");
+    public FakeProbe Probe { get; } = new();
+    public IHttpClient? Http { get; set; }
+    public bool IsWindows { get; set; } = true;
+    public Dictionary<string, string> Env { get; } = new();
+    public string Stdin { get; set; } = "";
+    public DateTimeOffset Now { get; set; } = Fx.Now;
+    public Func<string> Hostname { get; set; } = () => "WIN-SRV01";
+    public List<TimeSpan> Sleeps { get; } = new();
+    public string Out { get; private set; } = "";
+    public string Err { get; private set; } = "";
+    public string Spool => Path.Combine(Dir, "spool");
+    public string LogFile => Path.Combine(Dir, "logs", "agent.log");
+    public string Log => File.Exists(LogFile) ? File.ReadAllText(LogFile) : "";
+
+    public AgentHost(bool registry = true)
+    {
+        if (registry)
+            Registry.Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
+                .Add(WindowsKeys.Uninstall, 64)
+                .Add(WindowsKeys.Uninstall + @"\{A}", 64, new() { ["DisplayName"] = "Git", ["DisplayVersion"] = "2.45.0" })
+                .Add(@"SOFTWARE\Microsoft\Cryptography", 64, new() { ["MachineGuid"] = HostId });
+        Probe.Tcp.Add(new ProbeEndpoint("0.0.0.0", 135));
+        Probe.InterfaceList.Add(new ProbeInterface("Ethernet", "Ethernet", "Up", Convert.FromHexString("00155D010203"), new[] { new ProbeAddress("10.1.2.3", 24) }));
+        Directory.CreateDirectory(Path.Combine(Dir, "logs"));
+        Directory.CreateDirectory(Path.Combine(Dir, "projects"));
+    }
+
+    public int Run(params string[] args)
+    {
+        var (o, e) = (new StringWriter(), new StringWriter());
+        var code = Cli.Run(args, new CliRuntime(Registry, Runner, Probe,
+            cfg => Http ?? new SystemHttpClient(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation),
+            IsWindows, Sleeps.Add, Env, new StringReader(Stdin), o, e, LogFile, () => Now, Hostname, new[] { Path.Combine(Dir, "projects") }));
+        (Out, Err) = (o.ToString(), e.ToString());
+        return code;
+    }
+
+    public string Write(string name, string content)
+    {
+        var path = Path.Combine(Dir, name);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    public string Config(object settings) => Write($"agent-{Guid.NewGuid():N}.json", JsonSerializer.Serialize(settings));
+
+    /// <summary>서버로 보내는 평범한 설정.</summary>
+    public string ServerConfig(string token = "tok-1234") => Config(new { server_url = "https://inv.example.com", token, spool_path = Spool });
+
+    public string[] Spooled => Directory.Exists(Spool) ? Directory.GetFiles(Spool, "*.json").Order(StringComparer.Ordinal).ToArray() : Array.Empty<string>();
+
+    public void Dispose() => Fx.Remove(Dir);
 }
 
 internal static class Fx
@@ -110,5 +182,11 @@ internal static class Fx
         var d = Path.Combine(Path.GetTempPath(), "swinv-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(d);
         return d;
+    }
+
+    public static void Remove(string dir)
+    {
+        try { Directory.Delete(dir, true); }
+        catch (IOException) { /* 다른 프로그램이 잡고 있으면 임시 폴더에 남긴다 */ }
     }
 }
