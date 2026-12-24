@@ -45,7 +45,7 @@ export const ruleName = (rule) => (rule === "*" ? "* (나머지 모든 OS)" : ru
 export function complianceState(compliant, rule, family) {
   if (compliant !== null) return compliant ? badge("준수", "ok") : badge("미달", "err");
   if (!rule) return <span className="muted nobreak">적용할 기준 없음</span>;
-  return <span className="muted"><span className="nobreak">판정할 수 없음</span> <span className="nobreak">({family === "windows" ? "수정 번호" : "커널 버전"}를 모름)</span></span>;
+  return <span className="muted"><span className="nobreak">판정할 수 없음</span> <span className="nobreak">({family === "windows" ? "수정 번호를" : "커널 버전을"} 모름)</span></span>;
 }
 
 // 에이전트는 64자를 넘는 어댑터 이름을 앞부분과 '~', 구분용 16진수 8자리로 줄여 보낸다.

@@ -11,6 +11,7 @@ KERNELS = {  # 호스트: (OS, 실행 중 커널, 재부팅, 표의 [하한선, 
     "ubuntu-new": (UBUNTU, "5.15.0-105-generic", False, ["5.15.0-100", "ubuntu", "준수", "필요 없음"]),
     "ubuntu-aws": (UBUNTU, "5.15.0-1004-aws", None, ["-", "-", "적용할 기준 없음", "확인하지 못함"]),
     "windows-no-ubr": (WINDOWS, "10.0.20348", False, ["10.0.20348.2322", "windows:2022", "판정할 수 없음 (수정 번호를 모름)", "필요 없음"]),
+    "rocky-no-number": (ROCKY, "generic", None, ["5.14.0-427", "rhel:9", "판정할 수 없음 (커널 버전을 모름)", "확인하지 못함"]),
 }
 
 
@@ -43,10 +44,10 @@ def test_every_host_says_which_rule_judged_it_and_why_it_was_not_judged(fleet, m
 
 
 @pytest.mark.parametrize("query, count, hosts", [
-    ("compliant=unknown", "kernel_unjudged_count", {"ubuntu-aws", "windows-no-ubr"}),
+    ("compliant=unknown", "kernel_unjudged_count", {"ubuntu-aws", "windows-no-ubr", "rocky-no-number"}),
     ("compliant=false", "noncompliant_count", {"rocky-old"}),
     ("reboot=1", "reboot_required_count", {"rocky-old"}),
-    ("reboot=unknown", "reboot_unknown_count", {"ubuntu-aws"}),
+    ("reboot=unknown", "reboot_unknown_count", {"ubuntu-aws", "rocky-no-number"}),
 ])
 def test_the_addresses_the_overview_counts_open_list_the_same_hosts(fleet, make_page, query, count, hosts):
     page = make_page()
@@ -56,10 +57,10 @@ def test_the_addresses_the_overview_counts_open_list_the_same_hosts(fleet, make_
 
 
 @pytest.mark.parametrize("label, option, sent, hosts", [
-    ("하한선 준수 여부", "판정하지 않은 호스트만", {"compliant": ["unknown"]}, {"ubuntu-aws", "windows-no-ubr"}),
+    ("하한선 준수 여부", "판정하지 않은 호스트만", {"compliant": ["unknown"]}, {"ubuntu-aws", "windows-no-ubr", "rocky-no-number"}),
     ("재부팅 여부", "필요", {"reboot_required": ["1"]}, {"rocky-old"}),
     ("재부팅 여부", "필요 없음", {"reboot_required": ["0"]}, {"ubuntu-new", "windows-no-ubr"}),
-    ("재부팅 여부", "확인하지 못함", {"reboot_required": ["unknown"]}, {"ubuntu-aws"}),
+    ("재부팅 여부", "확인하지 못함", {"reboot_required": ["unknown"]}, {"ubuntu-aws", "rocky-no-number"}),
 ])
 def test_filters_offer_every_state_and_the_export_follows(fleet, make_page, label, option, sent, hosts):
     page = make_page()
@@ -75,7 +76,7 @@ def test_filters_offer_every_state_and_the_export_follows(fleet, make_page, labe
     assert set(shown(page)) == hosts
 
 
-@pytest.mark.parametrize("title, unknown", [("준수", {"ubuntu-aws", "windows-no-ubr"}), ("재부팅", {"ubuntu-aws"})])
+@pytest.mark.parametrize("title, unknown", [("준수", {"ubuntu-aws", "windows-no-ubr", "rocky-no-number"}), ("재부팅", {"ubuntu-aws", "rocky-no-number"})])
 def test_hosts_without_a_verdict_sort_last_in_both_directions(fleet, make_page, title, unknown):
     page = make_page()
     open_route(page, fleet.base, "#/kernels")
