@@ -937,7 +937,8 @@ def test_image_tag_links_and_cluster_scope_carry_through(site, make_page):
     page.go_back()
     expect(chip).to_be_visible()
     chip.get_by_role("button", name=re.compile("필터 해제")).click()
-    expect(chip).to_have_count(0)
+    expect(chip).to_have_count(0)  # 불러오는 중에도 칩은 없다. 새 화면이 그려진 뒤에 펼쳐야 한다
+    settle(page)
     expand_groups(page)
     expect(page.locator(".chip")).to_have_count(0)
     assert hash_query(page) == {}
