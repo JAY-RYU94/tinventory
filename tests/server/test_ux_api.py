@@ -155,10 +155,10 @@ def pairs(detail):
     ("1.1.1w", set()),                                                          # 같은 버전은 '미만'이 아니다
     ("1.1.1x", {(CHARLIE, "1.1.1w")}),                                          # 문자 토큰도 비교한다
     ("3", {(CHARLIE, "1.1.1w")}),                                               # 3.0.2 는 3 보다 높다(앞부분이 같으면 긴 쪽이 높다)
-    ("10.0.1", {(ALPHA, "3.0.2"), (BRAVO, "3.0.13"), (CHARLIE, "3.0.9"), (CHARLIE, "1.1.1w"), (DELTA, "10.0.0")}),   # 10 > 3
+    ("10.0.1", {(ALPHA, "3.0.2"), (CHARLIE, "3.0.9"), (CHARLIE, "1.1.1w"), (DELTA, "10.0.0")}),   # 10 > 3
 ], ids=["multi-digit", "boundary-3.0.2", "equal-is-not-below", "letter-suffix", "shorter-prefix", "ten-over-three"])
 def test_software_below_compares_version_tokens_numerically(seeded, below, expected):
-    assert pairs(sw(seeded, below=below)) == expected
+    assert pairs(sw(seeded, source="dpkg", below=below)) == expected
 
 
 @pytest.mark.parametrize("version, expected", [
@@ -173,35 +173,35 @@ def test_software_version_filter_is_an_exact_match(seeded, version, expected):
 
 
 def test_software_filters_only_narrow_hosts_and_the_distribution_stays_complete(seeded):
-    whole = sw(seeded)
-    assert [v["version"] for v in whole["versions"]] == ["10.0.0", "3.0.13", "3.0.9", "3.0.2", "1.1.1w"] and len(whole["hosts"]) == 5
-    for params in ({"below": "3.0.2"}, {"version": "3.0.13"}, {"version": "3.0.13", "below": "3.0.13"}, {"below": "0.1"}):
-        d = sw(seeded, **params)
+    whole = sw(seeded, source="dpkg")
+    assert [v["version"] for v in whole["versions"]] == ["10.0.0", "3.0.9", "3.0.2", "1.1.1w"] and len(whole["hosts"]) == 4
+    for params in ({"below": "3.0.2"}, {"version": "3.0.9"}, {"version": "3.0.9", "below": "3.0.9"}, {"below": "0.1"}):
+        d = sw(seeded, source="dpkg", **params)
         assert len(d["hosts"]) < len(whole["hosts"]), params                   # 호스트는 실제로 줄었는데
         assert d["versions"] == whole["versions"], params                      # 분포는 필터와 무관하게 전체다
         assert d["name"] == "openssl"
 
 
 def test_software_version_and_below_combine_with_and(seeded):
-    assert pairs(sw(seeded, version="3.0.2", below="3.0.13")) == {(ALPHA, "3.0.2")}
-    assert pairs(sw(seeded, version="3.0.13", below="3.0.13")) == set()           # 정확히 일치하지만 미만은 아니다
-    assert pairs(sw(seeded, version="10.0.0", below="3.0.13")) == set()
+    assert pairs(sw(seeded, source="dpkg", version="3.0.2", below="3.0.13")) == {(ALPHA, "3.0.2")}
+    assert pairs(sw(seeded, source="dpkg", version="3.0.9", below="3.0.9")) == set()           # 정확히 일치하지만 미만은 아니다
+    assert pairs(sw(seeded, source="dpkg", version="10.0.0", below="3.0.13")) == set()
 
 
 def test_software_response_echoes_the_filter_and_keeps_asset_columns(seeded):
-    assert sw(seeded)["filter"] == {"version": None, "below": None}
-    assert sw(seeded, version="3.0.13")["filter"] == {"version": "3.0.13", "below": None}
-    assert sw(seeded, below="3.0.13")["filter"] == {"version": None, "below": "3.0.13"}
-    assert sw(seeded, version="3.0.2", below="3.0.13")["filter"] == {"version": "3.0.2", "below": "3.0.13"}
-    assert sw(seeded, version="", below="")["filter"] == {"version": None, "below": None}      # 빈 값은 필터가 아니다
+    assert sw(seeded)["filter"] == {"source": None, "version": None, "below": None}
+    assert sw(seeded, version="3.0.13")["filter"] == {"source": None, "version": "3.0.13", "below": None}
+    assert sw(seeded, source="dpkg", below="3.0.13")["filter"] == {"source": "dpkg", "version": None, "below": "3.0.13"}
+    assert sw(seeded, source="dpkg", version="3.0.2", below="3.0.13")["filter"] == {"source": "dpkg", "version": "3.0.2", "below": "3.0.13"}
+    assert sw(seeded, version="", below="")["filter"] == {"source": None, "version": None, "below": None}      # 빈 값은 필터가 아니다
     assert len(sw(seeded, version="", below="")["hosts"]) == 5
     row = sw(seeded, version="3.0.13")["hosts"][0]
     assert (row["asset_no"], row["kind"], row["domain"]) == ("AST-0002", "physical", "lab.example.org")   # 거른 행에도 자산 열이 붙는다
 
 
 def test_software_filter_without_a_match_is_an_empty_list_and_only_a_missing_package_is_404(seeded):
-    d = sw(seeded, below="1.0")
-    assert d["hosts"] == [] and len(d["versions"]) == 5 and d["filter"]["below"] == "1.0"
+    d = sw(seeded, source="dpkg", below="1.0")
+    assert d["hosts"] == [] and len(d["versions"]) == 4 and d["filter"]["below"] == "1.0"
     assert seeded.get("/v1/software/nope", headers=RD).status_code == 404
     assert seeded.get("/v1/software/nope", params={"version": "1", "below": "9"}, headers=RD).status_code == 404
     assert seeded.get("/v1/software/nope", params={"format": "csv", "below": "9"}, headers=RD).status_code == 404
@@ -228,15 +228,15 @@ def test_software_below_reads_a_version_with_or_without_the_epoch(client):
 
 
 def test_software_csv_applies_the_same_filters(seeded):
-    r = seeded.get("/v1/software/openssl", params={"format": "csv", "below": "3.0.13"}, headers=RD)
+    r = seeded.get("/v1/software/openssl", params={"format": "csv", "source": "dpkg", "below": "3.0.13"}, headers=RD)
     assert r.status_code == 200 and r.content.decode("utf-8-sig").splitlines()[0] == (
         "host_id,hostname,version,arch,source,asset_no,kind,domain,primary_owner,secondary_owner")
-    rows = csv_rows(seeded, "/v1/software/openssl", below="3.0.13")
+    rows = csv_rows(seeded, "/v1/software/openssl", source="dpkg", below="3.0.13")
     assert {(x["host_id"], x["version"]) for x in rows} == {(ALPHA, "3.0.2"), (CHARLIE, "3.0.9"), (CHARLIE, "1.1.1w")} and len(rows) == 3
     exact = csv_rows(seeded, "/v1/software/openssl", version="3.0.13")
     assert [(x["host_id"], x["version"], x["asset_no"]) for x in exact] == [(BRAVO, "3.0.13", "AST-0002")]
-    assert [(x["host_id"], x["version"]) for x in csv_rows(seeded, "/v1/software/openssl", version="3.0.2", below="3.0.13")] == [(ALPHA, "3.0.2")]
-    assert csv_rows(seeded, "/v1/software/openssl", below="1.0") == []               # 일치가 없어도 404 가 아니라 머리글만 있는 CSV
+    assert [(x["host_id"], x["version"]) for x in csv_rows(seeded, "/v1/software/openssl", source="dpkg", version="3.0.2", below="3.0.13")] == [(ALPHA, "3.0.2")]
+    assert csv_rows(seeded, "/v1/software/openssl", source="dpkg", below="1.0") == []               # 일치가 없어도 404 가 아니라 머리글만 있는 CSV
     assert len(csv_rows(seeded, "/v1/software/openssl")) == 5                         # 필터가 없으면 전부
 
 

@@ -73,6 +73,20 @@ class SqlHostMethods(SqlMethods, HostRepository):
             out["snapshots"] = self._delete_older(S.snapshots.c.received_at, snapshots_before)
         return out
 
+    def latest_report(self) -> int:
+        with self._conn() as c:
+            return c.execute(select(func.max(S.snapshots.c.id))).scalar() or 0
+
+    def first_reported_after(self, cursor: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        h, s, earlier = S.hosts, S.snapshots, S.snapshots.alias()
+        new = (select(s.c.host_id, func.min(s.c.id).label("first_id")).where(
+            s.c.id > cursor, ~exists().where(earlier.c.host_id == s.c.host_id, earlier.c.id <= cursor)).group_by(s.c.host_id).subquery())
+        with self._conn() as c:
+            total = c.execute(select(func.count()).select_from(new)).scalar_one()
+            rows = c.execute(select(h.c.host_id, h.c.hostname, h.c.os_name).join(new, new.c.host_id == h.c.host_id)
+                             .order_by(new.c.first_id.desc()).limit(limit)).mappings() if total else ()
+            return total, [dict(row) for row in rows]
+
     def _delete_older(self, column: Column, before: str) -> int:
         total = 0
         while deleted := self._delete_batch(column, before):
@@ -111,6 +125,10 @@ class SqlHostMethods(SqlMethods, HostRepository):
         t = S.host_tags
         return [exists().where(and_(t.c.host_id == host_col, t.c.key == k, t.c.value == v))
                 for k, v in (tags or {}).items()]
+
+    def hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
+        with self._conn() as c:
+            return {row.host_id: row.hostname for row in c.execute(select(S.hosts.c.host_id, S.hosts.c.hostname).where(S.hosts.c.host_id.in_(host_ids)))}
 
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
@@ -201,7 +219,6 @@ class SqlHostMethods(SqlMethods, HostRepository):
             "reboot_required_count": reboot, "reboot_unknown_count": undecided,
             "clock_skew_count": skewed, "identity_conflict_count": conflicted,
             "kernel_distribution": self.kernel_distribution(),
-            "vulnerability_summary": self.vulnerability_overview(),
             "recent_events": self.list_events(limit=20),
         }
 

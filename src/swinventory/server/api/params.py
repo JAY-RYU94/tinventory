@@ -11,6 +11,7 @@ from swinventory.server.timeutil import normalize_ts
 # 행 번호·쪽·revision. PostgreSQL 의 INTEGER 에 들어가지 않는 값은 DB 까지 보내지 않는다
 DbInt = Annotated[int, Field(ge=1, le=2**31 - 1)]
 FORMAT = Query("json", alias="format", pattern="^(json|csv)$", description="json(기본) 또는 csv")
+SOURCE = Query(None, max_length=64, description="패키지 출처(dpkg·rpm·registry·npm 등)")
 
 
 def parse_tags(tag: list[str]) -> dict[str, str]:

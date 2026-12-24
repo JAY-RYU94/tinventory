@@ -109,6 +109,13 @@ def test_an_unreadable_address_already_stored_does_not_hide_the_clusters(client,
     assert get(client, f"/v1/k8s/clusters/{CA}")["node_count"] == 2 and get(client, f"/v1/k8s/clusters/{CB}")["name"] == "bbbbbbbb"
 
 
+@pytest.mark.parametrize("nothing", [{}, {"cluster_id": "not-hex"}, "x"])
+def test_k8s_details_with_nothing_usable_do_not_make_the_host_a_node(client, nothing):
+    body = {**make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")]).to_dict(), "k8s": nothing}
+    assert client.post("/v1/ingest", json=body, headers=ING).status_code == 200
+    assert get(client, "/v1/hosts/n1")["k8s"] is None
+
+
 def test_more_than_5000_containers_are_capped_without_failing_the_host(client):
     body = make_snapshot(host_id="n1", hostname="a", containers=[ctr("web")]).to_dict()
     body["containers"] = [{"container_id": f"{i:012x}", "name": f"c{i}", "image": "x:1", "state": "running"} for i in range(5100)]

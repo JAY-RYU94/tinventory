@@ -135,7 +135,8 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **명령은 서버가 만든다**(`server/api/enroll.py`). 화면은 받은 문자열을 보여 줄 뿐이다 — 테스트와 e2e 가 **반환된 명령을 그대로 컨테이너에서 실행**한다. 명령 모양을 바꾸면 `tests/server/test_enroll.py` 와 `scripts/e2e_docker.sh` 가 같이 깨져야 정상이다.
 - **`base_url` 은 엄격한 정규식으로만 받는다**(셸 메타문자·공백·인증정보·쿼리·프래그먼트 금지)가 명령에 그대로 들어가기 때문이다. 값을 넣는 곳마다 인용한다: sh 는 `shlex.quote`, PowerShell 은 `ps_quote`(작은따옴표 `'`→`''`). 둘 다 테스트가 인용을 왕복 검증한다.
 - **설치 무결성**: 부트스트랩에서 설치 스크립트의 SHA-256을 검사한 뒤 실행한다. 설치 스크립트는 에이전트를 별도 SHA-256으로 확인한다. Ansible은 컨트롤러의 설치 스크립트를 복사하고, 공개키를 설정하면 서명된 목록으로 두 파일을 검증한다.
-- **토큰 전달**: 생성하는 명령에는 토큰 파일 경로만 넣는다. 공용 토큰 조회(`include_token`)는 관리자만 가능하며 토큰을 별도 응답 필드에 담는다. 수집 토큰의 `host_id`는 서버에서 적재 전에 확인한다. `SWINV_REQUIRE_SCOPED_INGEST`가 활성화되면 호스트 ID 없는 수집 토큰을 거부한다.
+- **토큰 전달**: 생성하는 명령에는 토큰 파일 경로만 넣는다. 공용 토큰 조회(`include_token`)는 관리자만 가능하며 토큰을 별도 응답 필드에 담는다. 수집 토큰의 `host_id`는 서버에서 적재 전에 확인한다. `SWINV_REQUIRE_SCOPED_INGEST`(기본 true)가 꺼져 있지 않으면 호스트 ID 없는 수집 토큰은 수집을 보낼 수 없고 등록에만 쓴다.
+- **등록 토큰 교환**(`server/enrollment.py`, `POST /v1/enroll`): 등록 토큰은 그 호스트에 고정된 만료 없는 수집 토큰으로 한 번만 바뀐다. 한 번이라도 쓴 토큰(`last_used_at`)이나 관리자가 발급한 토큰이 있으면 409 이고, 관리자가 회수해야 다시 등록할 수 있다. 발급만 되고 쓰이지 않은 토큰은 응답을 잃은 설치로 보고 회수 후 다시 내준다. 그래서 **첫 사용 기록은 실패하면 안 된다**(`Accounts.note_use`). 만료 없는 토큰은 호스트에 고정된 수집 토큰만 인정하고, 토큰과 DB 의 만료가 다르면 거부한다.
 - **배포 파일은 허용 목록(고정 파일명)**(`server/agents.py`): `/download/{pyz,exe,SHA256SUMS}`·`/install/{linux.sh,windows.ps1}` 만, 무인증. 설치 스크립트는 `/download` 로는 나가지 않는다. 허용 목록은 `AgentCatalog` 와 라우트에 **이중으로** 있다(한쪽만 지우면 동작이 같다 — 의도된 방어 중복). 해시는 mtime·크기가 바뀌면 다시 계산한다.
 - **화면의 '방금 등록'은 시계가 아니라 호스트 ID 집합**으로 판정한다(화면을 열 때의 ID 를 기억하고 새로 나타난 것만 표시). 브라우저·서버 시계를 비교하면 시계가 어긋날 때 틀린다.
 - **Dockerfile 은 멀티스테이지**: `winagent`(.NET SDK, `WITH_WINDOWS=0` 으로 건너뜀) → 서버. 서버 이미지는 `.pyz` 를 `scripts/build_agent.py` 로 빌드하고 설치 스크립트를 `/opt/swinventory/agents` 에 둔다. `scripts/prepare_agents.py`(`make agents`)는 개발용 같은 구성이다.

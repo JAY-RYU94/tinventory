@@ -1,12 +1,14 @@
-"""보존 기간을 넘긴 이력 정리. cron 에서 주기적으로 실행한다."""
+"""보존 기간을 넘긴 이력 정리. 서버의 예약 실행(SWINV_PRUNE_*)을 쓰지 않으면 cron 에서 주기적으로 실행한다."""
 from __future__ import annotations
 
 import argparse
 import json
-from datetime import timedelta
+import sys
 
-from swinventory.server.commands.base import OK, BaseCommand, CommandContext, CommandError
-from swinventory.server.timeutil import normalize_ts
+from swinventory.server.audit import SYSTEM
+from swinventory.server.commands.base import FAILED, OK, BaseCommand, CommandContext, CommandError
+from swinventory.server.jobs import JobRunner
+from swinventory.server.retention import PruneJob, Retention
 
 
 class PruneCommand(BaseCommand):
@@ -17,14 +19,22 @@ class PruneCommand(BaseCommand):
         parser.add_argument("--snapshot-days", type=float, help="이 일수보다 오래된 스냅샷 기록 삭제")
         parser.add_argument("--event-days", type=float, help="이 일수보다 오래된 변경 이벤트 삭제")
         parser.add_argument("--host-days", type=float, help="이 일수 동안 수집이 없는 호스트와 그 이력 전체 삭제")
+        parser.add_argument("--token-days", type=float, help="만료되거나 회수된 지 이 일수가 지난 API 토큰의 행 삭제(감사 기록은 남는다)")
 
     def run(self, args: argparse.Namespace, context: CommandContext) -> int:
-        days = {"snapshots_before": args.snapshot_days, "events_before": args.event_days, "hosts_before": args.host_days}
-        if all(v is None for v in days.values()):
-            raise CommandError("--snapshot-days, --event-days, --host-days 중 하나 이상을 지정해야 한다(기본값으로 지우지 않는다)")
-        if any(v is not None and v < 0 for v in days.values()):
-            raise CommandError("일수는 0 이상이어야 한다")
-        repo, current = context.open_repo(), context.now()
-        cutoffs = {k: (normalize_ts(current - timedelta(days=v)) if v is not None else None) for k, v in days.items()}
-        print(json.dumps(repo.prune(normalize_ts(current), **cutoffs)))
+        try:
+            keep = Retention(args.snapshot_days, args.event_days, args.host_days, args.token_days)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from None
+        if not keep:
+            raise CommandError("--snapshot-days, --event-days, --host-days, --token-days 중 하나 이상을 지정해야 한다(기본값으로 지우지 않는다)")
+        repo = context.open_repo()
+        result = JobRunner(repo, context.now).run(PruneJob(repo, context.now, keep), SYSTEM.name)
+        if result is None:
+            print("보존 기간 정리가 이미 실행 중입니다. 새로 시작하지 않았습니다.", file=sys.stderr)
+            return OK
+        if result.state != "ok":
+            print(f"보존 기간 정리에 실패했습니다. {result.error}", file=sys.stderr)
+            return FAILED
+        print(json.dumps(result.detail))
         return OK

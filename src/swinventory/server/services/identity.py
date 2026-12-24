@@ -31,10 +31,14 @@ class IdentityWatch:
         if hostname == host.hostname:
             return False, []
         known = host.identity_conflict
-        came_back = not _same_host(hostname, host.hostname) and any(
-            _same_host(hostname, name) for name in self._repo.earlier_hostnames(snapshot_id, since))
-        if known is None and not came_back:
+        if _same_host(hostname, host.hostname) or not (known or self._took_turns(host.hostname, hostname, snapshot_id, since)):
             return False, [ChangeEvent(EventType.HOSTNAME_CHANGED, "host", "hostname", host.hostname, hostname)]
         names = sorted({*(known["hostnames"] if known else ()), host.hostname, hostname})[:_MAX_NAMES]
         host.identity_conflict = {"hostnames": names, "first_detected_at": known["first_detected_at"] if known else at, "last_detected_at": at}
         return True, [] if known else [ChangeEvent(EventType.IDENTITY_CONFLICT, "host", "host_id", host.hostname, hostname)]
+
+    def _took_turns(self, current: str, hostname: str, snapshot_id: int, since: str) -> bool:
+        """hostname 이 current 보다 먼저도 보고했는가. 적용하지 못하고 보관만 한 스냅샷에 새 이름이 먼저 나온 것은 되돌아온 것이 아니다."""
+        seen = self._repo.earlier_hostnames(snapshot_id, since)
+        _, turn = seen.get(current, (0, 0))
+        return any(first < turn for name, (first, _) in seen.items() if _same_host(name, hostname))

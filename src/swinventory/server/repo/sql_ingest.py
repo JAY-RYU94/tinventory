@@ -64,11 +64,12 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 collected=json.dumps(snap.collected), errors=json.dumps(snap.errors, sort_keys=True)))
             return int(res.inserted_primary_key[0])
 
-    def earlier_hostnames(self, snapshot_id: int, since: str) -> set[str]:
+    def earlier_hostnames(self, snapshot_id: int, since: str) -> dict[str, tuple[int, int]]:
         this, t = S.snapshots.alias("this"), S.snapshots
         with self._conn() as c:
-            return set(c.execute(select(t.c.hostname).distinct().select_from(t.join(this, t.c.host_id == this.c.host_id))
-                                 .where(this.c.id == snapshot_id, t.c.id < snapshot_id, t.c.received_at >= since)).scalars())
+            rows = c.execute(select(t.c.hostname, func.min(t.c.id), func.max(t.c.id)).select_from(t.join(this, t.c.host_id == this.c.host_id))
+                             .where(this.c.id == snapshot_id, t.c.id < snapshot_id, t.c.received_at >= since).group_by(t.c.hostname))
+            return {hostname: (first, last) for hostname, first, last in rows}
 
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
         t = S.host_source_freshness
@@ -189,12 +190,10 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         with self._conn(write=True) as c:
             c.execute(delete(S.host_addresses).where(S.host_addresses.c.host_id == host_id))
             c.execute(delete(S.host_interfaces).where(S.host_interfaces.c.host_id == host_id))
-            unique = {i.name: i for i in interfaces}  # 같은 이름이 중복되면 마지막 것
-            if unique:
-                c.execute(insert(S.host_interfaces), [{"host_id": host_id, "name": i.name, "mac": i.mac, "state": i.state}
-                                                      for i in unique.values()])
+            if interfaces:
+                c.execute(insert(S.host_interfaces), [{"host_id": host_id, "name": i.name, "mac": i.mac, "state": i.state} for i in interfaces])
             rows = [{"host_id": host_id, "interface": i.name, "address": a, "ip": a.split("/", 1)[0],
-                     "family": ipaddress.ip_interface(a).version} for i in unique.values() for a in dict.fromkeys(i.addresses)]
+                     "family": ipaddress.ip_interface(a).version} for i in interfaces for a in dict.fromkeys(i.addresses)]
             if rows:
                 c.execute(insert(S.host_addresses), rows)
 
@@ -235,14 +234,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         t = S.host_containers
         with self._conn(write=True) as c:
             c.execute(delete(t).where(t.c.host_id == host_id))
-            seen: set[str] = set()
-            rows = []
-            for rec in containers:                       # 같은 ID 가 둘이면 PK 충돌 — 뒤의 것을 버린다
-                if rec.container_id not in seen:
-                    seen.add(rec.container_id)
-                    rows.append({"host_id": host_id, **rec.to_dict()})
-            if rows:
-                c.execute(insert(t), rows)
+            if containers:
+                c.execute(insert(t), [{"host_id": host_id, **rec.to_dict()} for rec in containers])
 
     def get_k8s(self, host_id: str) -> K8sNodeInfo | None:
         with self._conn() as c:
@@ -282,3 +275,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
                 "event_type": e.event_type.value, "subject_type": e.subject_type,
                 "subject_key": e.subject_key, "old_value": e.old_value, "new_value": e.new_value,
                 "detail": json.dumps(e.detail, sort_keys=True)} for e in events])
+
+    def events_received_since(self, host_id: str, since: str) -> int:
+        e, s = S.change_events, S.snapshots
+        with self._conn() as c:
+            return c.scalar(select(func.count()).select_from(s.join(e, e.c.snapshot_id == s.c.id)).where(s.c.host_id == host_id, s.c.received_at >= since)) or 0

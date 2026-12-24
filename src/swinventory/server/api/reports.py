@@ -10,6 +10,8 @@ from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
 from swinventory.server.repo.base import InventoryRepository
 
+_NOT_FOUND = "리포트를 찾을 수 없습니다. 이미 삭제됐을 수 있으니 목록을 새로 불러오세요."
+
 
 def build_router(repo: InventoryRepository, access: Access, service: ReportService) -> APIRouter:
     router = APIRouter(prefix="/v1/reports")
@@ -30,7 +32,7 @@ def build_router(repo: InventoryRepository, access: Access, service: ReportServi
         except ReportBusy as exc:
             raise HTTPException(429, str(exc)) from None
         except LlmError as exc:
-            raise HTTPException(502, f"AI 호출 실패: {exc}") from None
+            raise HTTPException(502, f"리포트를 만들지 못했습니다. {exc}") from None
 
     @router.get("", dependencies=read)
     def list_reports() -> list[dict]:
@@ -40,7 +42,7 @@ def build_router(repo: InventoryRepository, access: Access, service: ReportServi
     def get_report(report_id: DbInt) -> dict:
         report = repo.get_report(report_id)
         if report is None:
-            raise HTTPException(404, "report not found")
+            raise HTTPException(404, _NOT_FOUND)
         return report
 
     @router.delete("/{report_id}", dependencies=admin)
@@ -48,7 +50,7 @@ def build_router(repo: InventoryRepository, access: Access, service: ReportServi
         with repo.transaction():
             report = repo.get_report(report_id)
             if report is None or not repo.delete_report(report_id):
-                raise HTTPException(404, "report not found")
+                raise HTTPException(404, _NOT_FOUND)
             record("report.delete", "report", report_id, before={k: report[k] for k in ("created_at", "model")})
         return {"deleted": report_id}
 

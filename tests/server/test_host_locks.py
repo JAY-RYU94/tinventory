@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, text
+from sqlalchemy import create_engine, event, text
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.db_errors import translate
@@ -89,6 +89,10 @@ def request_one(client, requester):
     return client.post("/v1/software-requests", headers=requester["headers"], json={**version_key(DESK), "host_ids": ["h1"], "purpose": PURPOSE})
 
 
+def only(submitted):
+    return submitted["requests"][0]
+
+
 def requests(client, approver):
     return ok(client.get("/v1/software-requests", headers=approver["headers"]))["items"]
 
@@ -103,16 +107,21 @@ def act_one(client, approver, item, action, **values):
         "action": action, "expected_revision": item["revision"], **values})
 
 
-def in_review(submit, decide):
+def in_review(submit, decide, submitted=lambda response: response):
     """검토 중인 신청을 만들고, 그것을 승인하는 함수를 돌려준다."""
     def prepare(client, clock, approver, requester):
         due_at, approval_until = (normalize_ts(clock() + timedelta(days=days)) for days in (7, 30))
-        request = ok(decide(client, approver, ok(submit(client, requester)), "assign", assignee_id=approver["id"], due_at=due_at))
+        request = ok(decide(client, approver, submitted(ok(submit(client, requester))), "assign", assignee_id=approver["id"], due_at=due_at))
         return lambda: decide(client, approver, request, "approve", reason="업무에 필요한 것을 확인했습니다.", approval_until=approval_until).status_code
     return prepare
 
 
-batch_in_review, request_in_review = in_review(request_use, act), in_review(request_one, act_one)
+batch_in_review, request_in_review = in_review(request_use, act), in_review(request_one, act_one, only)
+
+
+def someone_waits_for(repo, pid):
+    with repo._engine.connect() as c:
+        return c.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"), {"pid": pid}) > 0
 
 
 def overlap(repo, first, second, *, hold_before):
@@ -131,8 +140,7 @@ def overlap(repo, first, second, *, hold_before):
     def waiting():
         if not on_postgres:  # 기다리는지 물어볼 방법이 없다
             return time.monotonic() > holder[0] + 0.5
-        with repo._engine.connect() as c:
-            return c.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"), {"pid": holder[0]}) > 0
+        return someone_waits_for(repo, holder[0])
 
     def failed(context):
         errors.append(str(context.original_exception))
@@ -157,6 +165,26 @@ def overlap(repo, first, second, *, hold_before):
 
 
 # --- 겹친 요청 ---
+
+@postgres_only
+def test_hosts_are_locked_in_the_same_order_by_everyone(repo, client, clock):
+    """가장 앞선 것을 기다리는 동안 다른 것을 쥐고 있으면, 그것을 먼저 쥔 요청과 서로를 기다릴 수 있다."""
+    service = IngestService(repo, clock)
+    for n in (5, 3, 0, 4, 2):  # 표에 든 순서는 h1 부터다
+        service.ingest(make_snapshot(host_id=f"h{n}", at=clock()))
+    requests = create_engine(repo._engine.url)  # 서로 다른 요청이 쥔 연결을 한 자리에서 다룬다
+    with requests.connect() as holder, requests.connect() as waiter, ThreadPoolExecutor(1) as pool:
+        repo._lock_hosts(holder, ["h0"])
+        waiting = pool.submit(repo._lock_hosts, waiter, [f"h{n}" for n in (3, 1, 5, 0, 2, 4)])
+        deadline = time.monotonic() + 20
+        while not someone_waits_for(repo, holder.connection.dbapi_connection.info.backend_pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with requests.connect() as other:
+            free = set(other.scalars(text("SELECT host_id FROM hosts FOR UPDATE SKIP LOCKED")))
+        holder.rollback()
+        assert waiting.result(20) == {"h0", *free} and free == {"h1", "h2", "h3", "h4", "h5"}
+    requests.dispose()
+
 
 @postgres_only
 @pytest.mark.parametrize("hold_before", ["INSERT INTO snapshots", "DELETE FROM installed_packages"])

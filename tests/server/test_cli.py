@@ -1,4 +1,6 @@
 import json
+import runpy
+import sys
 from datetime import timedelta
 
 import pytest
@@ -9,6 +11,13 @@ from tests.server.conftest import T0, dpkg, make_snapshot
 ENV = {"SWINV_READ_TOKENS": "r" * 32, "SWINV_DB_URL": "sqlite://"}
 
 
+def test_commands_run_with_python_dash_m(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["swinventory.server", "--help"])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("swinventory.server", run_name="__main__")
+    assert stopped.value.code == 0 and "serve" in capsys.readouterr().out
+
+
 def test_prune_requires_at_least_one_retention_option(repo, clock, capsys):
     assert main(["prune"], repo=repo, now=clock) == 2
     assert "하나 이상" in capsys.readouterr().err
@@ -16,16 +25,16 @@ def test_prune_requires_at_least_one_retention_option(repo, clock, capsys):
 
 def test_prune_reports_counts_and_respects_day_thresholds(repo, service, clock, capsys):
     service.ingest(make_snapshot(host_id="old", packages=[dpkg("bash", "1")]))
-    for d in (1, 2, 3):
+    for d in (1, 2, 3, 4):
         clock.advance(days=1)
         service.ingest(make_snapshot(at=T0 + timedelta(days=d), packages=[dpkg("bash", str(d + 1))]))
-    clock.advance(days=100)  # 지금은 T0 + 103일
-    # 지금은 T0+103일. 스냅샷은 T0, +1일, +2일, +3일 4개, 이벤트는 +2일·+3일 2건.
-    rc = main(["prune", "--snapshot-days", "100", "--event-days", "100.5"], repo=repo, now=clock)
+    clock.advance(days=100)
+    # 지금은 T0+104일. 스냅샷은 T0, +1일, +2일, +3일, +4일 5개, 이벤트는 +2일·+3일·+4일 3건.
+    rc = main(["prune", "--snapshot-days", "101", "--event-days", "100.5"], repo=repo, now=clock)
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
-    # 스냅샷 기준일 T0+3일(미만만 삭제 → +3일 스냅샷은 보존), 이벤트 기준일 T0+2.5일(+2일 이벤트만 삭제)
-    assert out == {"snapshots": 3, "events": 1, "hosts": 0}
+    # 스냅샷 기준일 T0+3일(미만만 삭제 → +3일 스냅샷은 보존), 이벤트 기준일 T0+3.5일(+4일 이벤트만 남는다)
+    assert out == {"snapshots": 3, "events": 2, "hosts": 0}
     assert len(repo.list_events(limit=10)) == 1
 
 
@@ -50,7 +59,7 @@ def test_serve_defaults_to_loopback_and_passes_tls(monkeypatch):
     assert main(["serve", "--host", "0.0.0.0", "--port", "9000", "--ssl-certfile", "c.pem", "--ssl-keyfile", "k.pem"],
                 env=ENV, run=run) == 0
     assert calls[-1] == {"host": "0.0.0.0", "port": 9000, "ssl_certfile": "c.pem", "ssl_keyfile": "k.pem",
-                         "proxy_headers": False, "log_level": "info"}
+                         "proxy_headers": False, "log_level": "info", "log_config": None, "access_log": False}
 
 
 def test_serve_env_defaults_and_half_configured_tls(monkeypatch, capsys):

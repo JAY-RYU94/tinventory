@@ -7,8 +7,7 @@ namespace Swinventory.Agent.Tests;
 
 public class HardwareTests
 {
-    private static JsonElement Vectors() =>
-        JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "contracts", "hardware-vectors.json"))).RootElement;
+    private static JsonElement Vectors() => SharedVectors.Load("hardware-vectors.json");
 
     private static string S(JsonElement e, string name, string fallback = "") => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : fallback;
 
@@ -101,6 +100,16 @@ public class HardwareTests
         var (res, b) = Run(new WinHardware(runner));
         Assert.True(res.Ok);
         Assert.Equal("vmware", b.Hardware!.Virt);
+    }
+
+    [Fact]
+    public void A_slow_bios_query_only_loses_the_serial_number()
+    {
+        var runner = new FakeCommandRunner().Fail(HardwareCommands.Bios, new TimeoutException("command timed out")).Add(HardwareCommands.System, 0,
+            "{\"Manufacturer\":\"Dell Inc.\",\"Model\":\"PowerEdge R640\",\"Domain\":\"corp.example.com\",\"PartOfDomain\":true,\"DNSHostName\":\"WIN1\"}");
+        var (res, b) = Run(new WinHardware(runner));
+        Assert.True(res.Ok, res.Error);
+        Assert.Equal(new HardwareInfo("physical", "", "Dell Inc.", "PowerEdge R640", "", "WIN1.corp.example.com", "corp.example.com"), b.Hardware);
     }
 
     [Fact]

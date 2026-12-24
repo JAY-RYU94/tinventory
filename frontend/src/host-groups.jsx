@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { ownerLines } from "./cells";
+import { expandedServers } from "./screen-state";
+import { collator } from "./ui-table";
 import { Icon } from "./workspace";
-
-const collator = new Intl.Collator("ko", { numeric: true, sensitivity: "base" });
 
 export function orderGroups(entries, sort) {
   if (!sort) return entries;
@@ -25,7 +26,7 @@ export function hostOptions(hosts, selected) {
   return options;
 }
 
-export function HostGroups({ entries, label, previewTitle, expandedServers, renderGroup, showOwners = false }) {
+export function HostGroups({ entries, label, previewTitle, renderGroup, showOwners = false, emptyMessage = "조건에 맞는 서버 데이터가 없습니다." }) {
   const duplicates = new Map();
   for (const { host } of entries) duplicates.set(host.hostname, (duplicates.get(host.hostname) || 0) + 1);
   const preview = previewTitle != null;
@@ -38,16 +39,14 @@ export function HostGroups({ entries, label, previewTitle, expandedServers, rend
     </div>
     {entries.map((entry) => <HostGroup key={entry.host.host_id} entry={entry}
       duplicate={duplicates.get(entry.host.hostname) > 1} preview={preview} label={label}
-      expandedServers={expandedServers} renderGroup={renderGroup} showOwners={showOwners} />)}
-    {!entries.length && <div className="empty">조건에 맞는 서버 데이터가 없습니다.</div>}
+      renderGroup={renderGroup} showOwners={showOwners} />)}
+    {!entries.length && <div className="empty">{emptyMessage}</div>}
   </div>;
 }
 
-function HostGroup({ entry, duplicate, preview, label, expandedServers, renderGroup, showOwners }) {
+function HostGroup({ entry, duplicate, preview, label, renderGroup, showOwners }) {
   const id = entry.host.host_id;
   const hostname = entry.host.hostname || id;
-  const primaryOwner = String(entry.host.primary_owner || "").trim();
-  const secondaryOwner = String(entry.host.secondary_owner || "").trim();
   const [open, setOpen] = useState(() => expandedServers.has(id));
   const [opened, setOpened] = useState(open);
   function toggle(event) {
@@ -60,16 +59,6 @@ function HostGroup({ entry, duplicate, preview, label, expandedServers, renderGr
       expandedServers.delete(id);
     }
   }
-  const owners = showOwners && <span className="grid-cell grid-value group-owners">
-    <span className="asset-owner-cell">
-      <span className="asset-owner-line"><span className="asset-owner-label">정</span>
-        <span className={primaryOwner ? "asset-owner-value" : "asset-owner-value muted"}
-          title={primaryOwner || "미지정"}>{primaryOwner || "미지정"}</span></span>
-      <span className="asset-owner-line"><span className="asset-owner-label">부</span>
-        <span className={secondaryOwner ? "asset-owner-value" : "asset-owner-value muted"}
-          title={secondaryOwner || "미지정"}>{secondaryOwner || "미지정"}</span></span>
-    </span>
-  </span>;
   const summaryClass = [preview && "with-preview", showOwners && "with-owners"].filter(Boolean).join(" ") || undefined;
   return <details className="server-group" data-host-id={id} open={open} onToggle={toggle}>
     <summary className={summaryClass} title={`${hostname} · 서버 ID: ${id}`}>
@@ -77,7 +66,7 @@ function HostGroup({ entry, duplicate, preview, label, expandedServers, renderGr
         <span className="sr-only">서버: </span><Icon name="hosts" />{hostname}
         {duplicate && <small className="muted"> ({id})</small>}
       </span>
-      {owners}
+      {showOwners && <span className="grid-cell grid-value group-owners">{ownerLines(entry.host)}</span>}
       {preview && <span className="grid-cell grid-value row-preview">{entry.preview}</span>}
       <span className="grid-cell grid-value numeric server-count"><span className="sr-only">{label} </span>{`${entry.count}개`}</span>
     </summary>

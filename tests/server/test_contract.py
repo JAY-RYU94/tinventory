@@ -6,7 +6,7 @@ contracts/snapshot.v1.schema.json 은 서버 수신 모델에서 생성한다. �
 import json
 from pathlib import Path
 
-from swinventory.server.contract import render_schema
+from swinventory.server.contract import main, render_schema
 
 SCHEMA = Path(__file__).resolve().parents[2] / "contracts" / "snapshot.v1.schema.json"
 
@@ -15,11 +15,29 @@ def test_checked_in_schema_matches_server_model():
     assert SCHEMA.read_text(encoding="utf-8") == render_schema()
 
 
+def test_schema_is_written_only_when_asked(tmp_path, capsys):
+    path = tmp_path / "schema.json"
+    main([], path)
+    assert capsys.readouterr().out == render_schema() and not path.exists()
+    main(["--write"], path)
+    assert path.read_text(encoding="utf-8") == render_schema()
+
+
 def test_golden_snapshot_is_accepted_by_server_model():
     from swinventory.server.api.models import IngestSnapshot
 
     golden = json.loads((SCHEMA.parent / "golden" / "snapshot.debian.json").read_text(encoding="utf-8"))
     IngestSnapshot.model_validate(golden)
+
+
+def test_golden_snapshots_are_what_the_current_agent_writes():
+    """필드를 더하면 예시에도 더한다. 옛 에이전트의 모양은 *-legacy 만 보여 준다."""
+    from swinventory.common.models import Snapshot
+
+    not_on_windows = {"containers": [], "k8s": None}
+    for name in ("snapshot.debian.json", "snapshot.debian.containers.json"):
+        golden = json.loads((SCHEMA.parent / "golden" / name).read_text(encoding="utf-8"))
+        assert Snapshot.from_dict(golden).to_dict() == not_on_windows | golden, name
 
 
 def test_legacy_v1_snapshot_without_network_sections_is_still_accepted():

@@ -6,9 +6,11 @@ def configure_openapi(app) -> None:
     groups = {'auth':'계정 인증', 'users':'사용자 관리', 'tokens':'API 토큰',
               'network':'네트워크', 'containers':'컨테이너', 'images':'컨테이너',
               'k8s':'쿠버네티스', 'assets':'자산', 'reports':'리포트',
-              'settings':'설정', 'audit':'감사 기록', 'ingest':'수집', 'enrollment':'에이전트 등록',
+              'settings':'설정', 'audit':'감사 기록', 'ingest':'수집', 'enrollment':'에이전트 등록', 'enroll':'에이전트 등록',
               'software-products':'업무용 소프트웨어', 'software-request-scopes':'SW 승인 권한 범위',
-              'software-requests':'SW 사용 승인 요청', 'vulnerabilities':'취약점·KEV'}
+              'software-requests':'SW 사용 승인 요청', 'software-request-batches':'SW 사용 승인 요청',
+              'software-preapprovals':'SW 사용 승인 요청', 'software-approvals':'SW 사용 승인 현황', 'vulnerabilities':'취약점·KEV',
+              'vulnerability-feeds':'취약점·KEV', 'vulnerability-products':'취약점·KEV'}
     for route in app.routes:
         if not isinstance(route, APIRoute):
             continue

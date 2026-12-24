@@ -69,7 +69,7 @@ def _approve(client, admin, admin_user, batch, name):  # noqa: F811
 
 @pytest.fixture
 def requested(client):  # noqa: F811
-    """host-a: 승인된 신청 하나와 접수된 신청 하나. host-b: 여러 서버를 묶은 옛 방식 신청에 함께 들어 있다."""
+    """host-a: 승인된 신청 하나와 접수된 신청 둘. host-b: host-a 와 함께 낸 신청 하나."""
     admin_user, requester, admin, headers = _setup(client)
     batch = client.post("/v1/software-request-batches", headers=headers, json=_batch_body()).json()
     _approve(client, admin, admin_user, batch, "CorpDesk")
@@ -77,7 +77,8 @@ def requested(client):  # noqa: F811
     shared = client.post("/v1/software-requests", headers=headers, json={"source": "dpkg", "name": "CorpWrite", "arch": "amd64", "version": "9.0",
                                                                        "purpose": "두 서버에서 함께 씁니다.", "host_ids": ["host-a", "host-b"]})
     assert shared.status_code == 201, shared.text
-    return {"admin": admin, "admin_user": admin_user, "requester": requester, "headers": headers, "batch": batch["id"], "shared": shared.json()["id"]}
+    return {"admin": admin, "admin_user": admin_user, "requester": requester, "headers": headers, "batch": batch["id"],
+            "together": {request["hosts"][0]["host_id"]: request["id"] for request in shared.json()["requests"]}}
 
 
 def test_deleting_a_host_closes_its_requests_and_keeps_the_history(client, requested):  # noqa: F811
@@ -94,19 +95,20 @@ def test_deleting_a_host_closes_its_requests_and_keeps_the_history(client, reque
     assert [(h["host_id"], h["hostname"], h["deleted"]) for h in closed["hosts"]] == [("host-a", "host-a.example", True)]
     last = closed["history"][-1]
     assert (last["action"], last["actor_name"], last["from_status"], last["to_status"]) == ("host_deleted", "서버", "submitted", "withdrawn")
-    assert client.get("/v1/software-request-batches", headers=admin, params={"scope": "pending"}).json()["total"] == 0
+    waiting = client.get("/v1/software-request-batches", headers=admin, params={"scope": "pending"}).json()["items"]
+    assert [row["host_id"] for row in waiting] == ["host-b"]
     listed = client.get("/v1/software-request-batches", headers=admin, params={"q": "host-a"}).json()["items"]
-    assert [row["host"]["deleted"] for row in listed] == [True], "지운 서버의 이름으로도 이력을 찾는다"
+    assert [row["host"]["deleted"] for row in listed] == [True, True], "지운 서버의 이름으로도 이력을 찾는다"
     assert client.get(f"/v1/software-request-scopes/{requested['requester']['id']}", headers=admin).json()["host_ids"] == ["host-b"]
 
 
-def test_request_for_several_hosts_continues_for_the_remaining_hosts(client, requested):  # noqa: F811
+def test_request_made_together_continues_for_the_remaining_hosts(client, requested):  # noqa: F811
     admin = requested["admin"]
     assert client.delete("/v1/hosts/host-a", headers=admin).status_code == 200
-    item = client.get(f"/v1/software-requests/{requested['shared']}", headers=admin).json()
+    closed, item = (client.get(f"/v1/software-requests/{requested['together'][host_id]}", headers=admin).json() for host_id in ("host-a", "host-b"))
+    assert closed["status"] == "withdrawn" and closed["history"][-1]["detail"] == {"host_ids": ["host-a"]}
     assert item["status"] == "submitted" and [h["host_id"] for h in item["hosts"]] == ["host-b"]
-    assert item["history"][-1]["detail"] == {"host_ids": ["host-a"]}
-    path = f"/v1/software-requests/{requested['shared']}/actions"
+    path = f"/v1/software-requests/{item['id']}/actions"
     assert client.post(path, headers=admin, json={"action": "assign", "expected_revision": item["revision"], "assignee_id": requested["admin_user"]["id"],
                                                   "due_at": "2026-12-01T00:00:00Z", "reason": ""}).status_code == 200
     done = client.post(path, headers=admin, json={"action": "approve", "expected_revision": item["revision"] + 1, "reason": "업무에 필요합니다.",
@@ -130,8 +132,7 @@ def test_prune_removes_silent_hosts_that_have_requests(client, requested, repo, 
     assert main(["prune", "--host-days", "100"], repo=repo, now=clock) == 0
     assert '"hosts": 2' in capsys.readouterr().out and repo.list_hosts() == []
     with repo._engine.connect() as c:
-        assert c.execute(select(func.count()).select_from(S.software_requests)).scalar_one() == 3
-        assert c.execute(select(S.software_requests.c.status).order_by(S.software_requests.c.id)).scalars().all() == ["approved", "withdrawn", "withdrawn"]
+        assert c.execute(select(S.software_requests.c.status).order_by(S.software_requests.c.id)).scalars().all() == ["approved", "withdrawn", "withdrawn", "withdrawn"]
 
 
 def test_expired_approvals_stay_expired(client, requested, repo, clock):  # noqa: F811

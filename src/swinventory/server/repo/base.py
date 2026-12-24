@@ -6,6 +6,7 @@ from typing import ContextManager
 
 from swinventory.server.repo.accounts import AccountRepository
 from swinventory.server.repo.approval import SoftwareApprovalRepository
+from swinventory.server.repo.approval_status import ApprovalStatusRepository
 from swinventory.server.repo.assets import AssetRepository
 from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.repo.errors import (
@@ -22,7 +23,8 @@ __all__ = ["ADMIN_TOKEN_ACTOR_ID", "ConflictError", "DeadlockError", "InvalidDat
 
 
 class InventoryRepository(IngestRepository, HostRepository, SettingRepository, AssetRepository, VulnerabilityRepository,
-                          AccountRepository, SoftwareApprovalRepository, SoftwareInventoryRepository, AuditRepository, JobRepository, ABC):
+                          AccountRepository, SoftwareApprovalRepository, ApprovalStatusRepository, SoftwareInventoryRepository, AuditRepository,
+                          JobRepository, ABC):
     """저장소 추상화. 쓰기 메서드는 transaction() 안에서 호출한다(Unit of Work)."""
 
     @abstractmethod

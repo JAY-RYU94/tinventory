@@ -1,10 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { FormField, FormMessage } from "./form-controls";
-import { FeedStatus, FeedSyncButton } from "./vulnerabilities";
+import { AdminNote, FormField, FormMessage } from "./form-controls";
+import { adminOnlyReason, errMsg, isAdminSession } from "./session";
+import { FeedStatus, FeedSyncButton, loadFeeds } from "./vulnerability-feeds";
 
 const families = { "*": "* 전체(기본)", debian: "Debian / Ubuntu", rhel: "RHEL 계열", windows: "Windows" };
 
-function KernelPolicy({ initial, save, disabledReason, errorMessage }) {
+function KernelPolicy({ initial, save }) {
+  const disabledReason = adminOnlyReason();
   const [rules, setRules] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
@@ -17,11 +19,11 @@ function KernelPolicy({ initial, save, disabledReason, errorMessage }) {
     setBusy(true);
     setMessage({ pending: "저장 중…" });
     try {
-      const result = await save(rules.map((rule) => ({ os_family: rule.os_family, min_kernel: rule.min_kernel.trim() })));
+      const result = await save(rules.map((rule) => ({ os: rule.os, min_kernel: rule.min_kernel.trim() })));
       setRules(result.rules);
       setMessage({ success: result.rules.length ? `저장했습니다. 현재 하한선 미달 호스트: ${result.noncompliant}대`
         : "저장했습니다. 하한선이 해제됐습니다." });
-    } catch (error) { setMessage({ error: errorMessage(error) }); }
+    } catch (error) { setMessage({ error: errMsg(error) }); }
     finally { setBusy(false); }
   }
   return <div>
@@ -31,8 +33,8 @@ function KernelPolicy({ initial, save, disabledReason, errorMessage }) {
       <div className="rules">
         {!rules.length && <div className="muted">하한선이 없습니다. 규칙을 추가하면 하한선보다 낮은 호스트가 ‘미달’로 표시됩니다.</div>}
         {rules.map((rule, index) => <div className="rule" key={index}>
-          <select aria-label={`규칙 ${index + 1} OS 계열`} value={rule.os_family} disabled={disabled} title={disabledReason}
-            onChange={(event) => update(index, { os_family: event.target.value })}>
+          <select aria-label={`규칙 ${index + 1} OS 계열`} value={rule.os} disabled={disabled} title={disabledReason}
+            onChange={(event) => update(index, { os: event.target.value })}>
             {Object.entries(families).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
           <input type="text" aria-label={`규칙 ${index + 1} 최소 커널`} placeholder="최소 커널 (예: 5.15.0-100)"
@@ -44,8 +46,8 @@ function KernelPolicy({ initial, save, disabledReason, errorMessage }) {
       </div>
       <div className="toolbar">
         <button type="button" disabled={disabled} title={disabledReason} onClick={() => {
-          const family = ["debian", "rhel", "windows", "*"].find((key) => rules.every((rule) => rule.os_family !== key));
-          setRules([...rules, { os_family: family || "*", min_kernel: "" }]);
+          const family = ["debian", "rhel", "windows", "*"].find((key) => rules.every((rule) => rule.os !== key));
+          setRules([...rules, { os: family || "*", min_kernel: "" }]);
         }}>+ 규칙 추가</button>
         <button type="submit" className="primary" disabled={disabled} title={disabledReason}>저장</button>
         <FormMessage message={message} />
@@ -60,7 +62,7 @@ const reserved = new Set(["accept", "connection", "content-length", "content-typ
 const normalized = (name) => name.trim().toLowerCase();
 
 function originOf(value) {
-  try { return new URL(value.trim()).origin; } catch (_) { return ""; }
+  try { return new URL(value.trim()).origin; } catch { return ""; }
 }
 
 function headerError(rows) {
@@ -125,7 +127,7 @@ function HeaderRow({ row, index, error, busy, update, remove }) {
   </div>;
 }
 
-function AiSettings({ config, save, test, errorMessage }) {
+function AiSettings({ config, save, test }) {
   const [base, setBase] = useState(config.base_url || "");
   const [savedBase, setSavedBase] = useState(base);
   const [hasKey, setHasKey] = useState(config.has_api_key);
@@ -192,7 +194,7 @@ function AiSettings({ config, save, test, errorMessage }) {
         setAuth(saved.auth_header || "");
       }
       setMessage({ success: "저장했습니다. 비밀 입력란은 비웠습니다. 연결 테스트는 저장된 설정을 사용합니다." });
-    } catch (failure) { setMessage({ error: errorMessage(failure) }); }
+    } catch (failure) { setMessage({ error: errMsg(failure) }); }
     finally { setBusy(false); }
   }
 
@@ -202,7 +204,7 @@ function AiSettings({ config, save, test, errorMessage }) {
     try {
       const result = await test();
       setMessage(result.ok ? { success: `연결 성공 — 모델 ${result.model}, ${result.latency_ms}ms` } : { error: `연결 실패: ${result.error}` });
-    } catch (failure) { setMessage({ error: errorMessage(failure) }); }
+    } catch (failure) { setMessage({ error: errMsg(failure) }); }
     finally { setTesting(false); }
   }
 
@@ -265,39 +267,39 @@ function AiSettings({ config, save, test, errorMessage }) {
   </form></div>;
 }
 
-function VulnerabilityFeedSettings({ initial, load, sync, time, errorMessage }) {
+function VulnerabilityFeedSettings({ initial }) {
   const [feeds, setFeeds] = useState(initial.feeds);
   const [loadError, setLoadError] = useState(initial.error);
   const [message, setMessage] = useState({});
   const heading = useId();
   async function refresh() {
     try {
-      setFeeds(await load());
+      setFeeds(await loadFeeds());
       setLoadError("");
-    } catch (failure) { setLoadError(errorMessage(failure)); }
+    } catch (failure) { setLoadError(errMsg(failure)); }
   }
   return <div role="region" aria-labelledby={heading}>
     <h2 id={heading}>취약점 피드</h2>
     <div className="panel">
       <p className="hint">CISA KEV·NVD 취약점 데이터를 가져오고 Linux 배포판과 Windows OS 빌드의 자동 영향 판정을 갱신합니다.</p>
       <div className="form-actions">
-        <FeedSyncButton sync={sync} refresh={refresh} errorMessage={errorMessage}
+        <FeedSyncButton refresh={refresh}
           notify={(text, role) => setMessage(role === "alert" ? { error: text } : { success: text })} />
         <FormMessage message={message} />
       </div>
-      {!sync && <p className="hint">개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.</p>}
+      {!isAdminSession() && <p className="hint">개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.</p>}
       {loadError ? <p className="error" role="alert">피드 상태를 불러오지 못했습니다. {loadError}</p>
-        : <FeedStatus feeds={feeds} time={time} />}
+        : <FeedStatus feeds={feeds} />}
     </div>
   </div>;
 }
 
-export function Settings({ rules, ai, savePolicy, saveAi, testAi, feedSettings, disabledReason, errorMessage }) {
+export function Settings({ rules, ai, initialFeed, savePolicy, saveAi, testAi }) {
   return <div className="settings-page"><div className="page-heading"><h1>설정</h1></div>
-    {disabledReason && <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {disabledReason}.</p>}
-    <KernelPolicy initial={rules} save={savePolicy} disabledReason={disabledReason} errorMessage={errorMessage} />
-    <VulnerabilityFeedSettings {...feedSettings} errorMessage={errorMessage} />
-    {ai ? <AiSettings config={ai} save={saveAi} test={testAi} errorMessage={errorMessage} />
-      : <div><h2>AI 연결</h2><div className="notice">AI 연결 설정을 보려면 {disabledReason}.</div></div>}
+    <AdminNote />
+    <KernelPolicy initial={rules} save={savePolicy} />
+    <VulnerabilityFeedSettings initial={initialFeed} />
+    {ai ? <AiSettings config={ai} save={saveAi} test={testAi} />
+      : <div><h2>AI 연결</h2><div className="notice">AI 연결 설정을 보려면 {adminOnlyReason()}.</div></div>}
   </div>;
 }

@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ActionFormDialog, EditorDialog, FormField, FormMessage } from "./form-controls";
+import { roleLabel } from "./labels";
+import { errMsg } from "./session";
+import { fmtTime, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
-export function UserDialog({ user, initial, remember, roleLabel, submit, onClose, opener, errorMessage }) {
+export function UserDialog({ user, initial, remember, submit, onClose, opener }) {
   const [draft, setDraft] = useState(initial);
   const [reset, setReset] = useState(false);
   function change(patch) {
@@ -12,7 +15,7 @@ export function UserDialog({ user, initial, remember, roleLabel, submit, onClose
   }
   const canSubmit = !user || draft.role !== user.role || draft.active !== user.active || reset;
   return <ActionFormDialog title={user ? `${user.username} 계정 변경` : "사용자 추가"} opener={opener} onClose={onClose}
-    errorMessage={errorMessage} label={user ? "변경 적용" : "사용자 생성"} canSubmit={canSubmit} clearPasswordOnError
+    label={user ? "변경 적용" : "사용자 생성"} canSubmit={canSubmit} clearPasswordOnError
     submit={async (data) => {
       const password = data.get("password");
       const changes = user ? {
@@ -46,19 +49,19 @@ export function UserDialog({ user, initial, remember, roleLabel, submit, onClose
   </ActionFormDialog>;
 }
 
-export function ScopeDialog({ user, hosts, initialIds, history, time, opener, onClose, submit, errorMessage }) {
+export function ScopeDialog({ user, hosts, initialIds, history, opener, onClose, submit }) {
   const [selected, setSelected] = useState(() => new Set(initialIds));
   const [search, setSearch] = useState("");
   const term = search.trim().toLowerCase();
   const filtered = hosts.filter((host) => [host.hostname, host.host_id, host.asset_no, ...(host.ips || [])].join(" ").toLowerCase().includes(term));
   const columns = [
-    { title: "시각", sort: (row) => row.occurred_at, render: (row) => time(row.occurred_at) },
+    { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
     { title: "변경자", render: (row) => row.actor_name },
     { title: "이전 범위", render: (row) => `${row.old_host_ids.length}대` },
     { title: "새 범위", render: (row) => `${row.new_host_ids.length}대` },
   ];
   return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} opener={opener} onClose={onClose}
-    submit={() => submit([...selected])} errorMessage={errorMessage} label="범위 저장">
+    submit={() => submit([...selected])} label="범위 저장">
     <div className="full">
       <p className="hint">요청 가능한 호스트를 지정합니다. 업무용 앱은 지정된 호스트에서 승인 요청할 수 있습니다.</p>
       <input type="search" aria-label="호스트 범위 검색" placeholder="호스트명·호스트 ID·자산번호·IP 검색"
@@ -85,9 +88,9 @@ export function ScopeDialog({ user, hosts, initialIds, history, time, opener, on
   </ActionFormDialog>;
 }
 
-export function RevokeTokenDialog({ token, owner, roleLabel, opener, onClose, submit, errorMessage }) {
+export function RevokeTokenDialog({ token, owner, opener, onClose, submit }) {
   return <ActionFormDialog title="API 토큰 회수" opener={opener} onClose={onClose} submit={submit}
-    errorMessage={errorMessage} label="토큰 회수" danger>
+    label="토큰 회수" danger>
     <div className="full">
       <p><strong>{token.name}</strong></p><p className="muted">{owner} · {roleLabel(token.role)}</p>
       <p>{token.role === "ingest" ? "이 토큰을 사용하는 수집기의 전송이 즉시 중단됩니다. 새 토큰으로 수집기 설정을 변경해야 합니다."
@@ -96,7 +99,7 @@ export function RevokeTokenDialog({ token, owner, roleLabel, opener, onClose, su
   </ActionFormDialog>;
 }
 
-export function IssueTokenDialog({ users, initial, remember, roleLabel, time, opener, onClose, submit, errorMessage }) {
+export function IssueTokenDialog({ users, initial, remember, opener, onClose, submit }) {
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [secret, setSecret] = useState("");
@@ -122,7 +125,7 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
       <div className="dialog-actions full">
         <button className="primary" type="button" ref={copyButton} onClick={async () => {
           try { await navigator.clipboard.writeText(secret); setMessage({ success: "복사했습니다." }); }
-          catch (_) { secretField.current.focus(); secretField.current.select(); setMessage({ pending: "토큰을 선택했습니다. 직접 복사하세요." }); }
+          catch { secretField.current.focus(); secretField.current.select(); setMessage({ pending: "토큰을 선택했습니다. 직접 복사하세요." }); }
         }}>토큰 복사</button>
         <button type="button" onClick={() => close("saved")}>닫기</button>
       </div>
@@ -135,7 +138,7 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
         const result = await submit({ name: draft.name.trim(), role: draft.role, user_id: ingest ? null : draft.owner,
           host_id: ingest ? (draft.hostId || "").trim() : null, expires_hours: duration });
         setSecret(result.access_token);
-      } catch (failure) { setMessage({ error: errorMessage(failure) }); }
+      } catch (failure) { setMessage({ error: errMsg(failure) }); }
       finally { setBusy(false); }
     }}>
       <FormField label="토큰 이름"><input type="text" required maxLength={100} value={draft.name}
@@ -157,7 +160,7 @@ export function IssueTokenDialog({ users, initial, remember, roleLabel, time, op
       </select></FormField>
       {draft.hours === "custom" && <div className="full"><input type="number" aria-label="유효 시간(시간)" min={1} max={720} required
         value={draft.custom ?? 24} onChange={(event) => change({ custom: event.target.value })} /></div>}
-      <p className="hint full">{duration >= 1 && duration <= 720 ? `만료 예정: ${time(new Date(Date.now() + duration * 3600000).toISOString())}`
+      <p className="hint full">{duration >= 1 && duration <= 720 ? `만료 예정: ${fmtTime(new Date(Date.now() + duration * 3600000).toISOString())}`
         : "유효 시간은 1~720시간입니다."}</p>
       <div className="full"><FormMessage message={message} /></div>
       <div className="dialog-actions full"><button type="button" disabled={busy} onClick={() => close()}>취소</button>

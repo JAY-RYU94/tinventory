@@ -11,17 +11,17 @@ import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields
-from typing import Any, Generic, Mapping, Sequence, TypeVar
+from typing import Any, Generic, Iterable, Mapping, Sequence, TypeVar
 
 from fastapi import HTTPException
 
-from swinventory.server.accounts import check_password, username_key
+from swinventory.server.accounts import MFA_REQUIRED_FOR, MIN_SIGNING_KEY_BYTES, check_password, username_key
 from swinventory.server.auth import ApiSettings
-from swinventory.server.secrets import SecretBox, SecretError
+from swinventory.server.retention import MAX_DAYS, Retention
+from swinventory.server.secrets import SecretBox, SecretError, listed
 
 T = TypeVar("T")
 MIN_TOKEN_LENGTH = 16
-MIN_SIGNING_KEY_BYTES = 32
 
 
 class ConfigError(ValueError):
@@ -74,19 +74,48 @@ class Flag(Setting[bool]):
             raise ValueError("true 또는 false 로 적으세요") from None
 
 
+class Choice(Setting[str]):
+    """정해진 낱말 가운데 하나. 첫 번째가 기본값이다."""
+
+    def __init__(self, name: str, words: Iterable[str]):
+        self._words = tuple(words)
+        super().__init__(name, self._words[0])
+
+    def parse(self, raw: str) -> str:
+        if raw.lower() not in self._words:
+            raise ValueError(f"{', '.join(self._words)} 가운데 하나로 적으세요")
+        return raw.lower()
+
+
 class Number(Setting[Any]):
-    def __init__(self, name: str, default: float, *, low: float, high: float):
+    """기본값이 실수면 실수, 아니면 정수를 받는다."""
+
+    def __init__(self, name: str, default: float | None, *, low: float, high: float):
         super().__init__(name, default)
         self._low, self._high = low, high
 
     def parse(self, raw: str) -> float:
+        kind = float if isinstance(self.default, float) else int
         try:
-            value = type(self.default)(raw)
+            value = kind(raw)
         except ValueError:
-            raise ValueError("숫자로 적으세요" + ("" if isinstance(self.default, float) else "(정수, 단위 없이)")) from None
+            raise ValueError("숫자로 적으세요" + ("" if kind is float else "(정수, 단위 없이)")) from None
         if not (math.isfinite(value) and self._low <= value <= self._high):
             raise ValueError(f"{self._low}~{self._high} 범위로 적으세요")
         return value
+
+
+class Days(Number):
+    """보존 일수. 비우면 지우지 않는다."""
+
+    def __init__(self, name: str, *, low: int = 1):
+        super().__init__(name, None, low=low, high=MAX_DAYS)
+
+    def parse(self, raw: str) -> float:
+        try:
+            return super().parse(raw)
+        except ValueError as exc:
+            raise ValueError(f"{exc}. 지우지 않으려면 비워 두세요") from None
 
 
 class Listed(Setting[tuple[str, ...]]):
@@ -96,7 +125,7 @@ class Listed(Setting[tuple[str, ...]]):
         super().__init__(name, ())
 
     def parse(self, raw: str) -> tuple[str, ...]:
-        return tuple(self.item(part.strip()) for part in raw.split(",") if part.strip())
+        return tuple(map(self.item, listed(raw)))
 
     @abstractmethod
     def item(self, value: str) -> str: ...
@@ -114,9 +143,11 @@ class Tokens(Listed):
 class Networks(Listed):
     def item(self, value: str) -> str:
         try:
-            ipaddress.ip_network(value)
+            network = ipaddress.ip_network(value)
         except ValueError:
             raise ValueError("IP 주소나 CIDR 대역으로 적으세요(예: 10.0.0.1, 172.16.0.0/12)") from None
+        if network.prefixlen == 0:
+            raise ValueError("모든 주소를 믿으면 누구나 자기 접속 주소를 지어낼 수 있습니다. 프록시의 주소만 적으세요")
         return value
 
 
@@ -217,7 +248,7 @@ class ServerConfig:
     ingest_tokens: tuple[str, ...] = _env(Tokens("SWINV_INGEST_TOKENS"))
     read_tokens: tuple[str, ...] = _env(Tokens("SWINV_READ_TOKENS"))
     admin_tokens: tuple[str, ...] = _env(Tokens("SWINV_ADMIN_TOKENS"))
-    require_scoped_ingest: bool = _env(Flag("SWINV_REQUIRE_SCOPED_INGEST", False))
+    require_scoped_ingest: bool = _env(Flag("SWINV_REQUIRE_SCOPED_INGEST", True))
     stale_after_hours: float = _env(Number("SWINV_STALE_AFTER_HOURS", 48.0, low=0.1, high=8760.0))
     max_body_bytes: int = _env(Number("SWINV_MAX_BODY_BYTES", 32 * 1024 * 1024, low=1024, high=1024 ** 3))
     ai_endpoint_allowlist: tuple[str, ...] = _env(Hosts("SWINV_AI_ENDPOINT_ALLOWLIST"))
@@ -231,9 +262,15 @@ class ServerConfig:
     jwt_secrets_previous: tuple[str, ...] = _env(SigningKeys("SWINV_JWT_SECRET_PREVIOUS"))
     admin_username: str | None = _env(Username("SWINV_ADMIN_USERNAME", None))
     admin_password: str | None = _env(Password("SWINV_ADMIN_PASSWORD", None))
+    require_mfa: str = _env(Choice("SWINV_REQUIRE_MFA", MFA_REQUIRED_FOR))
     nvd_api_key: str | None = _env(Secret("SWINV_NVD_API_KEY", None))
     osv_enabled: bool = _env(Flag("SWINV_OSV_ENABLED", True))
     osv_exclude: tuple[str, ...] = _env(Patterns("SWINV_OSV_EXCLUDE"))
+    feed_sync_hours: int = _env(Number("SWINV_FEED_SYNC_HOURS", 0, low=0, high=720))
+    prune_snapshot_days: int | None = _env(Days("SWINV_PRUNE_SNAPSHOT_DAYS", low=2))
+    prune_event_days: int | None = _env(Days("SWINV_PRUNE_EVENT_DAYS"))
+    prune_host_days: int | None = _env(Days("SWINV_PRUNE_HOST_DAYS"))
+    prune_token_days: int | None = _env(Days("SWINV_PRUNE_TOKEN_DAYS"))
     allow_self_approval: bool = _env(Flag("SWINV_ALLOW_SELF_APPROVAL", True))
     api_docs_enabled: bool = _env(Flag("SWINV_API_DOCS_ENABLED", False))
     agent_dir: str | None = _env(Text("SWINV_AGENT_DIR", None))
@@ -279,6 +316,9 @@ class ServerConfig:
         from sqlalchemy.engine import make_url
 
         return make_url(self.db_url).set(password=self.db_password).render_as_string(hide_password=False)
+
+    def retention(self) -> Retention:
+        return Retention(self.prune_snapshot_days, self.prune_event_days, self.prune_host_days, self.prune_token_days)
 
     def api_settings(self) -> ApiSettings:
         shared = {f.name for f in fields(ApiSettings)} & {f.name for f in fields(self)}

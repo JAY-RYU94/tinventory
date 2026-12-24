@@ -15,8 +15,10 @@ class AssetService:
         self._repo = repo
 
     def book(self) -> AssetBook:
-        hosts = self._repo.host_addresses()
-        return AssetBook(self._repo.list_assets(), hosts, self._repo.list_hardware(), {h["host_id"]: h["ips"] for h in hosts})
+        assets, hosts = self._repo.list_assets(), self._repo.host_addresses()
+        gone = {a["host_id"] for a in assets if a["host_id"]} - {h["host_id"] for h in hosts}
+        return AssetBook(assets, hosts, self._repo.list_hardware(), {h["host_id"]: h["ips"] for h in hosts},
+                         deleted_hostnames=self._repo.deleted_hostnames(gone) if gone else None)
 
     def annotate(self, rows: Iterable[dict[str, Any]], book: AssetBook | None = None) -> list[dict[str, Any]]:
         """host_id 를 가진 행에 자산 열을 붙인다. 자산이 없어도 수집된 값(kind 등)이 채워지고 asset_no 만 None 이다."""

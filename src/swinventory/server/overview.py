@@ -35,8 +35,18 @@ class Overview:
         return data
 
 
+class VulnerabilitySection(OverviewSection):
+    """설치에 걸린 취약점과, 아직 판정하지 못했거나 판정할 수 없는 서버의 수."""
+
+    def __init__(self, repo: InventoryRepository):
+        self._repo = repo
+
+    def build(self, now: datetime) -> dict[str, Any]:
+        return {"vulnerability_summary": self._repo.vulnerability_overview()}
+
+
 class InventorySection(OverviewSection):
-    """호스트·커널·취약점 집계와 자산·컨테이너·네트워크 요약."""
+    """호스트·커널 집계와 자산·컨테이너·네트워크 요약."""
 
     def __init__(self, repo: InventoryRepository, assets: AssetService, load_policy: Callable[[], KernelPolicy], stale_after_hours: float):
         self._repo = repo

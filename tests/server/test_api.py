@@ -154,7 +154,7 @@ def test_software_server_summary_and_detail_scope(client):
     assert client.get('/v1/software-hosts', params={'q': '%'}, headers=RD).json() == []
     detail = client.get('/v1/software/openssl', params={'host': 'b'}, headers=RD).json()
     assert detail['hosts'] and {row['host_id'] for row in detail['hosts']} == {'b'}
-    assert detail['versions'] == [{'version': '3.0.13', 'host_count': 1}]
+    assert detail['versions'] == [{'source': 'dpkg', 'version': '3.0.13', 'host_count': 1}]
     exported = client.get('/v1/software/openssl', params={'host': 'b', 'format': 'csv'}, headers=RD).text
     assert 'web02' in exported and 'web01' not in exported
 
@@ -170,7 +170,7 @@ def test_software_summary_keeps_duplicate_server_names_and_multiple_versions(cli
     scoped = client.get('/v1/software/kernel-core', params={'host': 'b', 'below': '2.0'}, headers=RD).json()
     assert [r['version'] for r in scoped['hosts']] == ['1.0']
     assert {r['host_id'] for r in scoped['hosts']} == {'b'}
-    assert scoped['versions'] == [{'version': '2.0', 'host_count': 1}, {'version': '1.0', 'host_count': 1}]
+    assert scoped['versions'] == [{'source': 'rpm', 'version': '2.0', 'host_count': 1}, {'source': 'rpm', 'version': '1.0', 'host_count': 1}]
 
 
 def test_software_drilldown_paginates_catalog_and_exact_installations(client, repo, monkeypatch):
@@ -193,7 +193,7 @@ def test_software_drilldown_paginates_catalog_and_exact_installations(client, re
 
     versions = client.get("/v1/software-versions", headers=RD, params={"name": "same-app"}).json()
     assert {row["version"]: row["host_count"] for row in versions} == {"1.0": 2, "2.0": 2, "": 1}
-    assert all(set(row) == {"version", "host_count"} for row in versions)
+    assert all(set(row) == {"source", "version", "host_count"} for row in versions)
     versions_a = client.get("/v1/software-versions", headers=RD, params={"name": "same-app", "host": "a"}).json()
     assert {row["host_count"] for row in versions_a} == {1}
 

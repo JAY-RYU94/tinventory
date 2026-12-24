@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from swinventory.common.models import Snapshot
@@ -13,6 +13,7 @@ from swinventory.server.services.timing import Timing
 from swinventory.server.timeutil import normalize_ts, parse_ts
 
 _MAX_COLLECTORS = 64  # 한 호스트에서 기억하는 수집기 수. 매번 새 이름을 보내는 호스트의 행이 끝없이 늘지 않게 한다
+_EVENTS_PER_DAY = 100_000  # 한 호스트가 하루에 남기는 이력. 목록을 통째로 바꿔 가며 보내면 한 번에 20만 건이 쌓인다. OS 를 올린 날에도 수천 건이다
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class IngestService:
     - 꺼진 수집기의 값은 지운다. 제거된 것이 아니라 더는 알 수 없는 것이라 항목마다 이벤트를 남기지 않는다.
       그 source 를 이번에 다른 수집기가 모았으면 지우지 않고 비교한다.
     - 현재 상태보다 먼저 모은 스냅샷은 보관만 한다. 시각은 이 서버의 시계로 옮겨 비교하고 이벤트에도 그 시각을 적는다.
+    - 하루의 상한을 넘은 이벤트는 저장하지 않고 몇 건인지만 남긴다. 현재 상태는 상한과 관계없이 저장한다.
     """
 
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
@@ -80,18 +82,28 @@ class IngestService:
         if not from_another_host:
             events += changes
         repo.record_source_results(snap.host_id, snap.collected, snap.errors, snap.disabled, at)
+        events = self._within_a_day(snap.host_id, events, timing.received)
         repo.add_events(snap.host_id, snapshot_id, at, events)
         host.hostname, host.agent_version, host.last_snapshot_at = snap.hostname, snap.agent_version, at
         host.last_errors, host.last_warnings = dict(snap.errors), dict(snap.warnings)
         return IngestResult("baseline" if is_new else "applied", len(events))
+
+    def _within_a_day(self, host_id: str, events: list[ChangeEvent], now: datetime) -> list[ChangeEvent]:
+        """받은 시각으로 센다. 보낸 쪽이 적은 시각으로 세면 날짜를 바꿔 가며 상한을 피할 수 있다."""
+        if not events:
+            return events
+        room = max(0, _EVENTS_PER_DAY - self._repo.events_received_since(host_id, normalize_ts(now - timedelta(days=1))))
+        if len(events) <= room:
+            return events
+        return [*events[:room], ChangeEvent(EventType.EVENTS_OMITTED, "host", "events", new_value=str(len(events) - room))]
 
     def _sync(self, snap: Snapshot, host: HostRecord, truncated: Iterable[str], at: str) -> list[ChangeEvent]:
         repo, host_id, events = self._repo, snap.host_id, []
         results = {row["source"]: row for row in repo.source_freshness(host_id)}
         turned_off = [collector for collector in snap.disabled if results.get(collector, {}).get("state") != "disabled"]
         forgotten = self._silent_longest(snap, results)
-        gone, filled = [*turned_off, *forgotten], self._sources_of(snap.collected)
-        known, partial = repo.synced_sources(host_id), self._sources_of(truncated)
+        known, gone, filled = repo.synced_sources(host_id), [*turned_off, *forgotten], self._sources_of(snap.collected)
+        partial = self._sources_of(truncated) & filled  # 하나도 담지 못해 실패가 된 수집기는 이전 상태가 온전하다
         ctx = SyncContext(snap, host, known - partial, at)
         for section in self._sections:
             if sources := section.sources_of(gone) - filled:

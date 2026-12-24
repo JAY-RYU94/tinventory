@@ -24,8 +24,8 @@ class IngestRepository(HostLookup, ABC):
     def insert_snapshot(self, snap: Snapshot, *, collected_at: str, received_at: str, token_id: str | None, address: str) -> int: ...
 
     @abstractmethod
-    def earlier_hostnames(self, snapshot_id: int, since: str) -> set[str]:
-        """같은 호스트로 since 뒤에, 이 스냅샷보다 먼저 받은 스냅샷에 적힌 호스트명."""
+    def earlier_hostnames(self, snapshot_id: int, since: str) -> dict[str, tuple[int, int]]:
+        """같은 호스트로 since 뒤에, 이 스냅샷보다 먼저 받은 스냅샷에 적힌 호스트명 → 그 이름의 (처음, 마지막) 스냅샷 번호."""
 
     @abstractmethod
     def record_source_results(self, host_id: str, collected: Iterable[str], errors: dict[str, str], disabled: Iterable[str], at: str) -> None:
@@ -118,3 +118,7 @@ class IngestRepository(HostLookup, ABC):
     @abstractmethod
     def add_events(self, host_id: str, snapshot_id: int | None, occurred_at: str,
                    events: list[ChangeEvent]) -> None: ...
+
+    @abstractmethod
+    def events_received_since(self, host_id: str, since: str) -> int:
+        """since 부터 받은 스냅샷이 남긴 이벤트의 수."""

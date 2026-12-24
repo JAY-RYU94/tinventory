@@ -75,6 +75,7 @@ snapshots = Table(
     Column("address", String(64), nullable=False, default=""),
     Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
+    sqlite_autoincrement=True,  # 등록 화면이 번호를 커서로 쓴다. SQLite 도 지운 번호를 다시 쓰지 않게 한다
 )
 Index("ix_snapshots_received", snapshots.c.received_at)
 
@@ -256,18 +257,34 @@ users = Table("users", metadata,
     Column("id", String(32), primary_key=True), Column("username", String(64), nullable=False, unique=True),
     Column("password_hash", Text, nullable=False), Column("role", String(16), nullable=False),
     Column("active", Boolean, nullable=False), Column("generation", Integer, nullable=False),
-    Column("failed_logins", Integer, nullable=False), Column("locked_until", Integer, nullable=False),
+    Column("must_change_password", Boolean, nullable=False, default=False),  # 관리자가 정해 준 비밀번호를 아직 바꾸지 않았다
+    Column("previous_password_hash", Text),  # 본인이 바로 전에 쓰던 비밀번호
+    Column("mfa_secret", Text),              # 인증 앱과 나눈 비밀(암호문). mfa_enabled_at 이 비어 있으면 등록하는 중이다
+    Column("mfa_enabled_at", _TS),
+    Column("mfa_last_step", Integer, nullable=False, default=0),  # 마지막으로 쓴 코드의 시각 단계. 그때까지의 코드는 다시 받지 않는다
+    Column("mfa_recovery_codes", Text, nullable=False, default="[]"),  # 남은 복구 코드의 해시(JSON 목록)
     Column("created_at", _TS, nullable=False))
 access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=True),
     Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
-    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),
+    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),  # 로그인(session)이면 브라우저 이름
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
-    Column("created_at", _TS, nullable=False), Column("expires_at", Integer, nullable=False),
-    Column("revoked", Boolean, nullable=False))
+    Column("address", String(64), nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
+    Column("created_at", _TS, nullable=False),
+    Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
+    Column("revoked_at", _TS),  # NULL = 회수하지 않음
+    Column("enrolled", Boolean, nullable=False, default=False),  # 에이전트가 등록 토큰으로 바꿔 받았다
+    Column("enrolled_with", String(32)),  # 그 등록 토큰의 번호. env = 환경변수의 토큰, NULL = 등록으로 받지 않았거나 기록하기 전
+    Column("last_used_at", _TS),
+    Column("key_id", String(16)))  # 서명한 키(accounts.keys). NULL = 기록하기 전에 발급하고 그 뒤로 쓰지 않은 토큰
+Index("ix_access_tokens_host", access_tokens.c.host_id)
+# 비밀번호 확인에 실패한 횟수. key 는 세는 단위(주소, 사용자와 주소 …)의 해시, subject 는 사용자 ID 의 해시(사용자와 무관하면 빈 값)다.
 login_attempts = Table("login_attempts", metadata,
-    Column("key", String(64), primary_key=True), Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+    Column("key", String(64), primary_key=True), Column("subject", String(64), nullable=False, default=""),
+    Column("started_at", Integer, nullable=False), Column("count", Integer, nullable=False))
+Index("ix_login_attempts_started", login_attempts.c.started_at)
+Index("ix_login_attempts_subject", login_attempts.c.subject)
 
 # 관리자가 지정한 업무용 분류가 자동 수집된 패키지 유형보다 우선한다.
 software_preapprovals = Table("software_preapprovals", metadata,
@@ -339,7 +356,7 @@ software_requests = Table("software_requests", metadata,
 )
 Index("ix_software_requests_status", software_requests.c.status, software_requests.c.due_at)
 Index("ix_software_requests_owner", software_requests.c.requester_id, software_requests.c.created_at)
-# A batch groups independent one-host request rows. Legacy multi-host requests remain unlinked.
+# 묶음은 서버 한 대에 대해 함께 낸 신청이다. 신청은 저마다 서버 하나를 가리키고 반드시 묶음 하나에 들어간다.
 software_request_batches = Table("software_request_batches", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("requester_id", String(32), ForeignKey("users.id"), nullable=False),
@@ -354,6 +371,7 @@ software_request_hosts = Table("software_request_hosts", metadata,
     Column("host_id", String(128), nullable=False),  # 호스트를 지워도 이력은 남는다(hosts 를 참조하지 않는다)
     PrimaryKeyConstraint("request_id", "host_id"),
 )
+Index("ix_software_request_hosts_host", software_request_hosts.c.host_id)
 software_request_events = Table("software_request_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),
@@ -387,14 +405,16 @@ software_approvals = Table("software_approvals", metadata,
 Index("ix_software_approval_scope", software_approvals.c.source, software_approvals.c.name,
       software_approvals.c.arch, software_approvals.c.version, software_approvals.c.host_id, software_approvals.c.state)
 
-# CVE 원자료, CISA KEV 기준일, 신선도 상태, 제품별 근거 평가를 인벤토리와 분리해 보관한다.
+# 취약점 원자료, CISA KEV 기준일, 신선도 상태, 제품별 판정을 인벤토리와 분리해 보관한다. cve_id 에는 CVE 가 없는 공지의 번호도 들어간다.
 vulnerability_cves = Table("vulnerability_cves", metadata,
     Column("cve_id", String(32), primary_key=True), Column("description", Text, nullable=False, default=""),
     Column("published_at", _TS, nullable=True), Column("modified_at", _TS, nullable=True),
     Column("cvss_score", String(16), nullable=True), Column("cvss_severity", String(24), nullable=True),
+    Column("cvss_source", String(128), nullable=False, default=""),  # nvd 또는 점수를 빌려 온 공지 번호
     Column("cvss_metrics", Text, nullable=False, default="{}"), Column("nvd_status", String(32), nullable=False, default=""),
     Column("references", Text, nullable=False, default="[]"),
     Column("configurations", Text, nullable=False, default="[]"), Column("nvd_fetched_at", _TS, nullable=True),
+    Column("malicious", Boolean, nullable=False, default=False),  # 취약한 것이 아니라 공격용으로 올린 패키지
 )
 kev_entries = Table("kev_entries", metadata,
     Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), primary_key=True),
@@ -404,20 +424,47 @@ kev_entries = Table("kev_entries", metadata,
     Column("required_action", Text, nullable=False), Column("notes", Text, nullable=False, default=""),
     Column("catalog_version", String(32), nullable=False), Column("fetched_at", _TS, nullable=False),
 )
+# 받은 OSV 공지. 목록 조회가 준 수정 시각이 달라진 공지만 다시 받으려고 둔다. 큰 글은 뒤에 두어 번호만 훑을 때 읽지 않게 한다.
+osv_advisories = Table("osv_advisories", metadata,
+    Column("id", String(128), primary_key=True), Column("modified", String(64), nullable=False),
+    Column("withdrawn", _TS, nullable=True), Column("published", _TS, nullable=True),
+    Column("aliases", Text, nullable=False), Column("upstream", Text, nullable=False),
+    Column("severity", Text, nullable=False), Column("severity_label", String(32), nullable=False),
+    Column("fetched_at", _TS, nullable=False), Column("summary", Text, nullable=False), Column("links", Text, nullable=False),
+)
 vulnerability_feed_status = Table("vulnerability_feed_status", metadata,
     Column("source", String(16), primary_key=True), Column("state", String(16), nullable=False),
     Column("last_success_at", _TS, nullable=True), Column("last_attempt_at", _TS, nullable=True),
     Column("last_error", String(500), nullable=False, default=""), Column("data_version", Text, nullable=False, default=""),
     Column("records", Integer, nullable=False, default=0),
 )
+# 설치된 제품 버전마다 피드에 물은 기록. 행이 없으면 아직 묻지 않은 버전이다. 같은 답을 받은 버전들은 finding_set 하나를 함께 쓴다.
+vulnerability_lookups = Table("vulnerability_lookups", metadata,
+    Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
+    Column("version", String(256), nullable=False), Column("ecosystem", String(96), nullable=False),
+    Column("match_source", String(16), nullable=False),
+    Column("finding_set", Integer, nullable=True),
+    Column("otherwise", String(24), nullable=False),  # 걸리지 않은 취약점의 판정. 답을 다 받지 못했으면 '일치 없음'이 아니다
+    Column("checked_at", _TS, nullable=False),
+    PrimaryKeyConstraint("source", "name", "version", "ecosystem"),
+)
+Index("ix_vulnerability_lookups_set", vulnerability_lookups.c.finding_set)
+vulnerability_findings = Table("vulnerability_findings", metadata,
+    Column("finding_set", Integer, nullable=False),
+    Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), nullable=False),
+    Column("status", String(24), nullable=False), Column("grounds", Text, nullable=False),
+    PrimaryKeyConstraint("finding_set", "cve_id"),
+)
+Index("ix_vulnerability_findings_cve", vulnerability_findings.c.cve_id)
+# 사람의 판정(match_source=manual)과, 피드의 판정에 사람이 붙인 근거 문구(match_source=피드 이름).
 vulnerability_product_matches = Table("vulnerability_product_matches", metadata,
     Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("status", String(24), nullable=False),
     Column("evidence", String(2000), nullable=False), Column("conditions", String(1000), nullable=False, default=""),
-    Column("affected_versions", Text, nullable=False, default="[]"),
     Column("match_source", String(16), nullable=False, default="manual"),
-    Column("updated_by", String(32), ForeignKey("users.id"), nullable=False), Column("updated_at", _TS, nullable=False),
+    Column("updated_by", String(32), ForeignKey("users.id"), nullable=True),
+    Column("updated_at", _TS, nullable=False),
     Column("revision", Integer, nullable=False, default=1),
     PrimaryKeyConstraint("cve_id", "source", "name", "arch"),
 )
@@ -425,7 +472,7 @@ vulnerability_match_events = Table("vulnerability_match_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True), Column("cve_id", String(32), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False), Column("arch", String(32), nullable=False),
     Column("old_status", String(24), nullable=True), Column("new_status", String(24), nullable=False),
-    Column("evidence", String(2000), nullable=False), Column("changed_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("evidence", String(2000), nullable=False), Column("changed_by", String(32), ForeignKey("users.id"), nullable=True),
     Column("changed_at", _TS, nullable=False),
 )
 vulnerability_match_versions = Table("vulnerability_match_versions", metadata,
@@ -442,6 +489,7 @@ job_runs = Table("job_runs", metadata,
     Column("started_at", _TS, nullable=False), Column("heartbeat_at", _TS, nullable=False),
     Column("finished_at", _TS, nullable=True), Column("last_success_at", _TS, nullable=True),
     Column("detail", Text, nullable=False, default="{}"), Column("error", String(500), nullable=False, default=""),
+    Column("failures", Integer, nullable=False, default=0),  # 마지막으로 성공한 뒤 끝까지 하지 못한 실행의 수
 )
 
 # 관리 변경의 감사 기록. 다른 테이블을 참조하지 않는다(사용자·호스트를 지워도 남아야 한다).

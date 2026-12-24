@@ -2,6 +2,7 @@ import os
 import threading
 import traceback
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -13,6 +14,17 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 
 T0 = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
+SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트가 보내는 OS. 뒤의 셋은 판정하지 못하는 OS 다
+    "Debian:12": OsInfo("debian", "Debian GNU/Linux 12 (bookworm)", "12"),
+    "Debian:11": OsInfo("debian", "Debian GNU/Linux 11 (bullseye)", "11"),
+    "Ubuntu:22.04:LTS": OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04"),
+    "Ubuntu:23.10": OsInfo("debian", "Ubuntu 23.10", "23.10"),
+    "Rocky Linux:9": OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4"),
+    "AlmaLinux:8": OsInfo("rhel", "AlmaLinux 8.10 (Cerulean Leopard)", "8.10"),
+    "RHEL": OsInfo("rhel", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4"),
+    "Amazon": OsInfo("rhel", "Amazon Linux 2023", "2023"),
+    "Unknown": OsInfo("linux", "Corp Linux", "1.0"),
+}
 
 
 class Clock:
@@ -29,6 +41,12 @@ class Clock:
 @pytest.fixture
 def clock():
     return Clock()
+
+
+@pytest.fixture
+def quick_passwords(monkeypatch):
+    """로그인이 많지만 비밀번호 계산은 주제가 아닌 시험의 시간을 줄인다. 실제 횟수는 test_accounts 가 지킨다."""
+    monkeypatch.setattr("swinventory.server.accounts.passwords.ITERATIONS", 1_000)
 
 
 TEST_DB_URL = os.environ.get("SWINV_TEST_DB_URL")  # 예: postgresql+psycopg://u:p@127.0.0.1:55432/swinv_test
@@ -178,6 +196,16 @@ def service(repo, clock):
     return IngestService(repo, clock=clock)
 
 
+@pytest.fixture
+def install(service, clock):
+    """SYSTEMS 의 OS 로 서버 한 대를 만들고 패키지를 설치한다. 같은 서버로 다시 부르면 목록을 바꾼다."""
+    def run(host_id, system, *packages):
+        clock.advance(minutes=1)
+        sources = {package.source for package in packages} | {"dpkg", "rpm", "npm"}
+        service.ingest(replace(make_snapshot(host_id=host_id, hostname=host_id, at=clock(), packages=packages, sources=sorted(sources)), os=SYSTEMS[system]))
+    return run
+
+
 def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel="5.15-91",
                   installed=None, reboot=False, errors=None, collected=None, os_=True,
                   hostname="web01", os_family="debian", interfaces=None, ports=None, hardware=None, containers=None, k8s=None,
@@ -226,3 +254,9 @@ def ctr(name="app", image="nginx:1.25", *, cid=None, state="running", pod="", na
 
 def k8s(cluster="a" * 64, api="https://10.0.0.1:6443", version="v1.29.3", runtime="containerd"):
     return K8sNodeInfo(cluster, api, version, runtime)
+
+
+@pytest.fixture
+def file_repo(repo, tmp_path):
+    """동시 요청 시험용. 인메모리 SQLite 는 연결 하나를 스레드가 함께 써서 한 요청이 다른 요청의 트랜잭션을 되돌린다."""
+    return repo if TEST_DB_URL else SqlInventoryRepository.from_url(f"sqlite:///{tmp_path / 'server.db'}")
