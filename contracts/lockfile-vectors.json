@@ -16,9 +16,9 @@
  },
  "cases": [
   {
-   "name": "npm v3: 중첩·범위 이름·별칭을 읽고 package.json 으로 직접 의존성의 범위를 정한다",
+   "name": "npm v3: 중첩·범위 이름·별칭을 읽고 package.json 으로 직접 의존성의 범위를 정한다. 양쪽에 적혔으면 실행용이다",
    "files": {
-    "package.json": {"json": {"name": "app", "dependencies": {"left-pad": "^1.3.0", "short": "npm:@scope/real@2.0.0", "ms": "^3.0.0"}, "optionalDependencies": {"fsevents": "^2.3.3"}, "devDependencies": {"mocha": "^10.0.0"}}},
+    "package.json": {"json": {"name": "app", "dependencies": {"left-pad": "^1.3.0", "short": "npm:@scope/real@2.0.0", "ms": "^3.0.0"}, "optionalDependencies": {"fsevents": "^2.3.3"}, "devDependencies": {"mocha": "^10.0.0", "left-pad": "^1.3.0"}}},
     "package-lock.json": {"json": {"name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": {
      "": {"name": "app", "version": "1.0.0"},
      "node_modules/fsevents": {"version": "2.3.3", "optional": true},
@@ -63,15 +63,17 @@
    "warning": null
   },
   {
-   "name": "npm v1: 중첩 의존성을 읽고 file: 은 빼고 버전이 없는 git 의존성은 센다",
+   "name": "npm v1: 중첩 의존성을 읽고 file: 은 빼고 버전이 없는 git 의존성은 센다. package.json 의 범위는 직접 의존성에만 쓴다",
    "files": {
+    "package.json": {"json": {"name": "app", "devDependencies": {"mocha": "^10.0.0", "ms": "^3.0.0"}}},
     "npm-shrinkwrap.json": {"json": {"name": "app", "lockfileVersion": 1, "requires": true, "dependencies": {
      "@corp/billing-core": {"version": "file:packages/billing", "dependencies": {"ms": {"version": "2.1.3", "dev": false}}},
      "mocha": {"version": "10.7.3", "dev": true, "dependencies": {"debug": {"version": "4.3.6"}}},
+     "ms": {"version": "3.0.0"},
      "forked": {"version": "git+ssh://git@example.com/forked.git#0a1b2c3"}
     }}}
    },
-   "packages": [["npm", "debug", "4.3.6", "development"], ["npm", "mocha", "10.7.3", "development"], ["npm", "ms", "2.1.3", "runtime"]],
+   "packages": [["npm", "debug", "4.3.6", "development"], ["npm", "mocha", "10.7.3", "development"], ["npm", "ms", "2.1.3", "runtime"], ["npm", "ms", "3.0.0", "development"]],
    "warning": "이름이나 버전을 확인하지 못한 항목 1개"
   },
   {
@@ -245,9 +247,9 @@
   {
    "name": "gradle.lockfile: 구성 이름으로 범위를 정한다",
    "files": {
-    "gradle.lockfile": ["# This is a Gradle generated file for dependency locking.", "com.google.guava:guava:33.2.1-jre=compileClasspath,runtimeClasspath,testRuntimeClasspath", "org.junit:junit-bom:5.10.3=testCompileClasspath,testRuntimeClasspath", "org.example:other:1.0=custom", "empty=annotationProcessor", "guava:33.2.1-jre=compileClasspath", "이상한 줄"]
+    "gradle.lockfile": ["# This is a Gradle generated file for dependency locking.", "com.google.guava:guava:33.2.1-jre=compileClasspath,runtimeClasspath,testRuntimeClasspath", "org.junit:junit-bom:5.10.3=testCompileClasspath,testRuntimeClasspath", "androidx.core:core:1.13.1=debugRuntimeClasspath,releaseUnitTestRuntimeClasspath", "org.example:other:1.0=custom", "empty=annotationProcessor", "guava:33.2.1-jre=compileClasspath", "이상한 줄"]
    },
-   "packages": [["maven", "com.google.guava:guava", "33.2.1-jre", "runtime"], ["maven", "org.example:other", "1.0", "unknown"], ["maven", "org.junit:junit-bom", "5.10.3", "development"]],
+   "packages": [["maven", "androidx.core:core", "1.13.1", "runtime"], ["maven", "com.google.guava:guava", "33.2.1-jre", "runtime"], ["maven", "org.example:other", "1.0", "unknown"], ["maven", "org.junit:junit-bom", "5.10.3", "development"]],
    "warning": "이름이나 버전을 확인하지 못한 항목 2개"
   },
   {
