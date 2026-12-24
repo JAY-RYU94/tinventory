@@ -1,3 +1,10 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
 from swinventory.agent.collectors.windows import (
     CURRENT_VERSION_KEY, HOTFIX_CMD, REBOOT_PENDING_KEY, REBOOT_REQUIRED_KEY,
     UNINSTALL_KEY, WinHotfixSoftware, WinKernel, WinOs, WinRegistrySoftware,
@@ -6,6 +13,7 @@ from swinventory.agent.runtime.command import CommandResult
 from tests.fakes import FakeCommandRunner, FakeRegistry
 
 HKLM = "HKLM"
+VERSIONS = json.loads((Path(__file__).parents[2] / "contracts/windows-version-vectors.json").read_text(encoding="utf-8"))["cases"]
 
 
 def _uninstall_registry() -> FakeRegistry:
@@ -54,30 +62,25 @@ def test_hotfix_powershell_failure():
     assert not res.ok
 
 
-def _cv(**extra) -> dict:
-    return {"CurrentBuildNumber": "22631", "UBR": 3085, **extra}
+def _version_registry(values: dict | None, *keys: str) -> FakeRegistry:
+    entries = {} if values is None else {(HKLM, CURRENT_VERSION_KEY, 64): values}
+    return FakeRegistry({**entries, **{(HKLM, key, 64): {} for key in keys}})
 
 
-def test_kernel_version_is_10_0_build_ubr():
-    reg = FakeRegistry({(HKLM, CURRENT_VERSION_KEY, 64): _cv()})
-    k = WinKernel(reg).collect().value
-    assert k.running == "10.0.22631.3085"
-    assert k.installed == ("10.0.22631.3085",)
-    assert k.reboot_required is False
+@pytest.mark.parametrize("case", VERSIONS, ids=lambda case: case["name"])
+def test_version_vectors(case):
+    """C# 에이전트와 함께 쓰는 기준."""
+    registry = _version_registry(case["registry"])
+    os_, kernel = WinOs(registry).collect(), WinKernel(registry).collect()
+    assert (os_.value and {"name": os_.value.name, "version": os_.value.version}) == case["os"]
+    assert (kernel.value and kernel.value.running) == case["kernel"]
+    assert (os_.ok, kernel.ok) == (case["os"] is not None, case["kernel"] is not None)
+    if kernel.ok:
+        assert (kernel.value.installed, kernel.value.reboot_required, os_.value.family) == ((case["kernel"],), False, "windows")
+    else:
+        assert "버전을 읽지 못했다" in kernel.error
 
 
 def test_reboot_pending_keys():
     for key in (REBOOT_PENDING_KEY, REBOOT_REQUIRED_KEY):
-        reg = FakeRegistry({(HKLM, CURRENT_VERSION_KEY, 64): _cv(), (HKLM, key, 64): {}})
-        assert WinKernel(reg).collect().value.reboot_required is True
-
-
-def test_kernel_failure_when_version_key_missing():
-    assert not WinKernel(FakeRegistry()).collect().ok
-
-
-def test_win_os_info():
-    reg = FakeRegistry({(HKLM, CURRENT_VERSION_KEY, 64): _cv(
-        ProductName="Windows Server 2022 Standard", DisplayVersion="21H2")})
-    os_ = WinOs(reg).collect().value
-    assert (os_.family, os_.name, os_.version) == ("windows", "Windows Server 2022 Standard", "21H2")
+        assert WinKernel(_version_registry(VERSIONS[0]["registry"], key)).collect().value.reboot_required is True

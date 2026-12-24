@@ -38,6 +38,7 @@ UDP_ENDPOINT_CMD = _ps("Get-NetUDPEndpoint | Select-Object LocalAddress,LocalPor
 # HypervisorPresent 는 Hyper-V 역할이 있는 물리 서버에서도 참이라 쓰지 않는다 — 제조사·모델 문자열로만 판정한다.
 WIN_SYSTEM_CMD = _ps("Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,Domain,PartOfDomain,DNSHostName")
 WIN_BIOS_CMD = _ps("Get-CimInstance Win32_BIOS | Select-Object SerialNumber")
+_FIRST_WINDOWS_11_BUILD = 22000
 WIN_EPHEMERAL_START = 49152  # Windows 기본 동적 포트 범위(49152-65535)
 
 
@@ -116,11 +117,21 @@ class WinKernel(KernelCollector):
         return vals, reboot
 
     def _parse(self, raw: Any) -> KernelInfo:
-        vals, reboot = raw
-        if not vals or "CurrentBuildNumber" not in vals:
-            raise LookupError(f"{CURRENT_VERSION_KEY} 에서 CurrentBuildNumber 를 읽지 못했다")
-        running = f"10.0.{vals['CurrentBuildNumber']}.{vals.get('UBR', 0)}"
+        values, reboot = raw
+        running = _full_version(values or {})
         return KernelInfo(running=running, installed=(running,), reboot_required=reboot)
+
+
+def _full_version(values: dict[str, Any]) -> str:
+    """10.0.20348.2461 형식(주.부.빌드.UBR)."""
+    major, minor = values.get("CurrentMajorVersionNumber"), values.get("CurrentMinorVersionNumber")
+    # 2012 R2 까지는 CurrentVersion 만 있고, Windows 10 부터 CurrentVersion 은 6.3 에 멈춰 있다.
+    release = values.get("CurrentVersion") if major is None else f"{major}.{minor}"
+    build = values.get("CurrentBuildNumber")
+    if not release or not build:
+        raise LookupError(f"{CURRENT_VERSION_KEY} 에서 버전을 읽지 못했다")
+    # UBR 이 없을 때 0 으로 채우면 패치를 하나도 하지 않은 서버로 보인다.
+    return ".".join(str(part) for part in (release, build, values.get("UBR")) if part is not None)
 
 
 class WinOs(OsCollector):
@@ -133,8 +144,10 @@ class WinOs(OsCollector):
     def _parse(self, raw: Any) -> OsInfo:
         if not raw:
             raise LookupError(f"{CURRENT_VERSION_KEY} 를 읽지 못했다")
-        version = raw.get("DisplayVersion") or raw.get("ReleaseId") or str(raw.get("CurrentBuildNumber", ""))
-        return OsInfo(family="windows", name=str(raw.get("ProductName", "Windows")), version=str(version))
+        name, build = str(raw.get("ProductName") or "Windows"), str(raw.get("CurrentBuildNumber") or "")
+        if build.isdecimal() and int(build) >= _FIRST_WINDOWS_11_BUILD:
+            name = re.sub(r"^Windows 10\b", "Windows 11", name)  # 레지스트리에는 Windows 11 도 10 으로 적혀 있다
+        return OsInfo(family="windows", name=name, version=str(raw.get("DisplayVersion") or raw.get("ReleaseId") or build))
 
 
 class WinInterfaces(InterfaceCollector):
