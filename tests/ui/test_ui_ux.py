@@ -34,13 +34,6 @@ from swinventory.server.services.ingest import IngestService
 
 ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다"
 
-# 한 화면씩(해시 라우트) — 상세 화면은 site 에서 만든 id 로 채운다
-STATIC_ROUTES = [
-    "#/overview", "#/kernels", "#/software", "#/software/openssl", "#/hosts", "#/assets", "#/assets/new", "#/containers",
-    "#/containers/images", "#/containers/list", "#/events", "#/network", "#/network/ports", "#/network/ports/tcp/22",
-    "#/reports", "#/reports/facts", "#/enroll", "#/settings", "#/accounts", "#/users", "#/tokens",
-]
-
 
 @dataclass
 class AiHeaderSite:
@@ -98,11 +91,6 @@ def ai_header_site(tmp_path):
                            ai_endpoint_allowlist=("llm.corp.example", "next.corp.example"))
     with serving(create_app(repo, settings, secret_box=box, llm_factory=llm, env=env, agent_dir=agents)) as base:
         yield AiHeaderSite(base, repo, box, llm)
-
-
-def all_routes(site: Site) -> list[str]:
-    return STATIC_ROUTES + [site.route("host_detail"), site.route("big_host"), site.route("asset_edit"), site.route("cluster"), site.route("report"),
-                            "#/containers/images/nginx"]
 
 
 # --------------------------------------------------------------------------- A. 역할·로그인
@@ -254,7 +242,7 @@ def test_source_has_the_admin_message_exactly_once_and_no_old_variants():
 def test_no_horizontal_overflow_at_390_on_every_route(site, make_page):
     page = make_page(width=390, height=844)
     offenders, checked, table_count = [], 0, 0
-    for route in all_routes(site):
+    for route in site.routes:
         open_route(page, site.base, route)
         width = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth, document.body.scrollWidth]")
         checked += 1
@@ -267,7 +255,7 @@ def test_no_horizontal_overflow_at_390_on_every_route(site, make_page):
           table.closest('.list-dataset') && table.caption && table.tHead &&
           [...table.querySelectorAll('th, td')].every(cell => cell.matches('.grid-cell'))
         )"""), route
-    assert checked == len(all_routes(site)) and checked > 20
+    assert checked == len(site.routes) and checked > 20
     assert table_count > 20
     assert offenders == [], offenders
     assert page.problems == []
@@ -835,7 +823,7 @@ NAME_CHECK_JS = """() => {
 def test_every_input_select_textarea_and_button_has_an_accessible_name(site, make_page):
     page = make_page()
     total_inputs = 0
-    for route in all_routes(site):
+    for route in site.routes:
         open_route(page, site.base, route)
         res = page.evaluate(NAME_CHECK_JS)
         total_inputs += res["inputs"]
@@ -1166,7 +1154,7 @@ CONTRAST_JS = """() => {
 def test_wcag_aa_contrast_on_every_text_in_both_color_schemes(site, make_page, scheme):
     page = make_page(scheme=scheme, token=ADM)
     totals: dict[str, int] = {}
-    for route in all_routes(site) + ["#/assets?status=mismatch", "#/kernels?compliant=false"]:
+    for route in site.routes + ["#/assets?status=mismatch", "#/kernels?compliant=false"]:
         open_route(page, site.base, route)
         res = page.evaluate(CONTRAST_JS)
         assert res["bad"] == [], (scheme, route, res["bad"])
@@ -1898,7 +1886,7 @@ def test_traversing_every_screen_with_both_tokens_raises_no_console_errors_or_li
     host_ids, linked = {row["host_id"] for row in call(site.base, "/v1/hosts")}, set()
     for token in (ADM, RD):
         page = make_page(token=token)
-        for route in all_routes(site):
+        for route in site.routes:
             open_route(page, site.base, route)
             targets = set(page.locator("#app a[href^='#/hosts/']").evaluate_all(
                 "links => links.map(a => decodeURIComponent(a.hash.split('?')[0].slice('#/hosts/'.length)))"))

@@ -233,22 +233,15 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .approval-table .approval-due { width: 12%; }
 .approval-table .approval-number { width: 11%; white-space: nowrap; }
 .software-table { min-width: 980px; }
-.software-table .software-name { width: 22%; }
-.software-table .software-version { width: 12%; }
-.software-table .software-source { width: 18%; }
-.software-table .software-category { width: 13%; }
-.software-table .software-approval { width: 12%; }
-.software-table .software-request-state { width: 12%; }
-.software-table .software-impact { width: 11%; }
-/* 선택 열이 추가된 호스트 표는 기존 7열에서 폭을 나눠 쓴다. */
-.software-table:has(.software-select-column) .software-select-column { width: 4%; }
-.software-table:has(.software-select-column) .software-name { width: 21%; }
-.software-table:has(.software-select-column) .software-version { width: 11%; }
-.software-table:has(.software-select-column) .software-source { width: 17%; }
-.software-table:has(.software-select-column) .software-category { width: 13%; }
-.software-table:has(.software-select-column) .software-approval { width: 11%; }
-.software-table:has(.software-select-column) .software-request-state { width: 12%; }
-.software-table:has(.software-select-column) .software-impact { width: 11%; }
+/* 이름 열은 너비를 정하지 않아 남는 폭을 쓴다. 너비의 합이 100% 가 되면 너비를 빠뜨린 열은 0 이 된다. */
+.software-table .software-select-column { width: 4%; }
+.software-table .software-version { width: 11%; }
+.software-table .software-source { width: 14%; }
+.software-table .software-scope { width: 9%; }
+.software-table .software-category { width: 12%; }
+.software-table .software-approval { width: 11%; }
+.software-table .software-request-state { width: 11%; }
+.software-table .software-impact { width: 10%; }
 .software-select-column { text-align: center; }
 .batch-selection-label { display: inline-flex; min-width: 28px; min-height: 30px; align-items: center; justify-content: center; cursor: pointer; }
 .batch-selection-checkbox { width: 17px; height: 17px; margin: 0; cursor: pointer; }
@@ -273,10 +266,9 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-request-dialog .field-error, .batch-request-dialog [role=alert] { color: var(--err); }
 .batch-queue-grid, .batch-item-grid { min-width: 0; }
 .batch-queue-table { min-width: 1080px; }
-.batch-queue-table .batch-queue-host { width: 19%; }
-.batch-queue-table .batch-queue-items { width: 6%; }
-.batch-queue-table .batch-queue-status { width: 17%; }
-.batch-queue-table .batch-queue-security { width: 17%; }
+.batch-queue-table .batch-queue-items { width: 9%; }
+.batch-queue-table .batch-queue-status { width: 16%; }
+.batch-queue-table .batch-queue-security { width: 16%; }
 .batch-queue-table .batch-queue-requester { width: 10%; }
 .batch-queue-table .batch-queue-reviewer { width: 10%; }
 .batch-queue-table .batch-queue-due { width: 10%; }

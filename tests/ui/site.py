@@ -82,6 +82,16 @@ def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
         call(base, f"/v1/hosts/{host_id}/tags", method="PUT", body=before)
 
 
+# 메뉴마다 목록과 상세를 하나씩. 자료의 번호가 필요한 상세는 Site.routes 가 더한다.
+SCREENS = (
+    "#/overview", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
+    "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
+    "#/business-apps", "#/business-apps/allowlist", "#/sw-requests", "#/cves", "#/events", "#/reports", "#/reports/facts", "#/enroll",
+    "#/settings", "#/accounts", "#/users", "#/tokens",
+)
+ASSET_TABS = ("overview", "software", "vulnerabilities", "network", "history")
+
+
 @dataclass
 class Site:
     base: str
@@ -96,6 +106,12 @@ class Site:
         return {"host_detail": f"#/hosts/{self.unknown_kind_host}", "cluster": f"#/containers/clusters/{CLUSTER_A}",
                 "asset_edit": f"#/assets/{self.mismatch_asset}/edit", "report": f"#/reports/{self.report_id}",
                 "big_host": f"#/hosts/{BIG_HOST}"}[name]
+
+    @property
+    def routes(self) -> list[str]:
+        """'모든 화면'을 말하는 시험이 도는 주소."""
+        details = [self.route(name) for name in ("host_detail", "big_host", "asset_edit", "cluster", "report")]
+        return [*SCREENS, *details, *(f"#/assets/{self.linked_asset}?tab={tab}" for tab in ASSET_TABS)]
 
 
 def _load_seed():
