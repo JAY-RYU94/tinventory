@@ -104,7 +104,8 @@ def test_space_is_returned_to_the_disk(tmp_path):
     assert path.stat().st_size < full / 4
 
 
-@pytest.mark.parametrize("payload", ["{broken", "[1, 2]", "5", '{"host_id": "h"}', '{"packages": [1]}', "[" * 100_000, b"\xff\xfe\x00"])
+@pytest.mark.parametrize("payload", ["{broken", "[1, 2]", "5", '{"host_id": "h"}', '{"packages": [1]}', "[" * 100_000, b"\xff\xfe\x00",
+                                     json.dumps({**snap(1).to_dict(), "ports": [{"proto": "tcp", "port": float("inf"), "bind": "::"}]})])
 def test_an_unreadable_item_is_set_aside(tmp_path, payload):
     spool = SqliteSpool(tmp_path / "s.db")
     spool.put(snap(2))
@@ -154,7 +155,12 @@ def scribbled(path):
     path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 40_000)
 
 
-@pytest.mark.parametrize("damage", [garbage, truncated, scribbled])
+def misspelled(path):
+    """SQLite 가 깨진 글자를 오류 문구에 옮겨 적는다."""
+    path.write_bytes(path.read_bytes().replace(b"CREATE INDEX", b"CREATE \xffNDEX"))
+
+
+@pytest.mark.parametrize("damage", [garbage, truncated, scribbled, misspelled])
 def test_a_corrupt_file_is_moved_aside_and_only_the_latest_copy_is_kept(tmp_path, damage):
     path = tmp_path / "s.db"
     for n in range(1, 20):
