@@ -51,7 +51,7 @@ export function HostGroups({ entries, label, previewTitle, renderGroup, showOwne
       duplicate={duplicates.get(entry.host.hostname) > 1} preview={preview} label={label}
       renderGroup={renderGroup} showOwners={showOwners} />)}
     {more}
-    {!entries.length && <div className="empty">{emptyMessage}</div>}
+    {!entries.length && <div className="empty" tabIndex={-1}>{emptyMessage}</div>}
   </div>;
 }
 
