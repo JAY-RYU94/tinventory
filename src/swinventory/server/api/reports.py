@@ -8,8 +8,10 @@ from swinventory.server.ai.service import ReportBusy, ReportService
 from swinventory.server.api.params import DbInt
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
+from swinventory.server.errors import CodedError
 from swinventory.server.repo.base import InventoryRepository
 
+_AI_SETTINGS = "ai_settings"  # 설정을 고쳐야 풀리는 실패. 화면이 설정으로 가는 길을 함께 보인다
 _NOT_FOUND = "리포트를 찾을 수 없습니다. 이미 삭제됐을 수 있으니 목록을 새로 불러오세요."
 
 
@@ -28,11 +30,11 @@ def build_router(repo: InventoryRepository, access: Access, service: ReportServi
         try:
             return service.generate(record)
         except AiNotConfigured as exc:
-            raise HTTPException(409, str(exc)) from None
+            raise CodedError(409, _AI_SETTINGS, str(exc)) from None
         except ReportBusy as exc:
             raise HTTPException(429, str(exc)) from None
         except LlmError as exc:
-            raise HTTPException(502, f"리포트를 만들지 못했습니다. {exc}") from None
+            raise CodedError(502, _AI_SETTINGS, f"리포트를 만들지 못했습니다. {exc}") from None
 
     @router.get("", dependencies=read)
     def list_reports() -> list[dict]:

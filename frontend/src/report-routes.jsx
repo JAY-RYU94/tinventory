@@ -19,14 +19,20 @@ export async function viewReports(rest, _query, alive) {
   return <ReportsList rows={reports} columns={columns} create={async () => {
     const result = await api("/v1/reports", { method: "POST" });
     if (alive()) location.hash = `#/reports/${result.id}`;
-  }} errorMessage={(err) => err.status === 409 ? `${err.message} (설정 화면에서 AI 연결을 입력하세요)` : errMsg(err)} />;
+  }} />;
 }
+
+const Json = ({ value }) => <pre className="json" tabIndex={0}>{JSON.stringify(value, null, 2)}</pre>;
+
+const Evidence = ({ title, value }) => <details className="report-evidence screen-only"><summary>{title}</summary><Json value={value} /></details>;
 
 async function reportDetail(id, alive) {
   const report = await api(`/v1/reports/${enc(id)}`);
   const title = "서버 운영·보안 조치 보고서";
-  const basisAt = report.facts?.generated_at || report.created_at;
-  const method = report.model.includes("AI 미호출") ? "규칙 기반 판정" : "AI 분석 작성";
+  const { ai_input: sent, ...facts } = report.facts;
+  const basisAt = facts.generated_at || report.created_at;
+  const byAi = !report.model.includes("AI 미호출");
+  const method = byAi ? "AI 분석 작성" : "규칙 기반 판정";
   const remove = async (event) => {
     if (!confirm("이 리포트를 삭제할까요?")) return;
     const button = event.currentTarget;
@@ -71,8 +77,8 @@ async function reportDetail(id, alive) {
       <div className="report-document-body"><ReportMarkdown text={report.markdown} /></div>
       <footer className="report-document-footer">본 문서는 기준 시각의 수집 인벤토리를 바탕으로 작성되었습니다.</footer>
     </article>
-    <details className="report-evidence screen-only"><summary>근거 집계 — 전체 스냅샷과 AI 에 전달한 조치 항목</summary>
-      <pre className="json">{JSON.stringify(report.facts, null, 2)}</pre></details>
+    {byAi && sent && <Evidence title="AI 에 보낸 조치 항목" value={sent} />}
+    <Evidence title="근거 집계 전체" value={facts} />
   </div>;
 }
 
@@ -80,7 +86,7 @@ async function reportFacts() {
   const facts = await api("/v1/reports/facts");
   return <div data-title="근거 집계">
     <div className="toolbar"><a href="#/reports">← 리포트 목록</a></div>
-    <h1>근거 집계(현재)</h1><div className="muted">조치 후보를 판별하기 위한 전체 인벤토리 집계입니다. AI 리포트에는 여기서 선별한 조치 항목과 근거만 전달됩니다.</div>
-    <pre className="json" tabIndex={0}>{JSON.stringify(facts, null, 2)}</pre>
+    <h1>근거 집계(현재)</h1><div className="muted">지금 리포트를 만들면 근거로 쓰는 집계입니다. AI 에는 이 가운데 조치할 항목만 보냅니다.</div>
+    <Json value={facts} />
   </div>;
 }
