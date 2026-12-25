@@ -229,15 +229,18 @@ def test_a_cut_name_is_whole_in_the_unfolded_row(server, make_page):
     actor = Actor("api", "u8", "unfold.tester (" + "야간 배포 " * 8 + ")", "2001:db8:1234:5678:abcd:ef01:2345:6789")
     target = "CVE-2026-31337 dpkg/linux-image-6.8.0-45-generic/amd64"
     server.write(AuditedChange("vulnerability.match", "vulnerability", target, {"status": "needs_review"}, {"status": "not_affected"}), actor=actor)
-    server.write(AuditedChange("token.revoke", "token", "beef" * 8, {"name": "옛 서버", "role": "ingest"}), actor=Actor("session", "u8", "kim.minsu", "10.0.0.1"))
+    windows = "DD311CA8-7190-2316-D984-1AAB4CCEC38D"
+    server.write(AuditedChange("token.revoke", "token", "beef" * 8, {"name": "옛 서버", "role": "ingest"}), AuditedChange("host.delete", "host", windows, {"hostname": "WIN-OLD"}),
+                 actor=Actor("session", "u8", "kim.minsu", "10.0.0.1"))
     page = make_page()
     detail = page.locator(".expanded-detail-row")
     shown(page, server.base, "vulnerability", target).get_by_role("button", name="모두 보기").click()
     expect(detail).to_have_text(f"사용자{actor.name}접속 주소{actor.address}대상{target}상태확인 필요 → 영향 없음 판정")
-    row = shown(page, server.base, "token", "beef" * 8)
-    expect(row.locator(".audit-target")).to_contain_text("beefbeefAPI 토큰")
-    row.get_by_role("button", name="모두 보기").click()                # 알아볼 수 없는 번호는 앞만 적고, 펼치면 다 보인다
-    expect(detail).to_have_text("대상" + "beef" * 8 + "이름옛 서버권한수집 전용")
+    for kind, number, brief, rest in (("token", "beef" * 8, "beefbeefAPI 토큰", "이름옛 서버권한수집 전용"), ("host", windows, "DD311CA8호스트", "호스트명WIN-OLD")):
+        row = shown(page, server.base, kind, number)
+        expect(row.locator(".audit-target")).to_contain_text(brief)      # 알아볼 수 없는 번호는 앞만 적고, 펼치면 다 보인다
+        row.get_by_role("button", name="모두 보기").click()
+        expect(detail).to_have_text(f"대상{number}{rest}")
 
 
 def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page):
