@@ -46,7 +46,7 @@ def test_print_outputs_snapshot_json_without_sending(capsys):
     assert data["host_id"] == "mid-1"
     assert data["collected"] == ["os", "kernel", "software.dpkg", "software.project_dependencies", "network.interfaces",
                                  "network.ports", "hardware"]
-    assert data["errors"] == data["warnings"] == {} and data["disabled"] == ["containers"]
+    assert data["errors"] == data["warnings"] == {} and data["truncated"] == [] and data["disabled"] == ["containers"]
     assert data["interfaces"][0]["addresses"] == ["10.0.0.5/24"] and data["ports"] == [{"proto": "tcp", "port": 22, "bind": "0.0.0.0"}]
     assert [p["name"] for p in data["packages"]] == ["bash", "django"]
 

@@ -203,6 +203,38 @@ def test_a_cut_list_is_not_a_baseline_either(client):
     assert counts == [0, 0, 1]
 
 
+def libraries(hour, *names, collected=("software.dpkg", "software.project_dependencies"), **kw):
+    """매 회차 bash 를 올리는 서버의 프로젝트 의존성."""
+    body = body_of(hour, packages=[dpkg("bash", str(hour))], collected=collected, **kw)
+    body["packages"] += [package(source="npm", name=name) for name in names]
+    return body
+
+
+def test_a_list_the_agent_could_not_finish_is_not_compared_either(client, repo):
+    """보낸 쪽이 알린 것도 상한에서 잘린 목록과 같게 다룬다. 같은 회차에 온전히 모은 수집기의 변경은 그대로 남긴다."""
+    accepted(client, libraries(0, "a", "b", "c"))
+    counts = [accepted(client, libraries(hour, *names, truncated=cut))["event_count"] for hour, names, cut in (
+        (1, "a", ["software.project_dependencies"]), (2, "ab", ["software.project_dependencies"]), (3, "abc", []))]
+    assert counts == [1, 1, 1] and {e["subject_key"] for e in repo.list_events()} == {"bash"}
+    assert {p["name"] for p in detail(client)["packages"]} == {"bash", "a", "b", "c"}
+    assert accepted(client, libraries(4, "a", "b"))["event_count"] == 2
+    assert [e["subject_key"] for e in repo.list_events() if e["event_type"] == "package_removed"] == ["c"]
+
+
+@pytest.mark.parametrize("report", [
+    dict(truncated=["no.such.collector"]),
+    dict(truncated=["software.project_dependencies"], collected=["software.dpkg"], errors={"software.project_dependencies": "boom"}),
+    dict(truncated=["software.project_dependencies"], errors={"software.project_dependencies": "boom"}),
+    dict(truncated=["software.project_dependencies"], collected=["software.dpkg", "software.npm"]),
+], ids=["unknown", "failed", "failed-and-collected", "other-collector-of-the-same-source"])
+def test_only_what_was_collected_can_be_reported_as_cut(client, repo, report):
+    """모으지 못한 수집기의 이전 상태는 온전하다. 그것까지 비교하지 않으면 다음 회차의 진짜 변경을 잃는다."""
+    accepted(client, libraries(0, "a", "b"))
+    accepted(client, libraries(1, "a", "b", **report))
+    accepted(client, libraries(2, "a"))
+    assert [e["subject_key"] for e in repo.list_events() if e["event_type"] == "package_removed"] == ["b"]
+
+
 @pytest.mark.parametrize("field, collector, make, limit", [
     ("interfaces", "network.interfaces", lambda i: {"name": f"v{i}"}, 2048),
     ("ports", "network.ports", lambda i: {"proto": "udp", "port": i % 65535 + 1, "bind": f"10.0.0.{i // 65535 + 1}"}, 20_000),
@@ -306,7 +338,8 @@ def test_reasons_past_the_limit_are_not_even_read():
 
 
 @pytest.mark.parametrize("field, value", [("collected", "os"), ("collected", [5, None, "n" * 65, ""]), ("errors", ["x"]), ("errors", {"n" * 65: "x"}),
-                                          ("warnings", 5), ("disabled", {"a": 1}), ("agent_version", 5), ("agent_version", None)])
+                                          ("warnings", 5), ("disabled", {"a": 1}), ("truncated", "software.dpkg"),
+                                          ("truncated", [5, None, {}, "n" * 65, "", LONE_SURROGATE]), ("agent_version", 5), ("agent_version", None)])
 def test_unreadable_reports_do_not_reject_the_snapshot(client, field, value):
     accepted(client, {**body_of(packages=[dpkg("bash", "1")]), field: value})
     assert client.get("/v1/hosts", headers=READ).json()[0]["hostname"] == "web01"

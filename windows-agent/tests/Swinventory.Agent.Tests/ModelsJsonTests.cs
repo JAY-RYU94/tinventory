@@ -52,7 +52,7 @@ public class ModelsJsonTests
         var json = SnapshotJson.Serialize(Fx.Snap(1));
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        foreach (var key in new[] { "host_id", "hostname", "collected_at", "agent_version", "os", "kernel", "packages", "interfaces", "ports", "hardware", "collected", "errors" })
+        foreach (var key in new[] { "host_id", "hostname", "collected_at", "agent_version", "os", "kernel", "packages", "interfaces", "ports", "hardware", "collected", "errors", "warnings", "truncated", "disabled" })
             Assert.True(root.TryGetProperty(key, out _), key);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("os").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("kernel").ValueKind);
@@ -82,6 +82,7 @@ public class ModelsJsonTests
         var snap = SnapshotJson.Deserialize(Golden("snapshot.debian.v1-legacy.json"));
         Assert.Empty(snap.Interfaces);
         Assert.Empty(snap.Ports);
+        Assert.Empty(snap.Truncated);
     }
 
     [Fact]
