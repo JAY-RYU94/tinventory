@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
-from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, hidden_details, open_route, settle, spilled_cells
+from tests.ui.fleet import assert_usable
 from tests.ui.site import ADM, RD, host_snapshot, serving, sign_in
 
 from swinventory.common.models import PackageRecord
@@ -206,6 +207,17 @@ def test_hostile_names_stay_text_all_the_way_down(software, make_page, name, wid
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert spilled_cells(page) == []
     assert page.locator("#app img").count() == 0 and dialogs == [] and page.problems == []
+
+
+@pytest.mark.parametrize("name", [HTML, LONG], ids=["html", "long"])
+def test_what_a_row_unfolds_is_readable_on_a_phone(software, make_page, name):
+    page = make_page(token=RD, width=390)
+    open_route(page, software, f"#/software?q={quote(name[:200], safe='')}")
+    page.locator("tbody .row-expand-toggle").first.click()
+    page.locator(".expanded-detail-row .row-expand-toggle").first.click()
+    expect(page.locator(".expanded-detail-row .expanded-detail-row").get_by_role("link").first).to_be_visible()
+    assert hidden_details(page) == [] and spilled_cells(page) == []
+    assert_usable(page)
 
 
 def test_a_name_that_is_gone_says_so(software, make_page):

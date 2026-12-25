@@ -213,8 +213,6 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .data-grid .token-status { min-width: 9em; }
 .picked-tokens, .effects { margin: 0 0 12px; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .editor-dialog .check { margin-bottom: 12px; }
-.audit-table > .scroll { container-type: inline-size; }
-.audit-table .expanded-detail-content { position: sticky; inset-inline-start: 0; width: 100cqi; } /* 여닫는 단추가 오른쪽 끝에 있어, 표를 옆으로 민 채로 펼친다 */
 .audit-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .audit-summary .row-expand-toggle { flex: none; }
 .audit-changes { margin: 0; }

@@ -11,7 +11,7 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, hidden_details, open_route, settle, spilled_cells
 from tests.ui.site import serving
 
 UNAPPROVED, EXPIRING = "#/business-apps/unapproved", "#/business-apps/expiring"
@@ -285,7 +285,7 @@ def test_hostile_names_stay_inside_their_cells(office, make_page, width):
         expect(unapproved(page)).to_have_count(1)
         hosts = expand(page, name, "9" * 250 if name == LONG else "1.0")
         expect(hosts).to_have_count(1)
-        assert spilled_cells(page) == []
+        assert spilled_cells(page) == [] and hidden_details(page) == []
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("#app img").count() == 0 and page.problems == []
 

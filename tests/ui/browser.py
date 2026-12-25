@@ -149,6 +149,14 @@ def spilled_cells(page) -> list[list]:
     return page.evaluate(SPILLED_CELLS_JS)
 
 
+def hidden_details(page) -> list[list]:
+    """펼친 내용 가운데 표를 옆으로 밀어야 끝까지 보이는 것: [내용의 너비, 표가 보이는 너비]"""
+    return page.evaluate("""() => [...document.querySelectorAll('.expanded-detail-content')]
+        .map((el) => [el.getBoundingClientRect(), el.closest('.scroll').getBoundingClientRect()])
+        .filter(([inner, outer]) => inner.left < outer.left - 1 || inner.right > outer.right + 1)
+        .map(([inner, outer]) => [Math.round(inner.width), Math.round(outer.width)])""")
+
+
 def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
     """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
     with page.expect_request(lambda r: "format=csv" in r.url) as info:
