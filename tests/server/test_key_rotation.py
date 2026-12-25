@@ -125,10 +125,13 @@ def test_host_whose_token_died_with_the_key_can_enroll_again(server, clock):
 
 
 def test_token_list_marks_what_still_depends_on_a_previous_key(server, clock):
-    _enroll(server({"SWINV_JWT_SECRET": JWT_OLD}), "h1")
+    first = server({"SWINV_JWT_SECRET": JWT_OLD})
+    _enroll(first, "h1"), _enroll(first, "gone")
     client = server({"SWINV_JWT_SECRET": JWT_NEW, "SWINV_JWT_SECRET_PREVIOUS": JWT_OLD})
     _enroll(client, "h2")
-    assert {row["host_id"]: row["previous_key"] for row in listed_tokens(client)} == {"h1": True, "h2": False}
+    (gone,) = listed_tokens(client, host_id="gone")
+    assert client.delete(f"/v1/tokens/{gone['id']}", headers=ADMIN).status_code == 200
+    assert {row["host_id"]: row["previous_key"] for row in listed_tokens(client)} == {"h1": True, "gone": False, "h2": False}
     assert not any("key_id" in row for row in listed_tokens(client))
 
 
