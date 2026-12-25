@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { FormMessage } from "./form-controls";
+import { CloneRepairSteps } from "./host-collection";
 import { usePolling } from "./polling";
 import { adminOnlyReason, errMsg, isAdmin } from "./session";
 import { SortableGrid } from "./ui-table";
@@ -79,9 +80,8 @@ function Guide() {
         <li><strong>에이전트를 새 버전으로 바꿀 때</strong> 같은 명령을 다시 실행합니다. 저장된 수집 토큰을 그대로 쓰므로 회수하지 않아도 됩니다.</li>
         <li><strong>“이미 등록된 서버입니다”로 끝날 때</strong> 서버에 저장된 토큰을 잃은 경우입니다(예: 설정까지 지우고 다시 설치).
           관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤 다시 실행합니다. 회수하면 다시 등록할 때까지 이 서버의 수집이 멈춥니다.</li>
-        <li><strong>복제한 VM 일 때</strong> 토큰을 회수하지 마세요. 원본과 식별자가 같아서 원본의 수집이 멈춥니다. 복제한 서버에서 식별자를 새로 만든 뒤 실행합니다.
-          Linux 는 아래 명령을 쓰고, Windows 는 <code>sysprep /generalize</code> 로 만든 이미지를 씁니다.
-          <pre className="cmd">sudo rm -f /etc/machine-id /var/lib/dbus/machine-id && sudo systemd-machine-id-setup</pre></li>
+        <li><strong>복제한 VM 일 때</strong> 토큰을 회수하지 마세요. 원본과 식별자가 같아서 원본의 수집이 멈춥니다. 복제한 서버의 식별자를 먼저 새로 만듭니다.
+          <CloneRepairSteps /></li>
       </ul>
       <p>전에 수집한 적이 있는 서버는 ‘방금 등록한 서버’에 나타나지 않습니다. 호스트 화면에서 마지막 수집 시각을 확인하세요.</p>
     </details>
