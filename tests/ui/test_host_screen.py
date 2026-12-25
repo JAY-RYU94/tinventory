@@ -166,6 +166,15 @@ def test_others_are_not_offered_the_senders(fleet, make_page, role):
     assert page.problems == []
 
 
+@pytest.mark.parametrize("role", ["read", "request"])
+def test_the_tags_say_who_can_change_them(fleet, make_page, role):
+    """요청자도 이 화면을 연다. 조회 권한으로 접속했다고 하면 승인을 신청할 수 없는 계정으로 읽힌다."""
+    page = make_page(RD if role == "read" else fleet.requester("cloned"))
+    open_route(page, fleet.base, "#/hosts/cloned")
+    tags = page.locator("form", has=page.locator("[name=tags]"))
+    expect(tags.locator(".admin-note")).to_have_text("변경·삭제·생성은 관리자 권한으로 로그인해야 합니다.")
+
+
 def test_received_records_can_be_retried_after_an_error(fleet, make_page):
     page = make_page()
     page.route("**/snapshots*", lambda route: route.fulfill(status=503, json={"detail": "데이터베이스가 바쁩니다. 잠시 뒤에 다시 시도하세요."}), times=1)
