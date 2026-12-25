@@ -116,7 +116,7 @@ class _ProjectScan:
     def _walk(self, roots: Collection[str]) -> None:
         """경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다.
 
-        이름순이라 한도에 걸려도 회차마다 결과가 같다.
+        이름순이라 시간이 아닌 한도에 걸리면 회차마다 결과가 같다.
         """
         now = self._clock()
         deadline = now + _MAX_SECONDS
