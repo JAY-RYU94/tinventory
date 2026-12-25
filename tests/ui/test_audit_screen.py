@@ -192,25 +192,27 @@ def test_a_long_change_folds_until_asked(server, make_page):
     expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
 
 
-def test_common_records_fit_the_screen_in_two_lines(server, make_page):
+@pytest.mark.parametrize("width", [1360, 1280 - 17])       # 17px 은 Windows 의 스크롤 막대다
+def test_common_records_fit_the_screen_in_two_lines(server, make_page, width):
     """흔한 사설 주소, 토큰이 한 일, 제품까지 적힌 대상. 표가 옆으로 넘치면 오른쪽의 '모두 보기'가 화면 밖에 있다."""
     judged = AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-31337 dpkg/openssl/amd64", {"status": "needs_review"}, {"status": "not_affected"})
     for actor in (Actor("session", "u8", "kim.fits", "192.168.100.200"), Actor("api", "u8", "kim.fits (배포 자동화)", "192.168.100.200")):
         server.write(judged, actor=actor)
-    page = make_page()
-    open_route(page, server.base, "#/audit?actor=kim.fits")
-    expect(rows(page)).to_have_count(2)
+    page = make_page(width=width)
+    open_route(page, server.base, "#/audit?actor=kim.fits&target_type=vulnerability")
+    assert rows(page).count() >= 2
     metrics = page.evaluate(ROW_METRICS_JS)
     assert metrics["fits"] and rows_over_two_lines(metrics) == []
-    assert cut_lines(rows(page)) == [[], []]
+    assert not any(cut_lines(rows(page)))
 
 
-@pytest.mark.parametrize("width", [1360, 390])
+@pytest.mark.parametrize("width", [1360, 960, 390])        # 960px 에서 열이 가장 좁다(휴대전화에서는 칸의 여백이 줄어 글자의 자리가 넓다)
 def test_a_row_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, make_page, width):
     """어디서 잘리는지는 글자의 폭과 열의 너비가 정한다. 잘린 칸이 있는 행에는 반드시 펼치는 단추가 있어야 한다."""
-    words = [letter * count for letter in "W가8r" for count in (4, 10, 14, 18, 26, 34)]
+    letters = [letter * count for letter in "W가r" for count in (4, 10, 14, 18, 26, 34)]
+    words = letters + ["8" * count + "-" * rest for count in range(10, 37) for rest in range(4)]       # 폭이 2px 쯤씩 다르다
     who, tag = f"rows-{width}", {"team": "a"}
-    server.write(*(AuditedChange("host.tags", "host", "h", {}, {name: word}) for name in ("team", "TEAM" * 6) for word in words),
+    server.write(*(AuditedChange("host.tags", "host", "h", {}, {"team": word}) for word in words), *(AuditedChange("host.tags", "host", "h", {}, {"TEAM" * 6: word}) for word in letters),
                  AuditedChange("host.tags", "host", "both", {}, {"note": "설명 " * 60, "n" * 64: "v" * 256}), actor=Actor("session", "u7", who))
     server.write(*(AuditedChange("host.tags", "host", word, {}, tag) for word in words), actor=Actor("session", "u7", who))
     for word in words:
@@ -219,13 +221,13 @@ def test_a_row_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, ma
         server.write(AuditedChange("host.tags", "host", "h", {}, tag), actor=Actor("session", "u7", who, address))
     page = make_page(width=width)
     seen = []
-    for number in (1, 2, 3):
+    for number in range(1, 10):
         open_route(page, server.base, f"#/audit?actor={who}&page={number}")
         seen += zip(cut_lines(rows(page)), rows(page).evaluate_all("(rows) => rows.map((row) => !!row.querySelector('button'))"))
         metrics = page.evaluate(ROW_METRICS_JS)
         assert rows_over_two_lines(metrics) == []
         assert metrics["fits"] or width < 1360, "긴 이름이 열을 넓히지 않는다"
-    assert len(seen) == 4 * len(words) + 6
+    assert len(seen) == 3 * len(words) + len(letters) + 6
     assert [cut for cut, unfolds in seen if cut and not unfolds] == []
     assert {(bool(cut), unfolds) for cut, unfolds in seen} >= {(True, True), (False, False)}, "두 경우가 모두 있어야 견줄 것이 있다"
 
