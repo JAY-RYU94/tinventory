@@ -155,6 +155,106 @@ public class ProjectDependencyTests
         Assert.Equal((1 + 60, "시간 한도(60초)에서 멈춤"), (names.Length, result.Warning));      // 남은 시간은 미뤄 둔 폴더에 쓴다
     }
 
+    private static Dictionary<string, string> Projects(string folder, int count) =>
+        Enumerable.Range(0, count).ToDictionary(n => $"{folder}/{n:00}/requirements.txt", n => Pin($"{folder[(folder.LastIndexOf('/') + 1)..]}-{n:00}"));
+
+    private static Dictionary<string, string> Join(params Dictionary<string, string>[] parts) => parts.SelectMany(part => part).ToDictionary();
+
+    /// <summary>폴더 하나를 열거나 파일 하나를 읽는 데 seconds 만큼 걸리는 저장 장치에서 훑는다. 적지 않은 곳은 시간이 들지 않는다.</summary>
+    private static (string Names, string? Warning, bool Truncated) Scan(Dictionary<string, string> files, ScanLimits limits, params (string Folder, double Seconds)[] seconds)
+    {
+        var now = TimeSpan.Zero;
+        void Wait(string path) => now += TimeSpan.FromSeconds(seconds.FirstOrDefault(each => path.StartsWith(each.Folder, StringComparison.Ordinal)).Seconds);
+        var scanner = new HookedScanner(files)
+        {
+            AfterRead = (path, body) => { Wait(path); return body; },
+            AfterList = (directory, entries) => { Wait(directory); return entries; },
+        };
+        var (result, names) = Run(scanner, files.Keys.Select(path => "/" + path.Split('/')[1]).Distinct().Order().ToArray(), limits, () => now);
+        return (string.Join(' ', names), result.Warning, result.Truncated);
+    }
+
+    [Fact]
+    public void The_speed_of_the_disk_does_not_change_what_a_count_limit_keeps()
+    {
+        // 폴더가 많은 사용자가 둘이면 폴더 수 한도에서 서로의 몫을 다툰다. 누가 먼저 시간을 많이 썼는지로 정해지면 회차마다 다른 프로젝트가 빠져,
+        // 바뀐 것이 없는데 제거와 설치가 되풀이된다
+        var files = Join(Projects("/home/alice", 40), Projects("/home/bob", 40));
+        var limits = new ScanLimits { Directories = 60, AreaDirectories = 6 };
+        var round = Scan(files, limits, ("/home/alice", 0.4), ("/home/bob", 0.6));
+        Assert.Equal((57, "폴더 수 한도(60개)에서 멈춤", false), (round.Names.Split(' ').Length, round.Warning, round.Truncated));
+        Assert.Equal(round, Scan(files, limits, ("/home/alice", 0.6), ("/home/bob", 0.4)));
+    }
+
+    [Theory]
+    [InlineData("폴더", "/srv/bob", 200)]
+    [InlineData("잠금 파일", "/srv/bob", 200)]      // 같은 경로의 폴더가 기다린다
+    [InlineData("잠금 파일", "/home/bob", 200)]     // 다른 경로의 폴더가 기다린다
+    [InlineData("잠금 파일", "/home/bob", 3)]       // 제 몫을 다 쓴 폴더가 기다린다
+    public void Being_put_off_for_time_is_told_when_a_count_limit_cuts_the_rest(string kind, string bob, int share)
+    {
+        // 미룬 때가 회차마다 달라 한도에 밀려 빠지는 것도 다르다. 그 회차에는 변경 이력이 없으므로 까닭을 함께 알린다
+        var shop = kind == "폴더" ? Projects("/srv/shop", 12) : Enumerable.Range(0, 20).ToDictionary(n => $"/srv/shop/requirements-{n:00}.txt", n => Pin($"shop-{n:00}"));
+        var files = Join(shop, Projects(bob, 12));
+        var limits = new ScanLimits { AreaDirectories = share };
+        var whole = Scan(files, limits, ("/srv/shop", 2.1));
+        Assert.Equal((null, false), (whole.Warning, whole.Truncated));      // 다 훑었으면 언제 미뤘는지는 상관없다
+        limits = kind == "폴더" ? limits with { Directories = 16 } : limits with { Lockfiles = 16 };
+        var (fast, slow) = (Scan(files, limits, ("/srv/shop", 0.1)), Scan(files, limits, ("/srv/shop", 2.1)));
+        Assert.Equal(($"{kind} 수 한도(16개)에서 멈춤", false), (fast.Warning, fast.Truncated));
+        Assert.Equal(($"폴더 하나의 시간 한도(10초)에서 멈춤, {kind} 수 한도(16개)에서 멈춤", true), (slow.Warning, slow.Truncated));
+        Assert.NotEqual(fast.Names, slow.Names);
+    }
+
+    [Fact]
+    public void Limits_hit_one_after_another_are_told_once_each()
+    {
+        var result = Scan(Join(Projects("/srv/bob", 12), Projects("/srv/shop", 12)), new() { Directories = 16, Lockfiles = 5 }, ("/srv/shop", 2.1));
+        Assert.Equal(("폴더 하나의 시간 한도(10초)에서 멈춤, 폴더 수 한도(16개)에서 멈춤, 잠금 파일 수 한도(5개)에서 멈춤", true), (result.Warning, result.Truncated));
+    }
+
+    [Fact]
+    public void A_slow_folder_that_was_read_to_the_end_does_not_change_the_result()
+    {
+        // 큰 파일 몇 개를 둔 사용자 때문에 폴더가 많은 서버의 변경 이력이 없어지면 안 된다. 미룬 때가 남은 폴더들의 차례를 바꾸지도 않는다
+        var files = Join(Projects("/home/bob", 12), Projects("/srv/shop", 12), new()
+        {
+            ["/home/alice/requirements-1.txt"] = Pin("big-1"), ["/home/alice/requirements-2.txt"] = Pin("big-2"),
+            ["/srv/shop/requirements-1.txt"] = Pin("web-1"), ["/srv/shop/requirements-2.txt"] = Pin("web-2"),
+        });
+        var limits = new ScanLimits { Directories = 14, AreaDirectories = 3 };
+        var fast = Scan(files, limits, ("/home/alice", 0.1));
+        Assert.Contains("big-1 big-2", fast.Names);
+        Assert.Equal(("폴더 수 한도(14개)에서 멈춤", false), (fast.Warning, fast.Truncated));
+        Assert.Equal(fast, Scan(files, limits, ("/home/alice/", 11)));
+    }
+
+    [Fact]
+    public void A_folder_that_gets_slow_after_the_folder_limit_does_not_change_the_result()
+    {
+        // 폴더를 더 열지 않으면 남은 잠금 파일은 어떤 순서로 읽어도 모두 읽는다. 큰 잠금 파일이 많은 서버가 이력을 잃으면 안 된다
+        var files = Join(new[] { "alice", "bob" }.SelectMany(user => Enumerable.Range(0, 10).Select(n => new Dictionary<string, string>
+        {
+            [$"/home/{user}/{n:00}/requirements.txt"] = Pin($"{user}-{n:00}"), [$"/home/{user}/{n:00}/src/app.py"] = "",
+        })).ToArray());
+        var limits = new ScanLimits { Directories = 24 };
+        var fast = Scan(files, limits, ("/home/alice/", 0.1));
+        Assert.Equal((20, "폴더 수 한도(24개)에서 멈춤", false), (fast.Names.Split(' ').Length, fast.Warning, fast.Truncated));
+        Assert.Equal(fast, Scan(files, limits, ("/home/alice/", 0.7)));
+    }
+
+    [Fact]
+    public void A_slow_folder_left_alone_does_not_change_the_result()
+    {
+        // 미룰 상대가 없으면 빠지는 것은 늘 그 폴더의 뒤쪽이다. 이것까지 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끈다
+        var files = Join(Projects("/home/alice", 80), new() { ["/home/bob/requirements.txt"] = Pin("django") });
+        var limits = new ScanLimits { Directories = 60 };
+        var fast = Scan(files, limits, ("/home/alice", 0.1));
+        Assert.Contains("django", fast.Names);
+        Assert.Equal(("폴더 수 한도(60개)에서 멈춤", false), (fast.Warning, fast.Truncated));
+        Assert.Equal(fast, Scan(files, limits, ("/home/alice", 0.4)));
+    }
+
     [Fact]
     public void A_folder_with_countless_entries_does_not_fill_the_memory()
     {
@@ -317,7 +417,8 @@ public class ProjectDependencyTests
         Assert.Equal(new ScanLimits
         {
             Depth = Of("depth"), Directories = Of("folders"), Listing = Of("folder_entries"), Lockfiles = Of("lockfiles"), FileBytes = Of("file_bytes"),
-            Packages = Of("packages"), Time = TimeSpan.FromSeconds(Of("seconds")), AreaLockfiles = Of("area_lockfiles"), AreaTime = TimeSpan.FromSeconds(Of("area_seconds")),
+            Packages = Of("packages"), Time = TimeSpan.FromSeconds(Of("seconds")),
+            AreaDirectories = Of("area_folders"), AreaLockfiles = Of("area_lockfiles"), AreaTime = TimeSpan.FromSeconds(Of("area_seconds")),
         }, new ScanLimits());
 
         Lockfile Lines(int count) => new("requirements.txt", string.Concat(Enumerable.Repeat("a==1\n", count)));

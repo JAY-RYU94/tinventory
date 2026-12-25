@@ -30,7 +30,8 @@ _MAX_LOCKFILES = 2_000
 _MAX_FILE_BYTES = 8 * 1024 * 1024
 _MAX_PACKAGES = 50_000
 _MAX_SECONDS = 60  # 다른 수집기까지 합쳐 systemd 유닛의 제한 시간 안에 끝나야 한다
-# 구역 하나가 이만큼 쓰면 나머지가 끝난 뒤에 이어서 훑는다.
+# 구역 하나가 이만큼 쓰면 나머지가 끝난 뒤에 이어서 훑는다. 시간으로 미루면 순서가 회차마다 달라지므로 보통은 개수에 먼저 걸리게 둔다.
+_AREA_DIRECTORIES = 5_000
 _AREA_LOCKFILES = 200
 _AREA_SECONDS = 10
 
@@ -85,13 +86,14 @@ class _Area:
 
     def __init__(self, root: str, start: DirectoryEntry, depth: int):
         self.root = root
+        self.path = start.path
         self.pending = deque([(start, depth)])  # 열어 볼 폴더와 읽을 잠금 파일. 얕은 것부터
         self.found: set[_Key] = set()
-        self.lockfiles = 0
+        self.directories = self.lockfiles = 0
         self.seconds = 0.0
 
     def has_had_its_share(self) -> bool:
-        return self.lockfiles > _AREA_LOCKFILES or self.seconds > _AREA_SECONDS
+        return self.directories > _AREA_DIRECTORIES or self.lockfiles > _AREA_LOCKFILES
 
 
 class _ProjectScan:
@@ -104,7 +106,8 @@ class _ProjectScan:
         self.areas: list[_Area] = []
         self.packages: dict[_Key, PackageRecord] = {}
         self.skipped = _Skipped()
-        self.timed_out = False
+        self.truncated = False
+        self._postponed: set[_Area] = set()  # 시간 때문에 남보다 뒤로 미룬 구역
 
     def run(self, roots: list[str] | None) -> None:
         self._walk(dict.fromkeys(self._resolved(roots)))
@@ -117,44 +120,61 @@ class _ProjectScan:
     def _walk(self, roots: Collection[str]) -> None:
         """경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다.
 
-        이름순이라 시간이 아닌 한도에 걸리면 회차마다 결과가 같다. 그래서 시간 한도만 이전 회차와 비교할 수 없다고 알린다.
-        다른 한도까지 그렇게 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끌 수 있다.
+        이름순이라 개수 한도에 걸리면 회차마다 같은 것이 빠진다. 시간 때문에 멈추거나 순서를 바꾸면 달라지므로 그때만 이전 회차와 비교할 수
+        없다고 알린다. 다른 한도까지 그렇게 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끌 수 있다.
         """
         now = self._clock()
         deadline = now + _MAX_SECONDS
         opened = read = 0
         turns = deque(deque([self._area(root, DirectoryEntry(root, root, True), 0)]) for root in roots)
-        late: deque[deque[_Area]] = deque()
+        late: list[_Area] = []
         while turns or late:
+            if not turns:  # 미룬 차례는 시간에 따라 다를 수 있다. 이름순으로 다시 세운다
+                turns.extend(deque([area]) for area in sorted(late, key=lambda area: area.path))
+                late.clear()
             if now >= deadline:
-                self.timed_out = True
+                self.truncated = True
                 self.skipped.stop(f"시간 한도({_MAX_SECONDS}초)")
                 return
-            queue = turns or late
-            areas = queue.popleft()
+            areas = turns.popleft()
             area = areas.popleft()
             entry, depth = area.pending.popleft()
             if not entry.is_dir:
                 if read == _MAX_LOCKFILES:
-                    self.skipped.stop(f"잠금 파일 수 한도({_MAX_LOCKFILES}개)")
+                    self._cut(f"잠금 파일 수 한도({_MAX_LOCKFILES}개)")
                     return
                 read += 1
                 area.lockfiles += 1
                 self._read(area, entry)
-            elif opened == _MAX_DIRECTORIES:
-                self.skipped.stop(f"폴더 수 한도({_MAX_DIRECTORIES}개)")  # 이미 찾은 잠금 파일은 마저 읽는다
             else:
                 opened += 1
-                areas.extend(self._open(area, entry.path, depth, roots))
+                if opened <= _MAX_DIRECTORIES:
+                    area.directories += 1
+                    areas.extend(self._open(area, entry.path, depth, roots))
+                elif opened == _MAX_DIRECTORIES + 1:  # 이미 찾은 잠금 파일은 마저 읽으므로 이 뒤의 순서는 결과를 바꾸지 않는다
+                    self._cut(f"폴더 수 한도({_MAX_DIRECTORIES}개)")
             started, now = now, self._clock()
             area.seconds += now - started
             if area.pending and len(area.found) <= _MAX_PACKAGES:  # 이 구역만으로 한도를 넘었으면 더 볼 것이 없다
                 if area.has_had_its_share():
-                    late.append(deque([area]))
+                    late.append(area)
+                elif area.seconds > _AREA_SECONDS:
+                    if areas or turns or late:
+                        self._postponed.add(area)
+                    late.append(area)
                 else:
                     areas.append(area)
+            else:
+                self._postponed.discard(area)
             if areas:
-                queue.append(areas)
+                turns.append(areas)
+
+    def _cut(self, limit: str) -> None:
+        """개수 한도에 걸렸다. 시간 때문에 미룬 구역이 남아 있으면 빠지는 것이 회차마다 다르므로 그 까닭도 적는다."""
+        if self._postponed:
+            self.truncated = True
+            self.skipped.stop(f"폴더 하나의 시간 한도({_AREA_SECONDS}초)")
+        self.skipped.stop(limit)
 
     def _area(self, root: str, start: DirectoryEntry, depth: int) -> _Area:
         area = _Area(root, start, depth)
@@ -257,7 +277,7 @@ class ProjectDependencyCollector(SoftwareCollector):
         keys = _fair_share(raw.areas) if len(raw.packages) > _MAX_PACKAGES else raw.packages
         packages = [raw.packages[key] for key in sorted(keys)]
         reason = raw.skipped.summary()
-        return Partial(packages, reason, truncated=raw.timed_out) if reason else packages
+        return Partial(packages, reason, truncated=raw.truncated) if reason else packages
 
 
 def _fair_share(areas: Iterable[_Area]) -> Iterable[_Key]:
