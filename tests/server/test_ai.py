@@ -279,7 +279,7 @@ def test_generate_report_end_to_end(client, llm):
 def test_generate_requires_admin_and_configuration(client, llm):
     assert client.post("/v1/reports", headers=RD).status_code == 403
     r = client.post("/v1/reports", headers=AD)
-    assert r.status_code == 409 and "설정" in r.text
+    assert r.status_code == 409 and "설정" in r.text and r.json()["code"] == "ai_settings"      # 화면이 설정으로 가는 길을 준다
     assert llm.calls == []
 
 
@@ -288,7 +288,7 @@ def test_llm_failure_is_502_and_nothing_is_stored(client, llm):
     configure(client)
     llm.fail = LlmError("요청 한도 초과(429)")
     r = client.post("/v1/reports", headers=AD)
-    assert r.status_code == 502 and "429" in r.text and "sk-very-secret-key" not in r.text
+    assert r.status_code == 502 and "429" in r.text and "sk-very-secret-key" not in r.text and r.json()["code"] == "ai_settings"
     assert client.get("/v1/reports", headers=RD).json() == []
 
 
@@ -311,7 +311,7 @@ def test_concurrent_generation_is_refused(client, llm):
     second = client.post("/v1/reports", headers=AD)
     release.set()
     t.join(5)
-    assert second.status_code == 429 and first["r"].status_code == 200   # 비용·중복 방지
+    assert second.status_code == 429 and "code" not in second.json() and first["r"].status_code == 200   # 비용·중복 방지
 
 
 def test_prompt_treats_inventory_as_untrusted_data(client, llm):

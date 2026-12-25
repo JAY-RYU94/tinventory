@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { AdminNote } from "./form-controls";
-import { adminOnlyReason } from "./session";
+import { adminOnlyReason, errMsg } from "./session";
 import { GridBody, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
 
@@ -81,15 +81,15 @@ export function ReportMarkdown({ text }) {
   return <div className="md">{blocks.map((block, index) => <Fragment key={index}>{block}</Fragment>)}</div>;
 }
 
-export function ReportsList({ rows, columns, create, errorMessage }) {
+export function ReportsList({ rows, columns, create }) {
   const disabledReason = adminOnlyReason();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState(null);
   async function generate() {
     setBusy(true);
-    setError("");
+    setFailure(null);
     try { await create(); }
-    catch (failure) { setError(errorMessage(failure)); }
+    catch (error) { setFailure(error); }
     finally { setBusy(false); }
   }
   const actions = <>
@@ -98,10 +98,12 @@ export function ReportsList({ rows, columns, create, errorMessage }) {
   </>;
   return <div className="list-workspace">
     <div className="page-heading"><h1><Icon name="reports" />AI 종합 분석 리포트</h1></div>
-    <div className="notice">리포트 생성 시 조치가 필요한 항목을 먼저 선별하고, 해당 호스트명·설치 버전·CVE/KEV·수집 오류·네트워크 근거만 설정한 AI 엔드포인트로 전송합니다. 조치 항목이 없으면 AI를 호출하지 않습니다. 외부 엔드포인트를 사용하면 설정에서 신뢰 영역을 확인하세요.</div>
+    <div className="notice">서버가 조치할 항목을 먼저 고르고, 그 항목만 설정한 AI 서버로 보냅니다. 호스트 이름·팀·IP 주소, 커널과 소프트웨어의 버전, 취약점,
+      열린 포트, 사용 승인, 살펴볼 토큰의 수, 수집과 서버 작업의 오류가 들어갈 수 있으니 외부 AI 서비스를 쓴다면 내보내도 되는 정보인지 확인하세요.
+      보낸 내용은 리포트마다 남습니다. 조치할 항목이 없으면 AI 를 부르지 않습니다. 판정하지 못한 부분은 서버가 리포트 끝에 적습니다.</div>
     <AdminNote />
-    {busy && <p className="muted" role="status">생성 중… 집계를 AI 에 보내 분석하는 데 수십 초에서 수 분이 걸릴 수 있습니다.</p>}
-    {error && <div className="error" role="alert">{error}</div>}
+    {busy && <p className="muted" role="status">생성 중… 수십 초에서 몇 분까지 걸릴 수 있습니다.</p>}
+    {failure && <div className="error" role="alert">{errMsg(failure)}{failure.code === "ai_settings" && <> <a href="#/settings">AI 설정 열기</a></>}</div>}
     <SortableGrid frame={{ title: "생성 이력", icon: "reports", actions }} columns={columns} rows={rows}
       emptyMessage="생성된 리포트가 없습니다. 위 버튼으로 첫 리포트를 만드세요." />
   </div>;
