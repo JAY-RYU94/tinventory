@@ -22,6 +22,7 @@ from starlette.types import Scope
 
 from swinventory.server.agents import AgentCatalog
 from swinventory.server.ai.config import AiConfigStore
+from swinventory.server.ai.facts import ReportFacts
 from swinventory.server.ai.llm import LlmFactory, default_llm_factory
 from swinventory.server.ai.service import ReportService
 from swinventory.server.api import accounts as accounts_api
@@ -141,7 +142,6 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     box = (lambda: secret_box) if secret_box is not None else _lazy_secret_box(env)
     policy_store = KernelPolicyStore(repo, clock)
     ai_store = AiConfigStore(repo, box, env, settings.ai_endpoint_allowlist, clock)
-    reports = ReportService(repo, ai_store, policy_store.load, llm_factory, clock, settings.stale_after_hours)
     accounts = Accounts(repo, clock, box, env, settings.require_mfa)
     auth = Authenticator(settings, accounts)
     accounts.legacy_roles = auth.static_roles_of
@@ -213,8 +213,10 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     token_directory = TokenDirectory(accounts.tokens)
     include_router(tokens_api.build_router(accounts, token_directory, access))
     asset_service = AssetService(repo)
-    overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours), VulnerabilitySection(repo),
-                         ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused), JobSection(jobs, schedules), FeedSection(repo)], clock)
+    summaries = [VulnerabilitySection(repo), ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused), JobSection(jobs, schedules),
+                 FeedSection(repo)]
+    overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours), *summaries], clock)
+    reports = ReportService(repo, ai_store, ReportFacts(repo, policy_store.load, summaries, clock, settings.stale_after_hours), llm_factory, clock)
     include_router(metrics_api.build_router(FleetMetrics(overview, clock), requests, access))
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_inventory_api.build_router(repo, access, asset_service))

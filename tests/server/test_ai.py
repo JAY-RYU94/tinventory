@@ -1,15 +1,14 @@
-"""AI 종합 분석 리포트: 설정(tclient 사내 엔드포인트 규약), facts, 프롬프트 인젝션 방어, 리포트 API."""
+"""AI 종합 분석 리포트: 설정(tclient 사내 엔드포인트 규약), 프롬프트 인젝션 방어, 리포트 API. 근거 집계는 test_ai_facts.py 가 본다."""
 import json
 import threading
 
 import pytest
 from cryptography.fernet import Fernet
 
-from swinventory.common.models import PackageRecord
 from swinventory.server.ai.llm import LlmError
 from swinventory.server.secrets import SecretBox
-from tests.server.ai import AD, GOOD, ING, RD, FakeLlm, configure, make_client, push
-from tests.server.conftest import dpkg, iface, make_snapshot, port
+from tests.server.ai import AD, GOOD, RD, FakeLlm, answer_of, configure, make_client, push
+from tests.server.conftest import dpkg, iface, port
 
 
 @pytest.fixture
@@ -243,7 +242,7 @@ def test_same_origin_path_change_keeps_custom_header(client, llm):
     assert llm.config.extra_headers == (("x-gateway-key", "header-secret-91"),)
 
 
-# --- facts / 프롬프트 -------------------------------------------------------
+# --- 리포트 생성 ------------------------------------------------------------
 
 def seed_fleet(client):
     push(client, host_id="a", hostname="web-old", kernel="5.15.0-91-generic", installed=["5.15.0-91-generic", "5.15.0-105-generic"],
@@ -259,81 +258,19 @@ def seed_fleet(client):
     client.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15.0-100"}]}, headers=AD)
 
 
-def test_facts_endpoint_summarizes_fleet_without_ai(client, clock):
-    seed_fleet(client)
-    clock.advance(hours=1)
-    f = client.get("/v1/reports/facts", headers=RD).json()
-    assert f["totals"]["hosts"] == 4 and f["totals"]["reboot_required"] == 1 and f["totals"]["error"] == 1
-    assert f["kernel_policy"]["active"] is True and f["kernel_policy"]["noncompliant_count"] == 1
-    assert [h["hostname"] for h in f["noncompliant_hosts"]] == ["web-old"]
-    assert f["noncompliant_hosts"][0]["min_kernel"] == "5.15.0-100" and f["noncompliant_hosts"][0]["team"] == "infra"
-    assert [h["hostname"] for h in f["reboot_required_hosts"]] == ["web-old"]
-    assert f["error_hosts"][0]["errors"] == {"software.dpkg": "CommandError: database locked"}
-    assert {k["version"]: k["host_count"] for k in f["kernel_distribution"]} == {"5.15.0-91-generic": 1, "5.15.0-105-generic": 3}
-    assert f["package_version_spread"] == [{"source": "dpkg", "name": "openssl", "version_count": 3, "host_count": 3}]
-    assert f["by_team"]["infra"]["noncompliant"] == 1 and f["by_team"]["(태그 없음)"]["hosts"] == 2
-    assert "generated_at" in f and "sk-" not in json.dumps(f)
-
-
-def test_version_spread_does_not_mix_packages_that_only_share_a_name(client):
-    """dpkg 의 redis 는 서버이고 npm 의 redis 는 클라이언트 라이브러리다."""
-    for i, (server, library) in enumerate([("5:7.0.15-1", "4.6.13"), ("5:7.0.15-1", "4.7.0"), ("5:6.0.16-1", "5.0.0")]):
-        packages = [dpkg("redis", server), PackageRecord("npm", "redis", library, "")]
-        snapshot = make_snapshot(host_id=f"h{i}", packages=packages, sources=("dpkg", "project_dependencies"))
-        assert client.post("/v1/ingest", headers=ING, json=snapshot.to_dict()).status_code == 200
-    assert client.get("/v1/reports/facts", headers=RD).json()["package_version_spread"] == [
-        {"source": "npm", "name": "redis", "version_count": 3, "host_count": 3}]
-
-
-def test_facts_include_network_exposure_and_ip_conflicts(client, clock):
-    seed_fleet(client)
-    clock.advance(hours=1)
-    n = client.get("/v1/reports/facts", headers=RD).json()["network"]
-    assert n["ip_conflict_count"] == 1 and n["ip_conflicts"] == [{"ip": "10.0.0.5", "hosts": ["web-new", "web-old"]}]
-    assert n["notable_exposed_host_count"] == 2
-    assert {(p["proto"], p["port"], p["service"], p["host_count"]) for p in n["notable_exposed_ports"]} == {
-        ("tcp", 23, "telnet", 1), ("tcp", 6379, "redis", 1)}                   # 5432 는 루프백 전용이라 제외
-    assert all(p["reason"] for p in n["notable_exposed_ports"])
-    assert n["hosts_reporting"] == 2 and n["hosts_without_network_data"] == 2
-
-
-def test_facts_are_capped_and_strings_sanitized(client):
-    for i in range(70):
-        push(client, host_id=f"h{i:03d}", hostname=f"old{i:03d}", kernel="5.15.0-1-generic")
-    push(client, host_id="evil", hostname="a" + "x" * 240 + "\x00\x1b[31m", kernel="5.15.0-1-generic")
-    client.put("/v1/settings/kernel-policy", json={"rules": [{"os": "debian", "min_kernel": "5.15.0-100"}]}, headers=AD)
-    f = client.get("/v1/reports/facts", headers=RD).json()
-    assert f["kernel_policy"]["noncompliant_count"] == 71            # 총계는 정확하고
-    assert len(f["noncompliant_hosts"]) == 50                        # 목록만 상한을 둔다
-    assert f["noncompliant_hosts_truncated"] is True
-    dumped = json.dumps(f)
-    assert "\\u0000" not in dumped and "\\u001b" not in dumped and "x" * 201 not in dumped
-
-
-def test_facts_clean_strips_control_characters_independent_of_truncation():
-    """수집·태그 입력 단계에서도 막지만, 프롬프트로 가는 마지막 관문(clean)도 독립적으로 정제한다(다층 방어)."""
-    from swinventory.server.ai.facts import clean
-
-    assert clean("ev\x00il\x1b[2Jhost") == "ev il [2Jhost"
-    assert clean("a\x07b\x1b]0;t\x07c") == "a b ]0;t c"
-    assert clean("x" * 300) == "x" * 199 + "…" and clean("ok") == "ok"
-
-
-# --- 리포트 생성 ------------------------------------------------------------
-
 def test_generate_report_end_to_end(client, llm):
     seed_fleet(client)
     configure(client)
     r = client.post("/v1/reports", headers=AD)
     assert r.status_code == 200, r.text
     rep = r.json()
-    assert rep["markdown"] == "# 리포트\n\n- 요약" and rep["model"] == "gpt-oss"
+    assert answer_of(rep) == llm.text and rep["model"] == "gpt-oss"
     assert rep["prompt_tokens"] == 11 and rep["completion_tokens"] == 22
     assert llm.config.api_key == "sk-very-secret-key"                # 복호화된 키가 클라이언트에 전달됨
     listed = client.get("/v1/reports", headers=RD).json()
     assert [x["id"] for x in listed] == [rep["id"]] and "markdown" not in listed[0]
     got = client.get(f"/v1/reports/{rep['id']}", headers=RD).json()
-    assert got["markdown"] == rep["markdown"] and got["facts"]["totals"]["hosts"] == 4
+    assert got["markdown"] == rep["markdown"] and got["facts"]["host_count"] == 4
     assert client.delete(f"/v1/reports/{rep['id']}", headers=RD).status_code == 403
     assert client.delete(f"/v1/reports/{rep['id']}", headers=AD).status_code == 200
     assert client.get(f"/v1/reports/{rep['id']}", headers=RD).status_code == 404
@@ -392,7 +329,8 @@ def test_prompt_treats_inventory_as_untrusted_data(client, llm):
     assert "신뢰할 수 없는" in system and "지시" in system                                  # 시스템 프롬프트가 데이터 취급을 명시
     assert "sk-very-secret-key" not in system + user and "Bearer" not in user
     facts_json = user.split("<inventory_facts>", 1)[1].rsplit("</inventory_facts>", 1)[0]
-    assert json.loads(facts_json)["noncompliant_hosts"][0]["hostname"].startswith("</inventory_facts>")  # 데이터는 손상 없이 보존
+    below, = (item for item in json.loads(facts_json)["action_items"] if item["type"] == "kernel_below_minimum")
+    assert below["targets"]["items"][0]["hostname"].startswith("</inventory_facts>")                      # 데이터는 손상 없이 보존
 
 
 def test_prompt_asks_for_the_expected_report_sections(client, llm):
