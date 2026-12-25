@@ -10,7 +10,7 @@ import { api } from "./session";
 import { deadlineEl, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
-import { impactNote, UnjudgedNotes } from "./vulnerability-status";
+import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
 
 const LISTED_CVES = 3; // 표 칸에 적는 CVE 수. 나머지는 취약점 목록에서 본다
 
@@ -54,9 +54,9 @@ function useDecisions(initial, path, admins, onDecided) {
   const [decided, setDecided] = useState(null);
   const [notify, feedback] = useFeedback();
   const heading = useRef(null);
-  // 처리하면 누른 단추가 사라지기도 한다. 그때는 그 줄의 링크로 초점을 옮긴다.
+  // 처리하면 누른 단추가 사라지거나 꺼지기도 한다. 그때는 그 줄의 링크로, 그것도 없으면 제목으로 초점을 옮긴다.
   useEffect(() => {
-    if (decided && document.activeElement === document.body) (decided.link || heading.current).focus({ preventScroll: true });
+    if (decided) [...decided, heading.current].some((target) => { target?.focus({ preventScroll: true }); return document.activeElement === target; });
   }, [decided]);
   const pick = (from, ids) => (from.items || [from]).filter((item) => ids.includes(item.id));
 
@@ -75,7 +75,7 @@ function useDecisions(initial, path, admins, onDecided) {
       throw new Error("그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.");
     }
     setDialog(null);
-    setDecided({ link: opener.closest("tr")?.querySelector("a") });
+    setDecided([opener, opener.closest("tr")?.querySelector("a")]);
     onDecided?.(ids);
     notify(success(action, ids.length));
   }
@@ -87,8 +87,7 @@ function useDecisions(initial, path, admins, onDecided) {
   </> };
 }
 
-function CveLinks({ item, hostId }) {
-  const scope = installationScope(hostId, item);
+function CveLinks({ item, scope }) {
   if (!item.impact_cves.length) return "-";
   return <span className="batch-cve-list">
     {item.impact_cves.slice(0, LISTED_CVES).map((cve) => <span className="batch-cve-item" key={cve.cve_id}>
@@ -96,8 +95,7 @@ function CveLinks({ item, hostId }) {
       <a href={hashOf(`#/cves/${enc(cve.cve_id)}`, { return: location.hash, impact: cve.impact_status, ...scope }, PRODUCT_SCOPE)}>{cve.cve_id}</a>
       <span className="batch-cve-impact"> · {impactLabel(cve.impact_status)}</span>
     </span>)}
-    {item.security_impact.cve_count > LISTED_CVES &&
-      <a href={hashOf("#/cves", { impact: "all", ...scope }, PRODUCT_SCOPE)}>전체 {item.security_impact.cve_count.toLocaleString("ko-KR")}건 보기</a>}
+    {item.impact_cves.length > LISTED_CVES && <a href={hashOf("#/cves", { impact: "all", ...scope }, PRODUCT_SCOPE)}>모두 보기</a>}
   </span>;
 }
 
@@ -106,8 +104,9 @@ export function BatchDetail({ initial, path, admins, back }) {
   const { subject: batch, heading, open, overlay } = useDecisions(initial, path, admins,
     (ids) => setSelected((previous) => previous.filter((id) => !ids.includes(id))));
   const { host } = batch;
-  const items = batch.items.map((item) => ({
-    ...item, impact_status: item.security_impact.status, unassessed_reason: item.security_impact.unassessed_reason,
+  const hostId = host.deleted ? "" : batch.host_id;
+  const items = batch.items.map(({ security_impact: { status, cve_count, unassessed_reason }, ...item }) => ({
+    ...item, impact_status: status, impact_cve_count: cve_count, unassessed_reason,
   }));
   const selectable = items.filter((item) => item.allowed_actions.length);
   const chosen = selectable.filter((item) => selected.includes(item.id));
@@ -138,8 +137,8 @@ export function BatchDetail({ initial, path, admins, back }) {
       {approvalLabel(row.approval_status)}
       {row.current_approval_until && <span className="batch-item-sub">{timeEl(row.current_approval_until)}까지</span>}
     </> },
-    { title: "보안 영향", cls: "batch-item-impact", render: (row) => <span title={impactNote(row)}>{impactBadge(row.impact_status)}</span> },
-    { title: "CVE", cls: "batch-item-cves", render: (row) => <CveLinks item={row} hostId={batch.host_id} /> },
+    { title: "보안 영향", cls: "batch-item-impact", render: (row) => <ProductImpact hostId={hostId} row={row} /> },
+    { title: "CVE", cls: "batch-item-cves", render: (row) => <CveLinks item={row} scope={installationScope(hostId, row)} /> },
     { title: "담당 / 기한", cls: "batch-item-assignment", render: (row) => <>
       {row.assignee_name || "미배정"}<span className="batch-item-sub">{deadlineEl(row.due_at)}</span>
     </> },

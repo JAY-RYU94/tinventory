@@ -2,14 +2,13 @@ import { useState } from "react";
 import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
 import { softwareLink } from "./cells";
 import {
-  APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactBadge, impactLabel, impactOrder, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel,
+  APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel,
 } from "./labels";
-import { enc, hashOf } from "./navigation";
+import { enc } from "./navigation";
 import { isAdminSession, session } from "./session";
 import { fmtTime, remaining, timeEl } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
-import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
-import { impactNote, UnjudgedNotes } from "./vulnerability-status";
+import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
 
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
 
@@ -56,12 +55,7 @@ function softwareColumns(hostId, onPreapproved) {
           : <span className="workflow-state" title="요청 이력은 권한 범위에 따라 표시됩니다.">—</span>;
       } },
     { title: "취약점 영향", cls: "software-impact", sort: (row) => impactOrder(row.impact_status),
-      render: (row) => {
-        if (!row.impact_cve_count) return <span title={impactNote(row)}>{impactBadge(row.impact_status)}</span>;
-        const count = `연결된 CVE ${row.impact_cve_count}건`;
-        const href = hashOf("#/cves", { impact: row.impact_status, ...installationScope(hostId, row) }, PRODUCT_SCOPE);
-        return impactBadge(row.impact_status, { href, title: count, "aria-label": `${impactLabel(row.impact_status)}, ${count}` });
-      } },
+      render: (row) => <ProductImpact hostId={hostId} row={row} /> },
   ];
 }
 
