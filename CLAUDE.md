@@ -73,7 +73,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
   비밀번호는 PBKDF2-HMAC-SHA256 600,000회·개별 salt. 토큰은 HS256 고정 알고리즘·issuer/audience/exp/iat/nbf 와 DB 의 해시·회수·계정 generation 을 모두 확인한다. 서명만 검사하는 무상태 JWT 로 바꾸지 않는다. 계정을 바꾸면(`_save`) generation 이 올라 이미 나간 토큰이 모두 무효가 된다. 실제 권한 판정은 서버에서 한다.
 - **인증 동시성**: 로그인 실패 횟수·사용자 변경·토큰 발급/회수는 `repo.auth_lock()`(DB의 단일 행 UPDATE) 안에서 처리한다. Python 락만으로 대체하면 다중 프로세스에서 마지막 관리자가 사라질 수 있다. 계정 관리 뮤테이션은 잠금 안에서도 관리자 권한을 재검증한다.
   비밀번호 계산은 잠금 밖에서 `passwords.compute`(정해진 수의 스레드)로 돌리고, 그 사이에 바뀔 수 있는 사용자 상태와 횟수는 잠금 안에서 다시 확인한다. 이벤트 루프나 잠금 안에서 계산하면 로그인 몇 건에 서버 전체가 멈춘다. 계산할 비밀번호가 없는 변경(비활성화, 역할)은 `compute` 로 돌리지 않는다(로그인이 몰리는 동안에도 계정을 막을 수 있어야 한다). 틀린 횟수는 잠금 안에서 세고 예외는 잠금 밖에서 던진다(안에서 던지면 횟수까지 롤백된다). 본인 확인이 필요한 새 요청은 `OwnAccount._confirmed` 를 쓰고 틀리면 `WrongAnswer` 를 던진다.
-- **로그인 뒤 먼저 끝내야 하는 일**(비밀번호 변경, 다중 인증 등록)은 `own.py:PENDING` 에 더하고, 그 일에 필요한 라우트만 `access.personal(tolerates=…)` 로 연다. 발급한 API 토큰으로 하면 안 되는 관리 작업은 `access.personal_admin` 을 쓴다. 화면이 구분해야 하는 거절은 `errors.CodedError` 로 `code` 를 붙인다.
+- **로그인 뒤 먼저 끝내야 하는 일**(비밀번호 변경, 다중 인증 등록)은 `own.py:PENDING` 에 더하고, 그 일에 필요한 라우트만 여는 의존성을 `auth.py:Access` 에 더한다(`changing_password` 처럼 `personal(tolerates=…)` 로 만든다). 발급한 API 토큰으로 하면 안 되는 관리 작업은 `access.personal_admin` 을 쓴다. 화면이 구분해야 하는 거절은 `errors.CodedError` 로 `code` 를 붙인다.
 - **최초 관리자·서명 키**: `SWINV_ADMIN_USERNAME/PASSWORD`는 사용자 테이블이 비어 있을 때만 생성하고 비밀번호 규칙과 첫 로그인 변경을 똑같이 적용한다. 재시작으로 비밀번호를 덮어쓰지 않는다. `SWINV_JWT_SECRET` 미설정 시 보존된 SecretBox 키에서 용도를 분리해 파생한다. 토큰·비밀번호·인증 비밀·복구 코드의 원문은 목록·검증 에러·로그·감사 기록에 넣지 않고 발급할 때 한 번만 반환한다. 환경변수 토큰은 별도의 배포 자격증명으로 유지한다.
 
 - **커널 하한선**(`server/policy.py`): **실행 중인 커널**을 계열(`rhel`)·배포판(`ubuntu`)·버전(`rhel:8`, `ubuntu:22.04`, `windows:2022`)·`*` 규칙과 견준다. 자세한 규칙이 먼저다. 비교는 `common/versioning.py:parse_kernel` 이 뽑은 숫자로만 한다.
@@ -121,7 +121,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **DB 오류의 값은 로그에 남지 않는다**: 엔진은 `hide_parameters=True` 로 만든다(비밀번호 해시와 암호문이 문장에 섞인다). 로그인·적재처럼 드문 오류를 500 으로 두지 말고 `db_errors.py` 에서 도메인 예외로 바꾼다.
 - **삭제 순서(FK)**: 호스트 삭제·prune 은 events(→snapshots) → 자식 → snapshots → hosts. prune 은 남는 이벤트의 `snapshot_id` 를 먼저 NULL 로 만든다. `repo.prune` 은 그동안 수집이 막히지 않게 나눠서 커밋하므로 트랜잭션 안에서 부르지 않는다.
 - **화면**(`frontend/src/`): React 원본과 `make web`으로 빌드한 `server/web/frontend.js` 및 라이선스를 함께 반영한다. FastAPI가 정적 번들을 제공한다. 소스에 **`innerHTML`·`dangerouslySetInnerHTML` 금지**(`tests/server/test_ops.py`), CSP 는 `default-src 'self'`를 유지한다.
-  화면 하나는 `<이름>-routes.jsx` 의 `view*` 함수 하나이고, 화면끼리는 import 하지 않는다. `app.jsx` 는 주소와 화면을 잇고, 세션·권한·API 호출은 `session.js`, 앱 틀과 로그인은 `workspace.jsx`, 이름표와 색은 `labels.jsx`, 시각은 `time.jsx`, 공통 HTML 표는 `ui-table.jsx`, 창은 `EditorDialog` 가 맡는다. 다른 화면으로 가는 링크는 `cells.jsx:link` 로 그린다(지금 역할이 열 수 없는 화면이면 글자만 남는다). 요청자에게 여는 화면은 `session.js:canOpenScreen` 에서만 정한다. 어디서나 같은 도우미는 필요한 파일이 직접 import 한다 — 객체로 묶어 props 로 넘기면 빠져도 오류 없이 `undefined` 가 되고 단추가 조용히 죽는다. 정의하지 않은 이름은 ESLint(`no-undef`)가 빌드에서 막는다(`make web-lint`). `style.css`는 `tokens.css`·`base.css`·`layout.css`·`components.css`를 불러온다. AdminLTE 4.10.2 CSS는 자체 호스팅한다. AdminLTE와 Bootstrap의 MIT 라이선스 및 출처·무결성 정보는 `server/web/vendor/`의 `LICENSE`와 `SOURCES.md`에 있다.
+  화면 하나는 `<이름>-routes.jsx` 의 `view*` 함수 하나이고, 화면끼리는 import 하지 않는다(자산 상세만 자산 목록의 하위 주소라 `asset-routes.jsx` 가 부른다). `app.jsx` 는 주소와 화면을 잇고, 세션·권한·API 호출은 `session.js`, 앱 틀은 `workspace.jsx`, 로그인은 `sign-in.jsx`, 이름표와 색은 `labels.jsx`, 시각은 `time.jsx`, 공통 HTML 표는 `ui-table.jsx`, 창은 `EditorDialog` 가 맡는다. 다른 화면으로 가는 링크는 `cells.jsx:link` 로 그린다(지금 역할이 열 수 없는 화면이면 글자만 남는다). 요청자에게 여는 화면은 `session.js:canOpenScreen` 에서만 정한다. 어디서나 같은 도우미는 필요한 파일이 직접 import 한다 — 객체로 묶어 props 로 넘기면 빠져도 오류 없이 `undefined` 가 되고 단추가 조용히 죽는다. 정의하지 않은 이름은 ESLint(`no-undef`)가 빌드에서 막는다(`make web-lint`). `style.css`는 `tokens.css`·`base.css`·`layout.css`·`components.css`를 불러온다. AdminLTE 4.10.2 CSS는 자체 호스팅한다. AdminLTE와 Bootstrap의 MIT 라이선스 및 출처·무결성 정보는 `server/web/vendor/`의 `LICENSE`와 `SOURCES.md`에 있다.
   토큰은 sessionStorage 에만 둔다. CSV 는 수식 주입(`=+-@`)을 막는다. 새 화면을 추가하면 브라우저로 실제 시나리오(악성 입력 포함)를 돌려 확인한다.
 - **요청 본문**은 `BodyGateMiddleware` 가 토큰 → 선언한 길이 → 실제 받은 양 순서로 확인한 뒤 앱에 넘긴다. 상한은 `middleware.py:body_rules` 표 하나에서 정하고, 표에 없는 `/v1/` 경로는 유효한 토큰이 있어야 하며 1MiB 까지다. 관문은 HTTPException 을 던지고 바로 바깥의 ExceptionMiddleware 가 응답으로 바꾼다. 다 받지 않고 답하면 `LingeringCloseMiddleware` 가 남은 본문을 잠깐 받아 버린 뒤 닫는다(바로 닫으면 에이전트가 401·413 대신 연결 오류를 보고 같은 것을 계속 다시 보낸다). 등록에만 쓰는 토큰으로 보낸 수집은 본문을 읽기 전에 403 이다. `/healthz` 는 무인증이며 내부 오류를 노출하지 않고, 요청이 쓰는 DB 연결과 작업 스레드를 기다리지 않는다(기다리면 바쁜 서버가 죽은 서버로 보여 재시작된다).
 - **수집 토큰의 몫**(`server/sender_limits.py`): 동시 3건·한 시간 300건(429), 값 200만 개(413), 하루 이벤트 10만 건(넘으면 상태만 바꾸고 `events_omitted` 하나를 남긴다. 프로젝트 의존성과 포트는 일반 사용자도 바꿀 수 있어 그 절반까지만 쓴다. `ChangeEvent.open_to_any_user`). 서버 한 대를 빼앗은 사람이 그 토큰으로 메모리나 DB 를 채우지 못하게 한다. 공용 토큰은 접속 주소로 나누고 횟수는 세지 않는다.
@@ -156,7 +156,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **수신 검증은 관대하게**: 거절하는 것은 신원(`host_id`·`hostname`·`collected_at`)이 틀린 스냅샷뿐이다. 나머지는 틀린 항목만 고치거나 버리고 그 수를 경고로 남긴다(항목 하나가 호스트 전체의 수집을 막지 않게). 구버전 에이전트(네트워크 필드 없음)는 계속 받는다 — `contracts/golden/snapshot.debian.v1-legacy.json`.
   수신 항목은 `api/intake.py:Item` 을 상속하고 필드의 제약이 곧 받는 규칙이다. 설명 값에는 `Mend.CUT`, 잘리면 다른 것을 가리키는 값에는 `Mend.BLANK`, 모르는 종류에는 `Mend.DEFAULT` 를 붙인다. 표시가 없으면 그 항목을 버린다. 상한은 항목을 읽기 전에 적용한다. 상한을 넘은 회차는 저장하되 이벤트를 만들지 않고 다음 온전한 회차를 기준선으로 삼는다.
   에이전트도 일부만 보냈고 **무엇이 빠졌는지가 회차마다 다르면** 수집기 이름을 `truncated` 에 적어 같은 처리를 받는다(`Partial(truncated=True)`. 지금은 프로젝트 의존성의 시간 한도(시간 때문에 뒤로 미룬 폴더를 남긴 채 개수 한도에 걸린 것도 든다)와 포트의 상한뿐이다). 이름순으로 늘 같은 곳에서 멈추는 한도에는 켜지 않는다 — 켜면 한 사용자가 자기 폴더를 채워 그 서버 전체의 이력을 끌 수 있다.
-- 호스트 삭제·prune 의 FK 삭제 목록에 새 테이블(`host_addresses`·`host_interfaces`·`host_ports`)을 넣는 것을 잊지 않는다(테스트가 강제).
+- 서버에 딸린 새 표는 `hosts.host_id` 를 외래 키로 가리키게 만든다. 호스트를 지울 때 함께 지울 표를 그 외래 키로 찾는다(`sql_hosts.py:_OWNED_BY_HOST`, `tests/server/test_host_removal.py` 가 강제).
 
 ## Windows 에이전트(C#, `windows-agent/`) 규칙
 
@@ -186,7 +186,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **설치 무결성**: 부트스트랩(Linux 는 python3, Windows 는 `System32` 의 powershell 만 쓴다)에서 설치 스크립트의 SHA-256을 검사한 뒤 실행한다. 부트스트랩은 ASCII 로만 적는다(터미널의 인코딩이 달라도 붙여 넣은 명령이 깨지지 않게). 설치 스크립트는 에이전트를 별도 SHA-256으로 확인한다. Ansible은 컨트롤러의 설치 스크립트를 복사하고, 공개키를 설정하면 서명된 목록으로 두 파일을 검증한다.
 - **설치 스크립트의 순서**: 받은 파일 확인과 토큰 교환이 끝난 뒤에야 설치된 것을 바꾼다. 다시 실행하면 **지정한 것만** 바꾼다. 등록 토큰은 대상에 남기지 않는다. 두 설치 스크립트의 종료 코드와 뜻은 같다.
 - **토큰 전달**: 생성하는 명령에는 토큰 파일 경로만 넣는다. 공용 토큰 조회(`include_token`)는 관리자만 가능하며 토큰을 별도 응답 필드에 담는다. 수집 토큰의 `host_id`는 서버에서 적재 전에 확인한다. `SWINV_REQUIRE_SCOPED_INGEST`(기본 true)가 꺼져 있지 않으면 호스트 ID 없는 수집 토큰은 수집을 보낼 수 없고 등록에만 쓴다.
-- **등록 토큰 교환**(`server/enrollment.py`, `POST /v1/enroll`): 등록 토큰은 그 호스트에 고정된 만료 없는 수집 토큰으로 한 번만 바뀐다. 한 번이라도 쓴 토큰(`last_used_at`)이나 관리자가 발급한 토큰이 있으면 409 이고, 관리자가 회수해야 다시 등록할 수 있다. 발급만 되고 쓰이지 않은 토큰은 응답을 잃은 설치로 보고 회수 후 다시 내준다. 그래서 **첫 사용 기록은 실패하면 안 된다**(`Accounts.note_use`). 에이전트와 설치 스크립트는 새로 받은 토큰을 저장하기 전에 쓰지 않는다. 만료 없는 토큰은 호스트에 고정된 수집 토큰만 인정하고, 토큰과 DB 의 만료가 다르면 거부한다.
+- **등록 토큰 교환**(`server/enrollment.py`, `POST /v1/enroll`): 등록 토큰은 그 호스트에 고정된 만료 없는 수집 토큰으로 한 번만 바뀐다. 한 번이라도 쓴 토큰(`last_used_at`)이나 관리자가 발급한 토큰이 있으면 409 이고, 관리자가 회수해야 다시 등록할 수 있다. 발급만 되고 쓰이지 않은 토큰은 응답을 잃은 설치로 보고 회수 후 다시 내준다. 그래서 **첫 사용 기록은 실패하면 안 된다**(`TokenRegistry.note_use`). 에이전트와 설치 스크립트는 새로 받은 토큰을 저장하기 전에 쓰지 않는다. 만료 없는 토큰은 호스트에 고정된 수집 토큰만 인정하고, 토큰과 DB 의 만료가 다르면 거부한다.
 - **배포 파일은 허용 목록(고정 파일명)**(`server/agents.py`): `/download/{pyz,exe,SHA256SUMS}`·`/install/{linux.sh,windows.ps1}` 만, 무인증. 설치 스크립트는 `/download` 로는 나가지 않는다. 허용 목록은 `AgentCatalog` 와 라우트에 **이중으로** 있다(한쪽만 지우면 동작이 같다 — 의도된 방어 중복). 해시는 mtime·크기가 바뀌면 다시 계산한다.
 - **화면의 '방금 등록'은 화면을 연 때의 커서**(`GET /v1/enrollment/hosts`)로 판정한다. 시계도 전체 호스트 목록도 쓰지 않는다. 브라우저·서버 시계를 비교하면 시계가 어긋날 때 틀리고, 목록은 서버가 많으면 몇 초마다 수십 MB 다. 커서는 방문 기록(`history.state`)에 적어 돌아오거나 새로 고쳐도 이어서 세고, 하루가 지나면 다시 받는다(옛 커서는 스냅샷을 정리한 뒤 모든 서버를 새것으로 보이게 한다).
 - **Dockerfile 은 멀티스테이지**: `winagent`(.NET SDK, `WITH_WINDOWS=0` 으로 건너뜀) → 서버. 서버 이미지는 `.pyz` 를 `scripts/build_agent.py` 로 빌드하고 설치 스크립트를 `/opt/swinventory/agents` 에 둔다. `scripts/prepare_agents.py`(`make agents`)는 개발용 같은 구성이다.
@@ -200,7 +200,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - 서버 URL 은 안전 문자만 허용(PowerShell 명령에 보간되므로 따옴표·공백·`$`·`;` 불가).
 - 검증 `make ansible-e2e`(`scripts/e2e_ansible.sh`): Windows 는 실행 불가(정적 lint 까지). `win_shell` 에 `{% if %}` 와 따옴표가 섞인 명령을 바로 적으면 깨지므로 `vars` 로 넘긴다.
 
-- **화면 JS 함정**: 네이티브 `Element.append(null)` 은 `null` 글자를 붙인다(`h()` 는 null 을 거르지만 `clear(x).append(cond ? node : null)` 는 아니다). 조건부 자식은 `h()` 안에 넣거나 `.filter(Boolean)`. 서버 등록 화면에서 캡처 중 발견했다 — `tests/ui/test_ui_ux.py` 가 모든 화면을 두 토큰으로 돌며 `main` 텍스트에 `null` 이 없음을 단언한다.
+- **화면 JS 함정**: 문자열에 끼운 값(`${값}`)이 비면 `null`·`undefined` 가 글자로 보인다(자식 자리의 빈 값은 React 가 그리지 않는다). `tests/ui/test_ui_ux.py` 가 모든 화면을 두 토큰으로 돌며 그런 글자가 없음을 단언한다.
 
 ## 자산 관리·장비 정보 규칙
 - **연결은 저장하지 않고 읽을 때 계산한다**(`server/assetview.py` 순수 로직). 우선순위 명시>시리얼>호스트명>IP, 단계마다 '자산·호스트 양쪽에서 유일하게 맞는 쌍만' 연결한다 — **모호하면 연결하지 않는다**. 명시 연결 `assets.host_id` 는 FK 가 없다(호스트가 삭제돼도 대장은 남고 다시 수집되면 이어진다). 지금 없는 호스트는 `missing_host` 로 알려 주고, 호스트가 있는지는 연결을 **새로 지정할 때만** 검사한다. IP 는 시리얼이나 호스트명이 서로 다르면 근거가 아니다.
@@ -235,7 +235,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - 공통 표는 `ui-table.jsx`의 `SortableGrid`를 사용한다. 정렬 가능한 열은 `sort` 접근자와 `aria-sort`를 제공한다. 긴 표에서는 높이 제한 스크롤과 고정 머리글을 쓴다. `.mono`에는 `break-word`를 적용해 열의 최소 너비를 유지한다.
 - 목록의 검색칸은 `GridSearch` 를 쓴다(서버가 받는 200자를 여기서 정한다). 창(`EditorDialog`)은 Escape 를 문서의 `keydown` 에서 직접 받는다 — Chromium 은 이어서 누르면 `cancel` 을 막아도 창을 닫아, 한 번만 보이는 토큰이나 쓰던 글을 잃는다. 창 안에서 Escape 를 따로 쓰는 칸은 `preventDefault` 를 부른다.
 - `[hidden]{display:none!important}` 가 필요하다 — `display:flex` 같은 규칙이 `hidden` 속성을 이긴다(테스트가 실제로 잡았다). 비 ASCII 토큰은 `fetch` 헤더에서 TypeError 가 나 '서버 연결 실패'로 오표시되므로 먼저 잘못된 토큰으로 판정한다.
-- UI 테스트는 playwright 와 시스템 Chrome 이 없으면 모듈째 건너뛴다(CI 에서 돌리려면 둘 다 준비). 새 화면의 시험은 상태마다 `tests/ui/checks.py:assert_usable` 로 넘침·이름·대비·새는 값을 함께 본다.
+- UI 테스트는 playwright 와 브라우저(Playwright 의 Chromium 이나 시스템 Chrome)가 없으면 건너뛴다. 새 화면의 시험은 상태마다 `tests/ui/checks.py:assert_usable` 로 넘침·이름·대비·새는 값을 함께 본다.
 - **표 행은 최대 2줄**: 자산번호 칸 전체를 nowrap 으로 두지 않는다(불일치 배지가 붙은 한 행이 열 전체를 넓혀 OS 열이 66px 로 눌리고 행이 5줄이 됐다) — 링크만 `.nobreak`, OS·자산 칸은 `min-width: 11em`, 태그 칩은 칩 단위 nowrap.
 - **640px 이하에서는 `.scroll.tall` 높이 제한·고정 머리글을 끈다**(폰에서 표 안 세로 스크롤 = 스크롤 갇힘).
 - **초점은 경로가 바뀔 때만 h1 로**: 같은 경로에서 쿼리만 바뀌면(필터 select 등) 다시 그린 뒤 같은 컨트롤에 초점을 돌려준다.
