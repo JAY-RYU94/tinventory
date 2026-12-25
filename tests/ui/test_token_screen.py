@@ -564,6 +564,19 @@ def test_servers_enrolled_with_an_issued_token_lead_back_to_it(server, make_page
     expect(page.locator("tbody tr")).to_have_count(1)
 
 
+def test_an_enrollment_token_that_enrolled_nothing_stops_no_server(server, make_page):
+    token = server.issue("쓰지 않은 설치", expires_hours=24)
+    page = make_page()
+    open_route(page, server.base, f"#/tokens?enrolled_with={token['id']}")
+    page.get_by_role("button", name="모두 회수", exact=True).click()
+    expect(dialog(page)).to_contain_text("서버 0대의 토큰을 등록 토큰과 함께 회수합니다.")
+    expect(dialog(page)).to_contain_text(STOPS["installs"])
+    expect(dialog(page)).not_to_contain_text(STOPS["servers"])
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_contain_text("토큰 1개를 회수했습니다.")
+    assert not allowed(server.base, "/v1/enroll", token["access_token"], {"host_id": "zero-01", "hostname": "zero-01"})
+
+
 @pytest.mark.parametrize("refuse, words", [
     (lambda route: route.fulfill(status=503, json={"detail": "지금은 회수할 수 없습니다. 잠시 뒤 다시 시도하세요."}), "잠시 뒤 다시 시도하세요."),
     (lambda route: route.abort(), NET_DOWN),
