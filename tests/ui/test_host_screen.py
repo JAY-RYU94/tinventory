@@ -8,7 +8,7 @@ import pytest
 from swinventory.common.models import PackageRecord
 from swinventory.server.services.ingest import IngestService
 from tests.server.conftest import ctr, dpkg, hw, iface, make_snapshot, port
-from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, held_answer, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import WINDOWS, running_fleet
 from tests.ui.site import RD, sign_in
@@ -334,24 +334,58 @@ def test_preapproving_one_product_keeps_what_was_chosen_and_typed(tmp_path, make
             expect(table).to_be_focused()
 
 
-def test_a_list_that_could_not_be_read_after_a_preapproval_does_not_redraw_another_screen(tmp_path, make_page):
+@pytest.fixture
+def two_products(tmp_path, make_page):
+    """업무용 앱 둘이 설치된 호스트를 연 관리자의 화면과, 그 설치 목록"""
     with running_fleet(tmp_path) as fleet:
         fleet.report("app1", packages=[PackageRecord("dpkg", name, "1.0", package_type="application") for name in ("CorpCalc", "CorpDesk")])
-        page, waiting, asked = make_page(sign_in(fleet.base, "manager", "admin")), [], []
+        page = make_page(sign_in(fleet.base, "manager", "admin"))
         open_route(page, fleet.base, "#/hosts/app1?section=software")
-        table, summary = page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태"), "**/software-summary"
-        page.route(summary, lambda route: route.abort(), times=1)
+        yield page, page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태")
+
+
+SUMMARY = "**/software-summary"
+
+
+def test_a_late_answer_does_not_take_back_what_was_preapproved_after_it(two_products):
+    """앞의 것을 허용하고 물은 목록이 뒤의 것을 허용한 뒤에 물은 목록보다 늦게 오면, 방금 허용한 것이 허용하기 전으로 보였다."""
+    page, table = two_products
+    with held_answer(page, SUMMARY) as release:
         _preapprove(page, table, "CorpCalc")
-        expect(table.locator("tbody tr").filter(has_text="CorpCalc").get_by_text("중앙 사전 허용", exact=True)).to_be_visible()     # 화면을 다시 읽어서라도 보인다
-        page.route(summary, waiting.append)
-        _preapprove(page, table, "CorpDesk")
-        expect(page.get_by_role("dialog")).to_have_count(0)
-        page.evaluate("location.hash = '#/hosts'")
-        settle(page)
-        page.on("request", lambda request: asked.append(request.url) if "/v1/" in request.url else None)
-        waiting[0].abort()
-        page.wait_for_timeout(300)
-        assert asked == []
+    _preapprove(page, table, "CorpDesk")
+    expect(table.get_by_text("중앙 사전 허용", exact=True)).to_have_count(2)
+    release()
+    expect(table.get_by_text("중앙 사전 허용", exact=True)).to_have_count(2)
+
+
+def test_a_late_answer_is_shown_when_the_one_asked_after_it_never_came(two_products):
+    page, table = two_products
+    with held_answer(page, SUMMARY) as release:
+        _preapprove(page, table, "CorpCalc")
+    page.route(re.compile("/software-(preapprovals|summary)$"), lambda route: route.abort())
+    _preapprove(page, table, "CorpDesk")
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    with page.expect_event("requestfailed", lambda request: request.url.endswith("/software-summary")):
+        page.keyboard.press("Escape")
+    release()
+    expect(table.locator("tbody tr").filter(has_text="CorpCalc").get_by_text("중앙 사전 허용", exact=True)).to_be_visible()
+
+
+def test_a_list_that_could_not_be_read_after_a_preapproval_does_not_redraw_another_screen(two_products):
+    page, table = two_products
+    waiting, asked = [], []
+    page.route(SUMMARY, lambda route: route.abort(), times=1)
+    _preapprove(page, table, "CorpCalc")
+    expect(table.locator("tbody tr").filter(has_text="CorpCalc").get_by_text("중앙 사전 허용", exact=True)).to_be_visible()     # 화면을 다시 읽어서라도 보인다
+    page.route(SUMMARY, waiting.append)
+    _preapprove(page, table, "CorpDesk")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.evaluate("location.hash = '#/hosts'")
+    settle(page)
+    page.on("request", lambda request: asked.append(request.url) if "/v1/" in request.url else None)
+    waiting[0].abort()
+    page.wait_for_timeout(300)
+    assert asked == []
 
 
 # --- 재부팅·인터페이스 ---

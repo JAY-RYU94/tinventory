@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.ui.browser import expect, open_route, spilled_cells
+from tests.ui.browser import expect, held_answer, open_route, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.site import ADM, RD
@@ -360,6 +360,26 @@ def test_a_lost_answer_is_settled_by_the_page_once_the_window_is_closed(site, op
     page.route(f"**/v1/vulnerabilities/{product.cve}*", lambda route: route.abort())    # 아직 끊겨 있다
     page.keyboard.press("Escape")
     expect(page.locator(".feedback")).to_contain_text("화면을 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
+
+
+def test_a_late_answer_does_not_take_back_the_judgement_made_after_it(site, opened, product):
+    """실패한 창을 닫으며 물은 답이 다음 저장보다 늦게 오면, 저장했다고 알린 판정이 저장하기 전으로 보였다."""
+    def judge() -> None:
+        dialog = edit(page, product.name)
+        dialog.get_by_label("판정", exact=True).select_option(label="영향 없음 판정")
+        save(dialog)
+
+    page = opened()
+    page.on("dialog", lambda question: question.accept())
+    page.route("**/v1/vulnerabilities/matches", lambda route: route.abort(), times=1)
+    judge()
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    with held_answer(page, f"**/v1/vulnerabilities/{product.cve}") as release:
+        page.keyboard.press("Escape")
+    judge()
+    expect(card(page, product.name)).to_contain_text("영향 없음 판정")
+    release()
+    expect(card(page, product.name)).to_contain_text("영향 없음 판정")
 
 
 def test_a_judgement_whose_answer_was_lost_is_finished_by_another_try(site, opened, product):

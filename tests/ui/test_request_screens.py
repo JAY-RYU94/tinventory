@@ -9,7 +9,7 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import expect, fresh_url, hash_query, open_and_stop_timers, open_route, settle
+from tests.ui.browser import expect, fresh_url, hash_query, held_answer, open_and_stop_timers, open_route, settle
 from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
@@ -383,6 +383,20 @@ def test_a_decision_is_found_once_the_connection_is_back(desk, make_page, ending
     expect(dialog).to_have_count(0)
     expect(page.locator(".action-bar")).to_have_text("반려")                    # 상태만 남고 처리할 단추는 없다
     expect(page.get_by_role("heading", level=1)).to_be_focused()
+
+
+def test_a_late_answer_does_not_take_back_the_decision_made_after_it(desk, make_page):
+    """실패한 창을 닫으며 물은 답이 다음 처리보다 늦게 오면, 반려했다고 알린 요청이 처리 전으로 보였다."""
+    page = opened(desk, make_page, "alice", screen_of(desk, "request"))
+    page.on("dialog", lambda question: question.accept())
+    page.route("**/actions", lambda route: route.abort(), times=1)
+    expect(reject(page).get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    with held_answer(page, re.compile(rf"/v1/software-requests/{desk.single}$")) as release:
+        page.keyboard.press("Escape")
+    reject(page)
+    expect(page.locator(".action-bar")).to_have_text("반려")
+    release()
+    expect(page.locator(".action-bar")).to_have_text("반려")
 
 
 def test_the_screen_that_could_not_be_read_again_says_so(desk, make_page):
