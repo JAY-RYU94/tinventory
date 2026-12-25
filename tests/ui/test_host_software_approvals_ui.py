@@ -713,6 +713,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
                 reassign_dialog.get_by_role("button", name="담당 배정", exact=True).click()
             assert reassign_response.value.status == 200, reassign_response.value.text()
             expect(reassign_dialog).to_have_count(0)
+            admin_page.get_by_role("button", name="알림 닫기").click()          # 좁은 화면에서는 알림이 아래쪽 단추를 잠깐 가린다
 
             # 상세 행의 단건 판정 버튼과 사유/유효기한 폼을 사용해 서로 다른 결론을 남긴다.
             admin_page.set_viewport_size({"width": 390, "height": 844})

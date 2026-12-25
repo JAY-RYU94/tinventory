@@ -178,6 +178,7 @@ td.asset-changes { min-width: 20em; }
 /* 긴 IPv6 나 이미지 이름이 변경 내용을 표 밖으로 밀어내지 않게 한다 */
 td.event-subject { min-width: 11em; overflow-wrap: anywhere; }
 td.event-change { min-width: 18em; overflow-wrap: anywhere; }
+td.request-note { min-width: 14em; overflow-wrap: anywhere; }
 .kernel-platform { display: inline-flex; min-width: 4.6em; justify-content: center; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 600; }
 .kernel-platform.is-windows { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--accent); }
 .kernel-platform.is-linux { background: var(--toolbar-bg); color: var(--text); }
@@ -356,8 +357,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-item-table .batch-item-assignment { width: 10%; }
 .batch-item-table .batch-item-actions { width: 19%; }
 .batch-item-selection { width: 17px; height: 17px; margin: 0; }
-.batch-status, .batch-impact { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
-.batch-impact.is-confirmed { color: var(--err); font-weight: 600; }
+.batch-status { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .batch-installation-missing { color: var(--err); font-weight: 600; }
 .batch-cve-list { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .batch-cve-item { display: inline-flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px; overflow-wrap: anywhere; white-space: normal; }
@@ -393,8 +393,6 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-action-form input[type=datetime-local] { max-width: 100%; }
 .batch-action-targets { grid-column: 1 / -1; margin: 0; padding: 8px 10px; border-block: 1px solid var(--line); background: var(--toolbar-bg); }
 .batch-action-dialog { width: min(620px, calc(100vw - 28px)); }
-.batch-history-details { margin-top: 8px; border-top: 1px solid var(--line); }
-.batch-history-details > summary { padding: 5px 0; }
 .vulnerability-table { min-width: 980px; }
 .vulnerability-table:has(.vulnerability-verdict) { min-width: 640px; } /* 호스트 한 대의 목록은 열이 적다 */
 .vulnerability-table .vulnerability-id { width: 15%; }

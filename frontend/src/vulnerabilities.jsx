@@ -19,6 +19,9 @@ const SETTLED = Object.keys(IMPACT_STATUS).filter((status) => !AFFECTED.includes
 const SCOPE_FIELDS = { host: "host_id", product_source: "source", product_name: "name", product_arch: "arch", product_version: "version" };
 export const PRODUCT_SCOPE = ["product_source", "product_name", "product_arch", "product_version"];
 export const scopeFrom = (q) => ({ host: q.get("host") || null, ...Object.fromEntries(PRODUCT_SCOPE.map((key) => [key, q.get(key)])) });
+// 호스트에 설치된 제품 버전 하나로 좁히는 주소의 조건
+export const installationScope = (hostId, { source, name, arch, version }) => ({
+  host: hostId, product_source: source, product_name: name, product_arch: arch, product_version: version });
 // 설치 행이 조회 범위와 고른 판정(affected, all, 판정 하나)에 드는가
 export const inScope = (row, scope, impact) => (impact === "all" || (impact === "affected" ? AFFECTED.includes(row.impact_status) : row.impact_status === impact))
   && Object.entries(SCOPE_FIELDS).every(([key, field]) => scope[key] === null || (row[field] ?? "") === scope[key]);
