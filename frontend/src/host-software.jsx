@@ -2,7 +2,7 @@ import { useState } from "react";
 import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
 import { softwareLink } from "./cells";
 import {
-  APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel,
+  APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, number, PRODUCT_CATEGORIES, productLabel, requestLabel,
 } from "./labels";
 import { enc } from "./navigation";
 import { isAdminSession, session } from "./session";
@@ -163,7 +163,7 @@ export function HostSoftware({
       change("", "", { category: "", approval: "", impact: "" });
       searchRef.current.focus();
     }}>초기화</button>
-    <span className="table-toolbar-result" role="status" aria-live="polite">{filtered.length}개 표시 · 전체 {summary.length}개</span>
+    <span className="table-toolbar-result" role="status" aria-live="polite">{number(filtered.length)}개 표시 · 전체 {number(summary.length)}개</span>
   </>;
   return <>
     {!assetView && <p className="asset-context-strip">호스트: {host}{assetNo ? ` · 자산 ${assetNo}` : " · 자산 미등록"}</p>}
@@ -172,13 +172,13 @@ export function HostSoftware({
         <a key={key} href={assetView.href(query, { ...facets, category: key })} data-category={key}
           className={key === facets.category ? "active" : undefined} aria-current={key === facets.category ? "page" : undefined}
           onClick={(event) => { event.preventDefault(); change(query, filter, { ...facets, category: key }); }}>
-          {label} {key ? summary.filter((row) => row.category === key).length : summary.length}
+          {label} {number(key ? summary.filter((row) => row.category === key).length : summary.length)}
         </a>)}
     </nav>}
     {!assetView && summary && <div className="software-filter-bar" role="group" aria-label="호스트 소프트웨어 목록">
       {[["", "설치 전체"], ["allowed", "허용 목록"], ["requestable", "신청 대상"]].map(([key, label]) => <button type="button" key={key}
         data-filter={key} aria-pressed={filter === key} onClick={() => change(query, key)}>
-        {label}<span>{summary.filter((row) => matching(row, key)).length}</span>
+        {label}<span>{number(summary.filter((row) => matching(row, key)).length)}</span>
       </button>)}
     </div>}
     {summaryError && <div className="error" role="alert">승인·취약점 요약을 불러오지 못했습니다. 기본 설치 목록을 표시합니다: {summaryError}</div>}

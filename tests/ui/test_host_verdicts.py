@@ -117,6 +117,21 @@ def test_a_requester_is_not_led_to_screens_that_do_not_open(site, make_page):
     assert page.locator('#app a[href^="#/software"]').count() == 0
 
 
+def test_a_host_with_more_than_a_thousand_packages_has_readable_counts(site, make_page, route):
+    def many(asked):
+        answer = asked.fetch().json()
+        asked.fulfill(json={**answer, "items": [{**answer["items"][0], "name": f"package-{number:04d}", "category": "os_package"} for number in range(1_234)]})
+
+    page = make_page()
+    page.route("**/software-summary", many)
+    open_route(page, site.base, route)
+    if "assets" in route:
+        expect(page.locator(".table-toolbar-result")).to_have_text("1,234개 표시 · 전체 1,234개")
+        expect(page.get_by_role("navigation", name="설치 소프트웨어 분류").get_by_role("link", name=re.compile("OS 패키지"))).to_have_text("OS 패키지 1,234")
+    else:
+        expect(page.locator("[data-filter='']")).to_have_text("설치 전체1,234")
+
+
 def test_a_verdict_this_screen_does_not_know_is_not_taken_for_another(site, make_page):
     page = make_page()
 

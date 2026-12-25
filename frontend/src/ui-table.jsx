@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { number } from "./labels";
 import { Icon } from "./workspace";
 
 const classes = (...items) => items.filter(Boolean).join(" ");
@@ -87,7 +88,7 @@ export function GridFrame({ title, icon, count, countUnit = "개", actions, tool
   return <section className="list-dataset dataset-framed" aria-label={typeof title === "string" ? title : undefined}>
     <div className="grid-heading">
       <Heading className="grid-heading-title">{icon && <Icon name={icon} />}{title}</Heading>
-      {count != null && <span className="grid-toolbar-count">{count.toLocaleString("ko-KR")}{countUnit}</span>}
+      {count != null && <span className="grid-toolbar-count">{number(count)}{countUnit}</span>}
       {actions && <div className="grid-heading-actions">{actions}</div>}
     </div>
     {toolbar && <GridToolbar>{toolbar}</GridToolbar>}
@@ -217,7 +218,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
           })}
         </div>
         {!filtered.length && <p className="grid-select-empty" role="status">검색 결과가 없습니다.</p>}
-        {filtered.length > 150 && <p className="grid-select-more" role="status">{filtered.length.toLocaleString("ko-KR")}개 중 150개 표시 · 검색어를 더 입력하세요.</p>}
+        {filtered.length > 150 && <p className="grid-select-more" role="status">{number(filtered.length)}개 중 150개 표시 · 검색어를 더 입력하세요.</p>}
       </div>
     </span>
   </GridFilter>;
@@ -269,7 +270,7 @@ export function useShowMore(total, onEnd) {
       if (remaining <= ROWS_AT_ONCE) shownBefore.current = limit;
       setLimit((current) => current + ROWS_AT_ONCE);
     }}>{Math.min(ROWS_AT_ONCE, Math.max(0, remaining))}개 더 보기</button>
-    <span className="muted" role="status">전체 {total}개 중 {Math.min(limit, total)}개 표시</span>
+    <span className="muted" role="status">전체 {number(total)}개 중 {number(Math.min(limit, total))}개 표시</span>
   </div>;
   return [limit, more];
 }
