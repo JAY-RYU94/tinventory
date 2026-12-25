@@ -64,8 +64,10 @@ class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods
         engine = create_engine(url, hide_parameters=True, **options)  # 비밀번호 해시와 암호문이 오류 로그에 남지 않게 한다
         if engine.dialect.name == "sqlite":
             @event.listens_for(engine, "connect")
-            def _fk_on(dbapi_conn, _record):  # noqa: ANN001
+            def _like_postgresql(dbapi_conn, _record):  # noqa: ANN001
                 dbapi_conn.execute("PRAGMA foreign_keys=ON")
+                # SQLite 의 lower() 는 영문자만 바꾼다. 그러면 Ü 처럼 다른 글자의 대문자가 든 이름은 그대로 적어도 찾지 못한다.
+                dbapi_conn.create_function("lower", 1, lambda text: text and str(text).lower(), deterministic=True)
         elif engine.dialect.name == "postgresql":
             @event.listens_for(engine, "connect")
             def _session_defaults(dbapi_conn, _record):  # noqa: ANN001
