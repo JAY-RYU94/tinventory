@@ -91,7 +91,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 .select_from(with_classification(p)).group_by(p.c.source, p.c.name, p.c.arch, cat, m.c.product_name,
                                            m.c.publisher, m.c.evidence, detected_evidence, m.c.updated_by, m.c.updated_at, m.c.revision))
         if q:
-            pattern = f"%{escape_like(q.casefold())}%"
+            pattern = f"%{escape_like(q.lower())}%"
             stmt = stmt.where(func.lower(p.c.name).like(pattern, escape="\\"))
         if category:
             stmt = stmt.where(cat == category)
@@ -276,7 +276,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 r.c.status.in_(("submitted", "reviewing", "needs_changes"))))
         if child_filters:
             stmt = stmt.where(child_for_batch(and_(*child_filters)))
-        needle = q.strip().casefold()
+        needle = q.strip().lower()
         if needle:
             pattern = f"%{escape_like(needle)}%"
             stmt = stmt.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
@@ -446,7 +446,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if overdue_before:
             stmt = stmt.where(t.c.due_at.is_not(None), t.c.due_at < overdue_before,
                               t.c.status.in_(("submitted", "reviewing", "needs_changes")))
-        needle = q.strip().casefold()
+        needle = q.strip().lower()
         if needle:
             pattern = f"%{escape_like(needle)}%"
             stmt = stmt.where(or_(func.lower(t.c.name).like(pattern, escape="\\"), func.lower(t.c.product_name).like(pattern, escape="\\"),
