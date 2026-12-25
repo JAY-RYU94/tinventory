@@ -53,6 +53,16 @@ def _bounded(value: Any) -> Any:
     return value
 
 
+def _changed_items(old: Any, new: Any) -> tuple[Any, Any]:
+    """긴 목록끼리는 달라진 것만 남긴다. 저마다 앞에서부터 자르면 정작 바뀐 것이 잘려 나간다."""
+    if not (isinstance(old, list) and isinstance(new, list)) or max(len(old), len(new)) <= _MAX_ITEMS:
+        return old, new
+    before, after = ({repr(item): item for item in items} for items in (old, new))
+    kept = len(before.keys() & after.keys())
+    same = [f"그대로 {kept}개"] if kept else []
+    return [*same, *(before[key] for key in before if key not in after)], [*same, *(after[key] for key in after if key not in before)]
+
+
 class AuditTrail:
     def __init__(self, repo: AuditRepository, clock: Callable[[], datetime]):
         self._repo = repo
@@ -68,8 +78,9 @@ class AuditTrail:
             changed = {k for k in {*before, *after} if before.get(k) != after.get(k)}
             if not changed:
                 return None
-            before = {k: v for k, v in before.items() if k in changed}
-            after = {k: v for k, v in after.items() if k in changed}
+            pairs = {k: _changed_items(before.get(k), after.get(k)) for k in changed}
+            before = {k: pairs[k][0] for k in before if k in changed}
+            after = {k: pairs[k][1] for k in after if k in changed}
         detail = {name: _bounded(values) for name, values in (("before", before), ("after", after)) if values is not None}
         return {
             "occurred_at": normalize_ts(self._clock()), "actor_kind": actor.kind, "actor_id": actor.id,
