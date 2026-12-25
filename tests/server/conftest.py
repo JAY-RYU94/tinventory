@@ -12,6 +12,7 @@ from sqlalchemy import event
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
+from swinventory.server.timeutil import normalize_ts
 
 T0 = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
 SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트가 보내는 OS. 뒤의 셋은 판정하지 못하는 OS 다
@@ -207,6 +208,11 @@ def install(service, clock):
         sources = {package.source for package in packages} | {"dpkg", "rpm", "npm"}
         service.ingest(replace(make_snapshot(host_id=host_id, hostname=host_id, at=clock(), packages=packages, sources=sorted(sources)), os=SYSTEMS[system]))
     return run
+
+
+def put_setting(repo, key: str, value: str) -> None:
+    """예전 버전이나 깨진 값처럼 화면으로는 저장할 수 없는 설정을 넣는다."""
+    assert repo.replace_setting(key, repo.get_setting(key), value, normalize_ts(T0))
 
 
 def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel="5.15-91",

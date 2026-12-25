@@ -1,7 +1,7 @@
 import { saveFile } from "./save-file";
 import { fmtClock } from "./time";
 
-export const NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도).";
+const NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도).";
 
 // code 는 서버가 문구 대신 구분하라고 붙인 이름이다. 대부분의 거절에는 없다.
 export class ApiError extends Error {

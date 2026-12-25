@@ -14,7 +14,7 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.diff import NetworkDiffer
 from swinventory.server.domain import EventType
 from swinventory.server.timeutil import normalize_ts
-from tests.server.conftest import T0, dpkg, iface, make_snapshot, port
+from tests.server.conftest import T0, dpkg, iface, make_snapshot, port, put_setting
 
 ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
 
@@ -319,7 +319,7 @@ def test_network_endpoints_require_read_role(client):
 def test_ranges_saved_before_keep_naming_addresses_and_only_admins_change_them(client, repo):
     path = "/v1/network/ip-ranges"
     legacy = {"cidr": "10.0.0.0/8", "label": "사내망"}
-    repo.set_setting("network_ip_ranges", json.dumps({"revision": 3, "rules": [legacy]}), normalize_ts(T0))  # 버전 번호를 함께 저장하던 때의 값
+    put_setting(repo, "network_ip_ranges", json.dumps({"revision": 3, "rules": [legacy]}))  # 버전 번호를 함께 저장하던 때의 값
     assert client.get(path, headers=AD).json()["rules"] == [legacy]
     body = {"rules": [legacy, {"cidr": "10.0.0.5/24", "label": "연구망"}]}
     assert client.put(path, headers=RD, json=body).status_code == 403

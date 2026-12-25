@@ -19,7 +19,7 @@ from swinventory.server.repo.errors import RepositoryBusyError
 from swinventory.server.rotation import SecretRotation
 from swinventory.server.secrets import SecretBox, SecretError
 from tests.server.access import PASSWORD, STATIC, Phone, bearer, create_user, listed_tokens, session
-from tests.server.conftest import make_snapshot
+from tests.server.conftest import make_snapshot, put_setting
 
 pytestmark = pytest.mark.usefixtures("quick_passwords")
 OLD, NEW, OTHER = (base64.urlsafe_b64encode(letter * 32).decode() for letter in (b"a", b"b", b"c"))
@@ -224,7 +224,7 @@ def test_secrets_no_key_can_read_are_kept_and_reported(repo, clock, capsys, secr
 def test_one_unreadable_secret_does_not_stop_the_others(repo, clock, capsys, secrets_under_old_key):
     settings = json.loads(repo.get_setting("ai_config"))
     lost = settings["extra_headers"][0]["value_enc"] = SecretBox(OTHER).encrypt_literal("잃어버린 키로 저장한 값")
-    repo.set_setting("ai_config", json.dumps(settings), "2026-11-05T00:00:00.000000Z")
+    put_setting(repo, "ai_config", json.dumps(settings))
     status, counts, message = _rotate(repo, clock, ROTATED, capsys)
     assert (status, counts) == (1, {"reencrypted": 4, "unreadable": 1, "previous_key_tokens": 0}) and "alice" not in message
     kept = json.loads(repo.get_setting("ai_config"))
@@ -232,7 +232,7 @@ def test_one_unreadable_secret_does_not_stop_the_others(repo, clock, capsys, sec
 
 
 def test_damaged_ai_settings_do_not_stop_the_other_secrets(repo, clock, capsys, secrets_under_old_key):
-    repo.set_setting("ai_config", "{깨진 설정", "2026-11-05T00:00:00.000000Z")
+    put_setting(repo, "ai_config", "{깨진 설정")
     status, counts, message = _rotate(repo, clock, ROTATED, capsys)
     assert (status, counts) == (1, {"reencrypted": 2, "unreadable": 1, "previous_key_tokens": 0}) and "AI 연결 설정" in message
     assert repo.get_setting("ai_config") == "{깨진 설정"

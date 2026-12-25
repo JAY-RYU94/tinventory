@@ -294,7 +294,6 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .asset-collection-details { margin: 0 0 12px; border-bottom: 1px solid var(--line); }
 .asset-collection-details > summary { padding: 7px 0; }
 .table-note { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
-.tabular-nums { font-variant-numeric: tabular-nums; }
 .approval-table { min-width: 1080px; }
 .approval-table .approval-product { width: 18%; }
 .approval-table .approval-version { width: 10%; }

@@ -10,9 +10,6 @@ class SettingRepository(ABC):
     def get_setting(self, key: str) -> str | None: ...
 
     @abstractmethod
-    def set_setting(self, key: str, value: str, at: str) -> None: ...
-
-    @abstractmethod
     def replace_setting(self, key: str, expected: str | None, value: str, at: str) -> bool:
         """읽었던 값과 같을 때만 저장한다. 행이 없을 때의 기대값은 None이다."""
 
