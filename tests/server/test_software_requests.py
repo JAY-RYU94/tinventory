@@ -151,3 +151,22 @@ def test_scope_requires_admin_session_and_business_app_classification(client):
     assert response.status_code == 422
     assert client.put(f"/v1/software-request-scopes/{requester['id']}", headers=admin_headers,
                       json={"host_ids": ["unregistered"]}).status_code == 422
+
+
+def test_a_scope_changed_since_it_was_read_is_not_overwritten(client):
+    """창을 열어 둔 사이 다른 관리자가 뺀 서버를 되돌리면, 요청자가 그 서버를 다시 보게 된다."""
+    _seed(client)
+    _user(client, "sw-admin", "admin")
+    admin = _login(client, "sw-admin")
+    url = f"/v1/software-request-scopes/{_user(client, 'requester', 'request')['id']}"
+    now = lambda: client.get(url, headers=admin).json()["host_ids"]
+    save = lambda host_ids, **seen: client.put(url, headers=admin, json={"host_ids": host_ids, **seen})
+    assert save(["host-a"]).status_code == 200
+    opened = now()
+    assert save(["host-b"]).status_code == 200
+    refused = save(["host-a", "host-b"], expected_host_ids=opened)
+    assert refused.status_code == 409 and "그사이 다른 관리자가" in refused.json()["detail"]
+    assert now() == ["host-b"]
+    assert save(["host-b"], expected_host_ids=opened).status_code == 200    # 저장하고 답만 잃어 다시 보냈다
+    assert save(["host-a", "host-b"], expected_host_ids=now()).status_code == 200
+    assert now() == ["host-a", "host-b"]

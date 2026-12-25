@@ -410,9 +410,10 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
     @router.put("/software-request-scopes/{user_id}", dependencies=admin)
     @retry_once_on(DeadlockError)
     def set_scope(user_id: str, body: dict, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
-        if set(body) != {"host_ids"} or not isinstance(body.get("host_ids"), list) or len(body["host_ids"]) > 1000:
+        """host_ids 로 범위를 통째로 바꾼다. 앞서 읽은 범위를 expected_host_ids 로 함께 보내면, 그사이 바뀐 범위는 덮지 않고 409 로 답한다."""
+        host_ids, expected = body.get("host_ids"), body.get("expected_host_ids")
+        if not body.keys() <= {"host_ids", "expected_host_ids"} or not isinstance(host_ids, list) or len(host_ids) > 1000:
             raise HTTPException(422, "host_ids 배열을 입력하세요.")
-        host_ids = body["host_ids"]
         if any(not isinstance(h, str) or not h or len(h) > 128 or has_control(h) for h in host_ids) or len(set(host_ids)) != len(host_ids):
             raise HTTPException(422, "대상 호스트를 확인하세요.")
         for host_id in host_ids:
@@ -424,6 +425,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             if not user or user["role"] != "request":
                 raise HTTPException(404, "요청 권한이 있는 사용자를 찾을 수 없습니다.")
             previous = repo.get_software_request_scope(user_id)
+            if expected is not None and previous != expected and set(previous) != set(host_ids):    # 이미 같으면 답만 잃고 다시 보낸 것이다
+                raise HTTPException(409, "저장하지 않았습니다. 그사이 다른 관리자가 이 사용자의 호스트 범위를 바꿨습니다. 창을 다시 열어 지금 범위를 확인하고 저장하세요.")
             repo.replace_software_request_scope(user_id, host_ids, actor["user_id"], normalize_ts(clock()))
             record("request_scope.update", "user", user_id, before={"host_ids": sorted(previous)}, after={"host_ids": sorted(host_ids)})
         return {"user_id": user_id, "host_ids": sorted(host_ids)}
