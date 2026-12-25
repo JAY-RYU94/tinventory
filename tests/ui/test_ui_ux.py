@@ -1694,7 +1694,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
 
     # 같은 origin 의 경로 변경은 보존되고, 연결 테스트는 아직 입력한 값이 아닌 저장된 비밀값으로 호출된다.
     page.get_by_label("엔드포인트(base_url)").fill("https://llm.corp.example/v2")
-    expect(section.locator(".ai-origin-notice")).to_be_hidden()
+    expect(ai_panel.locator(".ai-origin-notice")).to_have_count(0)
     save_successfully()
     expect(row.get_by_label("헤더 값")).to_have_value("")
     row.get_by_label("헤더 값").fill("unsaved-only-secret")
@@ -1707,8 +1707,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
     # 새 origin 에 저장값을 그대로 보내려 하면 서버 정책과 안내를 확인하고, 새 비밀값을 넣으면 저장된다.
     row.get_by_label("헤더 값").fill("")
     page.get_by_label("엔드포인트(base_url)").fill("https://next.corp.example/v1")
-    expect(section.locator(".ai-origin-notice")).to_be_visible()
-    expect(section.locator(".ai-origin-notice")).to_contain_text("새 값을 입력하거나 해당 행을 삭제")
+    expect(ai_panel.locator(".ai-origin-notice")).to_contain_text("새로 입력하거나 지우세요: X-Renamed-Token")
     with page.expect_response(lambda response: urlparse(response.url).path == "/v1/settings/ai" and response.request.method == "PUT") as rejected:
         ai_panel.get_by_role("button", name="저장", exact=True).click()
     assert rejected.value.status == 422
@@ -1718,7 +1717,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
     page.problems.clear()
     row.get_by_label("헤더 값").fill("next-origin-secret")
     save_successfully()
-    expect(section.locator(".ai-origin-notice")).to_be_hidden()
+    expect(ai_panel.locator(".ai-origin-notice")).to_have_count(0)
     saved = call(ai_header_site.base, "/v1/settings/ai")
     assert saved["base_url"] == "https://next.corp.example/v1"
     assert ai_header_site.box.decrypt(json.loads(ai_header_site.repo.get_setting("ai_config"))["extra_headers"][0]["value_enc"]) == "next-origin-secret"
