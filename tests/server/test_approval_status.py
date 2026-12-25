@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import csv
 import io
+import threading
 import tracemalloc
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import event, insert
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.repo import schema as S
@@ -237,6 +238,25 @@ def test_request_details_are_limited_to_people_who_may_see_them(site):
     (seen_by_lee,), (seen_by_kim, _) = (site.get(who, EXPIRING)["items"] for who in ("lee", "kim"))
     assert seen_by_lee["request_id"] is None and seen_by_kim["request_id"] is not None, "다른 사람의 신청 번호는 보이지 않는다"
     assert not {"request_id", "request_no", "request_status", "batch_id"} & site.get("read", EXPIRING)["items"][0].keys()
+
+
+def test_a_renewal_approved_while_the_list_is_read_does_not_mix_two_moments(file_repo, clock):
+    """곧 끝나는 승인을 고른 뒤에 신청의 상태를 읽는다. 그 사이에 갱신을 승인하면, 이미 갱신한 것이 곧 끝난다고 보인다."""
+    site = office(file_repo, clock)
+    site.approved("kim", "app1", DESK, days=10)
+    renewal = site.requested("kim", "app1", DESK)
+    site.assign(renewal["id"])
+    approving = threading.Thread(target=site.approve, args=("alice", renewal["id"], 300))
+
+    @event.listens_for(file_repo._engine, "after_cursor_execute")
+    def approve_after_choosing(_conn, _cursor, statement, *_):
+        if "AS expiring" in statement and approving.ident is None:
+            approving.start()
+            approving.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
+
+    assert [(row["name"], row["request_status"]) for row in site.get("alice", EXPIRING)["items"]] == [("CorpDesk", "reviewing")]
+    approving.join(30)
+    assert expiring(site) == []
 
 
 def test_expiring_approvals_are_exported_with_owners(site):

@@ -200,14 +200,14 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         unique = [e.c.approval_until, e.c.hostname, e.c.host_id, *_versions(e)]
         if not include_request_state:
             return SqlRows(self._conn, stmt, key, direction, unique)
-        return SqlRows(self._conn, stmt, key, direction, unique, lambda c, rows: _with_requests(c, rows, requester_id))
+        return SqlRows(self._snapshot, stmt, key, direction, unique, lambda c, rows: _with_requests(c, rows, requester_id))
 
     def approval_counts(self, at: str, until: str) -> dict[str, Any]:
         u = _unapproved(at).cte("unapproved")
         versions = select(u.c.category, *_versions(u)).distinct().subquery()
         software = select(versions.c.category, func.count().label("software")).group_by(versions.c.category).subquery()
         hosts = select(u.c.category, func.count(distinct(u.c.host_id)).label("hosts")).group_by(u.c.category).subquery()
-        with self._conn() as c:
+        with self._snapshot() as c:
             found = {row.category: {"software": row.software, "hosts": row.hosts} for row in c.execute(
                 select(software.c.category, software.c.software, hosts.c.hosts).join(hosts, hosts.c.category == software.c.category))}
             expiring = c.scalar(select(func.count()).select_from(_expiring(at, until).subquery()))
