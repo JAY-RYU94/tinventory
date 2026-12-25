@@ -59,6 +59,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 /* 아주 긴 이름 하나가 다른 열을 화면 밖으로 밀어내지 않게 한다. 열마다 정한 너비가 이기도록 우선순위를 낮춘다. */
 :where(.data-grid) :is(td.mono, .long-name) { max-width: 48ch; }
 :where(.data-grid) :is(a, span).long-name { display: inline-block; }
+.grid-fixed .long-name { max-width: 100%; }
 .data-grid .version-value { max-width: 36ch; }
 .data-grid:not(.grid-fixed) time { white-space: nowrap; } /* 너비를 정해 둔 표에서는 날짜와 시각 사이에서 줄을 바꾼다 */
 .data-grid a:not(.badge) { text-decoration: none; }
@@ -91,7 +92,9 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .data-grid .row-expand-toggle:hover { color: var(--accent); }
 .data-grid .row-expand-toggle:hover::before { border-color: var(--accent); }
 .expanded-detail-row > .expanded-detail-cell { padding: 0; background: var(--sidebar-bg); }
-.expanded-detail-content { padding: 10px 12px 12px 24px; border-inline-start: 2px solid var(--accent); }
+/* 표가 화면보다 넓거나 옆으로 밀려 있어도, 펼친 내용은 표가 보이는 너비에 맞춘다. */
+.table-wrap > .scroll:has(.expanded-detail-row) { container-type: inline-size; }
+.expanded-detail-content { position: sticky; inset-inline-start: 0; width: 100cqi; padding: 10px 12px 12px 24px; border-inline-start: 2px solid var(--accent); }
 .expanded-detail-content > .list-dataset { margin: 0; }
 .data-grid .grid-value .row-actions { gap: 4px; }
 .data-grid .grid-value .row-actions button { min-height: 24px; padding: 2px 6px; font-size: 12px; }
