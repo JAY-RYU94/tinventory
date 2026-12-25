@@ -83,10 +83,14 @@ def image_distribution(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda i: (-i["host_count"], i["repo"]))
 
 
-def _default_name(cluster_id: str, api_servers: list[str]) -> str:
+def api_servers(members: Iterable[dict[str, Any]]) -> list[str]:
+    return sorted({n["api_server"] for n in members if n["api_server"]})
+
+
+def default_name(cluster_id: str, members: Iterable[dict[str, Any]]) -> str:
     if not cluster_id:
         return UNKNOWN_CLUSTER
-    host = next(filter(None, map(api_host, api_servers)), "")
+    host = next(filter(None, map(api_host, api_servers(members))), "")
     return f"{cluster_id[:8]} ({host})" if host else cluster_id[:8]
 
 
@@ -96,10 +100,9 @@ def clusters(nodes: list[dict[str, Any]], rows: list[dict[str, Any]], names: dic
     out = []
     for cid, members in _group(nodes, "cluster_id").items():
         mine = of_cluster[cid]
-        servers = sorted({n["api_server"] for n in members if n["api_server"]})
         out.append({
-            "cluster_id": cid, "name": names.get(cid) or _default_name(cid, servers),
-            "api_servers": servers, "versions": sorted({n["version"] for n in members if n["version"]}),
+            "cluster_id": cid, "name": names.get(cid) or default_name(cid, members),
+            "api_servers": api_servers(members), "versions": sorted({n["version"] for n in members if n["version"]}),
             "node_count": len(members), **_size(mine), "namespace_count": len(namespaces(mine)), "image_count": len(image_distribution(mine)),
             "nodes": [{**n, **_size(of_host[n["host_id"]])} for n in sorted(members, key=lambda n: n["hostname"])],
         })

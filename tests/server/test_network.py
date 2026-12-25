@@ -273,7 +273,7 @@ def test_servers_are_counted_by_the_rows_that_the_same_question_lists(ask):
         found = ask("port-hosts", **where)
         assert {r["host_id"]: (r["hostname"], r["port_count"], r["exposed_count"], r["notable_count"]) for r in found} == expected, where
         assert [r["hostname"] for r in found] == sorted(r["hostname"] for r in found)
-    assert ask("port-hosts", q="SSH") == ask("port-hosts", q=" ssh ") != []
+    assert ask("port-hosts", q=" SSH TCP ") == ask("port-hosts", proto="tcp", q="ssh") != []
 
 
 def test_listening_filters_and_csv(client):

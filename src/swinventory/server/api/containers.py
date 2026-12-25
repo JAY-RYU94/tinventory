@@ -102,8 +102,10 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
 
     @router.put("/k8s/clusters/{cluster_id}/name", dependencies=[Depends(access.admin)])
     def set_cluster_name(cluster_id: str, body: ClusterNameIn, record: Recorder = Depends(access.audited)) -> dict:
+        """이름을 정하고 앞으로 보일 이름을 답한다."""
         cid = cluster_key(cluster_id)
-        if not any(n["cluster_id"] == cid for n in repo.list_k8s_nodes()):
+        members = [n for n in repo.list_k8s_nodes() if n["cluster_id"] == cid]
+        if not members:
             raise HTTPException(404, _NO_CLUSTER)
         with repo.transaction():
             current = names(saved := repo.get_setting(NAMES_KEY))
@@ -113,6 +115,6 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
             if not repo.replace_setting(NAMES_KEY, saved, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock())):
                 raise HTTPException(409, "다른 관리자가 방금 클러스터 이름을 바꿨습니다. 다시 저장하세요.")
             record("cluster.rename", "cluster", cid, before={"name": previous}, after={"name": body.name})
-        return {"cluster_id": cid, "name": body.name}
+        return {"cluster_id": cid, "name": body.name or V.default_name(cid, members)}
 
     return router
