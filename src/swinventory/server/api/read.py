@@ -24,15 +24,15 @@ from swinventory.server.repo.software import Direction
 from swinventory.server.timeutil import normalize_ts
 
 _NO_HOST = "호스트를 찾을 수 없습니다. 목록에서 다시 고르세요."
-_HOST_SEARCH = ("hostname", "host_id", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(IP 는 따로 본다)
-_KERNEL_SEARCH = ("hostname", "host_id", "asset_no")                          # 커널 호스트 목록 q 가 보는 열
+_HOST_SEARCH = ("hostname", "os_name", "asset_no", "domain")       # 호스트 목록 q 가 보는 열(ID 와 IP 는 따로 본다)
+_KERNEL_SEARCH = ("hostname", "asset_no")                          # 커널 호스트 목록 q 가 보는 열(ID 는 따로 본다)
 _HOST_CSV = ["hostname", "host_id", "asset_no", "kind", "domain", "ips", "os_name", "running", "kernel_compliant", "reboot_required",
              "status", "last_seen", "tags"]
 
 
 def _has_text(row: dict[str, Any], keys: tuple[str, ...], needle: str) -> bool:
-    """소문자 needle 이 row[keys] 중 하나에 부분 일치하는가. 값이 None(자산이 없는 asset_no 등)이면 빈 문자열로 본다."""
-    return any(needle in str(row.get(k) or "").lower() for k in keys)
+    """소문자 needle 이 서버 ID 의 앞부분이거나 row[keys] 중 하나의 일부인가(`sql_query.found_in` 과 같은 규칙)."""
+    return row["host_id"].lower().startswith(needle) or any(needle in str(row.get(k) or "").lower() for k in keys)
 
 
 def _host_matches(host: dict[str, Any], needle: str) -> bool:
@@ -63,7 +63,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
 
     @router.get("/hosts", response_model=None)
     def hosts(tag: list[str] = Query(default=[]), ip: str | None = Query(None, max_length=64, description="이 IP 를 가진 호스트(정확히 일치)"),
-              q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·OS 이름·자산번호·도메인·IP 부분 일치(대소문자 무시)"),
+              q: str | None = Query(None, max_length=200, description="호스트명·OS 이름·자산번호·도메인·IP 의 일부나 호스트 ID 의 앞부분(대소문자 무시)"),
               status: str | None = Query(None, pattern="^(ok|error|stale)$", description="ok=정상, error=마지막 수집에 실패한 수집기가 있음, stale=수집이 끊김"),
               has: Literal["warnings", "clock_skew_seconds", "identity_conflict"] | None = Query(
                   None, description="이 값이 있는 호스트만. warnings=일부만 수집함, clock_skew_seconds=시계가 어긋남, identity_conflict=여러 서버가 같은 식별자로 보고하는 것으로 의심됨"),
@@ -145,7 +145,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
                      compliant: bool | Literal["unknown"] | None = Query(None, description="커널 하한선. unknown=판정 안 함(맞는 규칙이 없음)"),
                      platform: str | None = Query(None, pattern="^(windows|linux|unknown)$"),
                      distribution: str | None = Query(None, max_length=255),
-                     tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·호스트 ID·자산번호 부분 일치(대소문자 무시)"),
+                     tag: list[str] = Query(default=[]), q: str | None = Query(None, max_length=200, description="호스트명·자산번호의 일부나 호스트 ID 의 앞부분(대소문자 무시)"),
                      fmt: str = _FORMAT) -> Response | list[dict]:
         policy = load_policy()
         rows = [with_compliance(r, policy) for r in

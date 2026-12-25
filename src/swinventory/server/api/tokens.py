@@ -59,7 +59,7 @@ def build_router(accounts: Accounts, directory: TokenDirectory, access: Access, 
     admin = [Depends(access.admin)]
 
     @router.get("/tokens", dependencies=admin)
-    def tokens(q: str = Query("", max_length=200, description="토큰·서버·사용자 이름이나 서버 ID 의 일부, 또는 토큰 번호"),
+    def tokens(q: str = Query("", max_length=200, description="토큰·서버·사용자 이름의 일부나 서버 ID 의 앞부분, 또는 토큰 번호"),
                role: Literal["ingest", "read", "request", "admin"] | None = None, status: TokenStatus | None = None,
                alert: TokenAlert | None = Query(None, description="개요에 알리는 토큰. expiring 7일 안에 만료, expired 만료 뒤 회수하지 않음, key_changed 서명 키가 바뀜"),
                host_id: str | None = Query(None, max_length=128),

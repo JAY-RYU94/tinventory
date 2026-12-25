@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import CTE, JSON, ColumnElement, Connection, Select, String, Table, column, func, literal, select, text
+from sqlalchemy import CTE, JSON, ColumnElement, Connection, Select, String, Table, column, func, literal, or_, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.compiler import compiles
@@ -55,6 +55,15 @@ def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]
 
 def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def found_in(q: str, *texts: ColumnElement[str], number: ColumnElement[str] | None = None) -> ColumnElement[bool]:
+    """q 가 글자의 일부이거나 번호의 앞부분인가(대소문자 무시).
+
+    서버의 번호는 무작위 16진수라 한가운데까지 찾으면 db1·dc01 같은 이름에 상관없는 서버가 걸린다."""
+    pattern = f"{escape_like(q.lower())}%"
+    found = [func.lower(text).like(f"%{pattern}", escape="\\") for text in texts]
+    return or_(*found, *([] if number is None else [func.lower(number).like(pattern, escape="\\")]))
 
 
 def read_all(conn: Connection, stmt: Select) -> Iterator[dict[str, Any]]:

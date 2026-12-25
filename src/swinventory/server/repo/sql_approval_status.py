@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Collection, ContextManager, Iterable, Iterator, Mapping, Sequence
 
-from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, or_, select
+from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, select
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import OPEN_STATUSES, REQUESTABLE_CATEGORIES
@@ -11,7 +11,7 @@ from swinventory.server.repo.approval_status import (ApprovalStatusRepository, E
                                                      UnapprovedHostSort, UnapprovedSort)
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like, one_of, read_all
+from swinventory.server.repo.sql_query import found_in, one_of, read_all
 
 PRODUCT_KEY = ("source", "name", "arch")
 VERSION_KEY = (*PRODUCT_KEY, "version")
@@ -121,11 +121,6 @@ def _expiring(at: str, until: str) -> Select:
             .where(ending.c.package_type.is_not(None), _needs_approval(ending)))
 
 
-def _contains(q: str, *fields: Any) -> Any:
-    pattern = f"%{escape_like(q.casefold())}%"
-    return or_(*(func.lower(field).like(pattern, escape="\\") for field in fields))
-
-
 _Complete = Callable[[Connection, Iterable[dict[str, Any]]], Iterable[dict[str, Any]]]
 
 
@@ -174,7 +169,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
             if value is not None:
                 stmt = stmt.where(column == value)
         if q:
-            stmt = stmt.where(_contains(q, u.c.name, u.c.product_name, u.c.publisher))
+            stmt = stmt.where(found_in(q, u.c.name, u.c.product_name, u.c.publisher))
         return _SqlRows(self._conn, stmt, {"name": func.lower(u.c.name), "hosts": hosts}[sort], direction,
                         [func.lower(u.c.name), u.c.name, u.c.source, u.c.arch, u.c.version])
 
@@ -187,7 +182,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         if host is not None:
             stmt = stmt.where(u.c.host_id == host)
         if q:
-            stmt = stmt.where(_contains(q, h.c.hostname, u.c.host_id, u.c.name, u.c.product_name, u.c.publisher))
+            stmt = stmt.where(found_in(q, h.c.hostname, u.c.name, u.c.product_name, u.c.publisher, number=u.c.host_id))
         return _SqlRows(self._conn, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
                         [h.c.hostname, u.c.host_id, func.lower(u.c.name), *_versions(u)])
 
@@ -200,7 +195,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         if host is not None:
             stmt = stmt.where(e.c.host_id == host)
         if q:
-            stmt = stmt.where(_contains(q, e.c.hostname, e.c.host_id, e.c.name, e.c.product_name, e.c.publisher))
+            stmt = stmt.where(found_in(q, e.c.hostname, e.c.name, e.c.product_name, e.c.publisher, number=e.c.host_id))
         key = {"until": e.c.approval_until, "hostname": func.lower(e.c.hostname), "name": func.lower(e.c.name)}[sort]
         unique = [e.c.approval_until, e.c.hostname, e.c.host_id, *_versions(e)]
         if not include_request_state:

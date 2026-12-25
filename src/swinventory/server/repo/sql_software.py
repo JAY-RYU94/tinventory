@@ -5,14 +5,14 @@ import json
 from collections import defaultdict
 from typing import Any, Iterable, Mapping
 
-from sqlalchemy import Select, Text, and_, cast, column, distinct, func, literal, or_, select
+from sqlalchemy import Select, Text, and_, cast, column, distinct, func, literal, select
 from sqlalchemy.dialects.postgresql import JSONB
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, SoftwareInventoryRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like
+from swinventory.server.repo.sql_query import found_in
 
 
 def _linked_asset_rows(assets: list[LinkedAsset], dialect: str):
@@ -31,7 +31,7 @@ def _linked_asset_rows(assets: list[LinkedAsset], dialect: str):
 def _installed(q: str, source: str | None, host: str | None) -> list[Any]:
     """설치 항목을 이름·출처·서버로 거르는 조건."""
     p = S.installed_packages
-    conditions = [func.lower(p.c.name).like(f"%{escape_like(q.lower())}%", escape="\\")] if q else []
+    conditions = [found_in(q, p.c.name)] if q else []
     return conditions + [column == value for column, value in ((p.c.source, source), (p.c.host_id, host)) if value is not None]
 
 
@@ -89,7 +89,7 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
         from_clause = p.join(h, h.c.host_id == p.c.host_id)
         sort_keys = {"hostname": h.c.hostname, "arch": p.c.arch, "source": p.c.source,
                      "asset_no": literal(None), "owners": literal(None)}
-        searchable = [h.c.hostname, h.c.host_id, p.c.arch, p.c.source, p.c.version]
+        searchable = [h.c.hostname, p.c.arch, p.c.source, p.c.version]
         with self._conn() as connection:
             if linked_assets:
                 assets = _linked_asset_rows(linked_assets, connection.dialect.name)
@@ -98,8 +98,7 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
                 sort_keys["owners"] = func.trim(assets.c.primary_owner + literal(" ") + assets.c.secondary_owner)
                 searchable.extend((assets.c.asset_no, assets.c.primary_owner, assets.c.secondary_owner))
             if q:
-                pattern = f"%{escape_like(q.lower())}%"
-                match.append(or_(*(func.lower(field).like(pattern, escape="\\") for field in searchable)))
+                match.append(found_in(q, *searchable, number=p.c.host_id))
             totals = select(func.count(), func.count(distinct(p.c.host_id))).select_from(from_clause).where(*match)
             total, host_count = connection.execute(totals).one()
             key = func.nullif(func.lower(sort_keys[sort]), "")

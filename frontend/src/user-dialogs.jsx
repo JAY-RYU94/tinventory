@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ActionFormDialog, CopyButton, FormField, FormMessage, useDraft } from "./form-controls";
+import { findHosts } from "./host-groups";
 import { number, roleLabel } from "./labels";
 import { errMsg, isAdminSession, session } from "./session";
 import { fmtClock, timeEl } from "./time";
@@ -109,12 +110,8 @@ const SHOWN = 200;
 export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialog }) {
   const [selected, setSelected] = useState(() => new Set(initialIds));
   const [search, setSearch] = useState("");
-  const term = search.trim().toLowerCase();
   const assigned = new Set(initialIds);
-  // ID 는 무작위 16진수라 한가운데까지 찾으면 db1 같은 이름에 다른 서버가 걸린다
-  const found = hosts.filter((host) => host.host_id.toLowerCase().startsWith(term)
-      || [host.hostname, host.asset_no, ...(host.ips || [])].join(" ").toLowerCase().includes(term))
-    .sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
+  const found = findHosts(hosts, search).sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
   const columns = [
     { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
     { title: "변경자", render: (row) => row.actor_name },

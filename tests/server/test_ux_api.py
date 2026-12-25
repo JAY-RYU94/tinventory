@@ -254,7 +254,7 @@ def test_software_without_filters_is_unchanged_apart_from_the_filter_echo(seeded
 
 @pytest.mark.parametrize("needle, expected", [
     ("web01", {"web01"}),                                                        # 호스트명
-    ("BRAVO", {"db01"}),                                                         # 호스트 ID — 대소문자 무시
+    ("ID-BRAVO", {"db01"}),                                                      # 호스트 ID 의 앞부분 — 대소문자 무시
     ("rocky", {"db01"}),                                                         # OS 이름
     ("ast-0001", {"web01"}),                                                     # 자산번호 — annotate 로 붙는 열이라 annotate 뒤에 걸러야 한다
     ("LAB.example", {"db01"}),                                                   # 도메인 — 마찬가지
@@ -357,7 +357,7 @@ def test_hosts_csv_neutralizes_formulas_in_agent_and_admin_controlled_columns(cl
 
 @pytest.mark.parametrize("needle, expected", [
     ("web01", {"web01"}),                                                        # 호스트명
-    ("CHARLIE-3", {"cache01"}),                                                  # 호스트 ID — 대소문자 무시
+    ("ID-CHARLIE", {"cache01"}),                                                 # 호스트 ID 의 앞부분 — 대소문자 무시
     ("ast-0002", {"db01"}),                                                      # 자산번호 — annotate 뒤에 붙는 열
     ("ast-", {"web01", "db01"}),
     ("b01", {"web01", "db01"}),                                                  # 호스트명 일부 — 4대 중 둘
