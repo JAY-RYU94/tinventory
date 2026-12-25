@@ -53,7 +53,7 @@ public class HttpsTransportTests
     }
 
     [Theory]     // 클라이언트 인증서가 만료되면 nginx 가 400 을 준다. 인증서를 바꾸면 풀리므로 밀린 것까지 버리면 안 된다
-    [InlineData("<html><title>400 The SSL certificate error</title></html>")] [InlineData("{\"message\":\"Bad Request\"}")] [InlineData("")]
+    [InlineData("<html><title>400 The SSL certificate error</title></html>")] [InlineData("{\"message\":\"Bad Request\"}")] [InlineData("{\"detail\":[\"blocked\"]}")] [InlineData("")]
     public void A_400_from_something_in_front_of_the_server_does_not_throw_the_snapshot_away(string page)
     {
         var error = Fails(FakeHttp.Status(400, page));
