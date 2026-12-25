@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { AdminNote } from "./form-controls";
+import { useLatest } from "./latest";
 import { adminOnlyReason, errMsg } from "./session";
 import { GridBody, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
@@ -103,7 +104,8 @@ export function ReportsList({ initial, load, columns, create }) {
   const [rows, setRows] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
-  const refresh = () => load().then(setRows, setFailure);
+  const show = useLatest(setRows);
+  const refresh = () => show(load()).catch(setFailure);
   async function generate() {
     setBusy(true);
     setFailure(null);

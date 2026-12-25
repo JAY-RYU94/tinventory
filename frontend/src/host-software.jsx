@@ -15,7 +15,7 @@ import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
 
 const softwareOptions = {
-  fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table",
+  fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table", rowKey: tupleKey,
   ariaLabel: "설치 소프트웨어 및 승인·취약점 상태", caption: "설치 소프트웨어",
 };
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
