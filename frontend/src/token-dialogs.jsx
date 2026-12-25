@@ -73,7 +73,8 @@ export function RevokeEnrolledDialog({ enrolledWith, scopedRequired, submit, ...
     <div className="full">
       <p>{configured ? "설정에 적은 등록 토큰" : "이 등록 토큰"}으로 등록한 {servers(enrolled)}의 토큰을 {configured ? "" : "등록 토큰과 함께 "}회수합니다. 회수하면 되돌릴 수 없습니다.</p>
       <ul className="effects">
-        <ServersStop count={enrolled} />
+        {!configured && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.</li>}
+        {enrolled !== 0 && <ServersStop count={enrolled} />}
         {!scopedRequired && !configured && <SharersStop />}
         {configured && <li>설정에 적은 토큰은 그대로입니다. 샜다면 SWINV_INGEST_TOKENS 를 새 값으로 바꾸고 관리 서버를 다시 시작하세요.</li>}
       </ul>
