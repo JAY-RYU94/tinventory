@@ -10,8 +10,8 @@ const preapprovalFields = [
   ["arch", "아키텍처", 32, "미기록이면 비워 두세요"], ["version", "버전", 256, "예: 1.2.3"],
 ];
 
-export function PreapprovalDialog({ item, opener, onClose, submit }) {
-  return <ActionFormDialog title="중앙 사전 허용 등록" opener={opener} onClose={onClose} label="사전 허용 등록"
+export function PreapprovalDialog({ item, opener, onClose, submit, reread }) {
+  return <ActionFormDialog title="중앙 사전 허용 등록" opener={opener} onClose={onClose} reread={reread} label="사전 허용 등록"
     submit={(data) => {
       const rule = Object.fromEntries([...data].map(([key, value]) => [key, value.trim()]));
       const blank = preapprovalFields.filter(([key]) => key !== "arch" && !rule[key]).map(([, label]) => label);
@@ -25,9 +25,9 @@ export function PreapprovalDialog({ item, opener, onClose, submit }) {
   </ActionFormDialog>;
 }
 
-export function ClassificationDialog({ product, saved, lastChange, opener, onClose, submit }) {
+export function ClassificationDialog({ product, saved, lastChange, opener, onClose, submit, reread }) {
   const current = saved || { ...product, evidence: product.classification_evidence };
-  return <ActionFormDialog title={`${product.product_name || product.name} 분류`} opener={opener} onClose={onClose}
+  return <ActionFormDialog title={`${product.product_name || product.name} 분류`} opener={opener} onClose={onClose} reread={reread}
     label="분류 저장" submit={(data) => {
       const evidence = data.get("evidence").trim();
       if (!evidence) throw new Error("관리자 분류 근거를 입력하세요.");

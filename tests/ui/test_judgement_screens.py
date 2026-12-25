@@ -333,6 +333,34 @@ def test_a_change_made_meanwhile_is_shown_and_the_input_is_kept(site, opened, pr
     assert (match["status"], match["evidence"]) == ("not_affected", NOTE)
 
 
+def test_a_lost_answer_is_settled_by_the_page_once_the_window_is_closed(site, opened, product):
+    """저장됐는데 답만 잃으면 창에는 실패로 보인다. 닫은 뒤의 화면까지 그대로면 '영향 없음'으로 정한 것을 '영향 확인'으로 읽는다."""
+    def closed_after_failure() -> None:
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+        page.keyboard.press("Escape")
+
+    page = opened()
+    page.on("dialog", lambda question: question.accept())               # 쓰던 근거를 지우고 닫는다
+    page.route(re.compile("/v1/vulnerabilities/matches"), lambda route: (route.fetch(), route.abort()))
+    dialog = edit(page, product.name)
+    dialog.get_by_label("판정", exact=True).select_option(label="영향 없음 판정")
+    save(dialog)
+    closed_after_failure()
+    expect(card(page, product.name)).to_contain_text("영향 없음 판정")
+    card(page, product.name).get_by_role("button", name="자동 판정으로 되돌리기").click()
+    page.get_by_role("dialog").get_by_role("button", name="자동 판정으로 되돌리기").click()
+    closed_after_failure()
+    expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
+
+    dialog = edit(page, product.name)
+    dialog.get_by_label("판정", exact=True).select_option(label="영향 없음 판정")
+    save(dialog)
+    expect(dialog.get_by_role("alert")).to_be_visible()
+    page.route(f"**/v1/vulnerabilities/{product.cve}*", lambda route: route.abort())    # 아직 끊겨 있다
+    page.keyboard.press("Escape")
+    expect(page.locator(".feedback")).to_contain_text("화면을 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
+
+
 def test_a_conflict_does_not_change_what_was_left_as_it_was(site, opened, product):
     """근거만 고치던 창의 판정이 다른 사람의 것으로 바뀌면, 다시 저장할 때 내 근거가 반대되는 판정에 붙는다."""
     site.judge(site.judge_token, product.cve, product.name, "affected_confirmed", affected_versions=["1.0", "1.1"])

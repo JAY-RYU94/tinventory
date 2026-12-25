@@ -221,6 +221,51 @@ def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
     assert hash_query(page) == {"q": ["CorpCalc"]}
 
 
+def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(office, make_page):
+    """저장됐는데 답만 잃으면 창에는 실패로 보인다. 닫은 뒤의 목록까지 그대로면 모든 호스트에 허용한 것을 모른다."""
+    def lose(answer: str) -> None:
+        page.get_by_role("dialog").get_by_role("button", name=answer).click()
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+        page.keyboard.press("Escape")
+
+    page = make_page(token(office, "alice"))
+    page.on("dialog", lambda question: question.accept())             # 쓰던 근거를 지우고 닫는다
+    for address in ("**/v1/software-preapprovals", "**/v1/software-products/classification"):
+        page.route(address, lambda route: (route.fetch(), route.abort()))
+    office.install("lost1", unclassified("CorpSketch"), unclassified("CorpDraft"), sources=("win_registry",))
+    open_route(page, office.base, f"{UNAPPROVED}?host=lost1&sort=name")
+    expect(unapproved(page)).to_have_count(2)
+    page.get_by_role("button", name="CorpDraft 분류 편집", exact=True).click()
+    page.get_by_role("dialog").get_by_label("분류", exact=True).select_option("업무용 앱")
+    page.get_by_role("dialog").get_by_label("관리자 분류 근거").fill("설계팀이 쓰는 앱입니다.")
+    lose("분류 저장")
+    expect(unapproved(page).first.locator("td").nth(4)).to_have_text("업무용 앱")
+    page.get_by_role("button", name=re.compile("^CorpDraft .* 사전 허용$")).click()
+    lose("사전 허용 등록")
+    expect(unapproved(page)).to_have_count(1)
+
+    open_route(page, office.base, "#/business-apps/allowlist?q=CorpLost")
+    page.get_by_role("button", name="사전 허용 등록").click()
+    for label, value in (("패키지명", "CorpLost"), ("출처", "dpkg"), ("버전", "1.0")):
+        page.get_by_role("dialog").get_by_label(label, exact=True).fill(value)
+    lose("사전 허용 등록")
+    expect(page.locator("tbody tr")).to_contain_text("CorpLost")
+
+    open_route(page, office.base, "#/hosts/lost1?section=software")
+    sketch = page.locator("tbody tr", has_text="CorpSketch")
+    allow = sketch.get_by_role("button", name=re.compile("중앙 사전 허용$"))
+    page.route("**/software-summary", lambda route: route.abort(), times=1)
+    allow.click()
+    with page.expect_event("requestfailed", lambda request: "software-summary" in request.url):
+        lose("사전 허용 등록")
+    settle(page)
+    expect(allow).to_be_focused()                                     # 창을 닫을 때도 끊겨 있으면 보던 화면을 그대로 둔다
+    allow.click()
+    lose("사전 허용 등록")
+    expect(sketch).to_contain_text("중앙 사전 허용")
+    expect(allow).to_have_count(0)
+
+
 def test_the_notice_names_the_version_that_was_registered(office, make_page):
     """창에서 버전을 고쳐 등록했는데 행의 버전을 허용했다고 하면, 그 버전은 계속 막혀 있는 줄 모른다."""
     page = make_page(token(office, "alice"))

@@ -326,6 +326,19 @@ def test_a_request_handled_meanwhile_is_shown_and_the_reason_is_kept(desk, make_
     assert desk.request(desk.single)["status"] == "rejected"
 
 
+@pytest.mark.parametrize("screen", ["batch", "request"])
+def test_a_decision_whose_answer_was_lost_is_not_blamed_on_someone_else(desk, make_page, screen):
+    """처리됐는데 답만 잃으면 창에는 실패로 보인다. 뒤의 화면까지 그대로면 이미 반려한 요청을 다시 처리하려 한다."""
+    page = opened(desk, make_page, "alice", batch_route(desk, desk.single) if screen == "batch" else f"#/sw-requests/{desk.single}")
+    page.route("**/actions", lambda route: (route.fetch(), route.abort()))
+    page.get_by_role("button", name=re.compile("반려$")).click()
+    dialog_of(page).get_by_label("반려 사유").fill("다른 제품으로 표준화했습니다.")
+    dialog_of(page).get_by_role("button", name="반려").click()
+    expect(dialog_of(page).get_by_role("alert")).to_have_text("답을 받지 못했지만 요청은 처리됐습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 창을 닫으세요.")
+    expect(page.locator("#app")).to_contain_text("반려")
+    assert desk.request(desk.single)["status"] == "rejected"
+
+
 def test_a_request_that_is_not_accepted_says_why_and_keeps_the_purpose(desk, make_page):
     purpose = "구매팀 회의록을 적는 데 씁니다."
     page = opened(desk, make_page, "kim", "#/hosts/app1?section=software")

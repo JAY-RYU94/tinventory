@@ -104,7 +104,6 @@ function Changes({ title, outcome }) {
 const importRows = (mode, { rows }, options) =>
   api("/v1/assets/import", { method: "POST", body: JSON.stringify({ mode, rows, ...options }) });
 const refusalOf = (failure) => failure.status === 413 ? "파일이 커서 서버가 받지 못했습니다. 행을 나눠 여러 번 올려 주세요." : errMsg(failure);
-const isUnanswered = (failure) => failure.status === 0 || failure.status >= 500;
 
 // onClose 에는 저장한 결과를 넘긴다: "saved", 답을 듣지 못했으면 "unknown", 저장하지 않았으면 빈 값
 export function AssetCsvImportDialog({ opener, onClose }) {
@@ -126,7 +125,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
       const read = await reading.current;
       if (mine === turn.current) setFile(read);
       next = { plan: await importRows(method, read, { dry_run: true }) };
-    } catch (failure) { next = { error: refusalOf(failure), again: isUnanswered(failure) }; }
+    } catch (failure) { next = { error: refusalOf(failure), again: failure.unanswered }; }
     if (mine === turn.current) setCheck(next);
   }
 
@@ -141,7 +140,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
     setBusy(true);
     try { setResult(await importRows(mode, file)); }
     catch (failure) {
-      const again = isUnanswered(failure);
+      const again = failure.unanswered;
       if (again) unanswered.current = true;
       setCheck({ again, error: refusalOf(failure) + (again ? " 저장됐는지 알 수 없습니다. '다시 확인'을 눌러 남은 변경이 있는지 보세요." : "") });
     } finally { setBusy(false); }

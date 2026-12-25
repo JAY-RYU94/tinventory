@@ -76,11 +76,12 @@ function useDecisions(initial, path, admins, onDecided) {
     try {
       setSubject(await api(`${path}/actions`, { method: "POST", body: JSON.stringify({ action, ...revisions, ...payload }) }));
     } catch (failure) {
-      if (failure.status !== 409) throw failure;
+      if (failure.status !== 409 && !failure.unanswered) throw failure;
       const latest = await api(path).catch(() => { throw failure; });
       setSubject(latest);
       if (pick(latest, ids).every((item, index) => item.revision === chosen[index].revision)) throw failure;
-      throw new Error("그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.");
+      throw new Error(failure.unanswered ? "답을 받지 못했지만 요청은 처리됐습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 창을 닫으세요."
+        : "그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.");
     }
     setDialog(null);
     setDecided([opener, opener.closest("tr")?.querySelector("a")]);

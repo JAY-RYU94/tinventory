@@ -42,7 +42,8 @@ function softwareColumns(hostId, refresh) {
         {row.approval_until && <span className="batch-item-sub">{timeEl(row.approval_until)}까지</span>}
         {canPreapprove && row.version && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
-          onClick={({ currentTarget }) => registerPreapproval(currentTarget, () => refresh(currentTarget), row)}>사전 허용</button>}
+          onClick={({ currentTarget }) => registerPreapproval(currentTarget, {
+            onSaved: () => refresh(currentTarget), reread: () => refresh(currentTarget, () => {}) }, row)}>사전 허용</button>}
       </> },
     { title: "요청 상태", cls: "software-request-state", sort: (row) => row.request_status,
       render: (row) => {
@@ -91,12 +92,13 @@ export function HostSoftware({
     setLimitMessage("");
   }
   // 사전 허용이 바꾸는 것은 이 목록뿐이다. 화면을 다시 그리면 고른 항목과 정렬, 다른 칸에 쓰던 글이 사라진다.
-  async function refresh(opener) {
+  // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 등록하지 못한 창을 닫을 때는 그대로 둔다.
+  async function refresh(opener, onFail = reload) {
     const name = opener.closest("tr").querySelector("a"), table = opener.closest("[role=region]");
     let items;
     try { ({ items } = await api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
     catch {
-      if (opener.isConnected) reload();
+      if (opener.isConnected) onFail();
       return;
     }
     const requestable = new Map(items.filter(requestableSoftware).map((row) => [tupleKey(row), row]));

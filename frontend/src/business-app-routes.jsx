@@ -118,10 +118,10 @@ async function viewUnapproved(q) {
   ];
   const actionColumn = (refresh, notify) => ({ title: "작업", render: (row) => <span className="row-actions">
     {row.version && <button type="button" aria-label={`${row.name} ${row.version} 사전 허용`}
-      onClick={(event) => registerPreapproval(event.currentTarget, (registered) => {
+      onClick={(event) => registerPreapproval(event.currentTarget, { reread: refresh, onSaved: (registered) => {
         notify(`${registered.name} ${registered.version}을(를) 모든 호스트에 허용했습니다.`);
         refresh();
-      }, row)}>사전 허용</button>}
+      } }, row)}>사전 허용</button>}
     {row.category === "needs_review" && <button type="button" aria-label={`${row.name} 분류 편집`}
       onClick={(event) => editClassification(row, event.currentTarget, refresh, notify)}>분류 편집</button>}
   </span> });
@@ -245,11 +245,11 @@ async function viewPreapprovals(q, alive) {
   };
   const initialResult = await load(initial);
   if (alive() && initialResult.page !== initial.page) replaceQuery(path, { ...initial, page: initialResult.page });
-  const actions = ({ resetSearch, notify }) => isAdminSession() && <button type="button" className="primary" onClick={(event) =>
-    registerPreapproval(event.currentTarget, () => {
+  const actions = ({ refresh, resetSearch, notify }) => isAdminSession() && <button type="button" className="primary" onClick={(event) =>
+    registerPreapproval(event.currentTarget, { reread: refresh, onSaved: () => {
       notify("중앙 허용 목록에 등록했습니다.");
       resetSearch();
-    })}>사전 허용 등록</button>;
+    } })}>사전 허용 등록</button>;
   return <BusinessAppList documentTitle="중앙 허용 목록" tab={allowlistTab} frame={{ title: "중앙 허용 목록", actions, countUnit: "건" }}
     initial={initial} initialResult={initialResult} load={load} sortControl={serverSortControl(columns)}
     columns={(refresh, notify) => isAdminSession() ? [...columns, actionColumn(refresh, notify)] : columns}

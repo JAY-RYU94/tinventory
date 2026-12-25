@@ -61,9 +61,9 @@ export function openHostRequest(hostId, hostname, assetNo, items, opener, onClea
     }} />);
 }
 
-export function registerPreapproval(opener, onSaved, item = {}) {
+export function registerPreapproval(opener, { onSaved, reread }, item = {}) {
   let registered; // 창에서 값을 고칠 수 있어 item 과 다를 수 있다
-  showDialog(<PreapprovalDialog item={item} opener={opener}
+  showDialog(<PreapprovalDialog item={item} opener={opener} reread={reread}
     onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(registered); }}
     submit={(payload) => { registered = payload; return api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) }); }} />);
 }
@@ -77,7 +77,7 @@ export async function editClassification(product, opener, refresh, notify) {
     const [saved, [latest]] = await Promise.all([
       api(`/v1/software-products/classification?${productQuery(product)}`), classificationHistory(product)]);
     if (!opener.isConnected) return;
-    showDialog(<ClassificationDialog product={product} saved={saved} opener={opener} onClose={closeDialog}
+    showDialog(<ClassificationDialog product={product} saved={saved} opener={opener} onClose={closeDialog} reread={refresh}
       lastChange={latest ? `${latest.changed_by_name} · ${fmtTime(latest.changed_at)}` : ""}
       submit={async (payload) => {
         await api("/v1/software-products/classification", { method: "PUT", body: JSON.stringify(payload) });
