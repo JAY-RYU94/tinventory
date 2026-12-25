@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 
 from swinventory.common.models import HardwareInfo
-from swinventory.server.api.csvutil import csv_response, unguarded
+from swinventory.server.api.csvutil import encode_csv, unguarded
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer
@@ -188,7 +188,8 @@ def test_columns_that_are_not_in_the_file_keep_their_values_and_blank_cells_clea
 
 @pytest.mark.parametrize("text", ["=1+1", "'=1+1", "''=1+1", "'", "''", "'가", "+82-10", "-", "@팀", "\t탭", "\r", "'\t", "", "a=1", " =1", "첫째\n=둘째", "'첫째\n=둘째"])
 def test_formula_guard_can_be_undone_exactly(text):
-    cell = next(iter(csv.DictReader(io.StringIO(csv_response([{"값": text, "끝": "."}], ["값", "끝"], "x.csv").body.decode("utf-8-sig"), newline=""))))["값"]
+    exported = b"".join(encode_csv([{"값": text, "끝": "."}], ["값", "끝"])).decode("utf-8-sig")
+    cell = next(csv.DictReader(io.StringIO(exported, newline="")))["값"]
     assert not cell.startswith(("=", "+", "-", "@", "\t", "\r")) and unguarded(cell) == text
 
 

@@ -4,10 +4,10 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from time import sleep
-from typing import Any, Collection, Literal
+from typing import Any, Collection, Iterator, Literal
 
 from sqlalchemy import (
-    Column, ColumnElement, Connection, Integer, String, and_, asc, case, delete, desc, distinct, exists, func, insert, or_, select, true, tuple_, update,
+    Column, ColumnElement, Connection, Integer, Select, String, and_, asc, case, delete, desc, distinct, exists, func, insert, or_, select, true, tuple_, update,
 )
 
 from swinventory.common.net import bind_exposure
@@ -19,7 +19,7 @@ from swinventory.server.repo.errors import DeadlockError, retry_once_on
 from swinventory.server.repo.hosts import EventSort, HostRepository
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, table_of, upsert
+from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, read_all, table_of, upsert
 
 # 호스트에 딸린 표. 외래 키에서 뽑으므로 표를 더해도 삭제에서 빠지지 않는다. 참조하는 쪽이 앞에 온다.
 _OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables) for column in table.columns
@@ -271,18 +271,30 @@ class SqlHostMethods(SqlMethods, HostRepository):
             where.append(one_of(e.c.host_id, host_ids))
         return where
 
-    def list_events(self, host_id: str | None = None, event_type: str | None = None,
-                    since: str | None = None, limit: int | None = 100, offset: int = 0, *, until: str | None = None,
-                    host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
-                    direction: Direction = "desc") -> list[dict[str, Any]]:
+    @classmethod
+    def _events(cls, host_id: str | None, event_type: str | None, since: str | None, until: str | None, host_ids: Collection[str] | None,
+                sort: EventSort, direction: Direction) -> Select:
         e, h = S.change_events, S.hosts
         turn = asc if direction == "asc" else desc
         order = ([turn(e.c.occurred_at), turn(e.c.id)] if sort == "occurred_at" else
                  [turn(h.c.hostname if sort == "hostname" else e.c[sort]), e.c.occurred_at.desc(), e.c.id.desc()])
-        q = (select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id))
-             .where(*self._event_filters(host_id, event_type, since, until, host_ids)).order_by(*order).limit(limit).offset(offset))
+        return (select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id))
+                .where(*cls._event_filters(host_id, event_type, since, until, host_ids)).order_by(*order))
+
+    def list_events(self, host_id: str | None = None, event_type: str | None = None,
+                    since: str | None = None, limit: int = 100, offset: int = 0, *, until: str | None = None,
+                    host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
+                    direction: Direction = "desc") -> list[dict[str, Any]]:
+        stmt = self._events(host_id, event_type, since, until, host_ids, sort, direction).limit(limit).offset(offset)
         with self._conn() as c:
-            return [{**row, "detail": json.loads(row["detail"])} for row in c.execute(q).mappings()]
+            return [{**row, "detail": json.loads(row["detail"])} for row in c.execute(stmt).mappings()]
+
+    def every_event(self, host_id: str | None = None, event_type: str | None = None, since: str | None = None, *,
+                    until: str | None = None, host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
+                    direction: Direction = "desc") -> Iterator[dict[str, Any]]:
+        with self._conn() as c:
+            for row in read_all(c, self._events(host_id, event_type, since, until, host_ids, sort, direction)):
+                yield {**row, "detail": json.loads(row["detail"])}
 
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
                      since: str | None = None, *, until: str | None = None, host_ids: Collection[str] | None = None) -> int:

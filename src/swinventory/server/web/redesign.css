@@ -6,12 +6,12 @@
 .request-modes { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; border: 0; }
 .request-modes legend { margin-bottom: 8px; font-size: 14px; }
 .form .request-modes label { flex: 1 1 145px; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); cursor: pointer; }
-.form .request-modes label:has(:checked) { border-color: var(--accent); background: var(--selected); }
+.form .request-modes label:has(:checked) { border-color: var(--accent); background: var(--selected); color: var(--text); }
 .request-modes input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .request-modes strong, .request-modes small { display: block; }
 .request-modes strong { color: var(--text); font-size: 14px; }
 .request-modes small { margin-top: 2px; }
-.item-reasons label { display: grid; gap: 4px; margin: 10px 0; }
+.item-reasons label { display: grid; gap: 4px; margin: 10px 0; overflow-wrap: anywhere; }
 .item-reasons textarea { width: 100%; }
 .central-permission { color: var(--accent); font-weight: 550; }
 button.inline-permission { display: block; margin-top: 3px; font-size: 12px; }

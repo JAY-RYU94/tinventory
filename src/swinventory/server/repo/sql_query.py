@@ -4,10 +4,10 @@ from __future__ import annotations
 import functools
 import ipaddress
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import CTE, JSON, ColumnElement, Connection, String, Table, column, func, literal, select
+from sqlalchemy import CTE, JSON, ColumnElement, Connection, Select, String, Table, column, func, literal, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.compiler import compiles
@@ -55,6 +55,13 @@ def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]
 
 def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def read_all(conn: Connection, stmt: Select) -> Iterator[dict[str, Any]]:
+    """모든 행을 조금씩 읽는다. 이력처럼 계속 쌓이는 표나 서버와 패키지 수만큼 늘어나는 결과를 한꺼번에 읽으면 메모리가 모자란다."""
+    if conn.dialect.name == "postgresql":  # 커서로 읽으면 앞쪽 일부만 빨리 주는 계획을 고른다. 여기서는 끝까지 읽는다
+        conn.execute(text("SET LOCAL cursor_tuple_fraction = 1"))
+    yield from map(dict, conn.execute(stmt, execution_options={"yield_per": 1000}).mappings())
 
 
 def as_dicts(rows: Result) -> list[dict]:

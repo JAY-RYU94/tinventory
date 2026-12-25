@@ -211,7 +211,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access))
     token_directory = TokenDirectory(accounts.tokens)
-    include_router(tokens_api.build_router(accounts, token_directory, access))
+    include_router(tokens_api.build_router(accounts, token_directory, access, settings.require_scoped_ingest))
     asset_service = AssetService(repo)
     summaries = [VulnerabilitySection(repo), ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused), JobSection(jobs, schedules),
                  FeedSection(repo)]

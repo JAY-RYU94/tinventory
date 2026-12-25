@@ -114,9 +114,13 @@ export function UserList({ initialRows, initial }) {
         <GridSearch label="사용자 검색" placeholder="ID 검색" value={criteria.q} onChange={(q) => filter({ q })} />
         <GridSelect label="상태" ariaLabel="계정 상태" value={criteria.state} onChange={(state) => filter({ state })} options={STATE_OPTIONS} />
       </>}
-      beforeRows={(shown) => shown.some((user) => user.locked_until) && <div className="notice">
-        잠긴 계정은 비밀번호나 인증 코드를 여러 번 틀린 곳에서 적힌 시각까지 로그인할 수 없습니다. 급하면 '권한·계정 변경'에서 비밀번호를 초기화하면 바로 풀립니다.
-      </div>} />
+      beforeRows={(shown) => {
+        const locked = shown.filter((user) => user.locked_until);
+        return locked.length > 0 && <div className="notice">
+          잠긴 계정은 비밀번호나 인증 코드를 여러 번 틀려, 적힌 시각까지 로그인하거나 비밀번호를 바꾸지 못할 수 있습니다.{
+            locked.some((user) => user.id !== session.userId) && " 급하면 '권한·계정 변경'에서 비밀번호를 초기화하면 바로 풀립니다."}
+        </div>;
+      }} />
     {feedback}
   </div>;
 }

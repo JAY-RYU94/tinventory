@@ -220,7 +220,7 @@ def test_common_records_fit_the_screen_in_two_lines(server, make_page, width):
 def test_a_row_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, make_page, width):
     """어디서 잘리는지는 글자의 폭과 열의 너비가 정한다. 잘린 칸이 있는 행에는 반드시 펼치는 단추가 있어야 한다."""
     letters = [letter * count for letter in "W가r" for count in (4, 10, 14, 18, 26, 34)]
-    words = letters + ["8" * count + "-" * rest for count in range(10, 37) for rest in range(4)]       # 폭이 2px 쯤씩 다르다
+    words = letters + ["w" + "8" * count + "-" * rest for count in range(10, 37) for rest in range(4)]       # 폭이 2px 쯤씩 다르다. 숫자만 길면 ID 로 보고 앞만 적는다
     who, tag = f"rows-{width}", {"team": "a"}
     server.write(*(AuditedChange("host.tags", "host", "h", {}, {"team": word}) for word in words), *(AuditedChange("host.tags", "host", "h", {}, {"TEAM" * 6: word}) for word in letters),
                  AuditedChange("host.tags", "host", "both", {}, {"note": "설명 " * 60, "n" * 64: "v" * 256}), actor=Actor("session", "u7", who))
@@ -345,6 +345,20 @@ def test_a_target_is_found_by_the_name_people_know(server, make_page):
     rows(page).get_by_role("link", name="이 대상의 기록").click()
     expect(rows(page)).to_have_count(2)                              # 지운 서버의 지난 기록도 이어서 본다
     expect(page.locator(".chip")).to_contain_text("대상 f00df00d")
+
+
+def test_a_search_for_a_word_only_the_table_uses_says_how_to_find_it(server, make_page):
+    """기록에는 password, admin 으로 남고 표에는 비밀번호, 관리자로 보인다. 없다고만 하면 그런 변경이 없었던 줄 안다."""
+    server.write(AuditedChange("user.update", "user", "u-reset", {}, {"password": "초기화"}))
+    page = make_page()
+    open_route(page, server.base, "#/audit?target_id=u-reset")
+    expect(rows(page).first).to_contain_text("비밀번호")
+    search = page.get_by_label("대상·내용 검색", exact=True)
+    search.fill("비밀번호")
+    expect(page.locator("#app .empty")).to_have_text(
+        "조건에 맞는 감사 기록이 없습니다. '비밀번호', '관리자'처럼 표에서 바꿔 보여 주는 말로는 찾지 못합니다. 동작이나 대상을 골라 찾으세요.")
+    search.fill("초기화")
+    expect(rows(page)).to_have_count(1)
 
 
 def test_a_target_leads_to_everything_that_happened_to_it(server, make_page):

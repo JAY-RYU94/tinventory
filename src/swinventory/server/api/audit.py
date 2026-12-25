@@ -27,8 +27,8 @@ def build_router(repo: AuditRepository, access: Access) -> APIRouter:
         where = {"q": q, "actor": actor, "action": action, "target_type": target_type, "target_id": target_id,
                  "since": parse_time(since, "since"), "until": parse_time(until, "until")}
         if fmt == "csv":
-            _, rows = repo.list_audit(**where, limit=None)
-            return csv_response([{**row, "detail": json.dumps(row["detail"], ensure_ascii=False)} for row in rows], _CSV, "audit.csv")
+            rows = ({**row, "detail": json.dumps(row["detail"], ensure_ascii=False)} for row in repo.every_audit(**where))
+            return csv_response(rows, _CSV, "audit.csv")
         total, items = repo.list_audit(**where, offset=(page - 1) * page_size, limit=page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
