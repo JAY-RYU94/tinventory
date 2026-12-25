@@ -47,11 +47,11 @@ class SqlSettingMethods(SqlMethods, SettingRepository):
         with self._conn(write=True) as c:
             return c.execute(delete(S.reports).where(S.reports.c.id == report_id)).rowcount > 0
 
-    def list_reports(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_reports(self) -> list[dict[str, Any]]:
         r = S.reports
         with self._conn() as c:
             rows = c.execute(select(r.c.id, r.c.created_at, r.c.model, r.c.prompt_tokens, r.c.completion_tokens)
-                             .order_by(r.c.id.desc()).limit(limit)).mappings().all()
+                             .order_by(r.c.id.desc())).mappings().all()
         return [dict(x) for x in rows]
 
     def get_report(self, report_id: int) -> dict[str, Any] | None:
