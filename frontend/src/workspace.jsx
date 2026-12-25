@@ -191,8 +191,9 @@ export function updateWorkspace(patch) {
   state = { ...state, ...(patch.view ? { dialog: null } : {}), ...patch };
   flushSync(() => root.render(<Workspace {...state} />));
 }
-export const showDialog = (dialog) => updateWorkspace({ dialog });
-export const closeDialog = () => showDialog(null);
+// 창은 하나씩 연다. 열려 있는 동안 또 여는 것은 늦게 온 답이라 버린다. 창에서 다음 창으로 이어 가려면 먼저 닫는다.
+export const showDialog = (dialog) => { if (!state.dialog) updateWorkspace({ dialog }); };
+export const closeDialog = () => updateWorkspace({ dialog: null });
 
 export function mountWorkspace(container) {
   root = createRoot(container);

@@ -37,11 +37,11 @@ export function UserList({ initialRows, initial }) {
     setCriteria(next);
     replaceQuery("#/users", { ...next, q: next.q.trim() });
   }
-  // 바꾼 것은 이미 저장됐으므로, 목록을 다시 읽지 못한 것을 저장의 실패로 보이지 않게 한다.
+  // 바꾼 것은 이미 저장됐다. 임시 비밀번호를 보여 주는 창은 이 답을 기다리지 않고, 목록을 읽지 못해도 저장의 실패로 보이지 않게 한다.
   async function finish(notice) {
-    if (notice) notify(notice);
+    notify(notice);
     try { setRows(await loadUserList()); }
-    catch (failure) { notify(errMsg(failure, "목록을 새로 불러오지 못했습니다"), "alert"); }
+    catch (failure) { notify(`${notice} 목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"); }
   }
   const send = (method, path, body) => api(`/v1/users${path}`, { method, ...(body && { body: JSON.stringify(body) }) });
 
@@ -50,31 +50,31 @@ export function UserList({ initialRows, initial }) {
   }
   function create(opener) {
     let created;
-    open(NewUserDialog, opener, { ...draftProps("new-user", { username: "", role: "read" }), assignScope: () => assignScope(created, opener),
+    open(NewUserDialog, opener, { ...draftProps("new-user", { username: "", role: "read" }), assignScope: (from) => assignScope(created, opener, from),
       submit: async (values) => {
         created = await send("POST", "", values);
-        await finish(`${created.username} 사용자를 생성했습니다.`);
+        finish(`${created.username} 사용자를 생성했습니다.`);
         return created;
       } });
   }
   function edit(user, opener) {
     open(EditUserDialog, opener, { ...draftProps(`user:${user.id}`, { role: user.role, active: user.active }), user,
-      assignScope: () => assignScope(user, opener),
+      assignScope: (from) => assignScope(user, opener, from),
       submit: async (values) => {
         await send("PATCH", `/${enc(user.id)}`, values);
-        await finish(`${user.username} 계정을 변경했습니다.`);
+        finish(`${user.username} 계정을 변경했습니다.`);
       } });
   }
-  async function assignScope(user, opener) {
-    try {
-      const path = `/v1/software-request-scopes/${enc(user.id)}`;
-      const [hosts, scope, history] = await Promise.all([api("/v1/hosts"), api(path), api(`${path}/history`)]);
-      if (!opener.isConnected) return;
-      open(ScopeDialog, opener, { user, hosts, initialIds: scope.host_ids, history, submit: async (host_ids) => {
-        await api(path, { method: "PUT", body: JSON.stringify({ host_ids }) });
-        notify(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
-      } });
-    } catch (failure) { notify(errMsg(failure), "alert"); }
+  // from 은 누른 단추다. 사용자를 만들거나 바꾼 창에서 이어 가는 것이면 그 창에 있고, 기다리는 동안 닫혔으면 열지 않는다.
+  async function assignScope(user, opener, from = opener) {
+    const path = `/v1/software-request-scopes/${enc(user.id)}`;
+    const [hosts, scope, history] = await Promise.all([api("/v1/hosts"), api(path), api(`${path}/history`)]);
+    if (!from.isConnected) return;
+    if (from !== opener) closeDialog();
+    open(ScopeDialog, opener, { user, hosts, initialIds: scope.host_ids, history, submit: async (host_ids) => {
+      await api(path, { method: "PUT", body: JSON.stringify({ host_ids }) });
+      notify(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
+    } });
   }
   const endLogins = (user, opener) => open(EndLoginsDialog, opener, { user, submit: async () => {
     const { ended } = await send("DELETE", `/${enc(user.id)}/sessions`);
@@ -94,7 +94,8 @@ export function UserList({ initialRows, initial }) {
       const mine = user.id === session.userId; // 본인의 로그인과 다중 인증은 내 계정에서 다룬다
       return <span className="row-actions">
         <button type="button" disabled={!!loginOnly} title={loginOnly} onClick={(event) => edit(user, event.currentTarget)}>권한·계정 변경</button>
-        {user.role === "request" && isAdminSession() && <button type="button" onClick={(event) => assignScope(user, event.currentTarget)}>요청 호스트 범위</button>}
+        {user.role === "request" && isAdminSession() && <button type="button"
+          onClick={(event) => assignScope(user, event.currentTarget).catch((failure) => notify(errMsg(failure), "alert"))}>요청 호스트 범위</button>}
         {user.active && !mine && <button type="button" onClick={(event) => endLogins(user, event.currentTarget)}>로그인 끝내기</button>}
         {user.mfa_enabled && !mine && <button type="button" disabled={!!loginOnly} title={loginOnly}
           onClick={(event) => resetMfa(user, event.currentTarget)}>다중 인증 초기화</button>}
