@@ -35,6 +35,10 @@ const columns = [
   { title: "바뀐 내용", cls: "audit-change", render: changeCell },
 ];
 
+const NOTHING = "조건에 맞는 감사 기록이 없습니다.";
+// 기록에는 password, admin 으로 남는다. 없다고만 하면 그런 변경이 없었던 줄 안다.
+const NOT_FOUND = `${NOTHING} '비밀번호', '관리자'처럼 표에서 바꿔 보여 주는 말로는 찾지 못합니다. 동작이나 대상을 골라 찾으세요.`;
+
 // 화면과 CSV 가 함께 쓰는 조건. 종료일은 그날이 다 들어가도록 다음 날 0시 전까지로 보낸다.
 const conditions = ({ q, actor, action, target_type, target_id, since, until }) => ({
   q, actor, action, target_type, target_id, since: since && localMidnightUtc(since), until: until && localMidnightUtc(until, 1),
@@ -66,7 +70,7 @@ export async function viewAudit(_, q) {
     columns={columns} pageSize={PAGE_SIZE}
     options={{ ariaLabel: "감사 기록 목록", wrapClass: "audit-table", renderExpanded: wholeEntry }}
     search={{ label: "대상·내용 검색", placeholder: "대상 이름·ID, 바뀐 내용" }}
-    emptyMessage={nothingInPeriod("조건에 맞는 감사 기록이 없습니다.")}
+    emptyMessage={(criteria) => nothingInPeriod(criteria.q ? NOT_FOUND : NOTHING)(criteria)}
     download={(criteria) => download(`/v1/audit?${withFormat(queryOf(conditions(criteria)))}`, "audit.csv")}
     filters={(criteria, go, apply, { rows }) => {
       const choose = (patch) => go({ ...patch, page: 1 });
