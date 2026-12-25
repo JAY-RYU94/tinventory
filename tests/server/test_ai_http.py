@@ -230,9 +230,9 @@ def test_a_name_lookup_that_hangs_ends_at_the_time_limit(connect, monkeypatch):
 def test_the_second_attempt_shares_the_time_limit(connect):
     """max_tokens 를 거부하는 모델에는 이름을 바꿔 다시 묻는다. 두 번을 합쳐 제한 시간 안에 끝나야 한다."""
     refused = http({"error": {"message": "Unsupported parameter: use 'max_completion_tokens' instead."}}, "400 Bad Request")
-    with AiServer(refused, WHOLE, delay=1.5) as server:
-        with pytest.raises(LlmError, match="2.5초 안에"):
-            ask(server, timeout=2.5)
+    with AiServer(refused, WHOLE, delay=3) as server:  # 한 번은 제한 시간 안에, 두 번은 밖에 있다. 바쁜 컴퓨터에서도 그렇게 넉넉히 둔다
+        with pytest.raises(LlmError, match="5초 안에"):
+            ask(server, timeout=5)
         assert len(server.requests) == 2
 
 
