@@ -225,6 +225,13 @@ def test_one_unreadable_secret_does_not_stop_the_others(repo, clock, capsys, sec
     assert kept["extra_headers"][0]["value_enc"] == lost and SecretBox(NEW).decrypt(kept["api_key_enc"]) == "sk-live-key"
 
 
+def test_damaged_ai_settings_do_not_stop_the_other_secrets(repo, clock, capsys, secrets_under_old_key):
+    repo.set_setting("ai_config", "{깨진 설정", "2026-11-05T00:00:00.000000Z")
+    status, counts, message = _rotate(repo, clock, ROTATED, capsys)
+    assert (status, counts) == (1, {"reencrypted": 2, "unreadable": 1, "previous_key_tokens": 0}) and "AI 연결 설정" in message
+    assert repo.get_setting("ai_config") == "{깨진 설정"
+
+
 def test_ai_settings_saved_during_the_rotation_are_not_overwritten(repo, clock, capsys, monkeypatch, secrets_under_old_key):
     replace, saved = repo.replace_setting, []
 
