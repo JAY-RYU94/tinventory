@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from swinventory.server.services.approval import RENEWAL_WINDOW
 from tests.server.approvals import product
+from tests.server.conftest import dpkg
 from tests.ui.approval_site import catch_up, past_office, token
 from tests.ui.browser import expect, open_route
 from tests.ui.site import serving
@@ -105,6 +106,27 @@ def test_an_approval_that_would_end_before_the_current_one_is_stopped_in_the_for
     assert field.evaluate("el => el.validity.rangeUnderflow")
     expect(dialog).to_be_visible()
     assert office.request(request["id"])["status"] == "reviewing"
+
+
+def test_a_renewal_approved_together_with_a_first_request_explains_both(office, make_page):
+    """새로 승인하는 것도 '갱신은 그때부터 이어집니다'라고만 적으면, 지금 승인이 끝나야 쓸 수 있는 줄 안다."""
+    until = ends(office, "CorpDesk")
+    office.install("app1", dpkg("CorpDesk", "1.0"), dpkg("CorpNotes", "2.0"), dpkg("CorpDraw", "3.0"))
+    office.classify("CorpDraw")
+    batch = office.submit("kim", "app1", DESK, product("CorpDraw", "3.0")).json()
+    for item in batch["items"]:
+        office.assign(item["id"])
+    page = open_page(office, make_page, "alice", f"#/sw-requests/batches/{batch['id']}")
+    page.get_by_role("button", name="현재 처리할 수 있는 요청 모두 선택").click()
+    page.get_by_role("button", name="선택한 요청 승인").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text(f"지금 승인은 늦어도 {until:%Y-%m-%d %H:%M}에 끝나고, 갱신은 저마다 끝나는 때부터 이어집니다. 새로 승인하는 것은 바로 쓸 수 있습니다.")
+    dialog.get_by_label("승인 사유").fill("함께 승인합니다.")
+    dialog.get_by_role("button", name="끝난 뒤 30일").click()
+    dialog.get_by_role("button", name="승인", exact=True).click()
+    expect(dialog).to_have_count(0)
+    starts = {row["name"]: datetime.fromisoformat(row["approvals"][-1]["valid_from"]) for row in (office.request(item["id"]) for item in batch["items"])}
+    assert abs(starts["CorpDesk"] - until) < timedelta(seconds=1) and starts["CorpDraw"] < until - timedelta(days=10)
 
 
 def test_the_first_approval_still_counts_from_now(office, make_page):

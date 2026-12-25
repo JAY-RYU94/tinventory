@@ -61,9 +61,10 @@ export function openHostRequest(hostId, hostname, assetNo, items, opener, onClea
 }
 
 export function registerPreapproval(opener, onSaved, item = {}) {
+  let registered; // 창에서 값을 고칠 수 있어 item 과 다를 수 있다
   showDialog(<PreapprovalDialog item={item} opener={opener}
-    onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(); }}
-    submit={(payload) => api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) })} />);
+    onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(registered); }}
+    submit={(payload) => { registered = payload; return api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) }); }} />);
 }
 
 const productQuery = ({ source, name, arch }) => new URLSearchParams({ source, name, arch });
