@@ -19,7 +19,7 @@ function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emp
   </>}>
     {error || notice}
     {!error && <HostGroups entries={orderGroups(entries, sort)} {...groups} emptyMessage={emptyMessage}
-      renderGroup={({ items }) => <SortableGrid columns={columns} rows={items} />} />}
+      renderGroup={({ items }, open, opened) => opened && <SortableGrid columns={columns} rows={items} />} />}
   </GridFrame>;
 }
 
