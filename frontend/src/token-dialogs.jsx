@@ -31,8 +31,10 @@ function useEnrolled(id) {
 const servers = (count) => count == null ? "서버" : `서버 ${number(count)}대`;
 const ServersStop = ({ count }) => <li>{servers(count)}는 다시 등록할 때까지 수집 결과를 보내지 못합니다. 그동안 모은 것은 그 서버에 남아 있다가 다시 등록하면 전송됩니다.
   다시 등록하려면 등록 토큰으로 {enrollLink}의 설치 명령을 실행하세요.</li>;
+// 호스트에 고정하지 않은 토큰의 수집도 받는 관리 서버(scopedRequired 가 아님)에서만 있을 수 있다. 몇 대인지는 알 수 없다.
+const SharersStop = () => <li>전용 토큰으로 바꾸지 않고 이 등록 토큰을 그대로 쓰는 서버가 있으면 그 서버도 수집 결과를 보내지 못합니다.</li>;
 
-export function RevokeDialog({ tokens, submit, ...dialog }) {
+export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
   const installer = tokens.length === 1 && isEnrollment(tokens[0]) ? tokens[0] : null;
   const enrolled = useEnrolled(installer?.id);
   const [together, setTogether] = useState(false);
@@ -52,6 +54,7 @@ export function RevokeDialog({ tokens, submit, ...dialog }) {
       <p>회수하면 되돌릴 수 없습니다.</p>
       <ul className="effects">
         {live.some(isEnrollment) && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.{!stopping && " 이미 등록한 서버는 계속 보고합니다."}</li>}
+        {!scopedRequired && live.some(isEnrollment) && <SharersStop />}
         {stopping && <ServersStop count={together ? enrolled : hosts} />}
         {live.some((token) => token.role !== "ingest") && <li>이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.</li>}
         {tokens.some((token) => token.alert === "key_changed") && <li>키가 바뀌어 쓸 수 없는 토큰입니다. 회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.</li>}
@@ -61,7 +64,7 @@ export function RevokeDialog({ tokens, submit, ...dialog }) {
   </ActionFormDialog>;
 }
 
-export function RevokeEnrolledDialog({ enrolledWith, submit, ...dialog }) {
+export function RevokeEnrolledDialog({ enrolledWith, scopedRequired, submit, ...dialog }) {
   const enrolled = useEnrolled(enrolledWith);
   const configured = enrolledWith === CONFIGURED;
   return <ActionFormDialog title="함께 등록한 서버의 토큰 회수" label="회수" danger {...dialog} submit={() => submit({ enrolled_with: enrolledWith })}>
@@ -69,6 +72,7 @@ export function RevokeEnrolledDialog({ enrolledWith, submit, ...dialog }) {
       <p>{configured ? "설정에 적은 등록 토큰" : "이 등록 토큰"}으로 등록한 {servers(enrolled)}의 토큰을 {configured ? "" : "등록 토큰과 함께 "}회수합니다. 회수하면 되돌릴 수 없습니다.</p>
       <ul className="effects">
         <ServersStop count={enrolled} />
+        {!scopedRequired && !configured && <SharersStop />}
         {configured && <li>설정에 적은 토큰은 그대로입니다. 샜다면 SWINV_INGEST_TOKENS 를 새 값으로 바꾸고 관리 서버를 다시 시작하세요.</li>}
       </ul>
     </div>
@@ -79,7 +83,7 @@ const MEANING = {
   read: "서버·소프트웨어·네트워크 정보를 조회합니다.",
   admin: "설정 변경과 데이터 삭제를 포함한 관리 작업을 합니다. 계정을 바꾸는 일은 이 토큰으로 할 수 없습니다.",
   host: "이 호스트의 수집 정보만 보낼 수 있습니다.",
-  enrollment: "여러 서버를 등록하는 데 쓰는 등록 토큰입니다. 설치하면서 서버마다 전용 수집 토큰으로 바뀌며, 이 토큰으로 수집 정보를 보내지는 않습니다.",
+  enrollment: "여러 서버를 등록하는 데 쓰는 등록 토큰입니다. 설치하면서 서버마다 전용 수집 토큰으로 바뀝니다.",
 };
 const HOURS = [["24", "1일"], ["168", "7일"], ["720", "30일"], ["custom", "직접 입력"]];
 export const NEW_TOKEN = { name: "", role: "read", owner: "", hostId: "", hours: "", custom: "24" };
@@ -92,7 +96,7 @@ const Issued = ({ token, role }) => <div className="full">
     : <>API 요청의 <code>Authorization</code> 머리글에 <code>Bearer 토큰</code> 으로 넣습니다.</>}</p>
 </div>;
 
-export function IssueTokenDialog({ users, initial, remember, submit, ...dialog }) {
+export function IssueTokenDialog({ users, scopedRequired, initial, remember, submit, ...dialog }) {
   const [draft, change] = useDraft(initial, remember);
   const loginOnly = loginOnlyReason();
   const owners = users.filter((user) => user.active && user.role !== "request"); // 요청자는 지정된 호스트만 보므로 조회 토큰을 가질 수 없다
@@ -120,7 +124,8 @@ export function IssueTokenDialog({ users, initial, remember, submit, ...dialog }
       <select required value={draft.owner} onChange={(event) => change({ owner: event.target.value, role: role === "admin" && !mayAdminister(event.target.value) ? "read" : role })}>
         <option value="">사용자 선택</option>{owners.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
       </select></FormField>}
-    <p className="hint full">{MEANING[ingest ? (hostId ? "host" : "enrollment") : role]}</p>
+    <p className="hint full">{MEANING[ingest ? (hostId ? "host" : "enrollment") : role]}{ingest && !hostId && scopedRequired
+      && " 이 토큰으로는 수집 정보를 보낼 수 없습니다."}</p>
     <FormField label="만료 기간" hint={!hours ? "회수할 때까지 쓸 수 있습니다." : duration >= 1 && duration <= 720 ? `${fmtTime(Date.now() + duration * 3600000)} 에 만료됩니다.` : "유효 시간은 1~720시간입니다."}>
       <select value={hours} onChange={(event) => change({ hours: event.target.value })}>
         {[...(hostId ? [["", "만료 없음"]] : []), ...HOURS].map(([value, label]) => <option key={value} value={value}>{label}</option>)}

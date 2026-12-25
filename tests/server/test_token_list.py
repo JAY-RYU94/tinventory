@@ -14,8 +14,8 @@ OLD_KEY, NEW_KEY = "first-signing-key-" + "o" * 40, "second-signing-key-" + "n" 
 pytestmark = pytest.mark.usefixtures("quick_passwords")
 
 
-def start(repo, clock, key=OLD_KEY):
-    settings = ApiSettings(ingest_tokens=(STATIC["ingest"],), read_tokens=(STATIC["read"],), admin_tokens=(STATIC["admin"],), require_scoped_ingest=True)
+def start(repo, clock, key=OLD_KEY, scoped=True):
+    settings = ApiSettings(ingest_tokens=(STATIC["ingest"],), read_tokens=(STATIC["read"],), admin_tokens=(STATIC["admin"],), require_scoped_ingest=scoped)
     return TestClient(create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": key}), client=("192.0.2.7", 40000))
 
 
@@ -118,6 +118,15 @@ def test_pages_cover_every_token_once(client, clock):
 @pytest.mark.parametrize("query", [{"status": "모름"}, {"role": "root"}, {"alert": "soon"}, {"sort": "token_hash"}, {"direction": "up"}, {"page": 0}, {"page_size": 201}, {"q": "x" * 201}])
 def test_unknown_conditions_are_refused(client, query):
     assert client.get("/v1/tokens", headers=ADMIN, params=query).status_code == 422
+
+
+@pytest.mark.parametrize("scoped, answer", [(True, 403), (False, 200)])
+def test_the_list_says_whether_enrollment_tokens_may_report_themselves(repo, clock, scoped, answer):
+    """회수하면 무엇이 멈추는지는 이 설정에 달렸다."""
+    client = start(repo, clock, scoped=scoped)
+    shared = bearer(issue(client, "10월 설치", expires_hours=1)["access_token"])
+    assert listing(client)["scoped_required"] is scoped
+    assert report(client, shared, clock, "h1").status_code == answer
 
 
 def test_logins_are_not_listed_as_tokens(client):

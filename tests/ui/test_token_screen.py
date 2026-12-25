@@ -22,6 +22,7 @@ from tests.ui.test_ui_ux import ROW_METRICS_JS, rows_over_two_lines
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
 CURRENT, PREVIOUS, LOST = (f"ui-{name}-signing-key-" + "x" * 40 for name in ("current", "previous", "lost"))
 FLEET = 60          # 한 쪽(50개)을 넘긴다
+ONLY_ENROLLS = "이 토큰으로는 수집 정보를 보낼 수 없습니다."
 
 
 @dataclass
@@ -423,7 +424,8 @@ def test_a_token_someone_else_revoked_meanwhile_is_not_an_error(server, make_pag
 
 
 STOPS = {"installs": "더 이상 서버를 등록할 수 없습니다.", "programs": "이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.", "servers": "다시 등록할 때까지 수집 결과를 보내지 못합니다.",
-         "nothing": "이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.", "for good": "회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다."}
+         "nothing": "이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.", "for good": "회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.",
+         "sharers": "전용 토큰으로 바꾸지 않고 이 등록 토큰을 그대로 쓰는 서버가 있으면 그 서버도 수집 결과를 보내지 못합니다."}
 
 
 @pytest.mark.parametrize("name, expected", [("DB 서버", {"servers"}), ("10월 설치", {"installs"}), ("옛 서버", {"nothing"}), ("키를 잃은 서버", {"nothing", "for good"}), ("개인 토큰", {"programs"})])
@@ -454,6 +456,37 @@ def test_the_dialog_never_says_that_a_server_it_stops_goes_on(server, make_page)
     expect(dialog(page)).to_contain_text(STOPS["installs"])
     expect(dialog(page)).to_contain_text("서버 1대는 " + STOPS["servers"])
     expect(dialog(page)).not_to_contain_text("계속 보고합니다")
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_servers_that_use_the_enrollment_token_itself_are_mentioned_where_they_can_exist(tmp_path, make_page, scoped):
+    """SWINV_REQUIRE_SCOPED_INGEST 를 끄고 --no-enroll 로 설치하면 등록 토큰으로 수집한다. 그런 서버가 몇 대인지는 관리 서버도 모른다."""
+    with running_accounts(tmp_path, require_scoped_ingest=scoped) as accounts:
+        site = TokenSite(accounts.base, {})
+        shared = site.issue("함께 쓰는 토큰", expires_hours=24)
+        site.enroll("own-01", shared["access_token"])
+        site.enroll("env-01")
+        assert site.report("direct-01", shared["access_token"]) is not scoped
+        page = make_page()
+        form = issue_dialog(page, site.base)
+        form.get_by_label("발급 권한").select_option("ingest")
+        expect(form).to_contain_text("여러 서버를 등록하는 데 쓰는 등록 토큰입니다.")
+        assert (ONLY_ENROLLS in form.inner_text()) is scoped
+        form.get_by_role("button", name="취소").click()
+
+        def mentioned(query: str, revoke: str) -> bool:
+            open_route(page, site.base, "#/tokens?" + query)
+            page.get_by_role("button", name=revoke, exact=True).click()
+            said = dialog(page).inner_text()
+            dialog(page).get_by_role("button", name="취소").click()
+            return STOPS["sharers"] in said
+
+        assert mentioned("q=" + quote("함께 쓰는 토큰"), "회수") is not scoped
+        assert mentioned("enrolled_with=" + shared["id"], "모두 회수") is not scoped
+        assert not mentioned("enrolled_with=env", "모두 회수"), "설정에 적은 토큰은 회수되지 않는다"
+        assert not mentioned("q=own-01", "회수"), "그 서버만 쓰는 토큰이다"
+        call(site.base, "/v1/tokens/revoke", method="POST", body={"enrolled_with": shared["id"]})
+        assert not site.report("direct-01", shared["access_token"])
 
 
 def test_servers_enrolled_with_the_configured_token_can_be_found_and_revoked(server, make_page):
@@ -530,7 +563,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     form.get_by_label("발급 권한").select_option("ingest")
     expect(form.get_by_label("토큰 사용자")).to_have_count(0)
     expect(form).to_contain_text("비우면 여러 서버를 등록하는 등록 토큰이 됩니다.")
-    expect(form).to_contain_text("이 토큰으로 수집 정보를 보내지는 않습니다.")
+    expect(form).to_contain_text(ONLY_ENROLLS)
     expires = form.get_by_label("만료 기간")
     expect(expires.locator("option")).to_have_text(["1일", "7일", "30일", "직접 입력"])
     expect(expires).to_have_value("24")
@@ -561,6 +594,7 @@ def test_a_token_for_one_host_does_not_expire_unless_asked(server, make_page):
     expect(expires.locator("option")).to_have_text(["만료 없음", "1일", "7일", "30일", "직접 입력"])
     expect(expires).to_have_value("")
     expect(form).to_contain_text("이 호스트의 수집 정보만 보낼 수 있습니다.")
+    expect(form).not_to_contain_text(ONLY_ENROLLS)
     form.get_by_role("button", name="토큰 발급").click()
     token = issued(page)
     assert server.report("fixed-01", token) and not server.report("fixed-02", token)
