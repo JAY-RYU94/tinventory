@@ -12,7 +12,7 @@
  },
  "limits": {
   "depth": 20, "folders": 50000, "folder_entries": 1000000, "lockfiles": 2000, "file_bytes": 8388608, "file_entries": 50000, "packages": 50000, "seconds": 60,
-  "area_lockfiles": 200, "area_seconds": 10
+  "area_folders": 5000, "area_lockfiles": 200, "area_seconds": 10
  },
  "cases": [
   {
