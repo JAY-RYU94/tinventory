@@ -96,7 +96,7 @@ const Issued = ({ token, role, hostId }) => <div className="full">
   <textarea readOnly rows={5} aria-label="발급한 토큰" value={token} onFocus={(event) => event.target.select()} />
   <CopyButton autoFocus className="primary" text={token} label="토큰 복사" />
   <p className="hint">{role === "ingest" ? <>대상 서버에 이 토큰 한 줄만 든 파일을 만들고 {enrollLink}의 설치 명령을 실행하세요.
-    {hostId && " 이 서버가 쓰던 토큰이 있으면 먼저 회수하세요. 유효한 토큰이 저장된 서버에서는 설치 명령이 새 토큰을 쓰지 않습니다."}</>
+    {hostId && " 이 서버가 이미 전용 토큰을 쓰고 있으면 먼저 그것을 회수하세요. 유효한 전용 토큰이 저장된 서버에서는 설치 명령이 새 토큰을 쓰지 않습니다."}</>
     : <>API 요청의 <code>Authorization</code> 머리글에 <code>Bearer 토큰</code> 으로 넣습니다.</>}</p>
 </div>;
 
