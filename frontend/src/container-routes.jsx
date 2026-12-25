@@ -42,7 +42,7 @@ async function clustersView() {
     ["이미지", summary.image_count, "종료된 컨테이너의 이미지 제외", "#/containers/images"],
   ];
   const columns = [
-    { title: "클러스터", icon: "containers", sort: (x) => x.name,
+    { title: "클러스터", icon: "containers", cls: "long-name", sort: (x) => x.name,
       render: (x) => <a href={`#/containers/clusters/${enc(x.cluster_id || "unknown")}`}>{x.name}</a> },
     { title: "API 서버", mono: true, sort: (x) => x.api_servers[0] || null, render: (x) => x.api_servers.join(", ") || "-" },
     { title: "버전", mono: true, sort: (x) => x.versions[0] || null, render: (x) => <>

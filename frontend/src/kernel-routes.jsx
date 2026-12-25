@@ -51,7 +51,7 @@ export async function viewKernels(_, q) {
   const columns = [
     hostColumn, ...assetCols,
     { title: "OS 계열", sort: (r) => r.platform, render: platformCell },
-    { title: "배포판 / 제품·버전", cls: "kernel-distribution", sort: (r) => `${r.os_name || ""} ${r.os_version || ""}`, render: distributionCell },
+    { title: "배포판 / 제품·버전", cls: "kernel-distribution long-name", sort: (r) => `${r.os_name || ""} ${r.os_version || ""}`, render: distributionCell },
     { title: "실행 중 커널", mono: true, sort: (r) => r.running, render: (r) => r.running },
     { title: "설치된 최신 커널", mono: true, sort: (r) => r.latest_installed, render: (r) => r.latest_installed },
     { title: "하한선", mono: true, sort: (r) => r.min_kernel, render: (r) => r.min_kernel || "-" },
