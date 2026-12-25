@@ -133,7 +133,7 @@ async function hostDetail(hostId, q) {
         <dt>커널 하한선</dt><dd>{kernel.min_kernel && <><span className="mono">{kernel.min_kernel}</span> <span className="muted">({ruleName(kernel.kernel_rule)} 기준)</span> </>}
           {complianceState(kernel.compliant, kernel.kernel_rule, host.os_family)}</dd>
         <dt>재부팅</dt><dd>{rebootState(kernel.reboot_required)}
-          {kernel.reboot_required === null && <div className="hint">실행 중인 커널이 설치 목록에 없거나 재부팅 표시를 읽지 못했습니다.</div>}</dd>
+          {kernel.reboot_required === null && <div className="hint">실행 중인 커널의 패키지를 찾지 못했거나 재부팅 표시를 읽지 못했습니다.</div>}</dd>
         <dt>설치된 커널</dt><dd className="mono">{data.kernels.map((entry) => <div key={entry.version}>{entry.version}{entry.is_running ? " ← 실행 중" : ""}</div>)}</dd>
       </dl> : <span className="muted">커널 정보 없음</span>}</div>
     </div>
