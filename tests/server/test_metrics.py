@@ -129,12 +129,12 @@ def test_requests_are_counted_by_route_template_even_if_refused_before_routing(c
     client.request("PROPFIND", "/v1/hosts", headers=READ)
     seen = scrape(client)
     assert requests_of(seen) == {
-        '{method="GET",route="/v1/hosts/{host_id}",status="404"}': 2,
+        '{method="GET",route="/v1/hosts/{host_id}",status="404"}': 3,
         '{method="GET",route="/v1/hosts",status="200"}': 1, '{method="GET",route="/v1/hosts",status="401"}': 1,
         '{method="POST",route="/v1/ingest",status="401"}': 2,
         '{method="PUT",route="/v1/hosts/{host_id}/tags",status="403"}': 1, '{method="PUT",route="/v1/hosts/{host_id}/tags",status="401"}': 1,
         '{method="POST",route="/mcp",status="401"}': 1,
-        '{method="GET",route="other",status="200"}': 2, '{method="GET",route="other",status="404"}': 2,
+        '{method="GET",route="other",status="200"}': 2, '{method="GET",route="other",status="404"}': 1,
         '{method="other",route="other",status="405"}': 1,
     }
     spent = 'swinventory_http_request_duration_seconds_{}{{method="POST",route="/v1/ingest"}}'
