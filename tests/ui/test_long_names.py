@@ -13,7 +13,7 @@ from tests.ui.fleet import assert_usable, running_fleet
 
 CLUSTER = "b2" * 32
 NAME = "w" * 255        # 띄어쓰기도 붙임표도 없어 줄을 바꿀 자리가 없다
-APPS = [{"source": "win_registry", "name": letter * 512, "arch": "x" * 32, "version": "7" * 256} for letter in "ab"]
+APPS = [{"source": "win_registry", "name": letter * 512, "arch": "x" * 32, "version": "7" * 256} for letter in "abc"]
 
 
 @pytest.fixture(scope="module")
@@ -71,6 +71,8 @@ def test_a_long_software_name_does_not_widen_the_request_form(fleet, make_page, 
     page.get_by_role("button", name="현재 화면에 보이는 항목 선택").click()
     page.get_by_role("button", name="선택 항목 승인 요청").click()
     dialog = page.get_by_role("dialog")
-    expect(dialog).to_contain_text("b" * 512)
+    dialog.get_by_role("radio", name="SW별로 신청").check()
+    dialog.get_by_text("SW별 사유 입력 (선택)", exact=True).click()
+    expect(dialog.get_by_role("textbox", name="개별 사유")).to_have_count(2)
     assert dialog.evaluate("(el) => el.scrollWidth - el.clientWidth") <= 0
     assert_usable(page)
