@@ -200,6 +200,15 @@ def test_hostile_and_endless_texts_stay_inside_the_screen(tmp_path, make_page, w
 
 # --- 태그·설치 목록 ---
 
+def test_the_tag_box_does_not_touch_the_history_below_it(fleet, make_page):
+    """맞붙으면 태그 칸과 그 아래의 표가 한 상자로 보인다."""
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/healthy")
+    tags = page.locator("form").filter(has=page.locator("textarea[name=tags]")).bounding_box()
+    history = page.get_by_role("region", name="최근 변경 이력", exact=True).bounding_box()
+    assert history["y"] - (tags["y"] + tags["height"]) >= 8
+
+
 def test_a_tag_written_twice_is_pointed_out(tmp_path, make_page):
     """하나만 남기고 저장했다고 하면, 적은 것이 사라진 줄 모른다."""
     with running_fleet(tmp_path) as fleet:

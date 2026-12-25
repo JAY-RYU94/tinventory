@@ -16,11 +16,10 @@
    가로로는 조금이라도 보이면 브라우저가 옮기지 않아 40px 을 더 비운다. */
 .table-wrap > .scroll {
   max-width: 100%; overflow: auto;
-  scroll-padding: var(--grid-heading-height) 40px 0 calc(var(--pinned-width, 0px) + 40px);
+  scroll-padding: calc(var(--grid-heading-height) + 6px) 40px 0 calc(var(--pinned-width, 0px) + 40px);
 }
 .table-wrap > .scroll:focus-visible { outline-offset: -2px; }
-/* 글쇠로 옮긴 초점이 고정 머리글에 덮이지 않게 한다 */
-.table-wrap > .scroll.tall { max-height: 75vh; scroll-padding-block-start: calc(var(--grid-heading-height) + 6px); }
+.table-wrap > .scroll.tall { max-height: 75vh; }
 .data-grid { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .grid-fixed { table-layout: fixed; }
 .grid-cell {

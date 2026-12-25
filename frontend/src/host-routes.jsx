@@ -198,7 +198,7 @@ function HostTags({ initial, save }) {
     catch (err) { setMessage({ error: errMsg(err, "저장 실패") }); }
     finally { setBusy(false); }
   }
-  return <section>
+  return <section className="inventory-section">
     <h2>태그 (소유팀·환경 등)</h2>
     <form className="panel" onSubmit={submit}>
       <AdminNote />
