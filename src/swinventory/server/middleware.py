@@ -214,7 +214,7 @@ class TrustedProxyMiddleware(HttpMiddleware):
 
 class RejectNulMiddleware(HttpMiddleware):
     """경로·쿼리에 NUL(%00)이 있으면 400. PostgreSQL 은 NUL 이 든 문자열 파라미터를 거부해 500 이 되고,
-    입력 하나하나를 라우트마다 정제하기보다 경계에서 한 번에 막는 편이 빠짐이 없다."""
+    입력 하나하나를 라우트마다 정제하기보다 경계에서 한 번에 막는 편이 빠짐이 없다. 경로에는 줄바꿈도 받지 않는다."""
 
     async def handle(self, request: Request, receive: Receive, send: Send) -> None:
         target = request.scope.get("raw_path", b"") + b"?" + request.scope.get("query_string", b"")
