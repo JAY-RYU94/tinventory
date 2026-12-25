@@ -207,6 +207,17 @@ def test_the_guide_covers_the_token_exchange_and_enrolling_again(open_enroll):
     expect(again).to_contain_text("sysprep /generalize")
 
 
+def test_the_guide_upgrades_without_the_token_file_it_had_the_user_delete(open_enroll):
+    """등록이 끝나면 토큰 파일을 지우게 한다. 그 파일을 가리키는 명령은 다시 실행해도 파일이 없어 끝난다."""
+    page = open_enroll()
+    again = page.locator("details", has_text="이미 등록한 서버")
+    again.locator("summary").click()
+    upgrade = again.get_by_role("listitem").filter(has_text="새 버전으로 바꿀 때")
+    expect(upgrade).to_contain_text("빼고 실행합니다")
+    for command, option in zip(page.locator(".enroll-grid pre.cmd").all(), upgrade.locator("code").all_inner_texts(), strict=True):
+        expect(command).to_contain_text(f" {option} ")      # 명령에 있는 글자 그대로여야 찾아서 뺄 수 있다
+
+
 def test_a_reader_is_told_to_ask_an_administrator_for_the_token(open_enroll):
     page = open_enroll(token=RD)
     expect(page.get_by_role("region", name="등록 순서")).to_contain_text("관리자에게 등록 토큰을 요청")
