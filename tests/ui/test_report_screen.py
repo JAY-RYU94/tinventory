@@ -160,9 +160,14 @@ def test_a_failure_the_settings_can_mend_leads_to_them(site, make_page, scheme, 
     assert_usable(page)
 
 
-def test_a_failure_that_has_nothing_to_do_with_the_settings_does_not_send_people_there(site, make_page):
-    busy = "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."
-    expect(generate(make_page(ADM), site, status=429, json={"detail": busy})).to_have_text(busy)
+def test_a_report_still_being_made_is_waited_for_instead_of_made_again(site, make_page):
+    """답을 잃은 리포트를 서버가 아직 만드는 동안 다시 누르면 429 가 온다. 끝난 뒤 다시 시도하라고만 하면 같은 것을 또 만든다."""
+    page, reports, busy = make_page(ADM), call(site.base, "/v1/reports"), "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."
+    alert = generate(page, site, status=429, json={"detail": busy})
+    expect(alert).to_have_text(f"{busy} 다시 만들기 전에 생성 이력을 확인하세요. 새로 고침")      # 설정과 관계없는 실패라 설정으로 보내지 않는다
+    page.route("**/v1/reports", lambda route: route.fulfill(json=[{**reports[0], "id": reports[0]["id"] + 1}, *reports]))
+    alert.get_by_role("button", name="새로 고침").click()
+    expect(page.locator("tbody tr")).to_have_count(len(reports) + 1)
 
 
 def test_a_report_whose_answer_was_lost_is_looked_for_before_making_another(site, make_page):
