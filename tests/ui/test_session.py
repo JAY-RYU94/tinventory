@@ -60,14 +60,36 @@ def test_logging_out_before_the_login_could_be_read_still_says_what_is_left(site
     expect(page.locator(".login > .error")).to_have_text(NOT_ENDED)
 
 
-def test_an_issued_token_that_could_not_be_revoked_is_named_as_a_token(site, make_page, personal):
+@pytest.fixture
+def issued(site, personal) -> str:
     owner = call(site.base, "/v1/auth/me", personal)["user_id"]
-    issued = call(site.base, "/v1/tokens", personal, "POST", {"name": "logout-check", "role": "read", "user_id": owner, "expires_hours": 1})
-    page = make_page(token=issued["access_token"])
+    return call(site.base, "/v1/tokens", personal, "POST", {"name": "logout-check", "role": "read", "user_id": owner, "expires_hours": 1})["access_token"]
+
+
+def test_an_issued_token_that_could_not_be_revoked_is_named_as_a_token(site, make_page, issued):
+    page = make_page(token=issued)
     open_route(page, site.base, "#/hosts")
     page.route("**/v1/auth/logout", lambda route: route.abort())
+    page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="로그아웃").click()
     expect(page.locator(".login > .error")).to_have_text(NOT_REVOKED)
+
+
+def test_logging_out_with_an_issued_token_asks_first_because_it_revokes_the_token(site, make_page, issued):
+    """토큰을 붙여 넣어 화면을 잠깐 본 사람이, 그 토큰을 쓰는 프로그램까지 끊는 줄 모르고 누른다."""
+    page = make_page(token=issued)
+    open_route(page, site.base, "#/hosts")
+    asked = []
+    page.once("dialog", lambda dialog: (asked.append(dialog.message), dialog.dismiss()))
+    page.get_by_role("button", name="로그아웃").click()
+    assert "이 토큰이 회수되어" in asked[0] and "이 탭을 닫으세요" in asked[0]
+    expect(page.get_by_role("button", name="로그아웃")).to_be_enabled()
+    assert call(site.base, "/v1/auth/me", issued)["kind"] == "api"
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.locator(".login")).to_be_visible()
+    with pytest.raises(HTTPError, match="401"):
+        call(site.base, "/v1/auth/me", issued)
 
 
 def test_a_shared_token_has_nothing_left_on_the_server(site, make_page):
@@ -88,6 +110,24 @@ def test_logging_out_of_a_login_that_already_ended_is_not_an_error(site, make_pa
     page.get_by_role("button", name="로그아웃").click()
     expect(page.locator(".login")).to_be_visible()
     expect(page.locator(".login > .error")).to_have_count(0)
+
+
+def test_a_late_answer_to_logging_out_does_not_end_the_next_login(site, make_page):
+    sign_in(site.base, "quick-successor", "read")
+    page = make_page(token=sign_in(site.base, "quick-leaver", "read"))
+    open_route(page, site.base, "#/hosts")
+    held = []
+    page.route("**/v1/auth/logout", held.append)
+    page.get_by_role("button", name="로그아웃").click()
+    page.route("**/v1/kernels*", lambda route: route.fulfill(status=401, json={"detail": "invalid token"}))      # 다른 요청이 먼저 로그인이 끝난 것을 안다
+    page.get_by_role("link", name="커널", exact=True).click()
+    page.unroute("**/v1/kernels*")
+    log_in(page, "quick-successor", PASSWORD)
+    expect(page.locator("#role")).to_have_text("조회 전용")
+    held.pop().continue_()
+    page.wait_for_timeout(300)
+    expect(page.locator("#role")).to_have_text("조회 전용")
+    assert page.evaluate(TOKEN_IN_TAB)
 
 
 def test_a_screen_opened_while_the_login_is_being_read_still_knows_who_it_is(site, make_page, personal):

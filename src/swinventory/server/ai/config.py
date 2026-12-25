@@ -92,19 +92,10 @@ class AiSettingsIn(SettingUpdate, AiConnection):
         return value
 
     @model_validator(mode="after")
-    def _unique_bounded_headers(self) -> "AiSettingsIn":
-        if self.extra_headers is None:
-            return self
-        seen: set[str] = set()
-        total = 0
-        for item in self.extra_headers:
-            key = item.name.casefold()
-            if key in seen:
-                raise ValueError("헤더 이름은 대소문자를 구분하지 않고 중복될 수 없습니다")
-            seen.add(key)
-            total += len(item.name) + (len(item.value) if item.value is not None else 0)
-        if total > _MAX_HEADER_TOTAL:
-            raise ValueError("추가 헤더 전체 크기는 16 KiB 이하여야 합니다")
+    def _unique_headers(self) -> "AiSettingsIn":
+        names = [item.name.casefold() for item in self.extra_headers or ()]
+        if len(set(names)) < len(names):
+            raise ValueError("헤더 이름은 대소문자를 구분하지 않고 중복될 수 없습니다")
         return self
 
 

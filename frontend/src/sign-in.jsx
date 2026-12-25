@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { MfaSetup, PasswordForm } from "./account-security";
 import { changePassword, resumeSession, session, signInWithAccount, signInWithToken } from "./session";
 import { reloadScreen } from "./navigation";
-import { Brand } from "./workspace";
+import { Brand, LogoutButton } from "./workspace";
 
 const Logo = () => <div className="brand-lockup"><Brand /><strong className="brand">SWInventory</strong></div>;
 
@@ -106,6 +106,6 @@ export function unfinishedSignIn(pending, keptAsset, onLogout) {
     <h1>{title}</h1>
     <p className="muted">{reason}{keptAsset && " 입력하던 자산 정보는 남아 있습니다. 마치면 이어서 편집할 수 있습니다."}</p>
     {form()}
-    <button type="button" className="link" onClick={onLogout}>로그아웃</button>
+    <LogoutButton onLogout={onLogout} />
   </div> };
 }

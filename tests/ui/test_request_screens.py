@@ -444,6 +444,21 @@ def test_a_reviewer_narrows_any_list_to_their_own_work(office, make_page):
     expect(page.get_by_role("checkbox", name="내 담당만")).not_to_be_checked()
 
 
+def test_a_queue_that_could_not_be_read_can_be_asked_again(office, make_page):
+    page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
+    everything = queue(page).count()
+    page.route("**/v1/software-request-batches?*", lambda route: route.abort())
+    page.get_by_role("searchbox", name="승인 요청 검색").fill("app1")
+    failed = page.locator("#app .error")
+    expect(failed).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute("**/v1/software-request-batches?*")
+    failed.get_by_role("button", name="다시 시도").click()
+    expect(queue(page).first).to_contain_text("app1.example")
+    assert 0 < queue(page).count() < everything
+    expect(failed).to_have_count(0)
+    expect(page.get_by_role("searchbox", name="승인 요청 검색")).to_have_value("app1")
+
+
 @pytest.mark.parametrize("who", ["kim", "admin"])
 def test_only_a_person_who_can_review_has_work_of_their_own(office, make_page, who):
     """공용 관리자 토큰에는 담당한 것이 없다. 물으면 거절되므로 주소에 적혀 있어도 보내지 않는다."""

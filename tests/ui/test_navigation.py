@@ -137,7 +137,8 @@ def test_a_page_number_that_makes_no_sense_opens_the_first_page(site, make_page,
 
 @pytest.mark.parametrize("address", ["#/hosts?status=nope&has=nope", "#/kernels?platform=nope&compliant=nope&reboot=nope", "#/events?type=nope",
                                      "#/network/ports?proto=nope&exposure=nope", "#/containers/list?state=nope&active=nope&runtime=nope",
-                                     "#/assets?kind=nope&status=nope"])
+                                     "#/assets?kind=nope&status=nope", "#/sw-requests?status=nope&security_impact=nope&sort=nope&direction=nope",
+                                     "#/sw-requests?sort=due&direction=nope"])
 def test_a_condition_the_screen_does_not_offer_is_not_sent(site, make_page, address):
     page, sent = make_page(), []
     page.on("request", lambda request: sent.append(urlparse(request.url).query))
@@ -166,7 +167,7 @@ def test_a_reason_the_server_wrote_is_shown_as_it_is(site, make_page, purpose, r
 
 
 @pytest.mark.parametrize("address, last_request", [("#/assets/{asset}?saved=1", "**/v1/hosts/*"),
-                                                   ("#/business-apps/allowlist?page=5", "**/v1/software-preapprovals?q=&page=1")])
+                                                   ("#/business-apps/allowlist?page=5", "**/v1/software-preapprovals?page=1&*")])
 def test_a_screen_left_while_loading_does_not_change_the_address(site, make_page, address, last_request):
     """늦게 끝난 조회가 '저장됨' 표시나 없어진 쪽을 고치려고 주소를 바꾸면, 그 사이 옮겨 간 화면의 주소가 바뀐다."""
     page, held = make_page(), []

@@ -34,7 +34,7 @@ make demo        # http://127.0.0.1:8000, 다른 포트는 make demo DEMO_PORT=8
 `make demo`는 실행할 때마다 새 임시 DB에 가상 호스트 30대와 승인 테스트 계정을 만들고, 이번 실행에서만 쓸 비밀번호와 조회 토큰을 터미널에 보여 줍니다. 끝내면 DB도 지워집니다.
 
 1. `demo-request`로 로그인하고 **SW 사용 승인 → 호스트에서 신청**에서 `design-ws-01.demo`를 선택합니다. **DBeaver Community**와 **draw.io Desktop**을 묶거나 따로 신청할 수 있습니다.
-2. `demo-policy`로 로그인하고 **검토 대기**에서 시드에 들어 있는 **Notepad++** 요청 또는 방금 접수한 요청을 배정하고 승인합니다.
+2. `demo-policy`로 로그인하고 **검토 대기**에서 시드에 들어 있는 **Notepad++** 요청(`SWB-000001`)이나 방금 접수한 요청을 열어 배정하고 승인합니다.
 3. **업무용 앱 → 중앙 허용 목록**에서 **7-Zip**을 확인합니다. 같은 버전이 설치된 두 Windows 호스트에서 자동 허용됩니다.
 
 데이터만 만들려면 `python scripts/seed_demo.py --db sqlite:///approval-demo.db --approval-demo`로 빈 SQLite DB를 지정합니다.
@@ -307,7 +307,18 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - 첫 실행은 NVD 전체(약 45만 건)를 받아 25분 넘게 걸리고 DB 가 1GB 안팎 늘어난다. 그 뒤에는 바뀐 것만 받는다. `SWINV_NVD_API_KEY` 를 두면 첫 실행이 빨라진다(없어도 된다).
 - 도중에 끊기거나 서버가 꺼져도 다시 실행하면 받은 곳부터 이어진다. 한 자료가 실패해도 나머지는 계속하고, 실패한 자료는 마지막으로 받은 것을 쓴다.
 - 명령은 모두 끝나면 0, 하나라도 실패하거나 다 받지 못하면 1, 설정이나 인자가 틀리면 2 로 끝난다.
-- 프록시는 표준 환경변수 `HTTPS_PROXY`·`NO_PROXY`, 사설 CA 는 `SSL_CERT_FILE` 을 서버 컨테이너에 준다.
+- 프록시는 표준 환경변수 `HTTPS_PROXY`·`NO_PROXY`, 사설 CA 는 `SSL_CERT_FILE` 로 서버 컨테이너에 준다. `.env` 에 적은 것은 컨테이너에 전달되지 않으므로 `docker-compose.yml` 옆에 `docker-compose.override.yml` 을 만든다.
+
+  ```yaml
+  services:
+    server:
+      environment:
+        HTTPS_PROXY: http://proxy.corp.example:3128
+        NO_PROXY: llm.corp.example                 # 프록시를 거치지 않을 사내 서버
+        SSL_CERT_FILE: /etc/ssl/corp-bundle.pem    # 공인 CA 와 사내 CA 를 함께 담은 파일
+      volumes:
+        - ./corp-bundle.pem:/etc/ssl/corp-bundle.pem:ro
+  ```
 
 **밖으로 나가는 정보**: OSV 에는 설치된 패키지와 프로젝트 의존성의 **이름·버전과 배포판 이름**을 보낸다. 서버 이름, IP, 사용자, 설치 대수는 보내지 않는다. CISA 와 NVD 에는 아무 자료도 보내지 않는다.
 
@@ -486,7 +497,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - 엔드포인트의 호스트나 포트, http/https 를 바꾸면 **저장된 API 키와 추가 헤더 값을 새 서버로 보내지 않는다.** 새로 넣거나 지워야 저장된다. 경로만 바꾸면 그대로 쓴다.
 - **연결 시험**은 가짜 서버로 만든 예시로 리포트를 한 번 써 본다. 실제 인벤토리는 보내지 않고, 리포트만큼 오래 걸린다. 짧은 인사로는 드러나지 않는 출력 한도와 제한 시간까지 확인한다.
 - AI 가 답을 끝까지 쓰지 못하면(출력 한도, 제한 시간, 안전 필터, 거절, 끊김) 저장하지 않고 이유와 할 일을 알린다. 답이 끝났는지(`finish_reason`) 알려 주지 않는 서버의 리포트는 저장하되 맨 앞에 확인하라고 적는다.
-- 서버가 프록시를 거쳐 나가면 `HTTPS_PROXY`·`NO_PROXY` 를 설정한다. SOCKS 프록시는 쓸 수 없다.
+- 서버가 프록시를 거쳐 나가면 `HTTPS_PROXY`·`NO_PROXY` 를 [취약점 자료와 같은 방법으로](#취약점-영향-조회) 준다. SOCKS 프록시는 쓸 수 없다.
 - 설정 API 로 저장할 때 추가 헤더의 값이 `null` 이거나 없으면 저장된 값을 유지하고, `""` 는 빈 값이 된다. 목록에서 뺀 헤더는 지운다.
 
 ## 에이전트
@@ -642,14 +653,14 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/software-products?q=&category=&page=` | 제품과 분류의 목록 |
+| GET | `/v1/software-products?q=&category=&sort=&direction=&page=` | 제품과 분류의 목록 |
 | GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(관리자) |
 | GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력 |
 | GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch,version}], purpose}` 로 신청. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
 | GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 요청자·관리자, 승인 결정은 로그인한 관리자만 |
 | GET, POST | `/v1/software-requests?status=&scope=&pending=&assigned_to_me=&overdue=&sort=&direction=&page=` | 항목별 신청 목록 / 여러 서버에 한 번에 신청(서버마다 하나씩 생긴다). 요청자·관리자 |
 | GET, POST | `/v1/software-requests/{id}` , `/v1/software-requests/{id}/actions` | 상세 / 처리. 요청자·관리자 |
-| GET, POST, DELETE | `/v1/software-preapprovals` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록(요청자 가능) / 정확한 버전 등록·해제(로그인한 관리자) |
+| GET, POST, DELETE | `/v1/software-preapprovals?q=&sort=&direction=&page=` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록(요청자 가능) / 정확한 버전 등록·해제(로그인한 관리자) |
 | GET | `/v1/software-approvals/unapproved?category=&source=&host=&q=&sort=&direction=&page=&format=csv` , `/v1/software-approvals/unapproved/hosts` | 승인 없이 쓰는 소프트웨어 / 그 서버 |
 | GET | `/v1/software-approvals/expiring?days=&host=&q=&sort=&direction=&page=&format=csv` | 곧 끝나는 승인. 요청자 가능 |
 | GET, PUT | `/v1/software-request-scopes/{user_id}` | 요청자에게 지정한 서버. 관리자 |

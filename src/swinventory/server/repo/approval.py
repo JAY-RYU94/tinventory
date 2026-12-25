@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from swinventory.server.repo.lookups import AccountLookup, HostLookup
+from swinventory.server.repo.software import Direction
 
 OPEN_STATUSES = ("submitted", "reviewing", "needs_changes")
 REQUESTABLE_CATEGORIES = ("business_app", "needs_review")
+PreapprovalSort = Literal["name", "source", "arch", "registered_by", "registered_at"]
+ProductSort = Literal["name", "category", "installs"]
 
 
 @dataclass(frozen=True)
@@ -24,7 +27,8 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
     """승인 규칙은 호스트와 사용자를 함께 확인하므로 두 영역의 조회 계약을 좁혀서 가져온다."""
 
     @abstractmethod
-    def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
+    def list_software_preapprovals(self, q: str, *, sort: PreapprovalSort, direction: Direction,
+                                   offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
 
     @abstractmethod
     def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int: ...
@@ -34,7 +38,8 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
         """해제한 규칙의 제품 정보. 유효한 규칙이 없으면 None."""
 
     @abstractmethod
-    def list_software_products(self, q: str, category: str | None, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
+    def list_software_products(self, q: str, category: str | None, *, sort: ProductSort, direction: Direction,
+                               offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]: ...
 
     @abstractmethod
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,

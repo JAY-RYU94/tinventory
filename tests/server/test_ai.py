@@ -166,14 +166,15 @@ def test_ai_validation_error_does_not_echo_custom_header_secret(client):
     assert response.status_code == 422 and secret not in response.text
 
 
-def test_combined_size_limit_counts_preserved_secret_values(client, repo):
+@pytest.mark.parametrize("kept", [True, False], ids=["저장된 값", "새로 적은 값"])
+def test_combined_size_limit_tells_what_to_do(client, repo, kept):
     headers = [{"name": f"X-{i:02d}", "value": "v" * 4000} for i in range(4)]
     configure(client, extra_headers=headers)
     before = repo.get_setting("ai_config")
-    body = {**GOOD, "extra_headers": [{"name": h["name"], "value": None} for h in headers] +
+    body = {**GOOD, "extra_headers": [{"name": h["name"], "value": None if kept else h["value"]} for h in headers] +
             [{"name": "X-New", "value": "n" * 400}]}
     response = client.put("/v1/settings/ai", json=body, headers=AD)
-    assert response.status_code == 422 and "16 KiB" in response.text
+    assert response.status_code == 422 and "16 KiB 이하여야 합니다. 값을 줄이거나" in response.text
     assert repo.get_setting("ai_config") == before
 
 
