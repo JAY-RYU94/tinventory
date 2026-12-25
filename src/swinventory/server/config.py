@@ -205,13 +205,15 @@ class DatabaseUrl(Text):
         from sqlalchemy.engine import make_url
         from sqlalchemy.exc import ArgumentError
 
-        try:
-            url = make_url(raw.strip())
-        except ArgumentError:
-            raise ValueError("SQLAlchemy 주소 형식이 아닙니다(예: postgresql+psycopg://swinv@db:5432/swinv)") from None
-        if "@" in (url.host or ""):  # 비밀번호의 뒷부분이 호스트 이름이 됐다. 접속 오류가 그 이름을 로그에 적는다
+        raw = raw.strip()
+        # 첫 @ 에서 비밀번호가 끝난 것으로 읽는다. 뒤에 또 있으면 비밀번호의 뒷부분이 호스트 이름이 되고, 접속 오류가 그 이름을 로그에 적는다
+        if re.match(r"[^/]+://[^:/]*:[^@]*@.*@", raw):
             raise ValueError("비밀번호에 @ 가 있으면 비밀번호만 SWINV_DB_PASSWORD 에 따로 적으세요")
-        return raw.strip()
+        try:
+            make_url(raw)
+        except (ArgumentError, ValueError):  # 포트가 숫자가 아니면 ValueError 이고, 그 문구에 값이 들어 있다
+            raise ValueError("SQLAlchemy 주소 형식이 아닙니다(예: postgresql+psycopg://swinv@db:5432/swinv)") from None
+        return raw
 
 
 class PublicUrl(Text):

@@ -23,6 +23,7 @@ NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
 CURRENT, PREVIOUS, LOST = (f"ui-{name}-signing-key-" + "x" * 40 for name in ("current", "previous", "lost"))
 FLEET = 60          # 한 쪽(50개)을 넘긴다
 ONLY_ENROLLS = "이 토큰으로는 수집 정보를 보낼 수 없습니다."
+REVOKE_FIRST = "이 서버가 쓰던 토큰이 있으면 먼저 회수하세요."
 
 
 @dataclass
@@ -146,7 +147,7 @@ def test_each_row_says_whose_token_it_is_and_whether_it_works(server, make_page)
         expect(never).to_contain_text(words)
     expect(row_of(page, "키를 바꾸기 전 서버")).to_contain_text("이전 키")
     expect(page.locator(".notice p")).to_have_text([re.compile("^키 변경으로 무효: 서명 키가 바뀌어 .*SWINV_JWT_SECRET_PREVIOUS"),
-                                                    re.compile("^이전 키: 이전 서명 키로 만든 토큰입니다. .*지우면 끊깁니다.")])
+                                                    re.compile("^이전 키: 이전 서명 키로 만든 토큰입니다. .*지우면 끊깁니다. 지우기 전에 서버의 토큰은 회수한 뒤 다시 등록하고")])
     personal = row_of(page, "연동 도구")
     expect(personal).to_contain_text("leaving")
     expect(personal).to_contain_text("조회")
@@ -176,7 +177,7 @@ def test_a_token_that_cannot_be_used_explains_what_to_do(server, make_page):
 
 
 @pytest.mark.parametrize("alert, option, name, advice", [
-    ("expiring", "7일 안에 만료", "DB 서버", "만료 없는"),
+    ("expiring", "7일 안에 만료", "DB 서버", "서버의 토큰은 회수한 뒤 그 서버를 다시 등록하면 만료 없는 토큰을 받습니다."),     # 설치 명령은 저장된 토큰이 유효하면 바꾸지 않는다
     ("expired", "만료 뒤 회수하지 않음", "옛 서버", "회수하면 이 목록에서 빠집니다"),
     ("key_changed", "키 변경으로 무효", "키를 잃은 서버", "이전 키를 잃었으면 서버는 다시 등록하고, 조회·관리자 토큰은 새로 발급하세요."),
 ])
@@ -436,7 +437,7 @@ def test_a_token_someone_else_revoked_meanwhile_is_not_an_error(server, make_pag
     expect(row_of(page, "먼저 회수됨")).to_contain_text("회수됨")
 
 
-STOPS = {"installs": "더 이상 서버를 등록할 수 없습니다.", "programs": "이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.", "servers": "다시 등록할 때까지 수집 결과를 보내지 못합니다.",
+STOPS = {"installs": "더 이상 서버를 등록할 수 없습니다.", "programs": "이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.", "servers": "다른 토큰으로 바꾸지 않았으면 다시 등록할 때까지 수집 결과를 보내지 못합니다.",
          "nothing": "이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.", "for good": "회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.",
          "unused": "한 번도 쓰지 않은 수집 토큰은 아직 서버에 넣지 않았다면 회수해도 영향이 없습니다.",
          "sharers": "전용 토큰으로 바꾸지 않고 이 등록 토큰을 그대로 쓰는 서버가 있으면 그 서버는 수집 결과를 보내지 못합니다."}
@@ -467,6 +468,19 @@ def test_the_dialog_counts_the_servers_that_stop_not_the_tokens(server, make_pag
     page.get_by_role("button", name="고른 토큰 회수").click()
     expect(dialog(page)).to_contain_text("서버 2대는 " + STOPS["servers"])
     expect(dialog(page)).to_contain_text(STOPS["unused"])
+
+
+def test_revoking_the_old_token_of_a_server_that_already_moved_to_another(server, make_page):
+    server.enroll("moved-01")
+    token = server.issue("옮겨 간 토큰", host_id="moved-01")["access_token"]
+    assert server.report("moved-01", token)
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=moved-01")
+    row_of(page, "moved-01.example.com (자동 등록)").get_by_role("button", name="회수", exact=True).click()
+    expect(dialog(page)).to_contain_text("서버 1대는 " + STOPS["servers"])
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(row_of(page, "moved-01.example.com (자동 등록)")).to_contain_text("회수됨")
+    assert server.report("moved-01", token)
 
 
 def test_the_dialog_never_says_that_a_server_it_stops_goes_on(server, make_page):
@@ -604,6 +618,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     expect(form.get_by_role("button", name="토큰 복사")).to_be_focused()
     expect(form.get_by_role("link", name="서버 등록")).to_have_attribute("href", "#/enroll")
     assert_usable(page)
+    expect(form).not_to_contain_text(REVOKE_FIRST)
     assert not server.report(host, token), "등록 토큰으로는 수집을 보낼 수 없다"
     assert server.enroll(host, token)
     form.get_by_role("button", name="닫기").click()
@@ -627,6 +642,7 @@ def test_a_token_for_one_host_does_not_expire_unless_asked(server, make_page):
     expect(form).not_to_contain_text(ONLY_ENROLLS)
     form.get_by_role("button", name="토큰 발급").click()
     token = issued(page)
+    expect(form).to_contain_text(REVOKE_FIRST)
     assert server.report("fixed-01", token) and not server.report("fixed-02", token)
     form.get_by_role("button", name="닫기").click()
     row = row_of(page, "전용 토큰")
