@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ActionFormDialog, CopyButton, FormField, useDraft } from "./form-controls";
-import { roleLabel } from "./labels";
+import { number, roleLabel } from "./labels";
 import { queryOf } from "./navigation";
 import { api, loginOnlyReason } from "./session";
 import { fmtTime } from "./time";
@@ -28,7 +28,7 @@ function useEnrolled(id) {
   return count;
 }
 
-const servers = (count) => count == null ? "서버" : `서버 ${count.toLocaleString("ko-KR")}대`;
+const servers = (count) => count == null ? "서버" : `서버 ${number(count)}대`;
 const ServersStop = ({ count }) => <li>{servers(count)}는 다시 등록할 때까지 수집 결과를 보내지 못합니다. 그동안 모은 것은 그 서버에 남아 있다가 다시 등록하면 전송됩니다.
   다시 등록하려면 등록 토큰으로 {enrollLink}의 설치 명령을 실행하세요.</li>;
 
@@ -44,7 +44,7 @@ export function RevokeDialog({ tokens, submit, ...dialog }) {
       <ul className="picked-tokens">
         {tokens.slice(0, NAMES).map((token) => <li key={token.id}><strong>{token.name}</strong>{" "}
           <span className="muted">{[tokenRole(token), token.hostname || token.host_id || token.username].filter(Boolean).join(" · ")}</span></li>)}
-        {tokens.length > NAMES && <li>외 {(tokens.length - NAMES).toLocaleString("ko-KR")}개</li>}
+        {tokens.length > NAMES && <li>외 {number(tokens.length - NAMES)}개</li>}
       </ul>
       {installer && enrolled !== undefined && enrolled !== 0 && <label className="check">
         <input type="checkbox" checked={together} onChange={(event) => setTogether(event.target.checked)} />이 토큰으로 등록한 {servers(enrolled)}의 토큰도 함께 회수</label>}

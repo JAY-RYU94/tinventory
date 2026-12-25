@@ -124,6 +124,7 @@ export const auditActionLabel = (action) => entryOf(AUDIT_ACTION, action)[0];
 export const auditTargetLabel = (type) => entryOf(AUDIT_TARGET, type)[0];
 export const auditFieldLabel = (field) => entryOf(AUDIT_FIELD, field)[0];
 export const auditActorLabel = (kind) => entryOf(AUDIT_ACTOR, kind)[0];
+export const judgedByLabel = (source) => entryOf(JUDGED_BY, source)[0];
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => value ? entryOf(REQUEST_STATUS, value)[0] : "요청 없음";
 export const requestActionLabel = (action) => entryOf(REQUEST_ACTION, action)[0];
