@@ -11,7 +11,32 @@ from tests.ui.site import ADM, PASSWORD, TEMPORARY, call, sign_in
 UNCONFIRMED = ("이 탭에서는 로그아웃했지만 서버의 로그인도 끝났는지는 확인하지 못했습니다. 끝나지 않았으면 만료될 때까지 남습니다. "
                "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.")
 UNCONFIRMED_TOKEN = "이 탭에서는 로그아웃했지만 토큰이 회수됐는지는 확인하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 확인하고 회수해야 합니다."
+ENDED = "토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요."
+NEW = "another-long-secret-42!"
 TOKEN_IN_TAB = "() => sessionStorage.getItem('swinv.token')"
+
+
+def hold_first(page, paths: str) -> dict:
+    """고른 API 의 첫 요청을 붙잡아 주소의 끝 마디로 담는다. 그 뒤의 요청은 지나간다."""
+    def hold(route) -> None:
+        name = route.request.url.rsplit("/", 1)[1]
+        if name in held:
+            route.continue_()
+        else:
+            held[name] = route
+
+    held = {}
+    page.route(re.compile(f"/v1/({paths})$"), hold)
+    return held
+
+
+def send_new_password(page, held: dict):
+    """내 계정에서 비밀번호를 바꾸고, 붙잡은 요청을 돌려준다."""
+    page.get_by_label("현재 비밀번호").first.fill(PASSWORD)
+    page.get_by_label("새 비밀번호", exact=True).fill(NEW)
+    page.get_by_role("button", name="비밀번호 변경").click()
+    wait_until(page, lambda: "password" in held)
+    return held["password"]
 
 
 @pytest.fixture(scope="module")
@@ -131,30 +156,17 @@ def test_a_request_refused_because_of_logging_out_is_not_an_error(site, make_pag
     expect(page.locator(".login > .error")).to_have_count(0)
     page.unroute("**/v1/auth/logout")
     log_in(page, "quick-leaver", PASSWORD)                          # 다시 로그인한 뒤의 거절은 로그인이 끝난 것이다
-    expect(page.locator(".login > .error")).to_have_text("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요.")
+    expect(page.locator(".login > .error")).to_have_text(ENDED)
 
 
 @pytest.mark.parametrize("leave_first", [True, False])
 def test_a_password_changed_while_logging_out_leaves_no_login_behind(site, make_page, leave_first):
     """비밀번호를 바꾼 답에는 새 로그인이 들어 있다. 로그아웃한 탭이 그것을 받아, 로그인 화면에서 뒤로 가면 다시 들어가졌다."""
-    def hold(route) -> None:
-        action = route.request.url.rsplit("/", 1)[1]
-        if action in held:
-            route.continue_()                                               # 새 로그인을 끝내는 요청
-        else:
-            held[action] = route
-
     name = f"hasty-{leave_first}".lower()
     page = make_page(token=sign_in(site.base, name, "read"))
     open_route(page, site.base, "#/accounts")
-    held = {}
-    page.route(re.compile("/v1/auth/(password|logout)$"), hold)
-    page.get_by_label("현재 비밀번호").first.fill(PASSWORD)
-    page.get_by_label("새 비밀번호", exact=True).fill("another-long-secret-42!")
-    with page.expect_request("**/v1/auth/password"):
-        page.get_by_role("button", name="비밀번호 변경").click()
-    expect(page.get_by_role("button", name="확인하는 중…")).to_be_disabled()
-    changed = held["password"].fetch()                                      # 서버는 바꿨고 답은 아직 오지 않았다
+    held = hold_first(page, "auth/password|auth/logout")
+    changed = send_new_password(page, held).fetch()                         # 서버는 바꿨고 답은 아직 오지 않았다
     with page.expect_request("**/v1/auth/logout"):
         page.locator("#logout").click()
     expect(page.locator("#logout")).to_be_disabled()
@@ -172,8 +184,38 @@ def test_a_password_changed_while_logging_out_leaves_no_login_behind(site, make_
     expect(page.locator(".login")).to_be_visible()
     expect(page.locator(".login .error")).to_have_count(0)
     assert page.evaluate(TOKEN_IN_TAB) is None
-    login = call(site.base, "/v1/auth/login", method="POST", body={"username": name, "password": "another-long-secret-42!"})["access_token"]
+    login = call(site.base, "/v1/auth/login", method="POST", body={"username": name, "password": NEW})["access_token"]
     assert len(call(site.base, "/v1/auth/sessions", login)) == 1
+
+
+@pytest.mark.parametrize("order", [("password", "overview"), ("overview", "password")], ids=["change-first", "refusal-first"])
+def test_a_screen_opened_while_the_password_is_changing_is_read_with_the_new_login(site, make_page, order):
+    """비밀번호를 바꾸면 그때 나가 있던 다른 요청은 옛 토큰이라 거절된다. 그것으로 로그인이 끝났다고 보면 방금 바꾼 사람을 내보내고, 버리기만 하면 화면이 열리다 만다."""
+    page = make_page(token=sign_in(site.base, f"restless-{order[0]}", "read"))
+    open_route(page, site.base, "#/accounts")
+    held = hold_first(page, "auth/password|overview")
+    answers = {"password": send_new_password(page, held).fetch()}           # 서버는 바꿨고 답은 아직 오지 않았다
+    page.get_by_role("link", name="개요", exact=True).click()
+    wait_until(page, lambda: "overview" in held)
+    answers["overview"] = held["overview"].fetch()
+    assert answers["overview"].status == 401
+    for name in order:
+        held[name].fulfill(response=answers[name])
+        page.wait_for_timeout(200)
+    expect(page.get_by_role("heading", name="개요", exact=True)).to_be_visible()
+
+
+def test_a_login_that_ends_while_the_password_is_changing_is_still_noticed(site, make_page):
+    """바꾸지 못했으면 다른 요청이 거절된 까닭은 로그인이 끝난 것이다."""
+    token = sign_in(site.base, "locked-out", "read")
+    page = make_page(token=token)
+    open_route(page, site.base, "#/accounts")
+    change = send_new_password(page, hold_first(page, "auth/password"))
+    call(site.base, "/v1/auth/logout", token, "POST")
+    with page.expect_response("**/v1/overview"):
+        page.get_by_role("link", name="개요", exact=True).click()
+    change.abort()
+    expect(page.locator(".login > .error")).to_have_text(ENDED)
 
 
 @pytest.mark.parametrize("next_login", [False, True])
