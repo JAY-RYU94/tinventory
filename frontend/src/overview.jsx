@@ -1,5 +1,5 @@
 import { assetCols, eventColumns } from "./cells";
-import { impactLabel, labelOptions, STATUS } from "./labels";
+import { impactLabel, labelOptions, number, STATUS } from "./labels";
 import { enc } from "./navigation";
 import { Attention } from "./overview-attention";
 import { SortableGrid } from "./ui-table";
@@ -9,13 +9,13 @@ function CollectionHealth({ overview }) {
   const share = (value) => total ? value / total * 100 : 0;
   const counts = { ok: healthy, error: errors, stale };
   return <section className="collection-profile">
-    <div className="section-heading"><h2>호스트 수집 상태</h2><span className="muted">총 {total}대</span></div>
+    <div className="section-heading"><h2>호스트 수집 상태</h2><span className="muted">총 {number(total)}대</span></div>
     <div className={`health-ring${total ? "" : " no-hosts"}`}
       style={{ "--healthy-end": `${share(healthy)}%`, "--error-end": `${share(healthy + errors)}%` }}>
       <span>수집 정상률<strong>{total ? `${share(healthy).toFixed(1)}%` : "—"}</strong></span>
     </div>
     <div className="health-legend">{labelOptions(STATUS).map(([state, label]) =>
-      <a href={`#/hosts?status=${state}`} key={state}><i className={`health-${state}`} aria-hidden="true" />{label}<strong>{counts[state]}대</strong></a>
+      <a href={`#/hosts?status=${state}`} key={state}><i className={`health-${state}`} aria-hidden="true" />{label}<strong>{number(counts[state])}대</strong></a>
     )}</div>
   </section>;
 }
@@ -36,8 +36,8 @@ function AssetCoverage({ assets }) {
           <span style={{ width: `${linkedShare}%` }} />
         </div>
         <div className="coverage-legend">
-          <a href="#/assets?status=linked">연결 {assets.linked}대</a>
-          <a href={`#/assets?status=${status}`}>{missing} {count}대</a>
+          <a href="#/assets?status=linked">연결 {number(assets.linked)}대</a>
+          <a href={`#/assets?status=${status}`}>{missing} {number(count)}대</a>
         </div>
       </div>;
     })}
@@ -55,18 +55,18 @@ export function KernelDistribution({ entries, selected, change }) {
   return <div className="panel kernel-chart">
     <div className="kernel-chart-axis" aria-hidden="true">
       <span>대</span>
-      <div>{ticks.map((value) => <span key={value}>{value.toLocaleString("ko-KR")}</span>)}</div>
+      <div>{ticks.map((value) => <span key={value}>{number(value)}</span>)}</div>
     </div>
     <div className="kernel-chart-scroll">
       <div className="bars kernel-chart-series" style={{ "--kernel-tick-size": `${100 / (ticks.length - 1)}%` }}>
         <div className="kernel-chart-guides" aria-hidden="true" />
         {entries.map(({ version, host_count: count }) => <button type="button"
           className={`bar kernel-column${selected === version ? " active" : ""}`} key={version}
-          aria-label={`${version}, ${count.toLocaleString("ko-KR")}대`}
+          aria-label={`${version}, ${number(count)}대`}
           aria-pressed={selected === undefined ? undefined : selected === version}
           style={{ "--kernel-share": `${count / maximum * 100}%` }}
-          title={`${version} · ${count.toLocaleString("ko-KR")}대`} onClick={() => change(version)}>
-          <span className="kernel-column-plot" aria-hidden="true"><span className="kernel-column-fill" /><span className="kernel-column-count">{count}</span></span>
+          title={`${version} · ${number(count)}대`} onClick={() => change(version)}>
+          <span className="kernel-column-plot" aria-hidden="true"><span className="kernel-column-fill" /><span className="kernel-column-count">{number(count)}</span></span>
           <span className="name mono">{version}</span>
         </button>)}
       </div>
@@ -79,7 +79,6 @@ const vulnerabilitySeverities = [
   ["LOW", "낮음", "low"], ["UNSCORED", "심각도 미산정", "unscored"],
 ];
 
-const number = (value) => value.toLocaleString("ko-KR");
 const NAMED_SYSTEMS = 5;
 function systemsText({ unassessed_host_count: total, unassessed_systems: systems }) {
   const named = systems.slice(0, NAMED_SYSTEMS);
@@ -142,15 +141,15 @@ const changeColumns = eventColumns().filter((column) => !assetCols.includes(colu
 export function Overview({ overview }) {
   const cards = [
     ["전체 서버", overview.host_count, "", "#/hosts"],
-    ["등록 자산", overview.assets.assets, `호스트 연결 ${overview.assets.linked}대`, "#/assets?status=registered"],
+    ["등록 자산", overview.assets.assets, `호스트 연결 ${number(overview.assets.linked)}대`, "#/assets?status=registered"],
     ["실행 중 컨테이너", overview.containers.running_container_count, "", "#/containers/list?state=running"],
-    ["클러스터", overview.containers.cluster_count, `노드 ${overview.containers.node_count}대`, "#/containers"],
+    ["클러스터", overview.containers.cluster_count, `노드 ${number(overview.containers.node_count)}대`, "#/containers"],
   ];
   return <div className="overview-page">
     <div className="page-heading"><div><h1>개요</h1></div><a className="button-link" href="#/enroll">서버 등록</a></div>
     {!overview.host_count && <div className="notice">아직 등록된 서버가 없습니다. <a href="#/enroll">서버 등록</a>에서 설치 명령을 복사해 대상 서버에서 실행하세요.</div>}
     <div className="cards stat-strip">{cards.map(([label, value, sub, href]) => (
-      <a className="card" href={href} key={label}><div className="label">{label}</div><div className="value">{value}</div><div className="sub">{sub}</div></a>
+      <a className="card" href={href} key={label}><div className="label">{label}</div><div className="value">{number(value)}</div><div className="sub">{sub}</div></a>
     ))}</div>
     <div className="overview-analysis">
       <section className="attention-panel"><Attention overview={overview} /></section>

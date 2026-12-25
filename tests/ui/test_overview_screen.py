@@ -220,11 +220,21 @@ def test_nothing_to_fix_is_said_in_one_line(healthy, make_page):
     assert page.problems == []
 
 
-def test_large_numbers_are_grouped_by_thousands(healthy, make_page):
-    page = make_page(READER)
-    page.route("**/v1/overview", lambda route: route.fulfill(json={**route.fetch().json(), "stale_count": 12345}))
-    open_route(page, healthy.base, "#/overview")
-    assert listed(page) == [("수집 끊김", "12,345대", "#/hosts?status=stale")]
+def test_large_numbers_are_grouped_by_thousands(trouble, make_page):
+    def times_1000(value):
+        if isinstance(value, dict):
+            return {key: times_1000(each) for key, each in value.items()}
+        if isinstance(value, list):
+            return [times_1000(each) for each in value]
+        return value * 1000 if type(value) is int else value
+
+    page = make_page(ADMIN)
+    page.route("**/v1/overview", lambda route: route.fulfill(json=times_1000(route.fetch().json())))
+    open_route(page, trouble.base, "#/overview")
+    text = page.locator("#app").inner_text()
+    assert "5,000대" in text and re.findall(r"\d{4,}(?:대|개|건)", text) == []
+    assert page.locator(".stat-strip .value").all_inner_texts() == ["5,000", "1,000", "0", "0"]
+    assert page.locator(".kernel-column-count").all_inner_texts() == ["4,000", "1,000"]
 
 
 def test_an_unexpected_server_error_shows_the_number_to_report(healthy, make_page, monkeypatch):
