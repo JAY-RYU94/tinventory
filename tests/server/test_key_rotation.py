@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 
 import jwt
 import pytest
@@ -14,6 +15,8 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
 from swinventory.server.main import create_app_from_env
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.errors import RepositoryBusyError
+from swinventory.server.rotation import SecretRotation
 from swinventory.server.secrets import SecretBox, SecretError
 from tests.server.access import PASSWORD, STATIC, Phone, bearer, create_user, listed_tokens, session
 from tests.server.conftest import make_snapshot
@@ -248,6 +251,48 @@ def test_ai_settings_saved_during_the_rotation_are_not_overwritten(repo, clock, 
     monkeypatch.setattr(repo, "replace_setting", saved_just_before)
     assert _rotate(repo, clock, ROTATED, capsys)[0] == 0
     assert _ai(repo, clock, NEW)[2] == "방금 고른 모델"
+
+
+def test_rotation_cut_off_midway_changes_nothing(repo, clock, monkeypatch, secrets_under_old_key):
+    def stored():
+        return repo.get_setting("ai_config"), [repo.get_user(name, by_name=True)["mfa_secret"] for name in ("alice", "bob")]
+
+    before, update_user, saved = stored(), repo.update_user, []
+
+    def cut_off(user_id, values):
+        if saved:
+            raise RepositoryBusyError("연결이 끊겼다")
+        saved.append(user_id)
+        update_user(user_id, values)
+
+    monkeypatch.setattr(repo, "update_user", cut_off)
+    with pytest.raises(RepositoryBusyError):
+        SecretRotation(repo, clock, SecretBox(NEW, previous=(OLD,))).run()
+    assert saved and stored() == before, "일부만 새 키로 옮기면 이전 키를 지워도 되는지 알 수 없다"
+
+
+def test_account_changes_wait_until_the_rotation_ends(repo, clock, monkeypatch, secrets_under_old_key):
+    """그 사이에 다중 인증을 다시 등록하면 읽어 둔 옛 비밀로 덮어, 새로 등록한 휴대폰의 코드가 맞지 않게 된다."""
+    update_user, others, done = repo.update_user, [], threading.Event()
+
+    def change():
+        try:
+            with repo.auth_lock():
+                pass
+        finally:
+            done.set()
+
+    def while_rotating(user_id, values):
+        if not others:
+            others.append(threading.Thread(target=change))
+            others[0].start()
+            assert not done.wait(0.2)
+        update_user(user_id, values)
+
+    monkeypatch.setattr(repo, "update_user", while_rotating)
+    assert SecretRotation(repo, clock, SecretBox(NEW, previous=(OLD,))).run().reencrypted == 5
+    others[0].join(10)
+    assert done.is_set()
 
 
 def test_rotation_tells_how_many_tokens_still_need_the_previous_key(server, repo, clock, capsys):
