@@ -356,6 +356,20 @@ def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes
     expect(dialog(page).locator("tbody tr")).to_contain_text("scope-setter0대1,001대")
 
 
+def test_a_search_for_a_host_name_does_not_bring_hosts_whose_number_happens_to_hold_it(server, make_page):
+    server.invite("db-requester", "request")
+    hosts = [{"host_id": host_id, "hostname": f"{name}.example.com", "asset_no": None, "ips": [address]} for name, host_id, address in (
+        ("web1", "250244E3BFCF2786DB1E5E69340A1E85", "10.0.0.1"), ("db1", "9c0f44e3bfcf2786e5e69340a1e8250e", "10.0.0.2"))]
+    page = make_page(token=sign_in(server.base, "host-finder", "admin"))
+    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    open_route(page, server.base, "#/users?q=db-requester")
+    row_of(page, "db-requester").get_by_role("button", name="요청 호스트 범위").click()
+    for term, name in (("DB1", "db1"), ("250244E3", "web1"), ("0.0.2", "db1")):
+        dialog(page).get_by_label("호스트 범위 검색").fill(term)
+        expect(dialog(page).get_by_role("checkbox")).to_have_count(1)
+        expect(dialog(page).get_by_role("checkbox")).to_have_accessible_name(re.compile(rf"^{name}\.example\.com"))
+
+
 def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_page):
     server.invite("slow-scope", "request")
     page = make_page(token=sign_in(server.base, "impatient", "admin"))

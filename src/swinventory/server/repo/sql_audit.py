@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from itertools import batched
@@ -26,12 +27,23 @@ _NAMES: dict[str, tuple[ColumnElement[str], ColumnElement[str]]] = {
 }
 
 
+def _has(column: ColumnElement[str], text: str) -> ColumnElement[bool]:
+    """이 글자가 있는가(대소문자 무시).
+
+    db1·dc01 처럼 16진수로만 된 이름은 서버·사용자·토큰의 번호(무작위 32자)에도 우연히 들어 있다.
+    앞이나 뒤로 16진수가 여덟 글자 넘게 이어지면 번호로 보고, 번호는 첫머리가 맞은 것만 찾는다."""
+    column, text = func.lower(column), text.lower()
+    found = column.like(f"%{escape_like(text)}%", escape="\\")
+    if not re.fullmatch("[0-9]*[a-f][0-9a-f]*", text):
+        return found
+    return and_(found, column.regexp_match(f"(?<![0-9a-f]){text}|(?<![0-9a-f-]{{8}}){text}(?![0-9a-f-]{{8}})"))
+
+
 def _mentions(text: str) -> ColumnElement[bool]:
-    """대상의 번호나 지금 이름, 남겨 둔 값에 이 글자가 있는가(대소문자 무시)."""
+    """대상의 번호나 지금 이름, 남겨 둔 값에 이 글자가 있는가."""
     t = S.audit_log.c
-    has = lambda column, q: func.lower(column).like(f"%{escape_like(q.lower())}%", escape="\\")  # noqa: E731
-    return or_(has(t.target_id, text), has(t.detail, json.dumps(text, ensure_ascii=False)[1:-1]),    # detail 은 JSON 이라 따옴표와 역슬래시의 표기가 다르다
-               *(and_(t.target_type == kind, t.target_id.in_(select(number).where(has(name, text)))) for kind, (number, name) in _NAMES.items()))
+    return or_(_has(t.target_id, text), _has(t.detail, json.dumps(text, ensure_ascii=False)[1:-1]),    # detail 은 JSON 이라 따옴표와 역슬래시의 표기가 다르다
+               *(and_(t.target_type == kind, t.target_id.in_(select(number).where(_has(name, text)))) for kind, (number, name) in _NAMES.items()))
 
 
 def _named(conn: Connection, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
