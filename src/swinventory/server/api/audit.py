@@ -17,7 +17,7 @@ def build_router(repo: AuditRepository, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
     @router.get("/audit", dependencies=[Depends(access.admin)], response_model=None)
-    def audit(q: str | None = Query(None, max_length=200, description="대상의 번호나 지금 이름, 바뀐 내용에 든 글자(대소문자 무시)"),
+    def audit(q: str | None = Query(None, max_length=200, description="대상의 지금 이름이나 바뀐 내용의 일부, 또는 번호의 앞부분(대소문자 무시)"),
               actor: str | None = Query(None, max_length=200, description="바꾼 사람 이름의 일부(대소문자 무시)"),
               action: str | None = Query(None, max_length=64, description="동작 이름. host. 처럼 점으로 끝나면 그렇게 시작하는 동작 전부"),
               target_type: str | None = Query(None, max_length=32), target_id: str | None = Query(None, max_length=512),
