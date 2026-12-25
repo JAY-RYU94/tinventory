@@ -4,7 +4,7 @@ import { QrCode } from "./qr-code";
 import { saveFile } from "./save-file";
 import { api, errMsg } from "./session";
 
-export const PASSWORD_RULES = "12~128자. 사용자 ID와 제품 이름, 흔히 쓰는 말은 넣을 수 없습니다. "
+const PASSWORD_RULES = "12~128자. 사용자 ID와 제품 이름은 넣을 수 없고, 흔히 쓰는 말, 이어지는 숫자나 자판, 되풀이한 글자만으로는 정할 수 없습니다. "
   + "대문자나 기호를 섞지 않아도 되니 서로 관계없는 낱말을 여러 개 이어 보세요.";
 
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });

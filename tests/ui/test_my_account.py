@@ -74,6 +74,19 @@ def test_changing_my_password_keeps_this_browser_and_ends_the_rest(server, make_
     assert page.problems == []
 
 
+def test_the_password_rules_do_not_forbid_what_the_server_takes(server, make_page):
+    """흔한 말도 나머지가 충분하면 받는다. 거절하는 것은 흔한 말이나 이어지는 숫자로만 된 것이다."""
+    page = make_page(token=sign_in(server.base, "word-lover", "read"))
+    open_account(page, server)
+    new = page.get_by_label("새 비밀번호", exact=True)
+    expect(new).to_have_accessible_description(re.compile("흔히 쓰는 말, 이어지는 숫자나 자판, 되풀이한 글자만으로는 정할 수 없습니다"))
+    for password, answer in (("password 1234567", "쉽게 맞힐 수 있는 비밀번호입니다."), ("password of my green house", "비밀번호를 바꿨습니다.")):
+        page.get_by_label("현재 비밀번호").fill(PASSWORD)
+        new.fill(password)
+        page.get_by_role("button", name="비밀번호 변경").click()
+        expect(page.locator("#app")).to_contain_text(answer)
+
+
 # --- 로그인한 곳 ---
 
 def test_i_can_see_where_i_am_signed_in_and_end_the_others(server, make_page):
