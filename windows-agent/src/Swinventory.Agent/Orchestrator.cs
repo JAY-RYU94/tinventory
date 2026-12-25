@@ -70,6 +70,7 @@ public sealed class SnapshotOrchestrator(IPlatformProfile profile, Func<DateTime
             }
             snapshot.Collected.Add(result.Name);
             if (result.Warning is { } skipped) snapshot.Warnings[result.Name] = skipped;
+            if (result.Truncated) snapshot.Truncated.Add(result.Name);
         }
         snapshot.Os = builder.Os;
         snapshot.Kernel = builder.Kernel;

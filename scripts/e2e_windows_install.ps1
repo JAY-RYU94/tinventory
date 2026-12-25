@@ -325,7 +325,8 @@ try {
         Revoke-HostToken
     }
 
-    Scenario '등록하지 못한 첫 설치' {
+    Scenario '끝내지 못한 첫 설치' {
+        Check-Exit '로컬 파일도 함께 준 해시와 다르면 설치하지 않는다' (Invoke-Installer ($ToHttp + $WithAgent + $WithToken + @('-Sha256', ('0' * 64)))) 1
         $wrong = 'e2e-wrong-' + [Guid]::NewGuid().ToString('N')
         Check-Exit '서버가 거부하는 토큰이면 설치하지 않는다' (Invoke-Installer ($ToHttp + $WithAgent + @('-Token', $wrong))) 6
         $log = [IO.File]::ReadAllText($LogFile)

@@ -24,7 +24,8 @@ public sealed record ListeningPort(string Proto, int Port, string Bind);
 public sealed record HardwareInfo(string Kind = "unknown", string Virt = "", string Vendor = "", string Model = "", string Serial = "", string Fqdn = "", string Domain = "");
 
 /// <summary>한 회차 수집 결과. Collected = 성공한 수집기, Errors = 실패한 수집기와 사유(서버는 성공한 source 만 동기화한다).
-/// Warnings = 성공했지만 일부를 건너뛴 수집기와 사유, Disabled = 꺼진 수집기(서버가 옛 데이터를 비운다).</summary>
+/// Warnings = 성공했지만 일부를 건너뛴 수집기와 사유, Truncated = 그 가운데 무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없는 수집기
+/// (서버는 저장하되 변경 이력을 남기지 않는다), Disabled = 꺼진 수집기(서버가 옛 데이터를 비운다).</summary>
 public sealed class Snapshot
 {
     public string HostId { get; set; } = "";
@@ -40,6 +41,7 @@ public sealed class Snapshot
     public List<string> Collected { get; set; } = new();
     public Dictionary<string, string> Errors { get; set; } = new();
     public Dictionary<string, string> Warnings { get; set; } = new();
+    public List<string> Truncated { get; set; } = new();
     public List<string> Disabled { get; set; } = new();
 }
 

@@ -204,7 +204,8 @@ def test_the_reboot_state_has_three_values(fleet, make_page):
         state = page.locator("dt:text-is('재부팅') + dd")
         expect(state).to_contain_text(wanted)
         expect(state).not_to_contain_text("최신")
-    expect(state).to_contain_text("실행 중인 커널이 설치 목록에 없거나")
+    expect(state).to_contain_text("실행 중인 커널의 패키지를 찾지 못했거나")
+    expect(page.locator("dt:text-is('설치된 커널') + dd")).to_contain_text("← 실행 중")  # 바로 아래 줄과 어긋나는 설명은 쓰지 않는다
     expect(page.locator("dt:text-is('커널 하한선') + dd")).to_have_text("적용할 기준 없음")
 
 

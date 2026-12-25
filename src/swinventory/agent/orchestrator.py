@@ -52,6 +52,8 @@ class SnapshotOrchestrator:
             snap.collected.append(result.name)
             if result.warning:
                 snap.warnings[result.name] = result.warning
+            if result.truncated:
+                snap.truncated.append(result.name)
             if isinstance(collector, SoftwareCollector):
                 snap.packages.extend(result.value)
             elif isinstance(collector, KernelCollector):

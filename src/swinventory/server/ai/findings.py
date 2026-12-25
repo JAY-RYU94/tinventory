@@ -99,7 +99,7 @@ def describe_gaps(facts: Mapping[str, Any]) -> list[str]:
         _host_gap("커널 정보를 받지 못한 호스트", without["kernel"], "커널 하한선과 재부팅 필요 여부를 판정하지 못했습니다."),
         _host_gap("커널 하한선을 판정하지 못한 호스트", facts["kernel_unjudged_hosts"], "맞는 규칙이 없거나 커널의 빌드 번호를 받지 못했습니다."),
         _host_gap("재부팅이 필요한지 판정하지 못한 호스트", facts["reboot_unknown_hosts"],
-                  "실행 중인 커널이 설치된 커널 목록에 없거나 Windows 의 재부팅 표시를 읽지 못했습니다."),
+                  "실행 중인 커널의 패키지를 찾지 못했거나 Windows 의 재부팅 표시를 읽지 못했습니다."),
         _host_gap("IP 주소를 받지 못한 호스트", without["addresses"], "IP 중복을 판정하지 못했습니다."),
         _host_gap("열린 포트를 받지 못한 호스트", without["ports"], "주의 포트를 판정하지 못했습니다."),
         _host_gap("일부만 수집한 호스트", facts["partial_hosts"], "건너뛴 것은 판정에 들어 있지 않습니다. 호스트 화면에서 이유를 확인하세요."),

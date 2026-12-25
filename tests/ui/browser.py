@@ -149,6 +149,17 @@ def spilled_cells(page) -> list[list]:
     return page.evaluate(SPILLED_CELLS_JS)
 
 
+def hidden_details(page) -> list[list]:
+    """표를 왼쪽 끝이나 오른쪽 끝으로 밀었을 때 다 보이지 않는 펼친 내용: [내용의 너비, 표가 보이는 너비]"""
+    return page.evaluate("""() => [1e6, 0].flatMap((left) => {
+        document.querySelectorAll('.table-wrap > .scroll').forEach((table) => { table.scrollLeft = left; });
+        return [...document.querySelectorAll('.expanded-detail-content')]
+            .map((el) => [el.getBoundingClientRect(), el.closest('.scroll').getBoundingClientRect()])
+            .filter(([inner, outer]) => inner.left < outer.left - 1 || inner.right > outer.right + 1)
+            .map(([inner, outer]) => [Math.round(inner.width), Math.round(outer.width)]);
+    })""")
+
+
 CUT_LINES_JS = """(rows) => rows.map((row) => [...row.querySelectorAll('*')]
   .filter((line) => getComputedStyle(line).overflowX !== 'visible' && line.scrollWidth > line.clientWidth).map((line) => line.textContent))"""
 

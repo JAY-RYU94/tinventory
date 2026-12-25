@@ -46,7 +46,7 @@ def test_print_outputs_snapshot_json_without_sending(capsys):
     assert data["host_id"] == "mid-1"
     assert data["collected"] == ["os", "kernel", "software.dpkg", "software.project_dependencies", "network.interfaces",
                                  "network.ports", "hardware"]
-    assert data["errors"] == data["warnings"] == {} and data["disabled"] == ["containers"]
+    assert data["errors"] == data["warnings"] == {} and data["truncated"] == [] and data["disabled"] == ["containers"]
     assert data["interfaces"][0]["addresses"] == ["10.0.0.5/24"] and data["ports"] == [{"proto": "tcp", "port": 22, "bind": "0.0.0.0"}]
     assert [p["name"] for p in data["packages"]] == ["bash", "django"]
 
@@ -253,12 +253,14 @@ def test_a_token_never_reaches_stderr(tmp_path):
     assert "secret-token" not in done.stdout + done.stderr
 
 
-def test_json_dir_on_the_command_line_wins_over_the_configured_server(tmp_path):
+def test_json_dir_on_the_command_line_wins_over_the_configured_server(tmp_path, caplog):
     """운영 설정을 그대로 두고 결과만 파일로 보려는 사람이 운영 서버로 보내지 않는다. 토큰도 필요 없다."""
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file="/no/such/token", spool_path=str(tmp_path / "spool.db"))
     http, out = FakeHttpClient(200), tmp_path / "out"
+    caplog.set_level("INFO")
     assert main(["collect", "--config", cfg, "--json-dir", str(out)], http=http, **debian_env()) == 0
     assert http.requests == [] and len(list(out.iterdir())) == 1
+    assert "스냅샷 파일로 저장" in caplog.text and "전송" not in caplog.text
     assert main(["collect", "--config", cfg, "--json-dir", str(out), "--server-url", "https://b"], http=http, **debian_env()) == 2
     assert http.requests == [] and not (tmp_path / "spool.db").exists()
 

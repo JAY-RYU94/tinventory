@@ -48,6 +48,9 @@ $Given = $PSBoundParameters
 function Fail([string]$Message, [int]$Code = 1) { [Console]::Error.WriteLine("ERROR: $Message"); exit $Code }
 function Info([string]$Message) { Write-Host "==> $Message" }
 
+# 변수 이름을 잘못 적은 -Sha256 $hash 는 빈 값으로 온다. 주지 않은 것으로 보면 확인하지 않은 파일을 설치하게 된다.
+foreach ($option in $Given.Keys) { if ($Given[$option] -is [string] -and -not $Given[$option].Trim()) { Fail "-$option 에 값이 필요합니다." 2 } }
+
 # --- 에이전트 파일 --------------------------------------------------------------
 
 function Assert-AgentSource {

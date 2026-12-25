@@ -17,11 +17,12 @@ public class ProjectDependencyTests
         return (result, builder.Packages.Select(p => p.Name).ToArray());
     }
 
-    private static void Expect(string[] names, string? warning, IDirectoryScanner scanner, string[]? roots = null, ScanLimits? limits = null, Func<TimeSpan>? clock = null)
+    private static void Expect(string[] names, string? warning, IDirectoryScanner scanner, string[]? roots = null, ScanLimits? limits = null, Func<TimeSpan>? clock = null,
+        bool truncated = false)
     {
         var (result, found) = Run(scanner, roots ?? ["/srv"], limits, clock);
         Assert.True(result.Ok, result.Error);
-        Assert.Equal((string.Join(' ', names), warning), (string.Join(' ', found), result.Warning));
+        Assert.Equal((string.Join(' ', names), warning, truncated), (string.Join(' ', found), result.Warning, result.Truncated));
     }
 
     [Fact]
@@ -193,7 +194,31 @@ public class ProjectDependencyTests
         var ticks = 0;
         Expect(expected.Split(' ', StringSplitOptions.RemoveEmptyEntries), expected == "a b" ? null : "시간 한도(60초)에서 멈춤",
             new FakeDirectoryScanner(new() { ["/srv/a/requirements.txt"] = Pin("a"), ["/srv/b/requirements.txt"] = Pin("b") }),
-            clock: () => TimeSpan.FromSeconds(ticks++ <= expiresAfter ? 1000 : 1060));
+            clock: () => TimeSpan.FromSeconds(ticks++ <= expiresAfter ? 1000 : 1060), truncated: expected != "a b");
+    }
+
+    [Fact]
+    public void Running_out_of_time_is_told_even_if_another_limit_is_hit()
+    {
+        // 그 회차에는 변경 이력이 없다. 까닭을 알 수 있어야 한다
+        var ticks = 0;
+        Expect(["a1"], "시간 한도(60초)에서 멈춤, 의존성 수 한도(1개)에서 멈춤",
+            new FakeDirectoryScanner(new() { ["/srv/a/requirements.txt"] = Pin("a1") + Pin("a2"), ["/srv/b/requirements.txt"] = Pin("b") }),
+            limits: new() { Packages = 1 }, clock: () => TimeSpan.FromSeconds(ticks++ <= 3 ? 0 : 60), truncated: true);
+    }
+
+    [Theory]
+    [InlineData("Depth")] [InlineData("Directories")] [InlineData("Listing")] [InlineData("Lockfiles")] [InlineData("Packages")] [InlineData("FileBytes")]
+    public void The_other_limits_leave_the_result_comparable(string limit)
+    {
+        // 같은 곳에서 멈추므로 이전 회차와 비교할 수 있다. 비교할 수 없다고 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끈다
+        var limits = limit switch
+        {
+            "Depth" => new ScanLimits { Depth = 1 }, "Directories" => new ScanLimits { Directories = 1 }, "Listing" => new ScanLimits { Listing = 1 },
+            "Lockfiles" => new ScanLimits { Lockfiles = 1 }, "Packages" => new ScanLimits { Packages = 1 }, _ => new ScanLimits { FileBytes = 1 },
+        };
+        var (result, _) = Run(new FakeDirectoryScanner(new() { ["/srv/a/requirements.txt"] = Pin("a"), ["/srv/a/deep/requirements.txt"] = Pin("deep") }, unreadable: ["/srv/b"]), ["/srv"], limits);
+        Assert.Equal((true, true, false), (result.Ok, result.Warning is not null, result.Truncated));
     }
 
     [Fact]

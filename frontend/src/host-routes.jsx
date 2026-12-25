@@ -9,7 +9,7 @@ import { CollectionNotices, CollectorTable, hostNoteOptions, hostNotes, Received
 import { HostSoftware } from "./host-software";
 import { InventoryList } from "./inventory-list";
 import {
-  badge, containerStateBadge, containerStateLabel, exposureCell, flagBadges, kindBadge, labelOptions, MATCH_LABELS, STATUS, STATUS_ORDER, statusBadge,
+  badge, containerStateBadge, containerStateLabel, exposureCell, flagBadges, kindBadge, labelOptions, MATCH_LABELS, number, STATUS, STATUS_ORDER, statusBadge,
 } from "./labels";
 import { normTags, TagFilter, tagList } from "./list-controls";
 import { currentReturn, enc, optionFrom, parseHash, reloadScreen, replaceQuery, setQuery, withFormat } from "./navigation";
@@ -38,7 +38,7 @@ export async function viewHosts(rest, q) {
     { ...hostColumn, render: (x) => hostLink(x, "record-link") },
     ...assetCols,
     { title: "도메인", cls: "long-name", sort: (x) => x.domain, render: (x) => x.domain || "-" },
-    { title: "IP", mono: true, sort: (x) => x.ips[0] || null, render: (x) => (x.ips.length ? [x.ips.slice(0, 2).join(", "), x.ips.length > 2 ? ` +${x.ips.length - 2}` : ""] : "-") },
+    { title: "IP", mono: true, sort: (x) => x.ips[0] || null, render: (x) => (x.ips.length ? [x.ips.slice(0, 2).join(", "), x.ips.length > 2 ? ` +${number(x.ips.length - 2)}` : ""] : "-") },
     { title: "OS", cls: "os long-name", sort: (x) => x.os_name, render: (x) => x.os_name || "-" },
     { title: "실행 중 커널", mono: true, sort: (x) => x.running, render: (x) => <>{x.running || "-"} {x.kernel_compliant === false && badge("하한선 미달", "err")}</> },
     { title: "재부팅", desc: true, sort: (x) => rebootOrder(x.reboot_required), render: (x) => rebootState(x.reboot_required) },
@@ -133,7 +133,7 @@ async function hostDetail(hostId, q) {
         <dt>커널 하한선</dt><dd>{kernel.min_kernel && <><span className="mono">{kernel.min_kernel}</span> <span className="muted">({ruleName(kernel.kernel_rule)} 기준)</span> </>}
           {complianceState(kernel.compliant, kernel.kernel_rule, host.os_family)}</dd>
         <dt>재부팅</dt><dd>{rebootState(kernel.reboot_required)}
-          {kernel.reboot_required === null && <div className="hint">실행 중인 커널이 설치 목록에 없거나 재부팅 표시를 읽지 못했습니다.</div>}</dd>
+          {kernel.reboot_required === null && <div className="hint">실행 중인 커널의 패키지를 찾지 못했거나 재부팅 표시를 읽지 못했습니다.</div>}</dd>
         <dt>설치된 커널</dt><dd className="mono">{data.kernels.map((entry) => <div key={entry.version}>{entry.version}{entry.is_running ? " ← 실행 중" : ""}</div>)}</dd>
       </dl> : <span className="muted">커널 정보 없음</span>}</div>
     </div>
@@ -147,7 +147,7 @@ async function hostDetail(hostId, q) {
       softwareSection.current = node;
       if (node && activeSoftware) setTimeout(() => { if (node.isConnected) node.scrollIntoView({ block: "start" }); }, 0);
     }}>
-      <summary><h2>설치된 소프트웨어 ({summary?.length ?? data.packages.length})</h2></summary>
+      <summary><h2>설치된 소프트웨어 ({number(summary?.length ?? data.packages.length)})</h2></summary>
       <HostSoftware summary={summary} summaryError={softwareError} fallback={data.packages}
         hostId={hostId} host={host.hostname} assetNo={data.asset?.asset_no || ""} {...access}
         initialQuery={q.get("software_q") || ""} initialFilter={q.get("software_filter") || ""} searchRef={searchRef}
@@ -159,15 +159,15 @@ async function hostDetail(hostId, q) {
         }} />
     </details>
     <details className="inventory-section" data-kind="containers">
-      <summary><h2>컨테이너 ({data.containers.length})</h2></summary>{containerPanel(data)}
+      <summary><h2>컨테이너 ({number(data.containers.length)})</h2></summary>{containerPanel(data)}
     </details>
     <details className="inventory-section" data-kind="network">
-      <summary><h2>네트워크 인터페이스 ({data.interfaces.length})</h2></summary>
+      <summary><h2>네트워크 인터페이스 ({number(data.interfaces.length)})</h2></summary>
       <SortableGrid frame={{ title: "인터페이스", icon: "network" }} columns={interfaceColumns(hostId)} rows={data.interfaces}
         emptyMessage="네트워크 정보가 아직 수집되지 않았습니다(에이전트 0.2 이상 필요)." />
     </details>
     <details className="inventory-section" data-kind="ports">
-      <summary><h2>열린 포트 ({data.ports.length})</h2></summary>
+      <summary><h2>열린 포트 ({number(data.ports.length)})</h2></summary>
       <SortableGrid frame={{ title: "포트", icon: "network" }} columns={portColumns} rows={data.ports}
         emptyMessage="열린 포트가 없거나 아직 수집되지 않았습니다." />
       <p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>

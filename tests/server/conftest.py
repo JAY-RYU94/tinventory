@@ -212,7 +212,7 @@ def install(service, clock):
 def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel="5.15-91",
                   installed=None, reboot=False, errors=None, collected=None, os_=True,
                   hostname="web01", os_family="debian", interfaces=None, ports=None, hardware=None, containers=None, k8s=None,
-                  warnings=None, disabled=()) -> Snapshot:
+                  warnings=None, truncated=(), disabled=()) -> Snapshot:
     if collected is None:
         collected = ["os", "kernel", *[f"software.{s}" for s in sources]]
         # interfaces/ports 를 넘기면 그 수집기가 성공한 것으로 본다(빈 목록도 '성공, 없음'이다). None 이면 수집 안 함.
@@ -225,7 +225,7 @@ def make_snapshot(*, host_id="h1", at=T0, packages=(), sources=("dpkg",), kernel
         os=OsInfo(os_family, "Ubuntu 22.04" if os_family == "debian" else "Rocky Linux 9.4", "22.04") if os_ else None,
         kernel=KernelInfo(kernel, inst, reboot) if kernel else None,
         packages=list(packages), interfaces=list(interfaces or []), ports=list(ports or []), hardware=hardware, containers=list(containers or []), k8s=k8s,
-        collected=list(collected), errors=dict(errors or {}), warnings=dict(warnings or {}), disabled=list(disabled),
+        collected=list(collected), errors=dict(errors or {}), warnings=dict(warnings or {}), truncated=list(truncated), disabled=list(disabled),
     )
 
 

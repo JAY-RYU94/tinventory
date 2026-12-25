@@ -45,7 +45,7 @@ let lastPath = "";
 let pendingFocus = null; // 다시 그리기 직전에 초점이 있던 컨트롤의 키(afterRender 가 쓰고 비운다)
 const screen = () => document.getElementById("app");
 const FOCUSABLE = "a[href], button, input, select, textarea";
-const controlKey = (el) => `${el.localName}|${(el.dataset.focusKey || el.getAttribute("aria-label") || el.textContent || "").trim()}`;
+const controlKey = (el) => `${el.localName}|${(el.dataset.focusKey || el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || "").trim()}`;
 const findControl = (key) => [...screen().querySelectorAll(FOCUSABLE)].find((el) => controlKey(el) === key);
 const rememberFocus = () => { const el = document.activeElement; return el && screen().contains(el) && el.matches(FOCUSABLE) ? controlKey(el) : null; };
 function restoreFocus(key) {

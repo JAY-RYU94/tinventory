@@ -525,21 +525,30 @@ def test_the_running_container_card_opens_a_list_of_the_same_size(site, make_pag
     assert len(call(site.base, "/v1/containers?state=running")) == count > 0
 
 
+def use_font(page, name: str) -> None:
+    """글자 폭은 컴퓨터마다 다르다. DejaVu Sans 는 Linux 에 흔하고 화면에 쓰는 글꼴보다 눈에 띄게 넓다."""
+    page.evaluate("name => document.documentElement.style.setProperty('--font-sans', name)", name)
+
+
+@pytest.mark.parametrize("font", ["sans-serif", "DejaVu Sans"])
 @pytest.mark.parametrize("width", [1360, 1280])
-def test_nothing_on_the_desktop_overview_hides_behind_an_inner_scrollbar(trouble, make_page, width):
+def test_nothing_on_the_desktop_overview_hides_behind_an_inner_scrollbar(trouble, make_page, width, font):
     """줄의 경계에서 잘린 목록은 다 본 것으로 읽힌다."""
     page = make_page(ADMIN, width=width, height=720)
     open_route(page, trouble.base, "#/overview")
+    use_font(page, font)
     expect(page.locator(".overview-events tbody")).to_contain_text(FQDN)
     hidden = page.locator(".overview-analysis .table-wrap > .scroll").evaluate_all(
         "tables => tables.map(table => [table.scrollWidth - table.clientWidth, table.scrollHeight - table.clientHeight])")
     assert hidden == [[0, 0], [0, 0]]
 
 
+@pytest.mark.parametrize("font", ["sans-serif", "DejaVu Sans"])
 @pytest.mark.parametrize("width", [1360, 1280])
-def test_ordinary_host_names_are_not_cut_in_two(site, make_page, width):
+def test_ordinary_host_names_are_not_cut_in_two(site, make_page, width, font):
     page = make_page(width=width)
     open_route(page, site.base, "#/overview")
+    use_font(page, font)
     broken = page.locator(".overview-events td a").evaluate_all("""links => links.filter(link => {
         const range = document.createRange(); range.selectNodeContents(link);
         return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1; }).map(link => link.textContent)""")

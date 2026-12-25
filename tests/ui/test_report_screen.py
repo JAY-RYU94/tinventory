@@ -57,6 +57,17 @@ def test_a_line_that_repeats_itself_does_not_freeze_the_screen(site, make_page, 
     assert busy < 1, busy
 
 
+def test_the_list_tells_how_much_was_sent_and_received(site, make_page):
+    """AI 를 부르지 않은 리포트에는 토큰 수가 없고, 받은 토큰을 세지 않는 AI 서버도 있다."""
+    page = make_page()
+    [report] = call(site.base, "/v1/reports")
+    counts = [(12_345, 6_789), (12_345, None), (None, None)]
+    page.route("**/v1/reports", lambda route: route.fulfill(json=[
+        {**report, "id": number, "prompt_tokens": sent, "completion_tokens": received} for number, (sent, received) in enumerate(counts, 1)]))
+    open_route(page, site.base, "#/reports")
+    expect(page.locator("tbody td:last-child")).to_have_text(["12,345 / 6,789", "12,345 / -", "-"])
+
+
 # ---------------------------------------------------------------------------- 만들기
 
 SETTINGS = "ai_settings"            # 설정을 고쳐야 풀리는 실패에 서버가 붙이는 이름

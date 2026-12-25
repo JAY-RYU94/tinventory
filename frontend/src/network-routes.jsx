@@ -2,7 +2,7 @@ import { createRef } from "react";
 import { assetCols, hostColumn, interfaceName, interfaceState, link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { IpRangesManager } from "./ip-ranges";
-import { exposureCell } from "./labels";
+import { exposureCell, number } from "./labels";
 import { ServerFilter, ViewTabs } from "./list-controls";
 import { enc, optionFrom, replaceQuery, setQuery, withFormat } from "./navigation";
 import { api, download, isAdmin } from "./session";
@@ -62,7 +62,7 @@ async function ipsView(q) {
       const duplicates = [...new Set(rows.filter((r) => r.duplicate).map((r) => r.ip))];
       if (!duplicates.length) return null;
       return <div className="notice conflict-notice">
-        <strong>IP 충돌 {duplicates.length}건</strong>
+        <strong>IP 충돌 {number(duplicates.length)}건</strong>
         <span>여러 호스트가 사용 중인 주소 · {duplicates.slice(0, 5).join(", ")}{duplicates.length > 5 ? " …" : ""}</span>
         {!criteria.conflicts && <button type="button" onClick={() => {
           apply({ conflicts: "1" });
@@ -106,8 +106,8 @@ async function portsView(q) {
       itemsOf: (host) => api(`/v1/network/listening?${params({ ...criteria, host })}`) };
   };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
-  const preview = ([row]) => <>{row.notable_count > 0 && <span className="badge err">주의 {row.notable_count}개</span>}{" "}
-    {row.exposed_count > 0 ? `외부 바인딩 ${row.exposed_count}개` : "로컬 전용"}</>;
+  const preview = ([row]) => <>{row.notable_count > 0 && <span className="badge err">주의 {number(row.notable_count)}개</span>}{" "}
+    {row.exposed_count > 0 ? `외부 바인딩 ${number(row.exposed_count)}개` : "로컬 전용"}</>;
   return <CollectionGrid title="네트워크" tabs={netTabs("ports")} frame={{ title: "호스트별 열린 포트", icon: "network" }}
     initial={initial} initialResult={initialResult} columns={listeningColumns()}
     groups={{ label: "열린 포트", previewTitle: "노출", preview, count: ([row]) => row.port_count }}

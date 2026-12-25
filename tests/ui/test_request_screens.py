@@ -292,6 +292,29 @@ def test_a_request_handled_meanwhile_is_shown_and_the_reason_is_kept(desk, make_
     assert desk.request(desk.single)["status"] == "rejected"
 
 
+def test_a_request_that_is_not_accepted_says_why_and_keeps_the_purpose(desk, make_page):
+    purpose = "구매팀 회의록을 적는 데 씁니다."
+    page = opened(desk, make_page, "kim", "#/hosts/app1?section=software")
+    page.get_by_role("checkbox", name="CorpNotes 2.0 선택", exact=True).check()
+    page.get_by_role("button", name="선택 항목 승인 요청").click()
+    dialog_of(page).get_by_label("요청 사유").fill(purpose)
+
+    def refused(said: str) -> None:
+        dialog_of(page).get_by_role("button", name="승인 요청 제출").click()
+        expect(dialog_of(page).get_by_role("alert")).to_contain_text(said)
+        expect(dialog_of(page).get_by_label("요청 사유")).to_have_value(purpose)
+
+    page.route("**/v1/software-request-batches", lambda route: route.abort())
+    refused("서버에 연결할 수 없습니다")
+    page.unroute("**/v1/software-request-batches")
+    elsewhere = desk.requested("kim", "app1", NOTES)["id"]                      # 그사이 같은 사람이 다른 창에서 냈다
+    refused("이미 진행 중인 신청이 있습니다. 결과를 기다리거나 그 신청을 철회한 뒤 다시 신청하세요.")
+    assert desk.act("kim", elsewhere, "withdraw").status_code == 200
+    dialog_of(page).get_by_role("button", name="승인 요청 제출").click()
+    expect(page.locator(".batch-item-table")).to_contain_text("CorpNotes")
+    expect(page.locator("#app")).to_contain_text(purpose)
+
+
 @pytest.mark.parametrize(("status", "said"), [
     (403, "관리자 권한이 필요합니다."), (404, "승인 요청을 찾을 수 없습니다."), (409, "승인하려면 제품을 업무용 앱으로 분류하세요."), (422, "처리 사유를 입력하세요."),
     (503, "서버가 바쁩니다. 잠시 뒤 다시 시도하세요."), (None, "서버에 연결할 수 없습니다"),

@@ -1,3 +1,4 @@
+import { number } from "./labels";
 import { enc } from "./navigation";
 import { ReportMarkdown, ReportsList } from "./reports";
 import { saveFile } from "./save-file";
@@ -14,7 +15,7 @@ export async function viewReports(rest, _query, alive) {
       render: (r) => <a href={`#/reports/${r.id}`} title={fmtFull(r.created_at)}>{fmtTime(r.created_at)}</a> },
     { title: "모델", mono: true, sort: (r) => r.model, render: (r) => r.model },
     { title: "토큰(입력/출력)", desc: true, sort: (r) => r.prompt_tokens,
-      render: (r) => r.prompt_tokens == null ? "-" : `${r.prompt_tokens} / ${r.completion_tokens ?? "-"}` },
+      render: (r) => r.prompt_tokens == null ? "-" : `${number(r.prompt_tokens)} / ${r.completion_tokens == null ? "-" : number(r.completion_tokens)}` },
   ];
   return <ReportsList rows={reports} columns={columns} create={async () => {
     const result = await api("/v1/reports", { method: "POST" });

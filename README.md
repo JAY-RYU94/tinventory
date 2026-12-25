@@ -46,7 +46,7 @@ cp .env.example .env       # POSTGRES_PASSWORD, SWINV_INGEST_TOKENS, 최초 관�
 docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 ```
 
-쓸 수 있는 설정과 기본값은 모두 [`.env.example`](.env.example) 에 있다. 기동할 때 전부 검사하고, 쓸 수 없는 값이나 이름의 오타가 있으면 이유를 알리고 멈춘다. 토큰과 관리자 계정이 모두 없어도 기동하지 않는다.
+쓸 수 있는 설정과 기본값은 모두 [`.env.example`](.env.example) 에 있다. 기동할 때 전부 검사하고, 쓸 수 없는 값이 있으면 이유를 알리고 멈춘다. 토큰과 관리자 계정이 모두 없어도 기동하지 않는다. `.env` 에는 이름을 적힌 그대로 쓴다(Compose 는 모르는 이름을 서버에 넘기지 않아 오타를 알리지 못한다).
 
 사내망에 열 때는 **반드시 TLS 를 끝내는 리버스 프록시 뒤에** 둔다. nginx 설정 예시는 [`deploy/nginx/swinventory.conf`](deploy/nginx/swinventory.conf) 이고, 다른 프록시를 쓰면 아래를 맞춘다.
 
@@ -369,7 +369,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 읽는 파일 | npm `package-lock.json`·`npm-shrinkwrap.json`, Python `Pipfile.lock`·`poetry.lock`·`requirements*.txt`, `Cargo.lock`, `composer.lock`, NuGet `packages.lock.json`, `Gemfile.lock`, `gradle.lockfile`. yarn·pnpm·uv 의 잠금 파일은 읽지 않는다 |
 | 찾는 곳 | Linux `/home` `/srv` `/opt` `/var/www` `/workspace` `/workspaces` `/app`, Windows 사용자 프로필·`C:\src`·`C:\workspace`·`C:\workspaces`·`C:\inetpub\wwwroot` |
 | 찾는 곳 바꾸기 | 에이전트 설정 `{"project_scan_roots": ["/srv/apps"]}` 또는 환경변수 `SWINV_PROJECT_SCAN_ROOTS`(경로 구분자 목록이나 JSON 배열). 빈 배열이나 빈 값이면 끄고, 서버에 있던 그 서버의 의존성 목록도 비운다 |
-| 한도 | 깊이 20, 폴더 50,000개, 잠금 파일 2,000개, 의존성 50,000개, 파일 하나 8 MiB, 60초. 넘으면 거기까지 보내고 **일부만 수집**으로 알린다. 에이전트의 메모리는 1 GiB 까지이고, 모자라면 이 수집만 실패한다 |
+| 한도 | 깊이 20, 폴더 50,000개, 잠금 파일 2,000개, 의존성 50,000개, 파일 하나 8 MiB, 60초. 넘으면 거기까지 보내고 **일부만 수집**으로 알린다. 시간 한도에 걸린 회차는 훑은 범위가 매번 달라 변경 이력을 남기지 않고, 다음 온전한 회차를 새 기준선으로 삼는다. 늘 걸리는 서버는 이력이 남지 않으므로 찾는 곳을 줄인다. 에이전트의 메모리는 1 GiB 까지이고, 모자라면 이 수집만 실패한다 |
 | 건너뛰는 폴더 | 심볼릭 링크와 Windows 정션(그 안도 보려면 실제 경로를 찾는 곳에 적는다), 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `bin`·`obj`·`target`·`dist`·`build` |
 | 보내는 것 | 이름·버전·범위(실행/개발/알 수 없음). 프로젝트 경로와 파일 내용은 보내지 않는다 |
 
@@ -427,11 +427,11 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 - **쿠버네티스 API 를 쓰지 않는다**(접근 권한이 없어도 된다). 대신 **노드에 설치한 에이전트**가 노드의 컨테이너 런타임(containerd·CRI-O·docker)에서 읽는다 → **에이전트가 설치된 노드의 파드만 보이고, Deployment 같은 워크로드 단위는 알 수 없다**(파드 이름·네임스페이스는 컨테이너 라벨에서 얻는다).
 - **root 권한 분리**: 런타임 소켓은 root 만 쓸 수 있고 에이전트는 root 가 아니다. `install.sh` 가 `crictl`·`docker` 가 있으면 **읽기 전용 root 헬퍼**(`containers-helper.sh`, systemd timer 15분)를 함께 설치한다. 헬퍼는 고정된 조회 명령만 런타임마다 따로 실행해 **원본 출력**을 `/var/lib/swinventory-helper`(`root:swinventory 2750`, 파일 640)에 쓰고, **해석은 비특권 에이전트**가 한다. 에이전트 계정은 런타임 소켓을 직접 못 쓰고 결과 파일도 못 쓴다(e2e 가 확인). `--no-containers` 로 끄고 `--containers` 로 강제한다.
-- 헬퍼는 해시로 고정된 에이전트 `.pyz` 안에 들어 있어 **별도로 내려받지 않는다**. 컨테이너 환경변수·마운트·명령줄·라벨(파드 이름·네임스페이스 제외)은 가져오지 않고, kubeconfig 에서는 `server:` 줄만 뽑는다(인증서·토큰·키는 복사하지 않음).
+- 헬퍼는 해시로 고정된 에이전트 `.pyz` 안에 들어 있어 **별도로 내려받지 않는다**. 컨테이너의 환경변수와 마운트는 가져오지 않는다. `crictl` 은 필드를 고를 수 없어 kubelet 이 붙인 라벨과 주석(preStop 명령줄 포함)이 그 서버의 원본 파일에 섞이지만, 에이전트는 파드 이름과 네임스페이스만 꺼내 보낸다. kubeconfig 에서는 `server:` 줄만 뽑는다(인증서·토큰·키는 복사하지 않음).
 - **클러스터 구분은 CA 인증서 해시**(공개 정보, 모든 노드가 같음)로 한다. API 주소는 표시용이다 — k3s 는 모두 `127.0.0.1` 이라 키로 못 쓴다. CA 를 읽지 못한 노드는 "클러스터 미확인"으로 묶인다.
 - **변경 이력은 이미지 단위**(`container_image_added/removed/changed`, 저장소별 태그 집합 비교). 파드 이름·컨테이너 ID 는 재시작마다 바뀌어 비교하지 않는다. 종료된 컨테이너는 실행 중인 이미지로 세지 않고, 이미지에 붙은 태그를 옮긴 것만으로는 변경이 아니다.
 - 런타임이 둘 이상이고 하나만 조회에 실패하면 그 런타임은 마지막으로 성공한 목록을 보내고 **일부만 수집**으로 알린다. 모두 실패하거나 헬퍼 결과가 3시간 넘게 오래되면(타이머 정지) `containers` 수집 오류다.
-- 헬퍼가 없거나 런타임을 모두 제거한 호스트는 오류가 아니라 '적용 대상 아님'이고, 서버에 남아 있던 목록도 비운다. 데몬만 지우고 `docker` 명령을 남기면 잠시 멈춘 것과 구별할 수 없어 실패로 남는다. 그 명령을 지우거나 `/var/lib/swinventory-helper/docker_*` 를 지우면 목록에서 빠진다.
+- 헬퍼가 없거나 런타임을 모두 제거한 호스트는 오류가 아니라 "꺼짐·해당 없음"으로 보이고, 서버에 남아 있던 목록도 비운다. 데몬만 지우고 `docker` 명령을 남기면 잠시 멈춘 것과 구별할 수 없어 실패로 남는다. 그 명령을 지우거나 `/var/lib/swinventory-helper/docker_*` 를 지우면 목록에서 빠진다.
 - API: `GET /v1/containers`, `GET /v1/container-hosts`, `GET /v1/images[/{repo}?cluster=]`, `GET /v1/k8s/clusters[/{id}]`, `PUT /v1/k8s/clusters/{id}/name`(관리자). 검증: `scripts/e2e_k8s.sh`(진짜 k3s 노드) · `scripts/e2e_docker.sh`(도커).
 
 ## 네트워크: IP·MAC·열린 포트
@@ -514,6 +514,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   ⚠️ Python 3.13 부터는 인증서를 엄격하게 검사해서 **basicConstraints·keyUsage 가 없는 사설 CA 를 거부**한다(3.9~3.12 는 통과). 올바른 확장을 넣어 CA 를 만든다.
 - `host_id` 는 `/etc/machine-id`(비었거나 없으면 `/var/lib/dbus/machine-id`)다. 둘 다 없으면 `systemd-machine-id-setup` 안내와 함께 실패한다(복제한 이미지나 컨테이너에서 생긴다).
 - **수집기 하나가 실패해도 나머지는 계속한다.** 실패는 `snapshot.errors[이름]` 에, 일부만 수집한 사유는 `snapshot.warnings[이름]` 에 적는다.
+  무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없으면(프로젝트 의존성의 시간 한도, 상한을 넘은 포트) 그 이름을 `snapshot.truncated` 에도 적는다. 서버는 저장하되 변경 이력을 남기지 않는다.
 
 **보내지 못한 스냅샷**은 스풀(`spool.db`, 0600)에 보관했다가 오래된 순서로 다시 보낸다.
 
@@ -543,7 +544,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | Windows | 레지스트리의 Uninstall 목록(64·32비트)과 `Get-HotFix` → `software.win_registry`, `software.win_hotfix` | 버전은 `10.0.26100.34034` 처럼 `<앞자리>.<빌드>.<UBR>` 이다(2012 는 `6.2`, 2012 R2 는 `6.3`). `RebootPending`·`RebootRequired` 키가 있으면 재부팅이 필요하다 |
 
 - Linux 는 같은 계열의 커널끼리만 견준다. 실행 중인 것보다 새 커널이 설치돼 있으면 재부팅이 필요하다.
-- 실행 중인 커널이 설치 목록에 없으면(컨테이너, 직접 빌드한 커널) **판정 불가**다. "필요 없음"과 구분해 보여 준다.
+- 실행 중인 커널의 패키지가 없으면(컨테이너, 직접 빌드한 커널) 재부팅 여부를 "확인하지 못함"으로 보여 준다. "필요 없음"과 다르다.
 - "이 버전 미만" 검색은 버전을 숫자와 문자 토막으로 나눠 견주는 **근사치**다(dpkg·rpm 의 규칙을 그대로 구현한 것이 아니다). 한쪽에만 epoch(`2:`)이 있으면 빼고 견준다.
 
 프로젝트 의존성·컨테이너·네트워크를 수집하는 방법은 각각의 절에 있다.
@@ -705,6 +706,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **서버의 토큰 교체**: **API 토큰** 화면에서 그 서버의 수집 토큰을 회수하고, 대상 서버에서 설치 명령을 새 등록 토큰으로 다시 실행한다(Ansible 은 `-e swinv_force=true --limit 서버`). 회수한 동안의 스냅샷은 보관됐다가 다시 등록하면 전송된다.
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
 - **업그레이드**: 서버를 먼저 올리고 에이전트는 그 뒤에 올린다. 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+  예전 `.env.example` 은 값과 같은 줄에 설명이 있었다. 관리자 비밀번호 칸을 비운 채 띄운 적이 있으면 그 설명 문장이 비밀번호가 됐으므로, **사용자 관리**에서 바꾼다(`.env` 를 고쳐도 이미 만든 계정은 그대로다).
 
 ### 예약 실행
 

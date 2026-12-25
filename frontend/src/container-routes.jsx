@@ -13,12 +13,12 @@ const containerListHash = (params) => hashOf("#/containers/list", params);
 // 이미지 화면의 범위(클러스터, 종료된 컨테이너 포함)를 그대로 지키며 컨테이너 목록을 연다. 목록은 active 가 없으면 종료된 것까지 보여 준다.
 const imageContainers = (image, { cluster, all }) => containerListHash({ image, cluster, active: all ? "" : "1" });
 const tagBadges = (repo, tags, scope) => tags.map((tag) => <a className="badge neutral" key={tag.tag}
-  title={`호스트 ${tag.host_count}대 · 컨테이너 ${tag.container_count}개 — 이 이미지를 쓰는 컨테이너 보기`}
-  href={imageContainers(imageRef(repo, tag.tag), scope)}>{tag.tag || "(태그 없음)"} ×{tag.host_count}</a>);
+  title={`호스트 ${number(tag.host_count)}대 · 컨테이너 ${number(tag.container_count)}개 — 이 이미지를 쓰는 컨테이너 보기`}
+  href={imageContainers(imageRef(repo, tag.tag), scope)}>{tag.tag || "(태그 없음)"} ×{number(tag.host_count)}</a>);
 // 컨테이너 수와 그 컨테이너들의 목록으로 가는 링크
 const containerCount = (href) => ({ title: "컨테이너", desc: true, sort: (row) => row.container_count,
   render: (row) => row.container_count > 0
-    ? <a href={href(row)} aria-label={`컨테이너 ${row.container_count}개 보기`}>{row.container_count}</a> : 0 });
+    ? <a href={href(row)} aria-label={`컨테이너 ${number(row.container_count)}개 보기`}>{number(row.container_count)}</a> : 0 });
 const clusterLabel = (id) => (id === "unknown" ? "미확인" : String(id).slice(0, 8));
 const containerTabs = (active) => <ViewTabs label="컨테이너 보기" active={active} links={[
   ["clusters", "클러스터", "#/containers"], ["images", "이미지", "#/containers/images"],
@@ -48,18 +48,18 @@ async function clustersView() {
     { title: "버전", mono: true, sort: (x) => x.versions[0] || null, render: (x) => <>
       {x.versions.join(", ") || "-"} {x.versions.length > 1 && <span className="badge warn">버전 혼재</span>}
     </> },
-    { title: "노드", desc: true, sort: (x) => x.node_count, render: (x) => x.node_count },
-    { title: "파드", desc: true, sort: (x) => x.pod_count, render: (x) => x.pod_count },
-    { title: "네임스페이스", desc: true, sort: (x) => x.namespace_count, render: (x) => x.namespace_count },
+    { title: "노드", desc: true, sort: (x) => x.node_count, render: (x) => number(x.node_count) },
+    { title: "파드", desc: true, sort: (x) => x.pod_count, render: (x) => number(x.pod_count) },
+    { title: "네임스페이스", desc: true, sort: (x) => x.namespace_count, render: (x) => number(x.namespace_count) },
     containerCount((x) => containerListHash({ cluster: x.cluster_id || "unknown", active: "1" })),
-    { title: "이미지", desc: true, sort: (x) => x.image_count, render: (x) => x.image_count },
+    { title: "이미지", desc: true, sort: (x) => x.image_count, render: (x) => number(x.image_count) },
   ];
   return <CollectionGrid title="컨테이너·쿠버네티스" tabs={containerTabs("clusters")}
     frame={{ title: "클러스터", icon: "containers" }} initial={{}} initialResult={{ rows: clusters }} columns={columns}
     summary={<><div className="cards">{stats.map(([label, value, description, href]) => {
       const Card = href ? "a" : "div";
       return <Card key={label} className="card" href={href}><div className="label">{label}</div>
-        <div className="value">{value}</div><div className="sub">{description}</div></Card>;
+        <div className="value">{number(value)}</div><div className="sub">{description}</div></Card>;
     })}</div>{clusters.some((cluster) => !cluster.cluster_id) && <div className="notice">
       클러스터를 알아내지 못한 노드가 있습니다(클러스터 CA 인증서를 읽지 못함). 노드 설치를 다시 실행하면 식별됩니다.
     </div>}</>}
@@ -104,12 +104,12 @@ async function clusterDetail(id) {
     { ...hostColumn, title: "노드", icon: "hosts" }, ...assetCols,
     { title: "버전", mono: true, sort: (n) => n.version, render: (n) => n.version || "-" },
     { title: "런타임", sort: (n) => n.runtime, render: (n) => n.runtime || "-" },
-    { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => n.pod_count },
+    { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => number(n.pod_count) },
     containerCount((n) => containerListHash({ host: n.host_id, active: "1" })),
   ];
   const namespaceColumns = [
     { title: "네임스페이스", mono: true, sort: (n) => n.namespace, render: (n) => <a href={target(n.namespace)}>{n.namespace}</a> },
-    { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => n.pod_count },
+    { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => number(n.pod_count) },
     containerCount((n) => target(n.namespace)),
   ];
   return <div className="list-workspace grid-stack" data-title={d.name}>
@@ -117,10 +117,10 @@ async function clusterDetail(id) {
     <ClusterName cluster={d} />
     <p className="hint mono">{d.cluster_id ? `CA 해시 ${d.cluster_id}` : "CA 인증서를 읽지 못한 노드들입니다."}</p>
     <SortableGrid columns={nodeColumns} rows={d.nodes} frame={{ title: "노드", icon: "hosts",
-      actions: <a className="button-link" href={target()}>컨테이너 {d.container_count}개 보기 →</a> }} />
+      actions: <a className="button-link" href={target()}>컨테이너 {number(d.container_count)}개 보기 →</a> }} />
     <SortableGrid columns={namespaceColumns} rows={d.namespaces} frame={{ title: "네임스페이스", icon: "containers" }}
       emptyMessage="실행 중인 파드가 없습니다." />
-    {outside > 0 && <p className="hint">쿠버네티스 밖에서 띄운 컨테이너 {outside}개는 네임스페이스가 없어 이 표에 없습니다.</p>}
+    {outside > 0 && <p className="hint">쿠버네티스 밖에서 띄운 컨테이너 {number(outside)}개는 네임스페이스가 없어 이 표에 없습니다.</p>}
     <SortableGrid columns={imageColumns({ cluster: id })} rows={d.images} frame={{ title: "이미지", icon: "containers" }}
       emptyMessage="이미지가 없습니다." />
   </div>;
@@ -130,7 +130,7 @@ async function clusterDetail(id) {
 function imageColumns(scope) {
   return [
     { title: "이미지", mono: true, sort: (i) => i.repo, render: (i) => imageLink(i.repo, i.repo, scope) },
-    { title: "호스트", desc: true, sort: (i) => i.host_count, render: (i) => i.host_count }, containerCount((i) => imageContainers(i.repo, scope)),
+    { title: "호스트", desc: true, sort: (i) => i.host_count, render: (i) => number(i.host_count) }, containerCount((i) => imageContainers(i.repo, scope)),
     { title: "태그(호스트 수)", sort: (i) => i.tag_count, render: (i) => <>{tagBadges(i.repo, i.tags, scope)}{i.tag_count > 1 && badge("버전 혼재", "warn")}</> },
   ];
 }
@@ -186,10 +186,10 @@ function TagDistribution({ tags, open }) {
   return <div className="panel">
     <div className="bars">{tags.map(({ tag, host_count: count }) => {
       const label = tag || "(태그 없음)";
-      return <button className="bar" key={label} type="button" title={`${label} · ${count}호스트`} onClick={() => open(tag)}>
+      return <button className="bar" key={label} type="button" title={`${label} · ${number(count)}호스트`} onClick={() => open(tag)}>
         <span className="name" title={label}>{label}</span>
         <span className="track" aria-hidden="true"><span className="fill" style={{ width: `${count / max * 100}%` }} /></span>
-        <span className="n">{count}</span>
+        <span className="n">{number(count)}</span>
       </button>;
     })}</div>
   </div>;

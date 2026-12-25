@@ -101,8 +101,11 @@
     "domain": "corp.example.com"
   },
   "warnings": {
-    "software.project_dependencies": "읽지 못한 폴더 1개"
+    "software.project_dependencies": "읽지 못한 폴더 1개, 시간 한도(60초)에서 멈춤"
   },
+  "truncated": [
+    "software.project_dependencies"
+  ],
   "disabled": [
     "containers"
   ]

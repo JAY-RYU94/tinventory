@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from tests.ui.browser import expect, log_in, open_route, settle
+from tests.ui.browser import dialog_removed, expect, log_in, open_route, settle
 from tests.ui.site import PASSWORD, call, sign_in
 
 
@@ -117,7 +117,7 @@ def test_a_change_made_by_someone_else_meanwhile_is_not_overwritten(site, make_p
     dialog = page.get_by_role("dialog", name="자산이 다른 사용자에 의해 변경됨")
     expect(dialog.get_by_role("row").filter(has_text="담당자(정)")).to_contain_text("박지훈")
     dialog.get_by_role("button", name="최신값 불러오기").click()
-    expect(dialog).to_have_count(0)
+    dialog_removed(page)
     assert typed(page) == ("박지훈", "서울 전산실 3층")
     expect(page.get_by_text(RESTORED)).to_have_count(0)
 

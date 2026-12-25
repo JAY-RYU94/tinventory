@@ -524,6 +524,15 @@ def test_wrong_arguments_exit_2_before_anything_is_created(installer, change):
     assert result.tree == {} and result.calls == [] and result.agent == ""
 
 
+def test_an_empty_value_is_not_taken_as_an_option_left_out(installer):
+    # 배포 스크립트가 변수 이름을 잘못 적으면 -Sha256 $hash 는 빈 값으로 온다. 주지 않은 것으로 보면 확인하지 않은 파일이 설치된다
+    options = ("Sha256", "SignerThumbprint", "CaFile", "ServerUrl")
+    first, *refused = installer(FIRST, *({**UPGRADE, option: ""} for option in options))
+    for option, result in zip(options, refused):
+        assert result.code == 2 and f"-{option} 에 값이 필요합니다" in result.out, (option, result.out)
+        assert installed(result) == installed(first) and result.agent == ""
+
+
 def test_administrator_rights_are_required(installer):
     install, remove = installer("touch /t/not-admin", FIRST, {"Uninstall": True})
     assert install.code == 2 and remove.code == 2 and install.tree == {}

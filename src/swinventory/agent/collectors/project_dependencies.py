@@ -65,19 +65,19 @@ class _Skipped:
 
     def __init__(self) -> None:
         self._counts: Counter[str] = Counter()
-        self._limit = ""
+        self._limits: dict[str, None] = {}  # 걸린 순서대로 한 번씩
 
     def add(self, reason: str, where: str, count: int = 1) -> None:
         self._counts[reason] += count
         log.debug("프로젝트 스캔: %s(%d) %r", reason, count, where)
 
     def stop(self, limit: str) -> None:
-        self._limit = f"{limit}에서 멈춤"
+        self._limits[f"{limit}에서 멈춤"] = None
 
     def summary(self) -> str:
         """부분 수집 사유. 전부 읽었으면 빈 문자열."""
         counted = [f"{reason} {self._counts[reason]}개" for reason in _REASONS if self._counts[reason]]
-        return ", ".join([*counted, self._limit] if self._limit else counted)
+        return ", ".join([*counted, *self._limits])
 
 
 class _Area:
@@ -104,6 +104,7 @@ class _ProjectScan:
         self.areas: list[_Area] = []
         self.packages: dict[_Key, PackageRecord] = {}
         self.skipped = _Skipped()
+        self.timed_out = False
 
     def run(self, roots: list[str] | None) -> None:
         self._walk(dict.fromkeys(self._resolved(roots)))
@@ -116,7 +117,8 @@ class _ProjectScan:
     def _walk(self, roots: Collection[str]) -> None:
         """경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다.
 
-        이름순이라 한도에 걸려도 회차마다 결과가 같다.
+        이름순이라 시간이 아닌 한도에 걸리면 회차마다 결과가 같다. 그래서 시간 한도만 이전 회차와 비교할 수 없다고 알린다.
+        다른 한도까지 그렇게 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끌 수 있다.
         """
         now = self._clock()
         deadline = now + _MAX_SECONDS
@@ -125,6 +127,7 @@ class _ProjectScan:
         late: deque[deque[_Area]] = deque()
         while turns or late:
             if now >= deadline:
+                self.timed_out = True
                 self.skipped.stop(f"시간 한도({_MAX_SECONDS}초)")
                 return
             queue = turns or late
@@ -254,7 +257,7 @@ class ProjectDependencyCollector(SoftwareCollector):
         keys = _fair_share(raw.areas) if len(raw.packages) > _MAX_PACKAGES else raw.packages
         packages = [raw.packages[key] for key in sorted(keys)]
         reason = raw.skipped.summary()
-        return Partial(packages, reason) if reason else packages
+        return Partial(packages, reason, truncated=raw.timed_out) if reason else packages
 
 
 def _fair_share(areas: Iterable[_Area]) -> Iterable[_Key]:

@@ -574,7 +574,7 @@ def test_what_could_not_be_judged_follows_the_text_of_the_ai(client, judged, llm
     report = write_report(client)
     assert report["markdown"].startswith(f"{ANSWER}\n\n## 판정하지 못했거나 온전하지 않은 부분\n\n")
     assert gaps_in(report) == {"재부팅이 필요한지 판정하지 못한 호스트 1대":
-                               ": `web01`. 실행 중인 커널이 설치된 커널 목록에 없거나 Windows 의 재부팅 표시를 읽지 못했습니다."}
+                               ": `web01`. 실행 중인 커널의 패키지를 찾지 못했거나 Windows 의 재부팅 표시를 읽지 못했습니다."}
     (_, sent), = llm.calls
     sent = json.loads(sent.split("<inventory_facts>")[1].split("</inventory_facts>")[0])
     assert sent == report["facts"]["ai_input"] and [item["type"] for item in sent["action_items"]] == ["kernel_below_minimum"]

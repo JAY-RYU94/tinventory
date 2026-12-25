@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any
 
+from swinventory.agent.collectors.base import Partial
 from swinventory.agent.collectors.network import InterfaceCollector, PortCollector
 from swinventory.agent.runtime.command import CommandRunner, run_checked
 from swinventory.agent.runtime.fs import FileReader
@@ -93,7 +94,7 @@ class ProcNetPorts(PortCollector):
             files[EPHEMERAL_RANGE_PATH] = None
         return files
 
-    def _parse(self, raw: Any) -> list[ListeningPort]:
+    def _parse(self, raw: Any) -> list[ListeningPort] | Partial[list[ListeningPort]]:
         low, high = DEFAULT_EPHEMERAL
         if raw[EPHEMERAL_RANGE_PATH]:
             low, high = (int(x) for x in raw[EPHEMERAL_RANGE_PATH].split()[:2])
@@ -119,4 +120,4 @@ class ProcNetPorts(PortCollector):
                     if state != "07" or remote.split(":")[1] != "0000" or low <= port <= high:
                         continue
                 found.add(ListeningPort(proto, port, bind))
-        return sorted(found, key=lambda p: (p.proto, p.port, p.bind))
+        return self._listed(found)

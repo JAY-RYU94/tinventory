@@ -401,6 +401,24 @@ public class WindowsCollectorTests
     }
 
     [Fact]
+    public void Ports_are_cut_to_what_the_server_takes()
+    {
+        // 잘랐다고 알리지 않으면 서버는 뒤로 밀린 포트를 닫힌 것으로 적는다
+        var addresses = Enumerable.Range(1024, 10_001).SelectMany(port => new[] { new ProbeEndpoint("127.0.0.1", port), new ProbeEndpoint("127.0.0.2", port) }).ToList();
+        (CollectorResult Result, SnapshotBuilder Builder) Collect(int count)
+        {
+            var p = new FakeProbe();
+            p.Tcp.AddRange(addresses.Take(count));
+            return Run(new WinPorts(p));
+        }
+        var (full, all) = Collect(20_000);
+        Assert.Equal((null, false, 20_000), (full.Warning, full.Truncated, all.Ports.Count));
+        var (cut, sent) = Collect(20_001);
+        Assert.Equal(("열린 포트 20001개 가운데 20000개만 보냄", true), (cut.Warning, cut.Truncated));
+        Assert.Equal(all.Ports, sent.Ports);
+    }
+
+    [Fact]
     public void Ipv4_mapped_addresses_are_normalized_to_ipv4()
     {
         var p = new FakeProbe();

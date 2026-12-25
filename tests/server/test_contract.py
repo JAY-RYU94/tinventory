@@ -96,16 +96,19 @@ def test_snapshots_without_containers_are_still_accepted():
     assert snap.containers == [] and snap.k8s is None
 
 
-def test_partial_and_disabled_sections_and_undetermined_reboot_pass_through_the_server_model():
+def test_partial_truncated_and_disabled_sections_and_undetermined_reboot_pass_through_the_server_model():
     from swinventory.server.api.models import IngestSnapshot
 
     golden = json.loads((SCHEMA.parent / "golden" / "snapshot.debian.json").read_text(encoding="utf-8"))
     assert golden["disabled"] == ["containers"]
-    assert golden["warnings"] == {"software.project_dependencies": "읽지 못한 폴더 1개"}
+    assert golden["warnings"] == {"software.project_dependencies": "읽지 못한 폴더 1개, 시간 한도(60초)에서 멈춤"}
+    assert golden["truncated"] == ["software.project_dependencies"]
     golden["kernel"]["reboot_required"] = None
-    snap = IngestSnapshot.model_validate(golden).accept().snapshot
+    accepted = IngestSnapshot.model_validate(golden).accept()
+    snap = accepted.snapshot
     assert snap.disabled == ["containers"] and snap.warnings == golden["warnings"]
+    assert snap.truncated == golden["truncated"] and accepted.truncated == {*golden["truncated"]}
     assert snap.kernel.reboot_required is None
     legacy = json.loads((SCHEMA.parent / "golden" / "snapshot.debian.v1-legacy.json").read_text(encoding="utf-8"))
     old = IngestSnapshot.model_validate(legacy).accept().snapshot
-    assert old.disabled == [] and old.warnings == {}
+    assert old.disabled == [] and old.warnings == {} and old.truncated == []
