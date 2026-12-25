@@ -50,10 +50,18 @@ export function Brand() {
   return <span className="brand-mark"><Icon name="brand" /></span>;
 }
 
+export function LogoutButton({ onLogout, id }) {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" id={id} className="link" disabled={busy} onClick={async () => {
+    setBusy(true);
+    try { await onLogout(); }
+    finally { setBusy(false); }
+  }}>로그아웃</button>;
+}
+
 function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dialog }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [loggingOut, setLoggingOut] = useState(false);
   const sidebar = useRef(null);
   const menuButton = useRef(null);
   const picker = useRef(null);
@@ -106,12 +114,6 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
     };
   }, [openPicker, role]);
 
-  async function logout() {
-    setLoggingOut(true);
-    try { await onLogout(); }
-    finally { setLoggingOut(false); }
-  }
-
   return <>
     <a className="skip-link" href="#app" onClick={(event) => {
       event.preventDefault();
@@ -152,7 +154,7 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
         <div className="account-tools">
           <span id="role" className={roleClass ? `badge ${roleClass}` : "badge"} title={roleHint} hidden={!role}>{roleLabel}</span>
           <a href="#/accounts" id="my-account" aria-current={route === "accounts" ? "page" : "false"}><Icon name="accounts" />내 계정</a>
-          <button id="logout" className="link" type="button" disabled={loggingOut} onClick={logout}>로그아웃</button>
+          <LogoutButton id="logout" onLogout={onLogout} />
         </div>
       </header>
       <div className="app-main">

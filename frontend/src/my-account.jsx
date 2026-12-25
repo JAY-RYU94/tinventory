@@ -16,19 +16,20 @@ export async function loadMyAccount() {
 }
 
 function Mfa({ username, state, refresh }) {
-  const [open, setOpen] = useState(false);
+  const [turning, setTurning] = useState(""); // 누를 때 정한 "on"·"off". 켜고 나서도 복구 코드를 적어 둘 때까지 켜는 화면이 남아야 한다
   const opener = useRef(null);
   const wasOpen = useRef(false);
+  const close = () => setTurning("");
   useEffect(() => {
-    if (wasOpen.current && !open) opener.current?.focus();
-    wasOpen.current = open;
-  }, [open]);
-  const finish = async (notice) => { await refresh(notice); setOpen(false); };
-  if (open && state.enabled) return <MfaOffForm className="form" onCancel={() => setOpen(false)} turnOff={async (answers) => {
+    if (wasOpen.current && !turning) opener.current?.focus();
+    wasOpen.current = !!turning;
+  }, [turning]);
+  const finish = async (notice) => { await refresh(notice); close(); };
+  if (turning === "off") return <MfaOffForm className="form" onCancel={close} turnOff={async (answers) => {
     await api("/v1/auth/mfa/disable", { method: "POST", body: JSON.stringify(answers) });
     await finish("다중 인증을 껐습니다.");
   }} />;
-  if (open) return <MfaSetup className="form" autoFocus username={username} onCancel={() => setOpen(false)}
+  if (turning === "on") return <MfaSetup className="form" autoFocus username={username} onCancel={close}
     onDone={(notice) => finish(typeof notice === "string" ? notice : "다중 인증을 켰습니다.")} />;
   const left = state.recovery_codes_left;
   return <>
@@ -42,7 +43,7 @@ function Mfa({ username, state, refresh }) {
       <p>꺼져 있습니다. 켜면 비밀번호를 아는 사람도 내 휴대전화의 인증 앱 없이는 로그인할 수 없습니다.</p>
       <p className="hint">켜면 이 브라우저를 뺀 다른 곳의 로그인은 끝납니다.</p>
     </>}
-    <button type="button" ref={opener} onClick={() => setOpen(true)}>{state.enabled ? "다중 인증 끄기" : "다중 인증 켜기"}</button>
+    <button type="button" ref={opener} onClick={() => setTurning(state.enabled ? "off" : "on")}>{state.enabled ? "다중 인증 끄기" : "다중 인증 켜기"}</button>
   </>;
 }
 
@@ -87,7 +88,7 @@ export function MyAccount({ initial }) {
       const next = await loadMyAccount();
       if (next.pending) await resumeSession(); // 다중 인증이 필요한 서버에서 껐으면 다시 켜는 화면으로 간다
       else setAccount(next);
-    } catch (failure) { notify(errMsg(failure), "alert"); }
+    } catch (failure) { if (role !== "alert") notify(`${notice} 화면은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"); }
   }
   const heading = <div className="page-heading"><div><h1>내 계정</h1>
     <p className="muted">{[account.username, roleLabel(session.role)].filter(Boolean).join(" · ")}</p></div></div>;
