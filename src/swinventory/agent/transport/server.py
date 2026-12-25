@@ -56,7 +56,7 @@ class ServerApi:
             kind = PermanentTransportError
             problem = (f"본문이 크다고 거절했습니다. 보낸 크기는 {sent:,}바이트입니다. 서버(SWINV_MAX_BODY_BYTES)나 "
                        "프록시(nginx 는 client_max_body_size)의 본문 크기 제한을 확인하세요")
-        elif status == 422 or (status == 400 and detail is not None):
+        elif status == 422 or (status == 400 and isinstance(detail, str)):
             kind, problem = PermanentTransportError, "서버가 내용을 거절했습니다"
         elif status == 400:
             problem = "서버 앞의 프록시가 요청을 거절했습니다. 클라이언트 인증서를 쓰면 만료되지 않았는지 확인하세요"

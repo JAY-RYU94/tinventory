@@ -102,7 +102,7 @@ async function hostDetail(hostId, q) {
   };
   const portColumns = [
     { title: "포트", mono: true, sort: (p) => p.port,
-      render: (p) => <a href={`#/network/ports/${p.proto}/${p.port}?host=${enc(hostId)}`}>{p.proto}/{p.port}</a> },
+      render: (p) => link(`${p.proto}/${p.port}`, `#/network/ports/${p.proto}/${p.port}?host=${enc(hostId)}`) },
     { title: "서비스", sort: (p) => p.service, render: (p) => p.service || "-" },
     { title: "바인딩", mono: true, sort: (p) => p.bind, render: (p) => p.bind },
     { title: "노출", sort: (p) => p.exposure, render: exposureCell },

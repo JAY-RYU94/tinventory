@@ -20,6 +20,9 @@ export const isAdminSession = () => isAdmin() && session.authKind === "session";
 // 발급한 API 토큰으로는 계정을 바꾸거나 새 권한을 만들지 못한다. 꺼진 컨트롤에 이 이유를 적는다.
 export const loginOnlyReason = () => session.authKind === "api" ? "API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요." : undefined;
 export const canSubmitSoftware = () => isAdmin() || (session.role === "request" && session.authKind === "session");
+// 요청자에게는 서버가 지정된 호스트로 거르는 화면만 연다. 화면을 여는 곳과 링크를 그리는 곳이 함께 묻는다.
+const REQUESTER_SCREENS = new Set(["hosts", "events", "cves", "sw-requests", "accounts", "business-apps/allowlist", "business-apps/expiring"]);
+export const canOpenScreen = (path) => session.role !== "request" || REQUESTER_SCREENS.has(path) || REQUESTER_SCREENS.has(path.split("/")[0]);
 
 let showLogin = () => {};
 export const onSessionEnd = (handler) => { showLogin = handler; };

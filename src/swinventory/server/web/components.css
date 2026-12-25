@@ -222,15 +222,17 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .audit-changes :is(dt, dd) { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .audit-changes dt { flex: none; max-width: 50%; color: var(--muted); font-weight: 400; }
 .audit-changes dd { white-space: pre-line; }
-.audit-summary > .audit-changes { flex: 1; contain: inline-size; } /* 긴 값이 열을 넓히지 않는다 */
-.audit-summary .audit-changes > div { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-summary > .audit-changes { flex: 1; }
+.audit-summary .audit-changes > div { display: block; }
+.audit-line, .audit-summary .audit-changes > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-line, .audit-summary > .audit-changes { contain: inline-size; } /* 긴 값이 열을 넓히지 않는다 */
+.audit-line a:focus-visible { outline-offset: -2px; }
 .audit-summary :is(dt, dd) { display: inline; white-space: inherit; }
 .audit-summary dt { margin-inline-end: 8px; }
-.data-grid :is(.audit-actor, .audit-target) { min-width: 10em; max-width: 22em; overflow-wrap: anywhere; }
-.data-grid .audit-target { min-width: 18.5em; }
-.data-grid .audit-address { max-width: 12em; }
+.data-grid .audit-actor { min-width: 15em; }
+.data-grid .audit-target { min-width: 21.5em; }
 .data-grid .audit-action { min-width: 8em; }
-.data-grid .audit-change { min-width: 26em; }
+.data-grid .audit-change { min-width: 25em; }
 .data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
 .data-grid .user-status { min-width: 170px; }
 .data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */

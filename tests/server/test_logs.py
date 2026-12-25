@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import socket
 import threading
 import time
 import urllib.request
@@ -202,6 +203,15 @@ def test_answer_that_breaks_off_is_cut_and_its_cause_is_logged_once(client, capl
         with pytest.raises(IncompleteRead):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/half", timeout=10).read()
     assert sum("RuntimeError: 도중에 실패" in LineFormatter().format(r) for r in caplog.records) == 1
+    assert [without_time(line) for line in lines_of(caplog)] == ["GET /v1/half 200 127.0.0.1 -"]
+
+
+def test_request_the_client_gave_up_is_not_shown_as_answered(client, caplog):
+    with live_server(client.app, access_log=False) as port, socket.create_connection(("127.0.0.1", port), timeout=10) as sender:
+        sender.sendall(b"POST /v1/ingest HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ing\r\nContent-Length: 1000\r\n\r\n{")
+        sender.close()
+        wait_until(lambda: lines_of(caplog), {})
+    assert [without_time(line) for line in lines_of(caplog)] == ['POST /v1/ingest 499 127.0.0.1 "환경변수 수집 토큰"']
 
 
 # --- 프록시 설정을 빠뜨린 배포 ------------------------------------------------------

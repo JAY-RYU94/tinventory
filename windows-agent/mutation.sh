@@ -118,6 +118,7 @@ mutate "스풀: 다른 실행이 지운 파일에 보관이 실패함" $SPOOL '.
 mutate "스풀: 지우지 못한 파일 하나가 전송을 막음" $SPOOL 'when (ex is IOException or UnauthorizedAccessException)' 'when (ex is NotSupportedException)'
 mutate "스풀: 폴더를 다른 사용자도 읽음" $SPOOL 'else Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);' 'else Directory.CreateDirectory(dir);'
 mutate "스풀: 최신순으로 꺼냄" $SPOOL 'Files(_dir).Order(StringComparer.Ordinal)' 'Files(_dir).OrderDescending(StringComparer.Ordinal)'
+mutate "스풀: 폴더 자리에 파일이 있으면 빈 스풀로 봄" $SPOOL 'if (File.Exists(_dir))' 'if (_dir.Length == 0)'
 mutate "스풀: 손상된 파일이 큐를 막음" $SPOOL 'when (ex is JsonException or NotSupportedException or ArgumentException)' 'when (ex is NotSupportedException)'
 
 # --- 기록
@@ -276,6 +277,7 @@ mutate "폴더: 한도보다 큰 파일을 읽음" $DIRECTORIES 'if (stream.Leng
 # --- 프로젝트 의존성: 잠금 파일
 mutate "잠금 파일: 고정되지 않은 버전을 보냄" $LOCKFILES ' && ExactVersion().IsMatch(version)' ''
 mutate "잠금 파일: 형식이 틀린 이름을 보냄" $LOCKFILES 'PackageName().IsMatch(name) && ' ''
+mutate "잠금 파일: 서버가 값으로 세는 글자가 든 이름을 보냄" $LOCKFILES "A-Za-z0-9@/:._~!*'()-" '!#-\[\]-~'
 mutate "잠금 파일: 너무 긴 버전을 보냄" $LOCKFILES 'version is { Length: <= MaxVersion }' 'version is not null'
 mutate "잠금 파일: ASCII 가 아닌 버전을 보냄" $LOCKFILES 'Ascii.IsValid(version) && ' ''
 mutate "잠금 파일: 항목 수 한도가 없음" $LOCKFILES 'if (count++ == maxEntries)' 'if (count++ < 0)'

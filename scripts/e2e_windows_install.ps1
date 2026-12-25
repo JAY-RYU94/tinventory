@@ -375,6 +375,13 @@ try {
         $env:SWINV_TOKEN = $Tokens.Enroll
         try { $doctor = Invoke-Native $Exe @('doctor', '--config', $ConfigPath) } finally { Remove-Item Env:SWINV_TOKEN }
         Check 'doctor 가 여러 서버용 등록 토큰을 알아본다' ($doctor.Code -eq 1 -and $doctor.Text -match '(?m)^FAIL .*등록용 토큰') $doctor.Text
+
+        # 이름만으로 실행하면 Windows 는 시스템 폴더보다 지금 폴더를 먼저 찾는다
+        $planted = (New-Item -ItemType Directory -Path (Join-Path $Work 'planted')).FullName
+        Copy-Item -LiteralPath "$env:SystemRoot\System32\hostname.exe" -Destination (Join-Path $planted 'powershell.exe')
+        Push-Location -LiteralPath $planted
+        try { $doctor = Invoke-Native $Exe @('doctor', '--config', $ConfigPath) } finally { Pop-Location }
+        Check '지금 폴더에 놓인 powershell.exe 를 실행하지 않는다' ($doctor.Text -match '(?m)^PASS PowerShell Get-HotFix') $doctor.Text
     }
 
     # LOCAL SERVICE 가 보낸 값을 관리자가 본 값과 견준다. 권한이 모자라면 오류 없이 빠지는 값도 있다.
@@ -483,6 +490,9 @@ try {
             $snapshot = Get-LastSnapshot
             Check-Exit '토큰을 회수한 뒤에는 명령 한 줄로 내려받아 설치한다' (Invoke-Native $WindowsPowerShell $paste) 0
             Check '시스템이 신뢰하는 인증서의 https 서버에 전달한다' ((Get-LastSnapshot) -ne $snapshot)
+            $env:SWINV_CA_FILE = "$Certs\other-ca.pem"
+            try { $doctor = Invoke-Native $Exe @('doctor', '--config', $ConfigPath) } finally { Remove-Item Env:SWINV_CA_FILE }
+            Check 'ca_file 을 주면 Windows 가 신뢰하는 CA 라도 그 파일에 없으면 거부한다' ($doctor.Code -eq 1 -and $doctor.Text -match '(?m)^FAIL 서버 연결.*ca_file') $doctor.Text
             Check-Exit '모두 제거한다' (Invoke-Installer @('-Uninstall', '-Purge')) 0
         }
         finally { $store.Remove($ca); $store.Close() }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 
 import jwt
 import pytest
@@ -14,6 +15,8 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
 from swinventory.server.main import create_app_from_env
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.errors import RepositoryBusyError
+from swinventory.server.rotation import SecretRotation
 from swinventory.server.secrets import SecretBox, SecretError
 from tests.server.access import PASSWORD, STATIC, Phone, bearer, create_user, listed_tokens, session
 from tests.server.conftest import make_snapshot
@@ -25,7 +28,7 @@ ADMIN, SHARED = bearer(STATIC["admin"]), bearer(STATIC["ingest"])
 CHANGED = "키 변경으로 무효"
 
 CHANGES = {  # 이름: (바꾸기 전, 바꾼 뒤, 바꾼 뒤에 이전 키를 적는 설정)
-    "서명 키": ({"SWINV_JWT_SECRET": JWT_OLD}, {"SWINV_JWT_SECRET": JWT_NEW}, {"SWINV_JWT_SECRET_PREVIOUS": JWT_OLD}),
+    "서명 키": ({"SWINV_JWT_SECRET": JWT_OLD}, {"SWINV_JWT_SECRET": JWT_NEW}, {"SWINV_JWT_SECRET_PREVIOUS": f"{'o' * 40}, {JWT_OLD}"}),
     "암호화 키": ({"SWINV_SECRET_KEY": OLD}, {"SWINV_SECRET_KEY": NEW}, {"SWINV_SECRET_KEY_PREVIOUS": f"{OTHER}, {OLD}"}),
     "서명 키를 따로 두기 시작": ({"SWINV_SECRET_KEY": OLD}, {"SWINV_SECRET_KEY": OLD, "SWINV_JWT_SECRET": JWT_NEW}, {"SWINV_SECRET_KEY_PREVIOUS": OLD}),
     "서명 키를 따로 두지 않기로": ({"SWINV_SECRET_KEY": OLD, "SWINV_JWT_SECRET": JWT_OLD}, {"SWINV_SECRET_KEY": OLD}, {"SWINV_JWT_SECRET_PREVIOUS": JWT_OLD}),
@@ -55,7 +58,7 @@ def _report(client, headers, clock):
 
 def test_previous_key_only_reads_and_new_values_use_the_current_key():
     old, box = SecretBox(OLD), SecretBox(NEW, previous=(OTHER, OLD))
-    assert box.decrypt(old.encrypt("v")) == "v"
+    assert [box.decrypt(SecretBox(key).encrypt("v")) for key in (OTHER, OLD)] == ["v", "v"], "이전 키는 여러 개일 수 있다"
     assert SecretBox(NEW).decrypt(box.encrypt("v")) == "v"
     with pytest.raises(SecretError):
         old.decrypt(box.encrypt("v"))
@@ -125,10 +128,13 @@ def test_host_whose_token_died_with_the_key_can_enroll_again(server, clock):
 
 
 def test_token_list_marks_what_still_depends_on_a_previous_key(server, clock):
-    _enroll(server({"SWINV_JWT_SECRET": JWT_OLD}), "h1")
+    first = server({"SWINV_JWT_SECRET": JWT_OLD})
+    _enroll(first, "h1"), _enroll(first, "gone")
     client = server({"SWINV_JWT_SECRET": JWT_NEW, "SWINV_JWT_SECRET_PREVIOUS": JWT_OLD})
     _enroll(client, "h2")
-    assert {row["host_id"]: row["previous_key"] for row in listed_tokens(client)} == {"h1": True, "h2": False}
+    (gone,) = listed_tokens(client, host_id="gone")
+    assert client.delete(f"/v1/tokens/{gone['id']}", headers=ADMIN).status_code == 200
+    assert {row["host_id"]: row["previous_key"] for row in listed_tokens(client)} == {"h1": True, "gone": False, "h2": False}
     assert not any("key_id" in row for row in listed_tokens(client))
 
 
@@ -245,6 +251,48 @@ def test_ai_settings_saved_during_the_rotation_are_not_overwritten(repo, clock, 
     monkeypatch.setattr(repo, "replace_setting", saved_just_before)
     assert _rotate(repo, clock, ROTATED, capsys)[0] == 0
     assert _ai(repo, clock, NEW)[2] == "방금 고른 모델"
+
+
+def test_rotation_cut_off_midway_changes_nothing(repo, clock, monkeypatch, secrets_under_old_key):
+    def stored():
+        return repo.get_setting("ai_config"), [repo.get_user(name, by_name=True)["mfa_secret"] for name in ("alice", "bob")]
+
+    before, update_user, saved = stored(), repo.update_user, []
+
+    def cut_off(user_id, values):
+        if saved:
+            raise RepositoryBusyError("연결이 끊겼다")
+        saved.append(user_id)
+        update_user(user_id, values)
+
+    monkeypatch.setattr(repo, "update_user", cut_off)
+    with pytest.raises(RepositoryBusyError):
+        SecretRotation(repo, clock, SecretBox(NEW, previous=(OLD,))).run()
+    assert saved and stored() == before, "일부만 새 키로 옮기면 이전 키를 지워도 되는지 알 수 없다"
+
+
+def test_account_changes_wait_until_the_rotation_ends(repo, clock, monkeypatch, secrets_under_old_key):
+    """그 사이에 다중 인증을 다시 등록하면 읽어 둔 옛 비밀로 덮어, 새로 등록한 휴대폰의 코드가 맞지 않게 된다."""
+    update_user, others, done = repo.update_user, [], threading.Event()
+
+    def change():
+        try:
+            with repo.auth_lock():
+                pass
+        finally:
+            done.set()
+
+    def while_rotating(user_id, values):
+        if not others:
+            others.append(threading.Thread(target=change))
+            others[0].start()
+            assert not done.wait(0.2)
+        update_user(user_id, values)
+
+    monkeypatch.setattr(repo, "update_user", while_rotating)
+    assert SecretRotation(repo, clock, SecretBox(NEW, previous=(OLD,))).run().reencrypted == 5
+    others[0].join(10)
+    assert done.is_set()
 
 
 def test_rotation_tells_how_many_tokens_still_need_the_previous_key(server, repo, clock, capsys):

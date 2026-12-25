@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFeedback } from "./form-controls";
 import { HostGroups, orderGroups } from "./host-groups";
+import { number } from "./labels";
 import { Lazy } from "./lazy";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
@@ -36,7 +37,7 @@ export function Pagination({ page, size, total, navigate }) {
   const last = Math.max(1, Math.ceil(total / size));
   return <div className="pagination" role="group" aria-label="페이지 이동">
     <span className="muted" role="status">
-      전체 {total}건{page <= last && total > 0 && ` · ${(page - 1) * size + 1}–${Math.min(total, page * size)}건`}{total > 0 && ` · ${page}페이지`}
+      전체 {number(total)}건{page <= last && total > 0 && ` · ${number((page - 1) * size + 1)}–${number(Math.min(total, page * size))}건`}{total > 0 && ` · ${page}페이지`}
     </span>
     <button type="button" disabled={page <= 1} onClick={() => navigate({ page: Math.min(page - 1, last) })}>이전</button>
     <button type="button" disabled={page >= last} onClick={() => navigate({ page: page + 1 })}>다음</button>

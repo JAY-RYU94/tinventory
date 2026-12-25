@@ -2,7 +2,7 @@ import { useState } from "react";
 import { hostLink } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { draftProps } from "./form-controls";
-import { badge, labelOptions, roleLabel, TOKEN_ALERT, TOKEN_STATUS, tokenStatusBadge } from "./labels";
+import { badge, labelOptions, number, roleLabel, TOKEN_ALERT, TOKEN_STATUS, tokenStatusBadge } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc, optionFrom, pageNumber, queryOf, replaceQuery } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
@@ -64,8 +64,8 @@ function PickedTokens({ rows, picked, pick, clear, revoke }) {
   if (!revocable.length && !picked.size) return null;
   return <div className="batch-selection-toolbar" role="group" aria-label="고른 토큰">
     <span className="batch-selection-count" role="status">{!picked.size ? "고른 토큰이 없습니다."
-      : `${picked.size.toLocaleString("ko-KR")}개를 골랐습니다.${elsewhere ? ` 이 가운데 ${elsewhere.toLocaleString("ko-KR")}개는 이 쪽에 없습니다.` : ""}${
-        picked.size > MOST_AT_ONCE ? ` 한 번에 ${MOST_AT_ONCE.toLocaleString("ko-KR")}개까지 회수할 수 있습니다.` : ""}`}</span>
+      : `${number(picked.size)}개를 골랐습니다.${elsewhere ? ` 이 가운데 ${number(elsewhere)}개는 이 쪽에 없습니다.` : ""}${
+        picked.size > MOST_AT_ONCE ? ` 한 번에 ${number(MOST_AT_ONCE)}개까지 회수할 수 있습니다.` : ""}`}</span>
     <div className="batch-selection-actions">
       <button type="button" disabled={revocable.every((token) => picked.has(token.id))} onClick={() => pick(revocable, true)}>이 쪽 모두 고르기</button>
       <button type="button" disabled={!picked.size} onClick={clear}>고르기 취소</button>
@@ -92,8 +92,8 @@ function TokenList({ initial, initialResult }) {
   const revoking = ({ refresh, notify }) => async (target) => {
     const { revoked } = await api("/v1/tokens/revoke", { method: "POST", body: JSON.stringify(target) });
     const already = target.ids ? target.ids.length - revoked : 0;
-    notify(!revoked ? "이미 회수된 토큰입니다." : `토큰 ${revoked.toLocaleString("ko-KR")}개를 회수했습니다.${
-      already ? ` 나머지 ${already.toLocaleString("ko-KR")}개는 이미 회수된 토큰입니다.` : ""}`);
+    notify(!revoked ? "이미 회수된 토큰입니다." : `토큰 ${number(revoked)}개를 회수했습니다.${
+      already ? ` 나머지 ${number(already)}개는 이미 회수된 토큰입니다.` : ""}`);
     setPicked((current) => new Map([...current].filter(([id, token]) => target.ids ? !target.ids.includes(id)
       : ![id, token.enrolled_with].includes(target.enrolled_with))));
     refresh();
@@ -115,7 +115,7 @@ function TokenList({ initial, initialResult }) {
     initial={initial} initialResult={initialResult} load={load} replace={replace} pageSize={PAGE_SIZE}
     columns={(refresh, notify) => columns({ picked, pick, revoke: revoke({ refresh, notify }) })}
     sortControl={serverSortControl(sorting)} sortLabel="토큰 정렬 기준" options={{ ariaLabel: "API 토큰 목록" }}
-    search={{ label: "토큰 검색", placeholder: "이름·서버·사용자·호스트 ID 검색", maxLength: 200 }}
+    search={{ label: "토큰 검색", placeholder: "이름·서버·사용자·호스트 ID", maxLength: 200 }}
     filters={(criteria, go) => {
       const filter = (patch) => go({ ...patch, page: 1 });
       return <>

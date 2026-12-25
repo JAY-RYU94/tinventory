@@ -209,5 +209,6 @@ class HelperContainers(ContainerCollector):
             reasons.append(f"{failed} 로 컨테이너를 조회하지 못해 최근 변화가 빠져 있습니다. {_CHECK_HELPER}")
         if len(containers) > MAX_CONTAINERS:
             reasons.append(f"컨테이너 {len(containers)}개 가운데 {MAX_CONTAINERS}개만 보냈습니다.")
+            containers.sort(key=lambda c: c.state == "exited")  # 실행 중인 것이 빠지면 서버는 그 이미지를 그만 쓰는 것으로 본다
         value = containers[:MAX_CONTAINERS], k8s
         return Partial(value, " ".join(reasons)) if reasons else value
