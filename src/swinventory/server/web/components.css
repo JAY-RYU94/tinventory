@@ -181,6 +181,11 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .qr-code { display: block; width: min(100%, 228px); }
 .recovery-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px 16px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--toolbar-bg); list-style: none; }
 .recovery-codes li { white-space: nowrap; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
+.data-grid .user-status { min-width: 170px; }
+.data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */
+.editor-dialog .kv + button { margin-top: 12px; }
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .row-actions button, .button-link { white-space: nowrap; }
 .button-link { display: inline-flex; min-height: 34px; align-items: center; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); text-decoration: none; }

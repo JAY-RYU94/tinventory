@@ -6,6 +6,7 @@ export function fmtTime(iso) {
   if (isNaN(d)) return String(iso);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+export const fmtClock = (value) => fmtTime(value).slice(-5); // 곧 지나갈 시각은 날짜 없이 'HH:mm' 만 적는다
 export function fmtFull(iso) {
   const d = new Date(iso);
   return isNaN(d) ? String(iso) : d.toLocaleString("ko-KR", { hour12: false, timeZoneName: "short" });

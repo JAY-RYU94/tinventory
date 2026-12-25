@@ -119,6 +119,11 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
             rows = c.execute(select(t.c.key, t.c.started_at, t.c.count).where(t.c.key.in_(keys), t.c.started_at > since))
             return {key: (started_at, count) for key, started_at, count in rows}
 
+    def repeated_login_failures(self, least: int, since: int) -> list[tuple[str, str, int, int]]:
+        t = S.login_attempts.c
+        with self._conn() as c:
+            return [tuple(row) for row in c.execute(select(t.key, t.subject, t.started_at, t.count).where(t.started_at > since, t.count >= least))]
+
     def add_login_failure(self, key: str, subject: str, now: int, since: int) -> None:
         t = S.login_attempts
         with self.transaction(), self._conn(write=True) as c:

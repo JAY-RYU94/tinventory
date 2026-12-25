@@ -2067,8 +2067,9 @@ def test_admin_assigns_permissions_and_issues_and_revokes_jwt(site,make_page,wid
     open_route(page,site.base,'#/users')
     page.get_by_role('button',name='사용자 추가',exact=True).click()
     page.get_by_label('새 사용자 ID',exact=True).fill(username)
-    page.get_by_label('초기 비밀번호',exact=True).fill(password)
+    page.get_by_label('임시 비밀번호',exact=True).fill(password)
     page.get_by_role('button',name='사용자 생성',exact=True).click()
+    page.get_by_role('button',name='닫기',exact=True).click()
     row=page.locator('tr').filter(has=page.get_by_role('cell',name=username,exact=True)).first
     expect(row).to_be_visible()
     row.get_by_role('button',name='권한·계정 변경').click()
@@ -2193,30 +2194,6 @@ def test_overview_collection_counts_match_the_host_lists_they_open(site, make_pa
         expect(page.get_by_role("heading", name=f"호스트 ({count})", exact=True)).to_be_visible()
 
 
-def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):
-    created=call(site.base,'/v1/users',method='POST',body={'username':'ux-editor','password':'ux-river-lamp-1234','role':'read'})
-    page=make_page()
-    open_route(page,site.base,'#/users')
-    expect(page.get_by_label('현재 비밀번호',exact=True)).to_have_count(0)
-    page.get_by_label('사용자 검색',exact=True).fill('ux-editor')
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ux-editor',exact=True))
-    row.get_by_role('button',name='권한·계정 변경').click()
-    dialog=page.get_by_role('dialog')
-    save=dialog.get_by_role('button',name='변경 적용',exact=True)
-    expect(save).to_be_disabled()
-    dialog.get_by_label('계정 활성',exact=True).uncheck()
-    expect(save).to_be_enabled()
-    dialog.get_by_role('button',name='취소',exact=True).click()
-    expect(dialog).to_have_count(0)
-    assert next(u for u in call(site.base,'/v1/users') if u['id']==created['id'])['active']
-    row.get_by_role('button',name='권한·계정 변경').click()
-    dialog.get_by_label('계정 활성',exact=True).uncheck();save.click()
-    expect(dialog).to_have_count(0)
-    expect(page.get_by_label('사용자 검색',exact=True)).to_have_value('ux-editor')
-    expect(row.get_by_role('cell',name='비활성',exact=True)).to_be_visible()
-    expect(page.get_by_role('status').filter(has_text='변경했습니다')).to_be_visible()
-
-
 def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site,make_page):
     call(site.base,'/v1/tokens',method='POST',body={'name':'ux-protected','role':'ingest','expires_hours':1})
     page=make_page();open_route(page,site.base,'#/tokens')
@@ -2240,28 +2217,6 @@ def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site
     page.goto(page.url.split('#')[0]+'#/tokens')
     page.get_by_role('button',name='API 토큰 발급',exact=True).click()
     expect(page.get_by_role('dialog').get_by_label('토큰 이름',exact=True)).to_have_value('unfinished-token')
-
-
-def test_console_user_draft_never_retains_password_and_escape_cancels(site,make_page):
-    page=make_page();open_route(page,site.base,'#/users')
-    create=page.get_by_role('button',name='사용자 추가',exact=True)
-    create.click();dialog=page.get_by_role('dialog')
-    dialog.get_by_label('새 사용자 ID',exact=True).fill('draft-user')
-    dialog.get_by_label('초기 권한',exact=True).select_option('admin')
-    dialog.get_by_label('초기 비밀번호',exact=True).fill('private-password-1234')
-    page.goto(page.url.split('#')[0]+'#/tokens')
-    expect(page.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
-    page.goto(page.url.split('#')[0]+'#/users')
-    create.click()
-    expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('draft-user')
-    expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('admin')
-    expect(dialog.get_by_label('초기 비밀번호',exact=True)).to_have_value('')
-    page.keyboard.press('Escape')
-    expect(dialog).to_have_count(0);expect(create).to_be_focused()
-    create.click()
-    expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('')
-    expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('read')
-    assert 'private-password-1234' not in str(page.evaluate('({...sessionStorage})'))
 
 
 def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):

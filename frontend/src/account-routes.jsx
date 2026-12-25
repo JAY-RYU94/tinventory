@@ -1,64 +1,19 @@
-import { IssueTokenDialog, RevokeTokenDialog, ScopeDialog, UserDialog } from "./account-dialogs";
+import { IssueTokenDialog, RevokeTokenDialog } from "./account-dialogs";
 import { AccountGrid } from "./account-settings";
 import { roleLabel } from "./labels";
 import { loadMyAccount, MyAccount } from "./my-account";
 import { enc, replaceQuery } from "./navigation";
 import { formDrafts } from "./screen-state";
-import { ADMIN_ONLY, api, errMsg, isAdmin, isAdminSession } from "./session";
+import { ADMIN_ONLY, api, isAdmin } from "./session";
 import { timeEl } from "./time";
+import { loadUserList, UserList } from "./user-list";
 import { closeDialog, showDialog } from "./workspace";
 
 export const viewMyAccount = async () => <MyAccount initial={await loadMyAccount()} />;
 
-export async function viewUsers(_, q, alive) {
+export async function viewUsers(_, q) {
   if (!isAdmin()) return <div><h1>사용자 관리</h1><div className="panel">{ADMIN_ONLY}</div></div>;
-  const loadRows = () => api("/v1/users");
-  const users = await loadRows();
-  const columns = (refresh, notice) => [
-    { title: "ID", icon: "accounts", sort: (user) => user.username, render: (user) => user.username },
-    { title: "권한", sort: (user) => roleLabel(user.role), render: (user) => roleLabel(user.role) },
-    { title: "상태", sort: (user) => Number(user.active),
-      render: (user) => <span className={`badge ${user.active ? "ok" : "neutral"}`}>{user.active ? "활성" : "비활성"}</span> },
-    { title: "작업", render: (user) => <span className="row-actions">
-      <button type="button" onClick={(event) => editUser(user, event.currentTarget, refresh, notice)}>권한·계정 변경</button>
-      {user.role === "request" && isAdminSession() && <button type="button"
-        onClick={(event) => manageScope(user, event.currentTarget, refresh, notice)}>요청 호스트 범위</button>}
-    </span> },
-  ];
-  function editUser(user, opener, refresh, notice) {
-    const key = user ? `user:${user.id}` : "new-user";
-    const initial = formDrafts.get(key) || (user ? { role: user.role, active: user.active } : { username: "", role: "read" });
-    showDialog(<UserDialog user={user} initial={initial} opener={opener}
-      remember={(draft) => formDrafts.set(key, draft)}
-      onClose={() => { formDrafts.delete(key); closeDialog(); }}
-      submit={async (payload) => {
-        const result = await api(user ? `/v1/users/${enc(user.id)}` : "/v1/users", {
-          method: user ? "PATCH" : "POST", body: JSON.stringify(payload),
-        });
-        formDrafts.delete(key);
-        await refresh();
-        if (alive()) notice(user ? `${user.username} 계정을 변경했습니다.` : `${result.username} 사용자를 생성했습니다.`);
-      }} />);
-  }
-  async function manageScope(user, opener, refresh, notice) {
-    try {
-      const path = `/v1/software-request-scopes/${enc(user.id)}`;
-      const [hosts, current, history] = await Promise.all([api("/v1/hosts"), api(path), api(`${path}/history`)]);
-      if (!alive() || !opener.isConnected) return;
-      showDialog(<ScopeDialog user={user} hosts={hosts} initialIds={current.host_ids} history={history}
-        opener={opener} onClose={closeDialog} submit={async (host_ids) => {
-          await api(path, { method: "PUT", body: JSON.stringify({ host_ids }) });
-          await refresh();
-          if (alive()) notice(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
-        }} />);
-    } catch (failure) { if (alive()) notice(errMsg(failure)); }
-  }
-  return <AccountGrid frame={{ title: "사용자 관리", icon: "users", actions: (refresh, notice) =>
-    <button className="primary" type="button" onClick={(event) => editUser(null, event.currentTarget, refresh, notice)}>사용자 추가</button> }}
-    initialRows={users} initialQuery={q.get("q") || ""} loadRows={loadRows} columns={columns}
-    search={{ label: "사용자 검색", placeholder: "ID 검색" }}
-    matches={(user, term) => user.username.toLowerCase().includes(term)} sync={({ q: term }) => replaceQuery("#/users", { q: term })}
-    emptyMessage="일치하는 사용자가 없습니다." />;
+  return <UserList initialRows={await loadUserList()} initial={{ q: q.get("q") || "", state: q.get("state") || "" }} />;
 }
 
 export async function viewTokens(_, q, alive) {

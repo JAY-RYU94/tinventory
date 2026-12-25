@@ -28,8 +28,8 @@ export const IMPACT_STATUS = {
   not_affected: ["영향 없음 판정", "ok"],
 };
 
-// 표에 없는 값은 값 그대로 색 없이 보여 준다.
-const entryOf = (labels, value) => labels[value] || [value, ""];
+// 표에 없는 값은 모른다고 적는다.
+const entryOf = (labels, value) => (Object.hasOwn(labels, value) ? labels[value] : [value ? `알 수 없음(${value})` : "알 수 없음", ""]);
 export const labelOptions = (labels) => Object.entries(labels).map(([value, [label]]) => [value, label]);
 export const badge = (text, kind) => <span className={`badge ${kind || ""}`}>{text}</span>;
 export const kindLabel = (kind) => entryOf(KIND, kind)[0];
@@ -50,7 +50,8 @@ export const exposureBadge = (exposure) => badge(...entryOf(EXPOSURE, exposure))
 export const exposureCell = (port) => <>{exposureBadge(port.exposure)}{port.notable && <span className="badge err" title={port.notable_reason}>주의</span>}</>;
 export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0];
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
-export const roleLabel = (r) => ({ read: "조회", request: "요청자", admin: "관리자", ingest: "수집 전용" })[r] || r;
+const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
+export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => REQUEST_STATUS[value]?.[0] || (value ? String(value) : "요청 없음");
 export const impactLabel = (value) => value === "affected" ? "영향 확인·확인 필요·재판정 대기"
