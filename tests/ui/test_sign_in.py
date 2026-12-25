@@ -111,11 +111,30 @@ def test_a_refused_change_says_why_and_puts_the_cursor_on_the_field_to_fix(relax
     log_in(page, username, TEMPORARY)
     change_password(page, current, new)
     expect(problem(page)).to_contain_text(reason)
+    expect(problem(page)).not_to_contain_text("바뀌었을 수")
     expect(page.get_by_label(field, exact=True)).to_be_focused()
     expect(page.get_by_label("새 비밀번호", exact=True)).to_have_value(new)
     page.keyboard.insert_text(TEMPORARY if current == WRONG else PASSWORD)      # 틀린 값이 골라져 있어 지우지 않고 바로 고친다
     page.keyboard.press("Enter")
     expect(page.locator("#role")).to_be_visible()
+
+
+def test_a_lost_answer_to_the_new_password_says_which_one_to_use(relaxed, make_page):
+    """바뀌었는데 답만 잃으면 쓰던 로그인은 이미 끝났다. 실패한 줄 알고 임시 비밀번호로 다시 로그인하면 몇 번 만에 잠긴다."""
+    relaxed.invite("cut-off")
+    page = make_page(token=None)
+    page.goto(relaxed.base + "/")
+    log_in(page, "cut-off", TEMPORARY)
+    page.route("**/v1/auth/password", lambda route: (route.fetch(), route.abort()))
+    page.get_by_label("현재 비밀번호").fill(TEMPORARY)
+    page.get_by_label("새 비밀번호", exact=True).fill(PASSWORD)
+    change = page.get_by_role("button", name="비밀번호 변경")
+    change.click()
+    expect(problem(page)).to_have_text("서버에 연결할 수 없습니다(잠시 후 다시 시도). 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.")
+    page.unroute("**/v1/auth/password")
+    change.click()
+    log_in(page, "cut-off", PASSWORD)
+    expect(page.locator("#role")).to_have_text("조회 전용")
 
 
 # --- 다중 인증 ---

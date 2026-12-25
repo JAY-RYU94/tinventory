@@ -303,7 +303,7 @@ def test_a_lost_answer_does_not_leave_the_person_stuck(server, make_page):
     expect(mfa.get_by_role("alert")).to_contain_text("인증 앱부터 등록하세요.")
     mfa.get_by_label("현재 비밀번호").fill(PASSWORD)
     page.keyboard.press("Enter")
-    expect(notice(page)).to_contain_text("다중 인증이 이미 켜져 있습니다.")
+    expect(notice(page)).to_contain_text("다중 인증이 이미 켜져 있습니다. 기기를 바꾸거나 복구 코드를 적어 두지 못했으면 껐다가 다시 켜세요.")
     expect(mfa).to_contain_text("켜져 있습니다. 로그인할 때")
 
 
