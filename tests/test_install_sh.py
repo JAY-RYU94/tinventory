@@ -205,12 +205,15 @@ exec /usr/bin/install "$@"''',
     "stat": 'if [ -f "$BOX/state-owner" ]; then cat "$BOX/state-owner"; else exec /usr/bin/stat "$@"; fi',
     "systemd-analyze": '''
 [ "$1" = calendar ] || exit 90
-for value; do :; done
-case "$value" in
-  hourly|daily|'*:0/30'|'*-*-* 02:00:00') echo "    Next elapse: Fri 2026-12-25 02:00:00 UTC" ;;
-  2020-01-01) echo "    Next elapse: never" ;;
-  *) echo "Failed to parse calendar specification '$value': Invalid argument" >&2; exit 1 ;;
-esac''',
+[ "$2" != -- ] || shift
+shift
+for value; do
+  case "$value" in
+    hourly|daily|'*:0/30'|'*-*-* 02:00:00') echo "    Next elapse: Fri 2026-12-25 02:00:00 UTC" ;;
+    2020-01-01) echo "    Next elapse: never" ;;
+    *) echo "Failed to parse calendar specification '$value': Invalid argument" >&2; exit 1 ;;
+  esac
+done''',
     # start 는 유닛의 ExecStart 를 그대로 실행하고 SuccessExitStatus 를 따른다. 켜진 타이머는 timers 에 있고, 유닛 파일이 있어야 켜고 끌 수 있다
     "systemctl": '''
 echo "$*" >> "$BOX/systemctl"
@@ -821,6 +824,14 @@ def test_a_server_whose_timer_never_ran_is_asked_for_an_interval(box):
     assert r.returncode == 2 and box.tree() == before and "이 주기로는 수집이 돌지 않습니다: 1h. --interval 에" in r.stderr, r.stderr
     assert box.run("--pyz", box.new, "--interval", "hourly").returncode == 0
     assert "OnCalendar=hourly\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+
+
+def test_an_upgrade_keeps_every_schedule_of_the_timer(box):
+    """systemd 는 OnCalendar 를 여러 줄 받는다. 하루 두 번 돌게 고친 서버도 주기를 다시 적지 않고 갱신한다."""
+    box.existing(interval="*-*-* 02:00:00\nOnCalendar=*:0/30")
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 0, r.stderr
+    assert "OnCalendar=*-*-* 02:00:00\nOnCalendar=*:0/30\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze 가 필요하다")
