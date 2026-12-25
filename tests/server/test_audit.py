@@ -407,6 +407,20 @@ def test_records_survive_the_deletion_of_their_target(client, world):
     assert [e["action"] for e in _entries(client, target_id="h2")["items"]] == ["host.delete", "host.tags"]
 
 
+def test_the_next_one_does_not_take_over_the_history_of_a_deleted_one(client, repo, world):
+    """SQLite 가 지운 번호를 다시 쓰면 지운 자산의 등록과 삭제가 나중에 만든 자산의 일로 보인다."""
+    admin, old = world["admin"], world["spare"]["id"]
+    assert client.delete(f"/v1/assets/{old}", headers=admin).is_success and client.delete(f"/v1/reports/{world['report']}", headers=admin).is_success
+    new = client.post("/v1/assets", headers=admin, json={"asset_no": "P-3", "kind": "physical"}).json()["id"]
+
+    def history(asset_id):
+        return [(e["action"], e["target_name"]) for e in _entries(client, target_type="asset", target_id=asset_id)["items"]]
+
+    assert history(old) == [("asset.delete", None), ("asset.create", None)]
+    assert history(new) == [("asset.create", "P-3")]
+    assert repo.add_report(AT, "m", "본문", {}, None, None) != world["report"]
+
+
 def test_long_values_are_cut_and_control_characters_removed(repo, clock):
     trail = AuditTrail(repo, clock)
     trail.write(Actor("session", "u", "a" * 300, "b" * 90), AuditedChange("x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\x1b\nb"}))

@@ -166,6 +166,29 @@ def test_reference_removed_from_the_model_is_dropped_without_losing_rows(empty_e
         c.execute(text("DELETE FROM items WHERE id = 2"))
 
 
+def test_numbers_of_deleted_rows_are_not_reused_once_the_model_says_so(empty_engines):
+    """등록 화면의 커서와 감사 기록은 번호로 대상을 가리킨다. SQLite 는 따로 정하지 않으면 지운 번호를 다시 쓴다."""
+    engine, _ = empty_engines
+
+    def model(once: bool) -> MetaData:
+        metadata = _metadata(extra=True)
+        metadata.tables["items"].dialect_options["sqlite"]["autoincrement"] = once
+        return metadata
+
+    SchemaManager(engine, model(False), []).upgrade()
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO items (name, note, level) VALUES ('web', '메모', 5), ('db', '', 7)"))
+        c.execute(text("INSERT INTO item_links (item_id) VALUES (1)"))
+    for _ in range(2):
+        SchemaManager(engine, model(True), []).upgrade()
+        assert {i["name"] for i in inspect(engine).get_indexes("items")} == {"ix_items_name"}
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM items WHERE id = 2"))
+        c.execute(text("INSERT INTO items (name, note, level) VALUES ('new', '', 1)"))
+        assert c.execute(text("SELECT id, name, note, level FROM items ORDER BY id")).all() == [(1, "web", "메모", 5), (3, "new", "", 1)]
+        assert c.execute(text("SELECT item_id FROM item_links")).all() == [(1,)]
+
+
 def test_failed_migration_leaves_no_record_and_no_partial_change(tmp_path):
     engine = _engine(tmp_path)
     _metadata(extra=False).tables["items"].create(engine)
@@ -225,6 +248,10 @@ def test_registered_migrations_have_unique_increasing_versions_and_names():
 def _structure(engine) -> dict:
     """비교할 구조: 테이블별 열(이름·형식·필수)과 색인·유일 제약의 열 구성. 열 순서는 ALTER 로 더하면 달라지므로 보지 않는다."""
     found = inspect(engine)
+    ddl = {}
+    if engine.dialect.name == "sqlite":
+        with engine.connect() as c:
+            ddl = dict(c.execute(text("SELECT name, sql FROM sqlite_master WHERE type = 'table'")).all())
     out = {}
     for name in sorted(found.get_table_names()):
         out[name] = {
@@ -233,6 +260,7 @@ def _structure(engine) -> dict:
             "unique": sorted(tuple(u["column_names"]) for u in found.get_unique_constraints(name)),
             "primary": tuple(found.get_pk_constraint(name)["constrained_columns"]),
             "foreign": sorted((tuple(f["constrained_columns"]), f["referred_table"]) for f in found.get_foreign_keys(name)),
+            "numbers used once": "AUTOINCREMENT" in ddl.get(name, ""),
         }
     return out
 
