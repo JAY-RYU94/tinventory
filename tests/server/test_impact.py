@@ -427,7 +427,7 @@ def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, rep
     assert {row["severity"]: row["cve_count"] for row in totals["severity_distribution"]} == {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "UNSCORED": 0}
 
 
-def test_a_requester_learns_nothing_about_other_servers(client, admin, install, known, answers):
+def test_a_requester_learns_nothing_about_other_servers(client, admin, repo, install, known, answers):
     install("mine", "Debian:12", dpkg("openssl", "3"))
     install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
     known("CVE-2026-1000")
@@ -444,6 +444,24 @@ def test_a_requester_learns_nothing_about_other_servers(client, admin, install, 
     assert {row["host_id"] for row in match["observed_installations"]} == {"mine"}
     [_, everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
     assert (everyone["name"], everyone["impact_status"], everyone["affected_versions"]) == ("openssl", "confirmed", ["2"])
+
+    # 사람이 정한 버전 가운데 다른 서버에만 있는 것
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "openssl", "arch": "amd64",
+        "status": "affected_confirmed", "affected_versions": ["2"], "unaffected_versions": ["1", "3"], "evidence": "버전마다 직접 확인했습니다.",
+        "expected_revision": everyone["revision"]}).status_code == 200
+    [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
+    assert (match["impact_status"], match["affected_versions"], match["unaffected_versions"]) == ("not_affected", [], ["3"])
+
+    # 다른 서버에만 있는 제품의 이름으로 찾으면 그 제품이 있는지 알 수 있다
+    search = lambda headers, **params: client.get("/v1/vulnerabilities", headers=headers, params={"impact": "all", **params}).json()["total"]  # noqa: E731
+    assert (search(asker, host="mine", q="curl"), search(asker, host="mine", q="OpenSSL"), search(READ, q="curl")) == (0, 1, 1)
+
+    # 피드의 결과에는 모든 서버에서 찾은 수와, 다른 서버의 배포판이 적힌 오류가 있다
+    repo.record_vulnerability_feed("osv", "partial", AT, AT, error="OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99.", records=314)
+    for path, key in (("/v1/vulnerabilities?host=mine", "feeds"), ("/v1/vulnerabilities/CVE-2026-1000", "feed_status")):
+        for headers, expected in ((asker, (None, "")), (READ, (314, "OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99."))):
+            [feed] = client.get(path, headers=headers).json()[key]
+            assert (feed["source"], feed["state"], feed["last_success_at"], feed["records"], feed["last_error"]) == ("osv", "partial", AT, *expected)
 
 
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):

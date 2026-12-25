@@ -716,6 +716,16 @@ def test_a_snapshot_version_is_compared_with_all_of_its_advisories(repo, osv, in
     assert on_tab(repo, "h1") == {"jsr-305": ("no_observed_match", 0)}
 
 
+def test_a_module_build_is_not_confirmed_by_an_advisory_for_the_default_package(repo, osv, install, sync):
+    package = rpm("python2-lxml", "4.2.3-4.module+el8.4.0+403+9ae17a31", of="python-lxml")
+    install("h1", "Rocky Linux:8", package)
+    osv.put("RLSA-1", fixed=[("Rocky Linux:8", "python-lxml", f"0:{package.version}"), ("Rocky Linux:8", "python-lxml", "0:4.2.3-4.el8")],
+            upstream=["CVE-2024-1000"], summary="Moderate: python-lxml security update")
+    osv.put("RLSA-2", fixed=[("Rocky Linux:8", "python-lxml", "0:4.2.3-5.el8")], upstream=["CVE-2024-2000"], summary="Moderate: python-lxml security update")
+    sync()
+    assert judged(repo, "python2-lxml") == {"CVE-2024-2000": ([], [package.version])}
+
+
 def test_every_rebuild_in_an_advisory_is_a_fixed_one(repo, osv, install, sync):
     """한 공지가 같은 패키지를 부 버전마다 다시 빌드해 싣기도 한다. 낮은 쪽을 설치해도 고친 것이다."""
     lower, higher = built("20.1.0", 100), built("20.1.0", 119)
