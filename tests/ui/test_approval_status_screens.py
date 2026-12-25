@@ -132,6 +132,7 @@ def test_sorting_the_products_covers_every_page(office, make_page):
     open_route(page, office.base, "#/business-apps")
     products = rows(page, "표 데이터")
     expect(products).to_have_count(50)
+    expect(page.locator("thead button.sort")).to_have_text(["제품", "분류", "설치 / 호스트 / 버전"])
     choose_grid_option(page, "표 정렬 기준", "설치 / 호스트 / 버전 ↓")
     expect(products.locator("td:first-child")).to_contain_text(["CorpDesk", "CorpNotes", "tool-00", f"tool-{TOOLS - 1}"])  # 이름순으로는 둘째 쪽에 있다
     page.get_by_role("button", name="다음", exact=True).click()
@@ -149,6 +150,7 @@ def test_sorting_the_allowed_software_covers_every_page(tmp_path, make_page):
         open_route(page, base, "#/business-apps/allowlist")
         allowed = rows(page, "표 데이터")
         expect(allowed).to_have_count(50)
+        expect(page.locator("thead button.sort")).to_have_text(["패키지명", "출처", "아키텍처", "등록자", "등록일"])
         page.get_by_role("button", name=re.compile("^등록일 정렬")).click()
         expect(allowed.first).to_contain_text("kit-54")                                                         # 이름순으로는 둘째 쪽에 있다
         page.get_by_role("button", name="다음", exact=True).click()
