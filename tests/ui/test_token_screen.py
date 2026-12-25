@@ -511,6 +511,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     expires = form.get_by_label("만료 기간")
     expect(expires.locator("option")).to_have_text(["1일", "7일", "30일", "직접 입력"])
     expect(expires).to_have_value("24")
+    expect(form).to_contain_text("에 만료됩니다.")
     assert_usable(page)
     form.get_by_role("button", name="토큰 발급").click()
     token = issued(page)
