@@ -703,7 +703,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패와 409 설정 없음에는 `code: "ai_settings"`, 429 생성 중) / 삭제(관리자) |
 | GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
-| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 번호·이름과 바뀐 내용에서 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
+| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 이름과 바뀐 내용의 일부나 번호의 앞부분으로 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
 커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다.
 
@@ -768,7 +768,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
    docker compose up -d
    docker compose exec -T server python -m swinventory.server rotate-secrets     # {"reencrypted": 3, "unreadable": 0, "previous_key_tokens": 120}
    ```
-3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** 그 서버들을 다시 등록하거나 쓰던 키를 계속 둔다.
+3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** **API 토큰** 화면에 "이전 키"로 표시된 것을 회수하고 그 서버를 다시 등록하거나, 쓰던 키를 계속 둔다.
 4. 0 이 되면 `SWINV_SECRET_KEY_PREVIOUS` 를 지운다. 예전 DB 백업을 되돌릴 때는 그때의 키가 필요하므로 백업을 두는 동안 함께 보관한다.
 
 `SWINV_JWT_SECRET` 도 같은 방법으로 `SWINV_JWT_SECRET_PREVIOUS` 를 쓴다. 이 값을 처음 추가할 때는 지금까지 암호화 키로 서명했으므로 `SWINV_SECRET_KEY_PREVIOUS` 에 지금의 암호화 키를 적는다.
