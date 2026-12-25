@@ -149,6 +149,15 @@ def spilled_cells(page) -> list[list]:
     return page.evaluate(SPILLED_CELLS_JS)
 
 
+CUT_LINES_JS = """(rows) => rows.map((row) => [...row.querySelectorAll('*')]
+  .filter((line) => getComputedStyle(line).overflowX !== 'visible' && line.scrollWidth > line.clientWidth).map((line) => line.textContent))"""
+
+
+def cut_lines(rows) -> list[list[str]]:
+    """표의 행마다, 자리가 모자라 말줄임으로 잘린 글자들."""
+    return rows.evaluate_all(CUT_LINES_JS)
+
+
 def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
     """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
     with page.expect_request(lambda r: "format=csv" in r.url) as info:

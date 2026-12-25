@@ -208,8 +208,11 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .recovery-codes li { white-space: nowrap; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .cell-note { margin-top: 2px; color: var(--muted); font-size: 12px; }
-.data-grid .token-name { min-width: 18em; overflow-wrap: anywhere; }
-.data-grid .token-owner { min-width: 14em; overflow-wrap: anywhere; }
+.one-line { overflow: hidden; contain: inline-size; text-overflow: ellipsis; white-space: nowrap; } /* 긴 이름이 줄을 늘리거나 열을 넓히지 않는다 */
+.one-line a.long-name { display: inline; } /* inline-block 은 말줄임표 없이 글자 가운데서 잘린다 */
+.one-line a:focus-visible { outline-offset: -2px; }
+.data-grid :is(.token-name, .token-owner) { width: 50%; min-width: 16.5em; } /* 다른 열은 제 너비만 쓰고 남는 자리를 둘이 똑같이 나눈다 */
+.token-owner .mono { font-size: 11px; } /* 36자인 Windows 의 ID 가 1360px 에서 한 줄에 들어간다 */
 .data-grid .token-status { min-width: 9em; }
 .picked-tokens, .effects { margin: 0 0 12px; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .editor-dialog .check { margin-bottom: 12px; }
@@ -222,11 +225,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .audit-changes :is(dt, dd) { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .audit-changes dt { flex: none; max-width: 50%; color: var(--muted); font-weight: 400; }
 .audit-changes dd { white-space: pre-line; }
-.audit-summary > .audit-changes { flex: 1; }
-.audit-summary .audit-changes > div { display: block; }
-.audit-line, .audit-summary .audit-changes > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.audit-line, .audit-summary > .audit-changes { contain: inline-size; } /* 긴 값이 열을 넓히지 않는다 */
-.audit-line a:focus-visible { outline-offset: -2px; }
+.audit-summary > .audit-changes { flex: 1; contain: inline-size; }
+.audit-summary .audit-changes > div { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-summary :is(dt, dd) { display: inline; white-space: inherit; }
 .audit-summary dt { margin-inline-end: 8px; }
 .data-grid .audit-actor { min-width: 15em; }
