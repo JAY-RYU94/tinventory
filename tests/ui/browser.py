@@ -2,6 +2,7 @@
 import itertools
 import re
 import shutil
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -136,6 +137,14 @@ SPILLED_CELLS_JS = """() => {
 def dialog_removed(page) -> None:
     """창이 문서에서 지워질 때까지 기다린다. 닫힌 창은 바로 보이지 않게 되지만 다음 프레임까지 문서에 남는다."""
     expect(page.locator("dialog.editor-dialog")).to_have_count(0)
+
+
+def wait_until(page, ready) -> None:
+    """화면에는 드러나지 않는 일(요청을 붙잡기 등)이 끝날 때까지 기다린다."""
+    deadline = time.monotonic() + 10
+    while not ready():
+        assert time.monotonic() < deadline, "기다린 일이 일어나지 않았다"
+        page.wait_for_timeout(20)
 
 
 def log_in(page, username: str, password: str) -> None:
