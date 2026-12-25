@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from swinventory.server.ai.config import SETTING_KEY
+from swinventory.server.ai.config import AiConfigStore
 from swinventory.server.audit import SYSTEM, AuditTrail, Recorder
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.secrets import SecretBox, SecretError
@@ -48,7 +48,7 @@ class SecretRotation:
     def _ai_settings(self) -> Rotated:
         """그 사이에 관리자가 설정을 저장했으면 새로 저장한 것으로 다시 한다."""
         while True:
-            result, stored = Rotated(), self._repo.get_setting(SETTING_KEY)
+            result, stored = Rotated(), self._repo.get_setting(AiConfigStore.key)
             if stored is None:
                 return result
             try:
@@ -56,7 +56,7 @@ class SecretRotation:
             except ValueError:
                 return Rotated(unreadable=[_AI])
             renewed = json.dumps(self._document(document, result))
-            if not result.reencrypted or self._repo.replace_setting(SETTING_KEY, stored, renewed, normalize_ts(self._clock())):
+            if not result.reencrypted or self._repo.replace_setting(AiConfigStore.key, stored, renewed, normalize_ts(self._clock())):
                 return result
 
     def _document(self, value: Any, result: Rotated) -> Any:

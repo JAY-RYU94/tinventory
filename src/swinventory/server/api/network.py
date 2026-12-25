@@ -14,8 +14,7 @@ from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
 from swinventory.server.repo.base import InventoryRepository
-from swinventory.server.ip_ranges import SETTING_KEY, IpRangeSettings, IpRangeUpdate, annotate_ip_regions, normalize_rules
-from swinventory.server.timeutil import normalize_ts
+from swinventory.server.ip_ranges import IpRangeRules, IpRangeSettings, IpRangeStore, IpRangeUpdate, annotate_ip_regions, normalize_rules
 
 _EXPOSURE = Query(None, pattern="^(any|specific|loopback|exposed)$",
                   description="any=모든 인터페이스 바인딩, specific=특정 주소, loopback=이 호스트만, exposed=loopback 이 아닌 전부")
@@ -32,6 +31,7 @@ def _asked_ports(proto: str | None, q: str | None) -> Callable[[dict], bool]:
 
 def build_router(repo: InventoryRepository, access: Access, assets: AssetService, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1/network", dependencies=[Depends(access.read)])
+    ranges = IpRangeStore(repo, clock)
 
     @router.get("/ips", response_model=None)
     def ips(q: str | None = Query(None, max_length=200), tag: list[str] = Query(default=[]),
@@ -51,7 +51,7 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
         if conflicts:
             out = [r for r in out if r["duplicate"]]
         assets.annotate(out)
-        annotate_ip_regions(out, IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY)).rules)
+        annotate_ip_regions(out, ranges.load())
         needle = (q or "").strip().lower()   # 자산번호·지역명은 annotate 로 붙는 열이라 q 는 그 뒤에 거른다.
         if needle:
             out = [r for r in out if any(needle in str(r.get(k) or "").lower() for k in _IP_SEARCH)]
@@ -61,26 +61,20 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
 
     @router.get("/ip-ranges")
     def ip_ranges() -> IpRangeSettings:
-        """IP 대역과 표시할 지역명, 저장 충돌 확인용 버전. 대역이 겹치면 가장 좁은 것을 쓴다."""
-        return IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY))
+        """IP 대역과 표시할 지역명. 대역이 겹치면 가장 좁은 것을 쓴다."""
+        rules, revision = ranges.read()
+        return IpRangeSettings(rules=rules, revision=revision)
 
     @router.put("/ip-ranges", dependencies=[Depends(access.admin)])
     def put_ip_ranges(body: IpRangeUpdate, record: Recorder = Depends(access.audited)) -> IpRangeSettings:
-        conflict = "다른 IP 대역 변경이 저장되었습니다. 최신 목록을 불러온 뒤 다시 편집하세요."
-        raw = repo.get_setting(SETTING_KEY)
-        current = IpRangeSettings.from_setting(raw)
-        if body.expected_revision != current.revision:
-            raise HTTPException(409, conflict)
         try:
             rules = normalize_rules(body.rules)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        updated = IpRangeSettings(rules=rules, revision=current.revision + 1)
         with repo.transaction():
-            if not repo.replace_setting(SETTING_KEY, raw, updated.model_dump_json(), normalize_ts(clock())):
-                raise HTTPException(409, conflict)
-            record("settings.ip_ranges", "setting", "ip_ranges", before=current.model_dump(), after=updated.model_dump())
-        return updated
+            changed = ranges.change(lambda _: rules, body.expected_revision)
+            record("settings.ip_ranges", "setting", "ip_ranges", before=IpRangeRules(rules=changed.before).model_dump(), after=IpRangeRules(rules=rules).model_dump())
+        return IpRangeSettings(rules=rules, revision=changed.revision)
 
     @router.get("/ip-conflicts")
     def conflicts() -> list[dict]:

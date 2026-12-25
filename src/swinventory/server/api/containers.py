@@ -1,7 +1,6 @@
 """컨테이너·이미지·쿠버네티스 클러스터 조회 API. 노드는 기존 호스트이므로 자산 열(자산번호·구분)이 그대로 붙는다."""
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any, Callable
 
@@ -17,10 +16,9 @@ from swinventory.server.api.params import FORMAT
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
+from swinventory.server.cluster_names import ClusterNames
 from swinventory.server.repo.base import InventoryRepository
-from swinventory.server.timeutil import normalize_ts
 
-NAMES_KEY = "k8s_cluster_names"
 _NO_CLUSTER = "클러스터를 찾을 수 없습니다. 목록에서 다시 고르세요."
 _STATE = Query(None, pattern="^(running|exited|created|paused|unknown)$")
 _ACTIVE = Query(True, description="false 면 종료된 컨테이너까지 센다")
@@ -39,13 +37,7 @@ class ClusterNameIn(BaseModel):
 def build_router(repo: InventoryRepository, assets: AssetService, access: Access, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read = [Depends(access.read)]
-
-    def names(raw: str | None) -> dict[str, str]:
-        try:
-            data = json.loads(raw) if raw else {}
-        except ValueError:
-            return {}
-        return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+    names = ClusterNames(repo, clock)
 
     def cluster_key(value: str | None) -> str | None:
         return "" if value == "unknown" else value
@@ -84,7 +76,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     @router.get("/k8s/clusters", dependencies=read)
     def list_clusters() -> list[dict]:
         nodes, book = repo.list_k8s_nodes(), assets.book()
-        out = V.clusters(nodes, everything(nodes), names(repo.get_setting(NAMES_KEY)))
+        out = V.clusters(nodes, everything(nodes), names.load())
         for c in out:
             assets.annotate(c["nodes"], book)
         return out
@@ -96,7 +88,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         if not nodes:
             raise HTTPException(404, _NO_CLUSTER)
         mine = V.select(everything(nodes), active=True, cluster=cid)
-        (found,) = V.clusters(nodes, mine, names(repo.get_setting(NAMES_KEY)))
+        (found,) = V.clusters(nodes, mine, names.load())
         assets.annotate(found["nodes"], book)
         return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine, book)}
 
@@ -108,13 +100,8 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         if not members:
             raise HTTPException(404, _NO_CLUSTER)
         with repo.transaction():
-            current = names(saved := repo.get_setting(NAMES_KEY))
-            previous = current.pop(cid, "")
-            if body.name:
-                current[cid] = body.name
-            if not repo.replace_setting(NAMES_KEY, saved, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock())):
-                raise HTTPException(409, "다른 관리자가 방금 클러스터 이름을 바꿨습니다. 다시 저장하세요.")
-            record("cluster.rename", "cluster", cid, before={"name": previous}, after={"name": body.name})
+            changed = names.change(lambda named: {**named, cid: body.name})
+            record("cluster.rename", "cluster", cid, before={"name": changed.before.get(cid, "")}, after={"name": body.name})
         return {"cluster_id": cid, "name": body.name or V.default_name(cid, members)}
 
     return router

@@ -2,8 +2,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.server.api.containers import NAMES_KEY
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.cluster_names import ClusterNames
 from tests.server.conftest import T0, ctr, k8s, make_snapshot
 
 ING, RD, AD = {"Authorization": "Bearer ing-tok"}, {"Authorization": "Bearer read-tok"}, {"Authorization": "Bearer adm-tok"}
@@ -251,7 +251,7 @@ def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch)
     seed(client)
     rename = lambda cluster, name: client.put(f"/v1/k8s/clusters/{cluster}/name", json={"name": name}, headers=AD)
     for theirs, mine in (("개발", "운영"), ("개발 2", "운영 2")):  # 처음 저장할 때와 고쳐 저장할 때
-        before = repo.get_setting(NAMES_KEY)
+        before = repo.get_setting(ClusterNames.key)
         assert rename(CB, theirs).status_code == 200
         with monkeypatch.context() as patch:
             patch.setattr(repo, "get_setting", lambda key: before)
