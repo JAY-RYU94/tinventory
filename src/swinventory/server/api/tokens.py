@@ -80,10 +80,7 @@ def build_router(accounts: Accounts, directory: TokenDirectory, access: Access) 
         if body.host_id is not None and body.role != "ingest":
             raise HTTPException(422, "호스트 ID는 수집 토큰에만 지정할 수 있습니다.")
         with accounts.admin(bearer(authorization)):
-            token = accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id)
-            record("token.create", "token", token["id"], after={"name": body.name.strip(), "role": body.role, "user_id": body.user_id,
-                                                               "host_id": body.host_id, "expires_at": token["expires_at"]})
-            return token
+            return accounts.issue_api(body.name.strip(), body.role, body.user_id, body.expires_hours, body.host_id, record)
 
     @router.post("/tokens/revoke", dependencies=admin)
     def revoke_many(body: Revocation, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)) -> dict:

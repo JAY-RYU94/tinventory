@@ -90,7 +90,7 @@ SCREENS = (
     "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
     "#/business-apps", "#/business-apps/unapproved", "#/business-apps/expiring", "#/business-apps/allowlist", "#/sw-requests", "#/cves",
     "#/events", "#/reports", "#/reports/facts", "#/enroll",
-    "#/settings", "#/accounts", "#/users", "#/tokens",
+    "#/settings", "#/accounts", "#/users", "#/tokens", "#/audit",
 )
 ASSET_TABS = ("overview", "software", "cves", "network", "history")
 

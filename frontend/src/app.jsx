@@ -1,4 +1,5 @@
 import { viewMyAccount, viewUsers } from "./account-routes";
+import { viewAudit } from "./audit-routes";
 import { ApiError } from "./api-client";
 import { viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
@@ -27,7 +28,7 @@ const VIEWS = {
   overview: viewOverview, hosts: viewHosts, assets: viewAssets, software: viewSoftware, kernels: viewKernels,
   containers: viewContainers, network: viewNetwork, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests,
   cves: viewVulnerabilities, events: viewEvents, reports: viewReports, enroll: viewEnroll, users: viewUsers, tokens: viewTokens,
-  settings: viewSettings, accounts: viewMyAccount,
+  audit: viewAudit, settings: viewSettings, accounts: viewMyAccount,
 };
 // 서버가 지정된 호스트로 거르는 화면
 const REQUESTER_VIEWS = new Set(["hosts", "events", "cves", "sw-requests", "accounts"]);

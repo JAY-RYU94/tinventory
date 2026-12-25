@@ -212,6 +212,19 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .data-grid .token-status { min-width: 9em; }
 .picked-tokens, .effects { margin: 0 0 12px; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .editor-dialog .check { margin-bottom: 12px; }
+.audit-table > .scroll { container-type: inline-size; }
+.audit-table .expanded-detail-content { position: sticky; inset-inline-start: 0; width: 100cqi; } /* 여닫는 단추가 오른쪽 끝에 있어, 표를 옆으로 민 채로 펼친다 */
+.audit-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.audit-summary .row-expand-toggle { flex: none; }
+.audit-changes { margin: 0; }
+.audit-changes > div { display: flex; gap: 8px; }
+.audit-changes dt { flex: none; color: var(--muted); font-weight: 400; }
+.audit-changes dd { min-width: 0; margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.data-grid :is(.audit-actor, .audit-target) { min-width: 10em; max-width: 22em; overflow-wrap: anywhere; }
+.data-grid .audit-target { min-width: 18.5em; }
+.data-grid .audit-address { max-width: 12em; }
+.data-grid .audit-action { min-width: 8em; }
+.data-grid .audit-change { min-width: 26em; }
 .data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
 .data-grid .user-status { min-width: 170px; }
 .data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */

@@ -142,7 +142,7 @@ class Accounts(OwnAccount):
 
     # --- 토큰 발급 ---
 
-    def issue_api(self, name: str, role: str, user_id: str | None, hours: int | None, host_id: str | None = None) -> dict[str, Any]:
+    def issue_api(self, name: str, role: str, user_id: str | None, hours: int | None, host_id: str | None, record: Recorder) -> dict[str, Any]:
         """hours 를 비우면 호스트에 고정된 수집 토큰은 만료가 없고, 나머지는 하루다."""
         user = self.repo.get_user(user_id) if user_id else None
         if role == "ingest" and user_id:
@@ -151,4 +151,7 @@ class Accounts(OwnAccount):
             raise HTTPException(422, "활성 사용자를 고르고 그 사용자의 권한 안에서 발급하세요. 요청자에게는 API 토큰을 발급할 수 없습니다.")
         if hours is None and host_id is None:
             hours = DEFAULT_TOKEN_HOURS
-        return self.tokens.issue(user, role, "api", name, hours, host_id)
+        issued = self.tokens.issue(user, role, "api", name, hours, host_id)
+        record("token.create", "token", issued["id"], after={"name": name, "role": role, "username": user["username"] if user else None,
+                                                             "host_id": host_id, "expires_at": issued["expires_at"]})
+        return issued

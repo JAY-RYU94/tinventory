@@ -109,7 +109,7 @@ class SqlAccountMethods(SqlMethods, AccountRepository):
         chosen = t.c.id.in_(ids) if enrolled_with is None else or_(t.c.id.in_(ids), t.c.enrolled_with == enrolled_with)
         live = and_(t.c.revoked_at.is_(None), chosen)
         with self.transaction(), self._conn(write=True) as c:
-            found = [dict(row) for row in c.execute(select(*self._token_columns()).where(live)).mappings()]
+            found = [dict(row) for row in c.execute(self._owned_tokens().where(live)).mappings()]
             c.execute(update(t).where(live).values(revoked_at=at))
             return found
 
