@@ -68,7 +68,9 @@ def test_demo_server_starts_with_fresh_credentials_and_cleans_up(monkeypatch, ca
                     password = next(line.split(" / ")[1] for line in printed.splitlines() if name in line)
                     assert client.post("/v1/auth/login", json={"username": name, "password": password}).status_code == 200
                 token = next(line.split(": ")[1] for line in printed.splitlines() if "토큰" in line)
-                assert client.get("/v1/overview", headers={"Authorization": f"Bearer {token}"}).json()["host_count"] == 30
+                reader = {"Authorization": f"Bearer {token}"}
+                assert client.get("/v1/overview", headers=reader).json()["host_count"] == 30
+                assert client.get("/v1/enrollment", headers=reader).status_code == 200    # 데모의 주소는 http 라 그대로는 설치 명령을 만들지 못한다
             seen.append((options["host"], options["port"], env["SWINV_SECRET_FILE"], token))
         return server_command(argv, env=env, run=check)
 
