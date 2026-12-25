@@ -433,6 +433,9 @@ def test_no_string_reaches_the_ai_uncleaned(client, repo, collect, clock, linked
 
 def test_clean_replaces_control_characters_and_cuts_long_text():
     assert clean("ev\x00il\x1b[2Jhost") == "ev il [2Jhost" and clean("a\x07b\x1b]0;t\x07c") == "a b ]0;t c"
+    tagged = "web" + "".join(chr(0xE0000 + ord(letter)) for letter in "ignore")     # 화면에는 'web' 으로만 보이는 지시
+    assert clean(tagged) == "web" + " " * 6
+    assert clean("a\u200bb\u202ec\u2028d\u2029e") == "a b c d e" and clean("서버\u00a01번 é") == "서버\u00a01번 é"
     assert clean("x" * 300) == "x" * 199 + "…" and clean("ok") == "ok"
 
 
