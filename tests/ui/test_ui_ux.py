@@ -1743,7 +1743,7 @@ def test_traversing_every_screen_with_both_tokens_raises_no_console_errors_or_li
             assert targets <= host_ids, (token, route)     # 호스트 링크는 이름이 아니라 ID 로 연결한다
             linked |= targets
             text = page.locator("#app").inner_text()
-            assert not re.search(r"(^|\s)null(\s|$)", text), (token, route)     # append(null) → 'null' 글자 함정(CLAUDE.md)
+            assert not re.search(r"(^|\s)null(\s|$)", text), (token, route)     # 빈 값이 글자로 보이는 함정(CLAUDE.md)
             assert "undefined" not in text, (token, route)
         assert page.problems == [], (token, page.problems)
     assert len(linked) > 1

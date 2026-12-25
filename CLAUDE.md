@@ -196,7 +196,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 ## Ansible 배포(`deploy/ansible/`) 규칙
 - **토큰은 argv·로그에 두지 않는다**: 0600 임시 파일 + `--token-file`, 임시 디렉터리는 `always` 블록에서 삭제. e2e 가 `-vvv` 로그와 대상에서 실행된 프로세스의 인자를 본다. (`copy` 의 `content` 는 Ansible 이 이미 마스킹해 `no_log` 를 빼도 e2e 가 통과한다 — 동등 변이, 방어 중복이므로 유지.)
 - **멱등이 계약**: 등록 토큰은 지문에 넣지 않는다(대상에는 교환한 토큰만 있다). 토큰이 회수된 서버는 `swinv_force=true` 로 다시 등록한다. 해시가 같으면 changed=0, 이미 제거된 서버에 제거를 다시 해도 changed=0 — 제거 블록 *전체*를 "제거 필요"(설치 파일 있음 또는 purge+설정 디렉터리 있음)로 감싼다(블록 안의 임시 디렉터리·다운로드가 changed 를 만든 실제 결함이 있었다).
-- 역할 내부 register·set_fact 는 `swinventory_agent_` 접두어, 공개 변수는 `swinv_*`(`.ansible-lint` 가 이 규칙만 skip). task 이름은 대문자로 시작.
+- 역할 내부 register·set_fact 는 `swinventory_` 로 시작하고, 공개 변수는 `swinv_*` 다(`.ansible-lint` 가 접두어 규칙만 skip). task 이름은 대문자로 시작.
 - 서버 URL 은 안전 문자만 허용(PowerShell 명령에 보간되므로 따옴표·공백·`$`·`;` 불가).
 - 검증 `make ansible-e2e`(`scripts/e2e_ansible.sh`): Windows 는 실행 불가(정적 lint 까지). `win_shell` 에 `{% if %}` 와 따옴표가 섞인 명령을 바로 적으면 깨지므로 `vars` 로 넘긴다.
 
