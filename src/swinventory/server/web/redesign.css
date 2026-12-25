@@ -103,8 +103,7 @@ input[type=search] { padding-inline: 12px; }
 .attention-panel td { height: 40px; }
 .attention-panel strong { font-weight: 600; }
 .attention-panel .table-wrap > .scroll.tall { max-height: none; }
-/* 칸은 이름이 다 들어갈 만큼 넓어지고, 상한보다 긴 이름만 중간에서 끊긴다 */
-.overview-events td.event-host { max-width: 13em; }
+.overview-events a.long-name { max-width: 11.5em; }
 .overview-events td.event-subject { min-width: 7em; }
 .overview-events td.event-change { min-width: 8em; }
 .refusal-text { min-width: 13em; overflow-wrap: anywhere; }
