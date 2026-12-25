@@ -633,6 +633,15 @@ def test_a_companion_package_is_judged_by_the_stream_it_was_built_in(repo, osv, 
     assert on_hosts(repo, "CVE-2024-2200") == {"old22": "confirmed", "new20": "no_observed_match", "unlisted": "needs_review"}
 
 
+def test_the_number_of_a_stream_is_compared_whole(repo, osv, install, sync):
+    """ruby:3.1 은 3.10.2 의 앞부분이 아니다."""
+    install("h1", "AlmaLinux:8", rpm("rubygem-rexml", built("3.10.1", 100), of="rubygem-rexml"))
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "rubygem-rexml", built("3.10.1", 100))], upstream=["CVE-2024-1000"], summary="Moderate: ruby:3.3 security update")
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "rubygem-rexml", built("3.10.2", 200))], upstream=["CVE-2024-2000"], summary="Moderate: ruby:3.1 security update")
+    sync()
+    assert on_tab(repo, "h1") == {"rubygem-rexml": ("no_observed_match", 0)}
+
+
 @pytest.mark.parametrize("summary, expected", [
     ("Important: idm:DL1 and idm:client security update", "confirmed"),
     ("Important: idm:DL1 security update", "needs_review"),
@@ -667,6 +676,7 @@ def test_module_advisories_do_not_confirm_the_default_package(repo, osv, install
     osv.put("SA-2", fixed=[(system, name, "0:16.11-1.module+el9.7.0+300+5d0ea70e")], upstream=["CVE-2025-1000", "CVE-2025-1600"],
             summary="Important: postgresql:16 security update")
     osv.put("SA-3", fixed=[(system, name, "0:16.12-1.module+el9.7.0+400+5d0ea70e")], upstream=["CVE-2025-1612"], summary="Low: postgresql:16 security update")
+    osv.put("SA-4", fixed=[(system, name, "0:15.15-1.module+el9.7.0+200+5d0ea70e")], upstream=["CVE-2025-1500"], summary="Low: postgresql:15 security update")
     sync()
     assert on_hosts(repo, "CVE-2025-1000") == {"old": "confirmed", "new": "no_observed_match", "module": "no_observed_match"}
     assert on_hosts(repo, "CVE-2025-1600") == {"old": "needs_review", "new": "needs_review", "module": "no_observed_match"}
@@ -714,6 +724,14 @@ def test_a_snapshot_version_is_compared_with_all_of_its_advisories(repo, osv, in
     osv.put("ALSA-2", fixed=[("AlmaLinux:8", "jsr-305", other)], upstream=["CVE-2024-2000"], summary="Moderate: maven:3.8 security update")
     sync()
     assert on_tab(repo, "h1") == {"jsr-305": ("no_observed_match", 0)}
+
+
+def test_a_server_that_uses_no_modules_is_not_confirmed_by_a_module_advisory(repo, osv, install, sync):
+    package = rpm("nginx", "2:1.20.1-24.el9", of="nginx")
+    install("h1", "Rocky Linux:9", package)
+    osv.put("RLSA-1", fixed=[("Rocky Linux:9", "nginx", "2:1.24.0-5.module+el9.7.0+200+5d0ea70e")], upstream=["CVE-2026-1000"], summary="Important: nginx:1.24 security update")
+    sync()
+    assert judged(repo, "nginx") == {"CVE-2026-1000": ([], [package.version])}
 
 
 def test_a_module_build_is_not_confirmed_by_an_advisory_for_the_default_package(repo, osv, install, sync):
