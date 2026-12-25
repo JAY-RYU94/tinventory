@@ -29,7 +29,7 @@ function useEnrolled(id) {
 }
 
 const servers = (count) => count == null ? "서버" : `서버 ${number(count)}대`;
-const ServersStop = ({ count }) => <li>{servers(count)}는 다시 등록할 때까지 수집 결과를 보내지 못합니다. 그동안 모은 것은 그 서버에 남아 있다가 다시 등록하면 전송됩니다.
+const ServersStop = ({ count }) => <li>{servers(count)}는 다른 토큰으로 바꾸지 않았으면 다시 등록할 때까지 수집 결과를 보내지 못합니다. 그동안 모은 것은 그 서버에 남아 있다가 다시 등록하면 전송됩니다.
   다시 등록하려면 등록 토큰으로 {enrollLink}의 설치 명령을 실행하세요.</li>;
 // 호스트에 고정하지 않은 토큰의 수집도 받는 관리 서버(scopedRequired 가 아님)에서만 있을 수 있다. 몇 대인지는 알 수 없다.
 const SharersStop = () => <li>전용 토큰으로 바꾸지 않고 이 등록 토큰을 그대로 쓰는 서버가 있으면 그 서버는 수집 결과를 보내지 못합니다.</li>;
@@ -90,11 +90,12 @@ const MEANING = {
 const HOURS = [["24", "1일"], ["168", "7일"], ["720", "30일"], ["custom", "직접 입력"]];
 export const NEW_TOKEN = { name: "", role: "read", owner: "", hostId: "", hours: "", custom: "24" };
 
-const Issued = ({ token, role }) => <div className="full">
+const Issued = ({ token, role, hostId }) => <div className="full">
   <p><strong>토큰은 지금만 볼 수 있습니다.</strong> 닫기 전에 복사하세요.</p>
   <textarea readOnly rows={5} aria-label="발급한 토큰" value={token} onFocus={(event) => event.target.select()} />
   <CopyButton autoFocus className="primary" text={token} label="토큰 복사" />
-  <p className="hint">{role === "ingest" ? <>대상 서버에 이 토큰 한 줄만 든 파일을 만들고 {enrollLink}의 설치 명령을 실행하세요.</>
+  <p className="hint">{role === "ingest" ? <>대상 서버에 이 토큰 한 줄만 든 파일을 만들고 {enrollLink}의 설치 명령을 실행하세요.
+    {hostId && " 이 서버가 쓰던 토큰이 있으면 먼저 회수하세요. 유효한 토큰이 저장된 서버에서는 설치 명령이 새 토큰을 쓰지 않습니다."}</>
     : <>API 요청의 <code>Authorization</code> 머리글에 <code>Bearer 토큰</code> 으로 넣습니다.</>}</p>
 </div>;
 
@@ -112,7 +113,7 @@ export function IssueTokenDialog({ users, scopedRequired, initial, remember, sub
     const { access_token: token } = await submit({ name: draft.name.trim(), role, expires_hours: hours ? duration : null,
       ...(ingest ? hostId && { host_id: hostId } : { user_id: draft.owner }) });
     remember(null);
-    return <Issued token={token} role={role} />;
+    return <Issued token={token} role={role} hostId={hostId} />;
   }}>
     <FormField label="토큰 이름" hint="무엇에 쓰는지 알아볼 수 있게 적으세요."><input type="text" required maxLength={100} value={draft.name}
       onChange={(event) => change({ name: event.target.value })} /></FormField>
