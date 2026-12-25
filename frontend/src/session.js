@@ -93,7 +93,7 @@ export async function signInWithAccount(credentials) {
 export async function changePassword(passwords) {
   const login = await api("/v1/auth/password", { method: "POST", body: JSON.stringify(passwords) }).catch((error) => {
     // 바뀌었는데 답만 잃었으면 쓰던 로그인은 이미 끝났다. 알리지 않으면 실패한 줄 알고 전의 비밀번호로 로그인하다 잠긴다.
-    if (error.status === 0 || error.status >= 500) error.message += " 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.";
+    if (error.unanswered) error.message += " 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.";
     throw error;
   });
   Object.assign(session, { token: login.access_token, pending: login.pending });
