@@ -2,7 +2,7 @@ import { actorNote, changeCell, targetName, wholeEntry } from "./audit-detail";
 import { link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { AUDIT_ACTION, AUDIT_TARGET, auditActionLabel, auditTargetLabel, labelOptions } from "./labels";
-import { DateFilter, FilterChip } from "./list-controls";
+import { DateFilter, FilterChip, nothingInPeriod } from "./list-controls";
 import { enc, hashOf, optionFrom, pageNumber, queryOf, replaceQuery, setQuery, withFormat } from "./navigation";
 import { ADMIN_ONLY, api, download, isAdmin } from "./session";
 import { localMidnightUtc, timeEl } from "./time";
@@ -61,24 +61,24 @@ export async function viewAudit(_, q) {
     since: q.get("since") || "", until: q.get("until") || "", page: pageNumber(q),
   };
   const initialResult = await load(initial);
-  const reversed = initial.since && initial.until && initial.until < initial.since;
   return <CollectionGrid frame={{ title: "감사 기록", icon: "audit", countUnit: "건" }}
     initial={initial} initialResult={initialResult} load={load} replace={replace} navigate={(criteria) => setQuery(base, inAddress(criteria))}
     columns={columns} pageSize={PAGE_SIZE}
     options={{ ariaLabel: "감사 기록 목록", wrapClass: "audit-table", renderExpanded: wholeEntry }}
     search={{ label: "대상·내용 검색", placeholder: "대상 이름·ID, 바뀐 내용", maxLength: 200 }}
-    emptyMessage={reversed ? "종료일이 시작일보다 빠릅니다. 날짜를 확인하세요." : "조건에 맞는 감사 기록이 없습니다."}
+    emptyMessage={nothingInPeriod("조건에 맞는 감사 기록이 없습니다.")}
     download={(criteria) => download(`/v1/audit?${withFormat(queryOf(conditions(criteria)))}`, "audit.csv")}
-    filters={(criteria, go, _apply, { rows }) => {
-      const filter = (patch) => go({ ...patch, page: 1 });
+    filters={(criteria, go, apply, { rows }) => {
+      const choose = (patch) => go({ ...patch, page: 1 });
+      const typed = (patch) => apply({ ...patch, page: 1 });
       return <>
-        <ActorFilter value={criteria.actor} onChange={(actor) => filter({ actor })} />
-        <GridSelect label="동작" options={ACTIONS} value={criteria.action} onChange={(action) => filter({ action })} />
+        <ActorFilter value={criteria.actor} onChange={(actor) => typed({ actor })} />
+        <GridSelect label="동작" options={ACTIONS} value={criteria.action} onChange={(action) => choose({ action })} />
         <GridSelect label="대상" ariaLabel="대상 종류" options={TARGETS} value={criteria.target_type}
-          onChange={(target_type) => filter({ target_type, target_id: "" })} />
-        <DateFilter label="시작일" value={criteria.since} onChange={(since) => filter({ since })} />
-        <DateFilter label="종료일" value={criteria.until} onChange={(until) => filter({ until })} />
-        {criteria.target_id && <FilterChip text={`대상 ${targetName(rows[0] || criteria).line}`} label="대상" onRemove={() => filter({ target_id: "" })} />}
+          onChange={(target_type) => choose({ target_type, target_id: "" })} />
+        <DateFilter label="시작일" value={criteria.since} onChange={(since) => typed({ since })} />
+        <DateFilter label="종료일" value={criteria.until} onChange={(until) => typed({ until })} />
+        {criteria.target_id && <FilterChip text={`대상 ${targetName(rows[0] || criteria).line}`} label="대상" onRemove={() => choose({ target_id: "" })} />}
       </>;
     }} />;
 }
