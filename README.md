@@ -46,7 +46,7 @@ cp .env.example .env       # POSTGRES_PASSWORD, SWINV_INGEST_TOKENS, 최초 관�
 docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 ```
 
-쓸 수 있는 설정과 기본값은 모두 [`.env.example`](.env.example) 에 있다. 기동할 때 전부 검사하고, 쓸 수 없는 값이 있으면 이유를 알리고 멈춘다. 토큰과 관리자 계정이 모두 없어도 기동하지 않는다. `.env` 에는 이름을 적힌 그대로 쓴다(Compose 는 모르는 이름을 서버에 넘기지 않아 오타를 알리지 못한다).
+쓸 수 있는 설정과 기본값은 모두 [`.env.example`](.env.example) 에 있다. 기동할 때 전부 검사하고, 쓸 수 없는 값이 있으면 이유를 알리고 멈춘다. 토큰과 관리자 계정이 모두 없어도 기동하지 않는다. `.env` 에는 이름을 적힌 그대로 쓴다(Compose 는 모르는 이름을 서버에 넘기지 않아 오타를 알리지 못한다). `.env` 를 고친 뒤에는 `docker compose up -d` 로 다시 띄운다(`docker compose restart` 는 고치기 전의 값을 쓴다).
 
 사내망에 열 때는 **반드시 TLS 를 끝내는 리버스 프록시 뒤에** 둔다. nginx 설정 예시는 [`deploy/nginx/swinventory.conf`](deploy/nginx/swinventory.conf) 이고, 다른 프록시를 쓰면 아래를 맞춘다.
 
@@ -510,7 +510,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | `run --interval 3600` | 계속 돌며 주기적으로 수집한다(1초~7일). 운영에서는 설치 스크립트가 등록하는 systemd timer 를 권장한다 |
 | `enroll --token-stdin` | 표준 입력으로 받은 등록 토큰을 이 서버에만 쓰는 토큰으로 바꿔 표준 출력에 낸다(설치 스크립트가 쓴다) |
 
-설정은 `agent.json` < 환경변수 `SWINV_<KEY>` < 명령 옵션 순으로 뒤의 것이 이긴다.
+설정은 `--config` 로 준 파일(설치 스크립트는 `/etc/swinventory/agent.json` 에 만든다) < 환경변수 `SWINV_<KEY>` < 명령 옵션 순으로 뒤의 것이 이긴다.
 
 ```json
 { "server_url": "https://inventory.example.com", "token_file": "/etc/swinventory/token",
@@ -716,7 +716,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   - `--token-days 90` 은 만료되거나 회수된 지 그만큼 지난 토큰의 행을 지운다. 감사 기록은 지우지 않는다.
 - **서버의 토큰 교체**: **API 토큰** 화면에서 그 서버의 수집 토큰을 회수하고, 대상 서버에서 설치 명령을 새 등록 토큰으로 다시 실행한다(Ansible 은 `-e swinv_force=true --limit 서버`). 회수한 동안의 스냅샷은 보관됐다가 다시 등록하면 전송된다.
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
-- **업그레이드**: 서버를 먼저 올리고 에이전트는 그 뒤에 올린다. 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+- **업그레이드**: 서버를 먼저 올리고(새 소스에서 `docker compose up -d --build`) 에이전트는 그 뒤에 올린다. 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
   서버 여러 대가 토큰 하나로 수집을 보내고 있었다면 올린 뒤에는 403 으로 거절된다. 에이전트가 보관해 두므로, 대상 서버에서 설치 명령을 다시 실행해 등록하면 그동안의 것까지 전송된다. 한꺼번에 등록할 수 없으면 끝날 때까지 `SWINV_REQUIRE_SCOPED_INGEST=false` 로 둔다.
   예전 `.env.example` 은 값과 같은 줄에 설명이 있었다. 관리자 비밀번호 칸을 비운 채 띄운 적이 있으면 그 설명 문장이 비밀번호가 됐으므로, **사용자 관리**에서 바꾼다(`.env` 를 고쳐도 이미 만든 계정은 그대로다).
 
@@ -761,13 +761,14 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 ### 암호화 키 바꾸기
 
-1. 새 키를 `SWINV_SECRET_KEY` 에, 쓰던 키를 `SWINV_SECRET_KEY_PREVIOUS` 에 적는다. 키 파일을 썼다면 `/data/secret.key` 의 내용이 쓰던 키다. 쓰던 키를 적지 않으면 로그인과 모든 토큰이 무효가 된다.
-2. 서버를 다시 시작하고 저장된 비밀(AI 키, 다중 인증)을 새 키로 옮긴다.
+1. 새 키(만드는 명령은 `.env.example` 에 있다)를 `SWINV_SECRET_KEY` 에, 쓰던 키를 `SWINV_SECRET_KEY_PREVIOUS` 에 적는다. 키 파일을 썼다면 `/data/secret.key` 의 내용이 쓰던 키다. 쓰던 키를 적지 않으면 로그인과 모든 토큰이 무효가 된다.
+2. 서버를 다시 띄우고 저장된 비밀(AI 키, 다중 인증)을 새 키로 옮긴다.
 
    ```bash
+   docker compose up -d
    docker compose exec -T server python -m swinventory.server rotate-secrets     # {"reencrypted": 3, "unreadable": 0, "previous_key_tokens": 120}
    ```
-3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다. 로그인은 8시간, 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** 그 서버들을 다시 등록하거나 쓰던 키를 계속 둔다.
+3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** 그 서버들을 다시 등록하거나 쓰던 키를 계속 둔다.
 4. 0 이 되면 `SWINV_SECRET_KEY_PREVIOUS` 를 지운다. 예전 DB 백업을 되돌릴 때는 그때의 키가 필요하므로 백업을 두는 동안 함께 보관한다.
 
 `SWINV_JWT_SECRET` 도 같은 방법으로 `SWINV_JWT_SECRET_PREVIOUS` 를 쓴다. 이 값을 처음 추가할 때는 지금까지 암호화 키로 서명했으므로 `SWINV_SECRET_KEY_PREVIOUS` 에 지금의 암호화 키를 적는다.
