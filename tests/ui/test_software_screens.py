@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
 from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, hidden_details, open_route, settle, spilled_cells
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, RD, host_snapshot, serving, sign_in
 
 from swinventory.common.models import PackageRecord

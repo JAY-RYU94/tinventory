@@ -7,7 +7,8 @@ import pytest
 
 from tests.server.conftest import hw, iface
 from tests.ui.browser import expect, open_route, spilled_cells
-from tests.ui.fleet import assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import running_fleet
 from tests.ui.site import RD
 
 HOSTILE = "<img src=x onerror=alert(1)>\"'&" + "가나다" * 20

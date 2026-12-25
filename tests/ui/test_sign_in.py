@@ -8,9 +8,10 @@ from urllib.error import HTTPError
 
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
-from tests.ui.account_site import assert_usable, heading, keep_recovery_codes, phone, register_app, running_accounts, turn_on_mfa
+from tests.ui.account_site import heading, keep_recovery_codes, phone, register_app, running_accounts, turn_on_mfa
 from tests.ui.browser import expect, open_route, settle
 from tests.ui.browser import log_in as fill_and_send
+from tests.ui.checks import assert_usable
 from tests.ui.qr import read_qr
 from tests.ui.site import call, sign_in
 
@@ -314,25 +315,25 @@ def test_every_sign_in_step_is_usable_on_a_phone(strict, make_page, scheme):
     page.goto(strict.base + "/")
     log_in(page, username, WRONG)
     expect(problem(page)).to_be_visible()
-    assert_usable(page)
+    assert_usable(page, refused=True)
     log_in(page, username, TEMPORARY)
     change_password(page, new="password-123456")
     expect(problem(page)).to_be_visible()
-    assert_usable(page)
+    assert_usable(page, refused=True)
     change_password(page)
     expect(heading(page, "다중 인증 켜기")).to_be_visible()
-    assert_usable(page)
+    assert_usable(page, refused=True)
     register_app(page)
-    assert_usable(page)
+    assert_usable(page, refused=True)
     assert username in read_qr(page.get_by_role("img", name="인증 앱으로 찍을 QR 코드"))
     page.reload()
     turn_on_mfa(page)
-    assert_usable(page)
+    assert_usable(page, refused=True)
     keep_recovery_codes(page)
     page.locator("#logout").click()
     log_in(page, username, PASSWORD)
     expect(page.get_by_label("인증 코드")).to_be_visible()
-    assert_usable(page)
+    assert_usable(page, refused=True)
 
 
 # --- 거절과 끊김 ---

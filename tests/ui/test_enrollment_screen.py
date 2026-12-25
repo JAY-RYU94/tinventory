@@ -7,8 +7,8 @@ from tests.ui.browser import fresh_url, open_route, poll_once  # 먼저 가져�
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving
-from tests.ui.test_ui_ux import CONTRAST_JS, NAME_CHECK_JS
 
 NEWCOMERS = "**/v1/enrollment/hosts*"
 SETTINGS_TOKEN = "settings-registration-token"
@@ -358,12 +358,8 @@ def test_the_opened_guide_is_readable_named_and_fits(open_enroll, scheme, width)
     expect(page.locator("pre.cmd mark")).to_have_count(4)
     for summary in page.locator("#app summary").all():
         summary.click()
-    assert page.evaluate(CONTRAST_JS)["bad"] == []
-    names = page.evaluate(NAME_CHECK_JS)
-    assert names["bad"] == [] and names["skips"] == [], names
-    assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+    assert_usable(page)
     assert page.locator("#app h3").count() == 0
-    assert page.problems == []
 
 
 def test_a_new_installation_waits_for_its_first_server_and_never_draws_the_settings_token(tmp_path, make_page):

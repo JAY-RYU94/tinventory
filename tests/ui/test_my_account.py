@@ -6,8 +6,9 @@ from datetime import datetime
 
 import pytest
 from tests.server.access import PASSWORD
-from tests.ui.account_site import assert_usable, heading, keep_recovery_codes, phone, register_app, running_accounts, turn_on_mfa
+from tests.ui.account_site import heading, keep_recovery_codes, phone, register_app, running_accounts, turn_on_mfa
 from tests.ui.browser import expect, open_route
+from tests.ui.checks import assert_usable
 from tests.ui.qr import read_qr
 from tests.ui.site import ADM, call, sign_in
 
@@ -162,7 +163,7 @@ def test_mfa_can_be_turned_on_with_a_scanned_code_and_off_again(server, make_pag
     expect(codes).to_have_count(10)
     expect(page.get_by_text("다중 인증을 켰습니다. 인증 앱을 쓸 수 없을 때는")).to_be_focused()
     spare = codes.first.inner_text()
-    assert_usable(page)
+    assert_usable(page, refused=True)
     keep_recovery_codes(page)
     expect(mfa).to_contain_text("켜져 있습니다.")
     expect(mfa).to_contain_text("남은 복구 코드 10개")
@@ -183,7 +184,7 @@ def test_mfa_can_be_turned_on_with_a_scanned_code_and_off_again(server, make_pag
     expect(mfa.get_by_role("alert")).to_contain_text("코드가 올바르지 않거나")
     expect(mfa.get_by_label("인증 코드")).to_be_focused()
     expect(mfa.get_by_label("현재 비밀번호")).to_have_value(PASSWORD)
-    assert_usable(page)
+    assert_usable(page, refused=True)
     mfa.get_by_label("인증 코드").fill(spare)
     page.keyboard.press("Enter")
     expect(mfa).to_contain_text("꺼져 있습니다.")

@@ -7,7 +7,8 @@ import re
 import pytest
 from tests.server.conftest import ctr, k8s
 from tests.ui.browser import csv_query, expand_groups, expect, grid_trigger, hash_query, open_route, settle
-from tests.ui.fleet import assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import running_fleet
 from tests.ui.site import CLUSTER_A, RD, call
 
 

@@ -235,7 +235,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - 공통 표는 `ui-table.jsx`의 `SortableGrid`를 사용한다. 정렬 가능한 열은 `sort` 접근자와 `aria-sort`를 제공한다. 긴 표에서는 높이 제한 스크롤과 고정 머리글을 쓴다. `.mono`에는 `break-word`를 적용해 열의 최소 너비를 유지한다.
 - 목록의 검색칸은 `GridSearch` 를 쓴다(서버가 받는 200자를 여기서 정한다). 창(`EditorDialog`)은 Escape 를 문서의 `keydown` 에서 직접 받는다 — Chromium 은 이어서 누르면 `cancel` 을 막아도 창을 닫아, 한 번만 보이는 토큰이나 쓰던 글을 잃는다. 창 안에서 Escape 를 따로 쓰는 칸은 `preventDefault` 를 부른다.
 - `[hidden]{display:none!important}` 가 필요하다 — `display:flex` 같은 규칙이 `hidden` 속성을 이긴다(테스트가 실제로 잡았다). 비 ASCII 토큰은 `fetch` 헤더에서 TypeError 가 나 '서버 연결 실패'로 오표시되므로 먼저 잘못된 토큰으로 판정한다.
-- UI 테스트는 playwright 와 시스템 Chrome 이 없으면 모듈째 건너뛴다(CI 에서 돌리려면 둘 다 준비).
+- UI 테스트는 playwright 와 시스템 Chrome 이 없으면 모듈째 건너뛴다(CI 에서 돌리려면 둘 다 준비). 새 화면의 시험은 상태마다 `tests/ui/checks.py:assert_usable` 로 넘침·이름·대비·새는 값을 함께 본다.
 - **표 행은 최대 2줄**: 자산번호 칸 전체를 nowrap 으로 두지 않는다(불일치 배지가 붙은 한 행이 열 전체를 넓혀 OS 열이 66px 로 눌리고 행이 5줄이 됐다) — 링크만 `.nobreak`, OS·자산 칸은 `min-width: 11em`, 태그 칩은 칩 단위 nowrap.
 - **640px 이하에서는 `.scroll.tall` 높이 제한·고정 머리글을 끈다**(폰에서 표 안 세로 스크롤 = 스크롤 갇힘).
 - **초점은 경로가 바뀔 때만 h1 로**: 같은 경로에서 쿼리만 바뀌면(필터 select 등) 다시 그린 뒤 같은 컨트롤에 초점을 돌려준다.

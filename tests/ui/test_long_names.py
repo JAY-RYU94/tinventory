@@ -9,7 +9,8 @@ import pytest
 from swinventory.common.models import OsInfo, PackageRecord
 from tests.server.conftest import ctr, dpkg, hw, iface, k8s, port
 from tests.ui.browser import expect, open_route, settle, spilled_cells
-from tests.ui.fleet import assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import running_fleet
 
 CLUSTER = "b2" * 32
 NAME = "w" * 255        # 띄어쓰기도 붙임표도 없어 줄을 바꿀 자리가 없다

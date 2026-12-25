@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 from tests.ui.browser import expect, fresh_url, open_route, settle
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, call
 
 

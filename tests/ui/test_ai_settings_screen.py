@@ -1,5 +1,4 @@
 """AI 연결 설정: 저장된 값으로 갱신, 주소를 바꿀 때 다시 넣을 비밀값, 칸마다 보이는 오류, 연결 시험의 결과."""
-import json
 import queue
 import re
 from dataclasses import dataclass
@@ -14,8 +13,8 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.base import RepositoryBusyError
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.secrets import SecretBox
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, ING, RD, call, serving
-from tests.ui.test_ui_ux import CONTRAST_JS, NAME_CHECK_JS
 
 AI = "/v1/settings/ai"
 BASE_URL, MODEL, KEY, LIMIT, TIMEOUT = "엔드포인트(base_url)", "모델", "API 키", "최대 출력 토큰", "타임아웃(초)"
@@ -340,16 +339,10 @@ def test_notices_and_errors_are_readable_named_and_fit(server, open_settings, wi
     server.ai.answers.put(LlmResult("# 리포트", evil, finish_known=False))
     form(page).get_by_role("button", name="연결 테스트").click()
     expect(form(page).get_by_role("status").filter(has_text="연결 성공")).to_contain_text(evil)
-
-    def check():
-        assert page.evaluate("() => document.documentElement.scrollWidth") <= width
-        assert page.evaluate(CONTRAST_JS)["bad"] == []
-        assert page.evaluate(NAME_CHECK_JS)["bad"] == []
-    check()
+    assert_usable(page)
     field(page, BASE_URL).fill("https://next.corp.example/v1")
     field(page, LIMIT).fill("1")
     save(page)
     expect(page.locator(".ai-origin-notice")).to_be_visible()
     expect(told(page, "표시한 칸을 고치세요")).to_be_visible()
-    check()
-    assert json.dumps(page.problems) == "[]"
+    assert_usable(page)

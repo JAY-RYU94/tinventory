@@ -9,8 +9,8 @@ from playwright.sync_api import expect
 from swinventory.common.models import KernelInfo, OsInfo
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving
-from tests.ui.test_ui_ux import CONTRAST_JS, NAME_CHECK_JS
 
 POLICY = "/v1/settings/kernel-policy"
 FLEET = {  # 서버: (계열, OS 이름, 버전, 실행 중인 커널)
@@ -280,6 +280,4 @@ def test_the_rows_and_their_errors_are_readable_named_and_fit(settings, width, s
     field(page, 2, "최소 커널").fill("v" + "5" * 100)
     save(page)
     expect(page.locator(".rule").nth(1).get_by_role("alert")).to_contain_text("숫자로 시작하게")
-    assert page.evaluate("() => document.documentElement.scrollWidth") <= width
-    assert page.evaluate(CONTRAST_JS)["bad"] == []
-    assert page.evaluate(NAME_CHECK_JS)["bad"] == []
+    assert_usable(page, refused=True)

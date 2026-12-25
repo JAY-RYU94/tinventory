@@ -10,7 +10,7 @@ from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
 from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
 DESK, NOTES = product("CorpDesk"), product("CorpNotes", "2.0")

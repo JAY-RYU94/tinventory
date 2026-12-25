@@ -20,7 +20,8 @@ from tests.server.access import STATIC, bearer
 from tests.server.approvals import ApprovalSite, product
 from tests.server.conftest import dpkg, iface, make_snapshot, port
 from tests.ui.approval_site import catch_up, past_office, unclassified
-from tests.ui.fleet import ROCKY, assert_usable
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import ROCKY
 from tests.ui.site import ING, call, serving
 
 ADMIN, READER = STATIC["admin"], STATIC["read"]

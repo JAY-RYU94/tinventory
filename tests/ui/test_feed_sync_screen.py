@@ -13,8 +13,8 @@ from swinventory.server.jobs import Job, JobResult, JobRunner
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.scheduler import ACTOR, Schedule
 from swinventory.server.timeutil import normalize_ts
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, RD, call, serving, sign_in
-from tests.ui.test_ui_ux import CONTRAST_JS, NAME_CHECK_JS
 
 FEEDS = "**/v1/vulnerability-feeds"
 SYNC = "**/v1/vulnerabilities/sync"
@@ -397,10 +397,8 @@ def test_the_progress_is_readable_named_and_fits(launch, make_page, width, schem
     page = make_page(token=server.admin, width=width, height=900, scheme=scheme)
     open_stopped(page, server.base, "#/settings")
     expect(panel(page).get_by_role("progressbar")).to_have_count(1)
-    assert page.evaluate("() => document.documentElement.scrollWidth") <= width
-    assert page.evaluate(CONTRAST_JS)["bad"] == []
-    assert page.evaluate(NAME_CHECK_JS)["bad"] == []
+    assert_usable(page)
     server.advance(JobResult("failed", steps(), "끝까지 마치지 못한 항목이 있습니다: CISA KEV, NVD, OSV"))
     poll(page)
     expect(panel(page)).to_contain_text("마지막 동기화가 실패했습니다")
-    assert page.evaluate(CONTRAST_JS)["bad"] == []
+    assert_usable(page)

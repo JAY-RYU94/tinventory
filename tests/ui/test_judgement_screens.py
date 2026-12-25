@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import pytest
 
 from tests.ui.browser import expect, open_route, spilled_cells
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.site import ADM, RD
 from tests.server.feed_fakes import kev_row

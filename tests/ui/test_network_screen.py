@@ -8,7 +8,8 @@ from contextlib import contextmanager
 import pytest
 from tests.server.conftest import iface, port
 from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, hash_query, open_route
-from tests.ui.fleet import assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import running_fleet
 from tests.ui.site import RD
 
 RANGES = "/v1/network/ip-ranges"

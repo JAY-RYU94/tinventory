@@ -8,7 +8,7 @@ import pytest
 from swinventory.server.timeutil import normalize_ts
 from tests.server.feed_fakes import kev_row
 from tests.ui.browser import choose_grid_option, expect, hash_query, open_route, settle, spilled_cells
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.test_vulnerability_list import STATUSES
 

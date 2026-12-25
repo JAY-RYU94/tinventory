@@ -11,7 +11,8 @@ from swinventory.server.domain import EventType
 from swinventory.server.services import ingest
 from tests.server.conftest import dpkg, iface
 from tests.ui.browser import choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, open_route, settle
-from tests.ui.fleet import ROCKY, UBUNTU, assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import ROCKY, UBUNTU, running_fleet
 
 MINUTE, SPREE = timedelta(minutes=1), 120                              # 한 쪽(50·100건)을 넘는 변경
 NIGHTS = {"evening": "2026-11-05T14:30", "midnight": "2026-11-05T15:30",  # 서울의 11-05 23:30, 11-06 00:30
