@@ -159,19 +159,19 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
                         scope: HostScope = Depends(access.host_scope)):
         """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
 
-        요청자는 지정된 호스트 하나를 host 로 골라야 한다(전체 집계에는 다른 호스트의 수가 섞인다).
+        요청자는 지정된 호스트 하나를 host 로 골라야 하고(전체 집계에는 다른 호스트의 수가 섞인다), 그 호스트에서 걸렸거나 사람이 판정한 것만 본다.
         """
         if scope.host_ids is not None and (host is None or not scope.allows(host)):
             raise HTTPException(403, "요청 권한 범위에 포함된 호스트를 host 로 지정하세요.")
         total, items = repo.list_vulnerabilities(
-            q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, sort=sort, direction=direction,
-            offset=(page - 1) * page_size, limit=page_size, host_id=host, product_source=product_source, product_name=product_name,
-            product_arch=product_arch, product_version=product_version)
+            q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, found_only=scope.host_ids is not None,
+            sort=sort, direction=direction, offset=(page - 1) * page_size, limit=page_size, host_id=host, product_source=product_source,
+            product_name=product_name, product_arch=product_arch, product_version=product_version)
         return {"items": items, "total": total, "page": page, "page_size": page_size, "feeds": feeds(scope)}
 
     @router.get("/vulnerabilities/{cve_id}")
     def vulnerability(cve_id: Annotated[str, AfterValidator(_vulnerability_id)], scope: HostScope = Depends(access.host_scope)):
-        """요청자에게는 지정된 호스트에 설치된 제품과 그 설치만 보인다."""
+        """요청자에게는 지정된 호스트에서 걸렸거나 사람이 판정한 제품과 그 설치만 보인다."""
         row = repo.vulnerability_detail(cve_id, scope.host_ids)
         if row is None:
             raise HTTPException(404, _NOT_FOUND["vulnerability"])
