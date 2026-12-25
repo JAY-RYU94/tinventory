@@ -60,7 +60,7 @@ function changesOf({ action, target_type: target, detail: { before, after } }) {
 // 글꼴은 컴퓨터마다 달라 글자 수로는 한 줄에 들어가는지 알 수 없다. 표에서는 숫자의 폭이 모두 같다(tabular-nums).
 const pen = document.createElement("canvas").getContext("2d");
 function fits({ label, line, counted }) {
-  pen.font = `13px ${getComputedStyle(document.body).fontFamily}`;
+  pen.font = `13px ${window.getComputedStyle(document.body).fontFamily}`;
   return !counted && pen.measureText((label + line).replace(/\d/g, "0")).width <= ROOM;
 }
 
