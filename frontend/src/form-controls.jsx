@@ -1,4 +1,4 @@
-import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ADMIN_ONLY, errMsg, isAdmin } from "./session";
 
 export function FormField({ label, hint, error, children }) {
@@ -83,7 +83,7 @@ export function ActionFormDialog({
       setMessage({});
       try {
         const shown = await submit(data);
-        if (shown) setResult(shown); else close("saved");
+        if (isValidElement(shown)) setResult(shown); else close("saved"); // API 의 응답을 그대로 돌려주는 submit 도 있다
       } catch (error) {
         setMessage({ error: errMsg(error) });
       } finally { setBusy(false); }

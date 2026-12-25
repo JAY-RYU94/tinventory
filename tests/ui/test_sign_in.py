@@ -349,11 +349,11 @@ def test_an_unexpected_error_shows_its_number_on_every_kind_of_screen(site, make
     page.route("**/v1/users", lambda route: route.fulfill(status=500, json=broken) if route.request.method == "POST" else route.continue_())
     page.get_by_role("button", name="사용자 추가").click()
     page.get_by_label("새 사용자 ID").fill("unlucky")
-    page.get_by_label("초기 비밀번호").fill(TEMPORARY)
+    page.get_by_label("임시 비밀번호").fill(TEMPORARY)
     page.get_by_role("button", name="사용자 생성").click()
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_role("alert")).to_contain_text("오류 번호 0f9e8d7c6b5a")
-    expect(dialog.get_by_label("초기 비밀번호")).to_have_value(TEMPORARY)   # 다시 누르기만 하면 된다
+    expect(dialog.get_by_label("임시 비밀번호")).to_have_value(TEMPORARY)   # 다시 누르기만 하면 된다
 
 
 @pytest.mark.parametrize("status, message", [
