@@ -191,6 +191,31 @@ def test_a_draft_does_not_undo_what_another_admin_changed_meanwhile(server, make
     assert (user["role"], user["active"]) == ("request", False)
 
 
+def test_the_list_catches_up_when_a_change_turns_out_to_be_made_already(server, make_page):
+    """답만 잃은 요청을 다시 보내면 이미 돼 있다고 거절된다. 뒤의 목록이 그대로면 거절한 까닭과 어긋난다."""
+    enable_mfa(server.base, sign_in(server.base, "lost-reset", "read"))
+    page = make_page()
+    open_route(page, server.base, "#/users")
+
+    def twice(path: str, button: str, refusal: str) -> None:
+        page.route(path, lambda route: (route.fetch(), route.abort()), times=1)
+        for words in (NET_DOWN, refusal):
+            dialog(page).get_by_role("button", name=button).click()
+            expect(dialog(page).get_by_role("alert")).to_have_text(words)
+
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("lost-newcomer")
+    twice("**/v1/users", "사용자 생성", "이미 사용 중인 ID입니다.")
+    page.keyboard.press("Escape")
+    expect(row_of(page, "lost-newcomer")).to_be_visible()
+
+    row = row_of(page, "lost-reset")
+    row.get_by_role("button", name="다중 인증 초기화").click()
+    twice("**/v1/users/*/mfa", "다중 인증 초기화", "이 사용자는 다중 인증을 켜지 않았습니다.")
+    page.keyboard.press("Escape")
+    expect(row).to_contain_text("꺼짐")
+
+
 @pytest.mark.parametrize("refuse, words", [
     (lambda route: route.fulfill(status=409, json={"detail": "이미 사용 중인 ID입니다."}), "이미 사용 중인 ID입니다."),
     (lambda route: route.fulfill(status=403, json={"detail": "admin token required"}), "관리자 권한으로 로그인해야 합니다"),

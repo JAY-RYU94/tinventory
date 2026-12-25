@@ -43,7 +43,14 @@ export function UserList({ initialRows, initial }) {
     try { setRows(await loadUserList()); }
     catch (failure) { notify(`${notice} 목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"); }
   }
-  const send = (method, path, body) => api(`/v1/users${path}`, { method, ...(body && { body: JSON.stringify(body) }) });
+  // 409 는 보이는 목록이 옛것이라는 뜻이다. 답만 잃은 요청을 다시 보냈거나 다른 관리자가 먼저 바꿨다.
+  async function send(method, path, body) {
+    try { return await api(`/v1/users${path}`, { method, ...(body && { body: JSON.stringify(body) }) }); }
+    catch (failure) {
+      if (failure.status === 409) loadUserList().then(setRows, () => {});
+      throw failure;
+    }
+  }
 
   function open(Dialog, opener, props) {
     showDialog(<Dialog opener={opener} onClose={closeDialog} {...props} />);
