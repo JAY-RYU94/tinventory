@@ -5,7 +5,7 @@ import json
 import re
 import urllib.request
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
@@ -40,6 +40,7 @@ class Fleet:
     base: str
     clock: Clock
     repo: SqlInventoryRepository    # 지금은 받지 않지만 예전에 저장된 값을 넣을 때
+    logins: dict[str, str] = field(default_factory=dict)
 
     def report(self, host_id: str, hostname: str | None = None, *, os: OsInfo = UBUNTU, ago: timedelta = timedelta(0),
                clock_off: timedelta = timedelta(0), token: str = ING, **snapshot) -> dict:
@@ -56,9 +57,15 @@ class Fleet:
     def call(self, path: str, method: str = "GET", body=None, token: str = ADM):
         return call(self.base, path, token, method, body)
 
+    def _login(self, username: str, role: str) -> str:
+        """계정은 처음 부를 때 한 번 만든다. 한 모듈의 시험들이 서버 하나를 함께 쓴다."""
+        if username not in self.logins:
+            self.logins[username] = sign_in(self.base, username, role)
+        return self.logins[username]
+
     def requester(self, *host_ids: str) -> str:
         """host_ids 만 볼 수 있는 요청자의 로그인. 대상 서버는 관리자의 개인 로그인으로만 정한다."""
-        token, manager = sign_in(self.base, "requester", "request"), sign_in(self.base, "manager", "admin")
+        token, manager = self._login("requester", "request"), self._login("manager", "admin")
         user_id = self.call("/v1/auth/me", token=token)["user_id"]
         self.call(f"/v1/software-request-scopes/{user_id}", "PUT", {"host_ids": list(host_ids)}, token=manager)
         return token
