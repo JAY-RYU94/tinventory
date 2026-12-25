@@ -237,6 +237,9 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - `[hidden]{display:none!important}` 가 필요하다 — `display:flex` 같은 규칙이 `hidden` 속성을 이긴다(테스트가 실제로 잡았다). 비 ASCII 토큰은 `fetch` 헤더에서 TypeError 가 나 '서버 연결 실패'로 오표시되므로 먼저 잘못된 토큰으로 판정한다.
 - UI 테스트는 playwright 와 브라우저(Playwright 의 Chromium 이나 시스템 Chrome)가 없으면 건너뛴다. 새 화면의 시험은 상태마다 `tests/ui/checks.py:assert_usable` 로 넘침·이름·대비·새는 값을 함께 본다.
 - **표 행은 최대 2줄**: 자산번호 칸 전체를 nowrap 으로 두지 않는다(불일치 배지가 붙은 한 행이 열 전체를 넓혀 OS 열이 66px 로 눌리고 행이 5줄이 됐다) — 링크만 `.nobreak`, OS·자산 칸은 `min-width: 11em`, 태그 칩은 칩 단위 nowrap.
+- 표 칸의 긴 이름은 `.one-line` 으로 줄이고 전체를 볼 곳(`title`, 상세, 창)을 둔다. 표의 시험에는 실제 길이의 ID(32·36자)와 이름을 쓴다.
+- 감사 기록에 새 동작·대상·항목을 남기면 `labels.jsx` 의 `AUDIT_*` 에 이름을 더한다(`tests/server/test_audit.py` 가 강제).
+- 저장하지 못한 채 닫으면 뒤의 목록을 다시 읽을 창은 `ActionFormDialog` 의 `reread` 를 쓴다. 처리되고 답만 잃었거나 다른 사람이 먼저 바꾼 것일 수 있다.
 - **640px 이하에서는 `.scroll.tall` 높이 제한·고정 머리글을 끈다**(폰에서 표 안 세로 스크롤 = 스크롤 갇힘).
 - **초점은 경로가 바뀔 때만 h1 로**: 같은 경로에서 쿼리만 바뀌면(필터 select 등) 다시 그린 뒤 같은 컨트롤에 초점을 돌려준다.
 - **창은 하나씩 연다**(`workspace.jsx:showDialog`): 열려 있는 동안 또 여는 것은 늦게 온 답이라 버린다. 답을 받은 뒤에 여는 창은 누른 단추가 아직 화면에 있을 때만 연다(`opener.isConnected`). 로그인과 그 뒤의 첫 단계 화면은 뒤로 가기로 주소만 바뀌면 다시 그리지 않는다(`app.jsx:door`). 다시 그리면 입력하던 것과 한 번만 보이는 복구 코드가 사라진다.

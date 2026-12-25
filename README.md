@@ -172,9 +172,9 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 | POST | `/v1/auth/password` | `{current_password,new_password}` → 이어서 쓸 새 로그인. 이전 로그인과 토큰은 무효 |
 | GET, DELETE | `/v1/auth/sessions` , `/v1/auth/sessions/{id}` | 로그인한 곳 목록 / 지금 것을 뺀 모두·하나 끝내기 |
 | POST | `/v1/auth/mfa/setup` , `/v1/auth/mfa/enable` , `/v1/auth/mfa/disable` | 다중 인증 준비(비밀번호 확인) / 켜기(복구 코드는 이때 한 번만) / 끄기 |
-| GET, POST, PATCH | `/v1/users` , `/v1/users/{id}` | 목록(`locked_until` 은 틀린 로그인으로 막힌 것이 풀리는 시각) / `{username,password,role}` 생성 / `{role?,active?,password?}` 변경 (admin) |
+| GET, POST, PATCH | `/v1/users` , `/v1/users/{id}` | 목록(`locked_until` 은 로그인이나 본인 확인을 거듭 틀려 막힌 곳이 모두 풀리는 시각) / `{username,password,role}` 생성 / `{role?,active?,password?}` 변경 (admin) |
 | DELETE | `/v1/users/{id}/sessions` , `/v1/users/{id}/mfa` | 그 사용자의 로그인 모두 끝내기 / 다중 인증 초기화 (admin) |
-| GET, POST, DELETE | `/v1/tokens?q=&role=&status=&alert=&host_id=&enrolled_with=&sort=&direction=&page=` , `/v1/tokens/{id}` | 목록(`{items,total,page,page_size}`, `alert` 는 `expiring`·`expired`·`key_changed`) / `{name,role,user_id?,host_id?,expires_hours?}` 발급 / 회수 (admin) |
+| GET, POST, DELETE | `/v1/tokens?q=&role=&status=&alert=&host_id=&enrolled_with=&sort=&direction=&page=` , `/v1/tokens/{id}` | 목록(`{items,total,page,page_size,scoped_required}`, `alert` 는 `expiring`·`expired`·`key_changed`. `scoped_required` 는 `SWINV_REQUIRE_SCOPED_INGEST` 의 값이고, 거짓이면 등록 토큰으로 직접 수집하는 서버도 그 토큰을 회수할 때 멈춘다) / `{name,role,user_id?,host_id?,expires_hours?}` 발급 / 회수 (admin) |
 | POST | `/v1/tokens/revoke` | 여러 개 회수. `{ids:[…]}` 또는 `{enrolled_with}`(그 등록 토큰으로 등록한 서버의 토큰까지) (admin) |
 
 거절에 `code` 가 있으면(`mfa_required`, `password_change_required`, `password_invalid`, `mfa_invalid` 등) 문구 대신 그것으로 구분한다.
@@ -703,7 +703,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패와 409 설정 없음에는 `code: "ai_settings"`, 429 생성 중) / 삭제(관리자) |
 | GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
-| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 이름과 바뀐 내용의 일부나 번호의 앞부분으로 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
+| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 이름과 바뀐 내용의 일부나 번호의 앞부분으로 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. `target_name` 은 대상이 지금 쓰는 이름이고 지워졌으면 `null` 이다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남기고 앞에 `그대로 N개` 를, 그래도 넘치면 끝에 `외 N개` 를 적는다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
 커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다. 이미 같은 내용이면 답만 잃고 다시 보낸 것으로 보고 받는다.
 자산, 제품 분류, 취약점 판정도 조회한 `revision` 을 `expected_revision` 으로 돌려보내면 같은 방법으로 막는다. 자산은 보내지 않으면 확인하지 않고 바꾼다. 분류와 판정은 이미 있는 것을 고칠 때 꼭 보내야 한다(없으면 409).
