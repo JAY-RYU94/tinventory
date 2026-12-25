@@ -180,6 +180,8 @@ def test_a_draft_does_not_undo_what_another_admin_changed_meanwhile(server, make
     open_route(page, server.base, "#/users")
     edit(page, "shut-out")
     dialog(page).get_by_label("사용자 권한").select_option("request")
+    dialog(page).get_by_label("계정 활성").uncheck()
+    dialog(page).get_by_label("계정 활성").check()                          # 마음을 바꿔 되돌린 칸은 고친 것이 아니다
     call(server.base, f"/v1/users/{user_id}", method="PATCH", body={"active": False})
     visit_elsewhere(page)
     edit(page, "shut-out")

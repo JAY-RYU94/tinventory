@@ -23,7 +23,7 @@ NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
 CURRENT, PREVIOUS, LOST = (f"ui-{name}-signing-key-" + "x" * 40 for name in ("current", "previous", "lost"))
 FLEET = 60          # 한 쪽(50개)을 넘긴다
 ONLY_ENROLLS = "이 토큰으로는 수집 정보를 보낼 수 없습니다."
-REVOKE_FIRST = "이 서버가 쓰던 토큰이 있으면 먼저 회수하세요."
+REVOKE_FIRST = "이 서버가 이미 전용 토큰을 쓰고 있으면 먼저 그것을 회수하세요."     # 여러 서버가 함께 쓰는 등록 토큰은 회수하지 않아도 새 토큰으로 바뀐다
 
 
 @dataclass
