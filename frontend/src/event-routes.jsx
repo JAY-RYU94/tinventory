@@ -4,7 +4,7 @@ import { CollectionGrid } from "./collection-grid";
 import { hostOptions } from "./host-groups";
 import { EVENT_LABELS, labelOptions } from "./labels";
 import { DateFilter } from "./list-controls";
-import { pageNumber, replaceQuery, setQuery, withFormat } from "./navigation";
+import { optionFrom, pageNumber, replaceQuery, setQuery, withFormat } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
 import { api, download } from "./session";
 import { localMidnightUtc } from "./time";
@@ -12,6 +12,7 @@ import { GridSelect } from "./ui-table";
 
 const base = "#/events";
 const columns = eventColumns();
+const types = [["", "모든 유형"], ...labelOptions(EVENT_LABELS)];
 const sizes = ["50", "100", "200"];
 
 function EventHostFilter({ hosts, selected, apply }) {
@@ -60,7 +61,7 @@ const replace = (criteria) => replaceQuery(base, criteria);
 export async function viewEvents(_, q) {
   const size = q.get("page_size") || q.get("limit");
   const initial = {
-    type: q.get("type") || "", host: q.get("host") || "", since: q.get("since") || "", until: q.get("until") || "",
+    type: optionFrom(q, "type", types), host: q.get("host") || "", since: q.get("since") || "", until: q.get("until") || "",
     ...sortFrom(q, columns), page: pageNumber(q), page_size: sizes.includes(size) ? size : "200",
   };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts").catch(() => [])]);
@@ -73,8 +74,7 @@ export async function viewEvents(_, q) {
     filters={(criteria, go) => {
       const apply = (patch) => go({ ...patch, page: 1 });
       return <>
-        <GridSelect label="유형" ariaLabel="이벤트 유형" value={criteria.type} onChange={(type) => apply({ type })}
-          options={[["", "모든 유형"], ...labelOptions(EVENT_LABELS)]} />
+        <GridSelect label="유형" ariaLabel="이벤트 유형" value={criteria.type} onChange={(type) => apply({ type })} options={types} />
         <EventHostFilter hosts={hosts} selected={criteria.host} apply={apply} />
         <DateFilter label="시작일" value={criteria.since} onChange={(since) => apply({ since })} />
         <DateFilter label="종료일" value={criteria.until} onChange={(until) => apply({ until })} />

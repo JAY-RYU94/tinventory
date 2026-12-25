@@ -12,15 +12,18 @@ import {
   badge, containerStateBadge, containerStateLabel, exposureCell, flagBadges, kindBadge, labelOptions, MATCH_LABELS, STATUS, STATUS_ORDER, statusBadge,
 } from "./labels";
 import { normTags, TagFilter, tagList } from "./list-controls";
-import { currentReturn, enc, parseHash, reloadScreen, replaceQuery, setQuery, withFormat } from "./navigation";
+import { currentReturn, enc, optionFrom, parseHash, reloadScreen, replaceQuery, setQuery, withFormat } from "./navigation";
 import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { ago, agoEl, stamp, timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
 
+const statuses = [["", "모든 상태"], ...labelOptions(STATUS)];
+const notes = [["", "전체"], ...hostNoteOptions];
+
 export async function viewHosts(rest, q) {
   if (rest[0]) return hostDetail(rest.join("/"), q);
-  const st = { status: q.get("status") || "", has: q.get("has") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
+  const st = { status: optionFrom(q, "status", statuses), has: optionFrom(q, "has", notes), tag: normTags(q.get("tag")), q: q.get("q") || "" };
   const params = (query = st.q) => {
     const p = new URLSearchParams();
     tagList(st.tag).forEach((t) => p.append("tag", t));
@@ -50,9 +53,8 @@ export async function viewHosts(rest, q) {
     searchLabel="호스트 검색" placeholder="호스트·자산번호·OS·IP 검색"
     emptyMessage="조건에 맞는 호스트가 없습니다."
     filters={(apply) => <>
-      <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
-        options={[["", "모든 상태"], ...labelOptions(STATUS)]} />
-      <GridSelect label="확인할 것" value={st.has} onChange={(has) => apply({ has })} options={[["", "전체"], ...hostNoteOptions]} />
+      <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })} options={statuses} />
+      <GridSelect label="확인할 것" value={st.has} onChange={(has) => apply({ has })} options={notes} />
       <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
     </>} />;
 }

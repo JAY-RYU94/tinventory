@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
 from tests.ui.browser import expect, fresh_url, open_and_stop_timers, open_route, settle
+from tests.ui.site import ADM
 
 BROKEN = "화면을 표시하지 못했습니다. 다시 시도해도 같으면 관리자에게 알려 주세요."
 
@@ -79,6 +80,36 @@ def test_a_page_number_that_makes_no_sense_opens_the_first_page(site, make_page,
     open_route(page, site.base, address.format(number, asset=site.linked_asset), expand_inventory=False)
     assert sent == ["1"]
     expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
+
+
+@pytest.mark.parametrize("address", ["#/hosts?status=nope&has=nope", "#/kernels?platform=nope&compliant=nope&reboot=nope", "#/events?type=nope",
+                                     "#/network/ports?proto=nope&exposure=nope", "#/containers/list?state=nope&active=nope&runtime=nope",
+                                     "#/assets?kind=nope&status=nope"])
+def test_a_condition_the_screen_does_not_offer_is_not_sent(site, make_page, address):
+    page, sent = make_page(), []
+    page.on("request", lambda request: sent.append(urlparse(request.url).query))
+    open_route(page, site.base, address, expand_inventory=False)
+    assert "nope" not in "&".join(sent)
+    expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
+    assert page.locator(".grid-select-value").all_inner_texts() and "nope" not in page.locator("#app").inner_text()
+
+
+@pytest.mark.parametrize("address, name", [("#/assets/P-1001", "asset_id"), ("#/network/ports/tcp/ssh", "port"), ("#/network/ports/sctp/22", "proto")])
+def test_an_address_the_server_cannot_read_is_explained_in_korean(site, make_page, address, name):
+    page = make_page()
+    page.goto(fresh_url(site.base, address))
+    expect(page.locator("#app").get_by_role("alert")).to_have_text(f"불러오지 못했습니다: {name}: 값의 형식이나 범위가 맞지 않습니다. 확인하고 다시 시도하세요.")
+
+
+@pytest.mark.parametrize("purpose, reason", [("점검\x07 도구", "purpose: 제어문자를 사용할 수 없습니다."), ("점검", "요청 사유는 5자 이상 입력하세요.")])
+def test_a_reason_the_server_wrote_is_shown_as_it_is(site, make_page, purpose, reason):
+    page = make_page()
+    product = {"source": "dpkg", "name": "bash", "arch": "", "version": "1"}
+    refused = page.request.post(f"{site.base}/v1/software-request-batches", headers={"Authorization": f"Bearer {ADM}"},
+                                data={"host_id": "h", "items": [product], "purpose": purpose})
+    page.route("**/v1/assets?*", lambda route: route.fulfill(status=refused.status, content_type="application/json", body=refused.body()))
+    page.goto(fresh_url(site.base, "#/assets"))
+    expect(page.locator("#app").get_by_role("alert")).to_have_text(f"불러오지 못했습니다: {reason}")
 
 
 @pytest.mark.parametrize("address, last_request", [("#/assets/{asset}?saved=1", "**/v1/hosts/*"),
