@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { draftProps, useFeedback } from "./form-controls";
 import { badge, roleLabel } from "./labels";
 import { enc, optionFrom, replaceQuery } from "./navigation";
@@ -32,14 +33,27 @@ export function UserList({ initialRows, initial }) {
   const [criteria, setCriteria] = useState(initial);
   const [notify, feedback] = useFeedback();
   const loginOnly = loginOnlyReason();
+  const list = useRef(null);
+  const shownSince = useRef(0); // 지금 보이는 목록을 물은 때
   function filter(patch) {
     const next = { ...criteria, ...patch };
     setCriteria(next);
     replaceQuery("#/users", { ...next, q: next.q.trim() });
   }
+  // 누른 단추는 거른 조건에서 벗어난 행과 함께 사라지기도 한다. 초점을 표에 두어 이어서 쓴다.
+  const focusTable = () => list.current?.querySelector("[role=region]").focus({ preventScroll: true });
   async function reread(notice = "") {
-    try { setRows(await loadUserList()); }
-    catch (failure) { notify(`${notice}목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"); }
+    const asked = performance.now();
+    let latest;
+    try { latest = await loadUserList(); }
+    catch (failure) {
+      notify(`${notice}목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert");
+      return;
+    }
+    if (asked < shownSince.current) return; // 나중에 물은 답이 먼저 왔다
+    shownSince.current = asked;
+    flushSync(() => setRows(latest));
+    if (document.activeElement === document.body) focusTable();
   }
   // 바꾼 것은 이미 저장됐다. 임시 비밀번호를 보여 주는 창은 이 답을 기다리지 않고, 목록을 읽지 못해도 저장의 실패로 보이지 않게 한다.
   function finish(notice) {
@@ -48,8 +62,11 @@ export function UserList({ initialRows, initial }) {
   }
   const send = (method, path, body) => api(`/v1/users${path}`, { method, ...(body && { body: JSON.stringify(body) }) });
 
-  function open(Dialog, opener, props) {
-    showDialog(<Dialog opener={opener} onClose={closeDialog} reread={reread} {...props} />);
+  function open(Dialog, opener, { onClose = closeDialog, ...props }) {
+    showDialog(<Dialog opener={opener} reread={reread} {...props} onClose={() => {
+      onClose();
+      if (!opener.isConnected) focusTable(); // 창이 열린 동안 목록이 먼저 바뀌었다
+    }} />);
   }
   function create(opener) {
     let created;
@@ -112,7 +129,7 @@ export function UserList({ initialRows, initial }) {
   const [, matches] = STATES[criteria.state];
   const term = criteria.q.trim().toLowerCase();
   const visible = rows.filter((user) => matches(user) && user.username.includes(term));
-  return <div className="list-workspace">
+  return <div className="list-workspace" ref={list}>
     {loginOnly && <p className="hint">계정을 만들거나 바꾸는 일은 {loginOnly}</p>}
     <SortableGrid columns={columns} rows={visible} emptyMessage="일치하는 사용자가 없습니다."
       frame={{ title: "사용자 관리", icon: "users", as: "h1", actions: <button className="primary" type="button" disabled={!!loginOnly} title={loginOnly}

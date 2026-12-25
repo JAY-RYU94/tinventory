@@ -280,6 +280,73 @@ def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(server, 
     expect(page.locator(".feedback")).to_have_text("목록은 새로 불러오지 못했습니다. " + NET_DOWN + "닫기")
 
 
+@pytest.mark.parametrize("change", ["비활성", "잠금 해제", "다중 인증 초기화"])
+def test_the_place_in_the_list_is_kept_when_the_pressed_button_is_gone(server, make_page, change):
+    """거른 조건에서 벗어난 계정은 행째로, 끈 다중 인증은 단추만 사라진다. 초점이 문서의 처음으로 떨어지면 메뉴부터 다시 지나와야 한다."""
+    name = {"비활성": "gone-active", "잠금 해제": "gone-locked", "다중 인증 초기화": "gone-device"}[change]
+    token, state = sign_in(server.base, name, "read"), "active"
+    page = make_page()
+    if change == "잠금 해제":
+        lock(server.base, name)
+        state = "locked"
+    elif change == "다중 인증 초기화":
+        enable_mfa(server.base, token)
+    open_route(page, server.base, f"#/users?q={name}&state={state}")
+    if change == "다중 인증 초기화":
+        reset = row_of(page, name).get_by_role("button", name="다중 인증 초기화")
+        reset.click()
+        dialog(page).get_by_role("button", name="다중 인증 초기화").click()
+        expect(reset).to_have_count(0)
+    else:
+        edit(page, name)
+        toggle = dialog(page).get_by_label("계정 활성" if change == "비활성" else "비밀번호 초기화")
+        toggle.uncheck() if change == "비활성" else toggle.check()
+        dialog(page).get_by_role("button", name="변경 적용").click()
+        expect(row_of(page, name)).to_have_count(0)
+        if change == "잠금 해제":                                              # 임시 비밀번호를 옮겨 적는 동안 목록이 먼저 바뀌었다
+            dialog(page).get_by_role("button", name="닫기").click()
+    dialog_removed(page)
+    expect(page.get_by_role("region", name="표 데이터")).to_be_focused()
+
+
+def test_reading_the_list_again_does_not_take_the_focus_from_the_search(server, make_page):
+    sign_in(server.base, "typing-meanwhile", "read")
+    page, held = make_page(), []
+    open_route(page, server.base, "#/users")
+    page.route("**/v1/users", held.append, times=1)
+    edit(page, "typing-meanwhile")
+    dialog(page).get_by_label("계정 활성").uncheck()
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    dialog_removed(page)
+    search = page.get_by_role("searchbox", name="사용자 검색")
+    search.press_sequentially("typing")
+    held.pop().continue_()
+    expect(row_of(page, "typing-meanwhile")).to_contain_text("비활성")
+    expect(search).to_be_focused()
+    expect(search).to_have_value("typing")
+
+
+def test_a_late_list_does_not_bring_back_what_was_just_changed(server, make_page):
+    """계정 둘을 이어서 막을 때 앞의 목록이 늦게 오면, 방금 막은 계정이 다시 활성으로 보였다."""
+    for name in ("late-first", "late-second"):
+        sign_in(server.base, name, "read")
+    page, held = make_page(), []
+    open_route(page, server.base, "#/users?q=late-")
+    page.route("**/v1/users", lambda route: held.append((route, route.fetch())), times=1)
+    for name in ("late-first", "late-second"):
+        edit(page, name)
+        dialog(page).get_by_label("계정 활성").uncheck()
+        dialog(page).get_by_role("button", name="변경 적용").click()
+        dialog_removed(page)
+    states = page.locator("tbody .user-status")
+    expect(states).to_have_text(["비활성", "비활성"])
+    route, response = held.pop()
+    with page.expect_response("**/v1/users"):
+        route.fulfill(response=response)
+    page.wait_for_timeout(300)
+    expect(states).to_have_text(["비활성", "비활성"])
+
+
 # --- 잠긴 계정 ---
 
 def test_a_locked_account_is_shown_with_the_way_to_open_it(server, make_page):
