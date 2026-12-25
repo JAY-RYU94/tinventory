@@ -557,12 +557,34 @@ def test_a_host_taken_out_after_the_answer_was_lost_does_not_come_back(site, mak
     assert call(site.base, path, manager)["host_ids"] == [wanted]
 
 
+def test_picks_changed_after_a_lost_answer_survive_another_admins_change(site, make_page):
+    """닿았지만 답을 잃은 저장 위에 다른 관리자의 변경이 얹혀도, 그 뒤에 여기서 뺀 것은 빠지고 다시 고른 것은 남는다."""
+    other = sign_in(site.base, "stacking-admin", "admin")
+    sign_in(site.base, "stacked-scope", "request")
+    path = f"/v1/software-request-scopes/{user_of(site.base, 'stacked-scope')['id']}"
+    put_back, taken_out, theirs = (host["host_id"] for host in call(site.base, "/v1/hosts")[:3])
+    call(site.base, path, other, "PUT", {"host_ids": [put_back]})
+    page = make_page(token=sign_in(site.base, "wavering-admin", "admin"))
+    save = open_scope(page, site.base, "stacked-scope")
+    scope_choice(page, put_back).uncheck()
+    scope_choice(page, taken_out).check()
+    page.route("**" + path, lambda route: (route.fetch(), route.abort()), times=1)
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+    call(site.base, path, other, "PUT", {"host_ids": [taken_out, theirs]})
+    scope_choice(page, put_back).check()
+    scope_choice(page, taken_out).uncheck()
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
+    assert [scope_choice(page, host_id).is_checked() for host_id in (put_back, taken_out, theirs)] == [True, False, True]
+
+
 def test_a_scope_that_never_arrived_keeps_what_was_picked(site, make_page):
     """보낸 것이 닿지 않았으면, 지금 범위가 보낸 것의 일부와 같아도 다른 관리자가 정한 것이다."""
     other = sign_in(site.base, "partial-admin", "admin")
     sign_in(site.base, "never-arrived", "request")
     path = f"/v1/software-request-scopes/{user_of(site.base, 'never-arrived')['id']}"
-    given, wanted = (host["host_id"] for host in call(site.base, "/v1/hosts")[:2])
+    given, wanted, taken_back = (host["host_id"] for host in call(site.base, "/v1/hosts")[:3])
     page = make_page(token=sign_in(site.base, "cut-off-admin", "admin"))
     save = open_scope(page, site.base, "never-arrived")
     for host_id in (given, wanted):
@@ -570,10 +592,16 @@ def test_a_scope_that_never_arrived_keeps_what_was_picked(site, make_page):
     page.route("**" + path, lambda route: route.abort(), times=1)
     save.click()
     expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
-    call(site.base, path, other, "PUT", {"host_ids": [given]})
+    call(site.base, path, other, "PUT", {"host_ids": [given, taken_back]})
     save.click()
     expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
-    assert [scope_choice(page, host_id).is_checked() for host_id in (given, wanted)] == [True, True]
+    picked = lambda: [scope_choice(page, host_id).is_checked() for host_id in (given, wanted, taken_back)]
+    assert picked() == [True, True, True]
+
+    call(site.base, path, other, "PUT", {"host_ids": [given, wanted]})      # 여기서 처음 보낸 것과 같아졌지만 다른 관리자가 정했다
+    save.click()
+    expect(scope_choice(page, taken_back)).not_to_be_checked()
+    assert picked() == [True, True, False]
 
 
 def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
