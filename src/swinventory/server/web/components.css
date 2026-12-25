@@ -209,7 +209,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .cell-note { margin-top: 2px; color: var(--muted); font-size: 12px; }
 .one-line { overflow: hidden; contain: inline-size; text-overflow: ellipsis; white-space: nowrap; } /* 긴 이름이 줄을 늘리거나 열을 넓히지 않는다 */
-.one-line a.long-name { display: inline; } /* inline-block 은 말줄임표 없이 글자 가운데서 잘린다 */
+.one-line .long-name { display: inline; } /* inline-block 은 말줄임표 없이 글자 가운데서 잘린다 */
 .one-line a:focus-visible { outline-offset: -2px; }
 .data-grid :is(.token-name, .token-owner) { width: 50%; min-width: 16.5em; } /* 다른 열은 제 너비만 쓰고 남는 자리를 둘이 똑같이 나눈다 */
 .token-owner .mono { font-size: 11px; } /* 36자인 Windows 의 ID 가 1360px 에서 한 줄에 들어간다 */
