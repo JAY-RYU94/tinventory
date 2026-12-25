@@ -2,8 +2,8 @@
 
 새 DB 는 metadata 로 최신 구조를 바로 만든다. 기존 DB 는 두 단계로 맞춘다.
 
-1. 값을 잃지 않는 변경(빠진 테이블·열·색인, 비울 수 있게 된 열, 모델에서 없앤 외래 키)은 metadata 와 비교해 자동으로 맞춘다.
-   영역마다 ALTER 문을 쓰지 않는다.
+1. 값을 잃지 않는 변경(빠진 테이블·열·색인, 비울 수 있게 된 열, 모델에서 없앤 외래 키, 번호를 다시 쓰지 않게 한 테이블)은
+   metadata 와 비교해 자동으로 맞춘다. 영역마다 ALTER 문을 쓰지 않는다.
 2. 값 이관·형식 변경·열 제거처럼 비교만으로 알 수 없는 변경은 Migration 하나로 적는다. 적용한 번호를
    schema_migrations 에 남겨 한 번만 실행한다.
 
@@ -108,7 +108,7 @@ class SchemaManager:
             required = [column.name for column in table.columns if column.nullable and columns[name].get(column.name) is False]
             wanted = {(tuple(c.name for c in key.columns), key.referred_table.name) for key in table.foreign_key_constraints}
             unlinked = [constraint for key, constraint in references.get(name, {}).items() if key not in wanted]
-            if (required or unlinked) and conn.dialect.name == "sqlite":
+            if conn.dialect.name == "sqlite" and (required or unlinked or self._reuses_numbers(conn, table)):
                 self._rebuild(conn, table)
                 indexes[name] = set()  # 옛 테이블과 함께 지워졌다
             else:
@@ -119,6 +119,13 @@ class SchemaManager:
             for index in table.indexes:
                 if index.name not in indexes.get(name, set()):
                     index.create(conn)
+
+    @staticmethod
+    def _reuses_numbers(conn: Connection, table: Table) -> bool:
+        """모델은 지운 번호를 다시 쓰지 않기로 했는데 SQLite 의 테이블은 아직 다시 쓰는가. inspect 는 이 설정을 알려 주지 않는다."""
+        if not table.dialect_options["sqlite"]["autoincrement"]:
+            return False
+        return "AUTOINCREMENT" not in conn.execute(text("SELECT sql FROM sqlite_master WHERE name = :name"), {"name": table.name}).scalar_one()
 
     @staticmethod
     def _rebuild(conn: Connection, table: Table) -> None:
