@@ -4,6 +4,7 @@ import json
 import string
 import time
 from datetime import datetime, timedelta, timezone
+from functools import partialmethod
 from urllib.parse import urlparse
 
 import pytest
@@ -13,11 +14,13 @@ from swinventory.agent.cli import main
 from swinventory.agent.collectors import project_dependencies
 from swinventory.agent.collectors.lockfiles import Lockfile, parse_lockfile
 from swinventory.agent.collectors.network import PortCollector
+from swinventory.agent.collectors.project_dependencies import ProjectDependencyCollector
 from swinventory.agent.transport.base import to_json
 from swinventory.agent.transport.http import HttpClient, HttpResponse
 from swinventory.agent.transport.spool import SqliteSpool
 from swinventory.common.models import ListeningPort
 from swinventory.server import sender_limits
+from swinventory.server.api.models import MAX_PORTS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.agent.test_cli import debian_env, write_config
@@ -80,6 +83,56 @@ def test_no_user_makes_a_snapshot_the_server_refuses():
             assert size < 0.9 * ApiSettings().max_body_bytes, letter  # 나머지는 다른 수집기의 몫이다
             assert values < 0.9 * sender_limits.MOST_VALUES, letter
     assert {*"@/:.-_", *string.ascii_letters, *string.digits} <= set(accepted)
+
+
+@pytest.fixture
+def report(tmp_path):
+    """같은 서버에서 한 번 수집해 보낸 뒤, 관리 서버가 가진 그 호스트의 상세와 지금까지의 변경 이력."""
+    client = TestClient(create_app(SqlInventoryRepository.from_url("sqlite://"), ApiSettings(ingest_tokens=("tok",), read_tokens=("rd",))))
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="tok", spool_path=str(tmp_path / "spool.db"))
+
+    def run(**env):
+        assert main(["collect", "--config", cfg], http=AsgiHttpClient(client), **{**debian_env(), **env}) == 0
+        host, events = (client.get(path, headers={"Authorization": "Bearer rd"}).json() for path in ("/v1/hosts/mid-1", "/v1/events"))
+        return host, [(e["event_type"], e["subject_key"], e["old_value"], e["new_value"]) for e in events]
+    return run
+
+
+def test_a_scan_that_ran_out_of_time_is_not_compared(report, monkeypatch):
+    """저장 장치가 느리면 회차마다 훑은 범위가 다르다. 비교하면 바뀐 것이 없어도 뒤쪽 프로젝트의 제거와 설치가 되풀이된다."""
+    now = [0.0]
+    monkeypatch.setattr(ProjectDependencyCollector, "__init__", partialmethod(ProjectDependencyCollector.__init__, clock=lambda: now[0]))
+
+    def scan(seconds, web="1"):
+        """파일 하나를 읽는 데 seconds 초가 걸리는 저장 장치를 훑는다."""
+        class Disk(FakeDirectoryScanner):
+            def read_bytes(self, path, limit):
+                now[0] += seconds
+                return super().read_bytes(path, limit)
+
+        host, events = report(scanner=Disk({f"/srv/{name}/requirements.txt": f"{name}=={version}\n" for name, version in (("api", "1"), ("batch", "1"), ("web", web))}))
+        return [p["name"] for p in host["packages"] if p["source"] == "pypi"], events
+
+    assert scan(0) == (["api", "batch", "web"], [])
+    assert scan(60) == (["api"], [])
+    assert scan(30) == (["api", "batch"], [])
+    assert scan(0) == (["api", "batch", "web"], []), "다음 온전한 회차가 새 기준선이다"
+    assert scan(0, web="2") == (["api", "batch", "web"], [("package_version_changed", "web", "1", "2")])
+
+
+def test_ports_past_the_limit_do_not_look_closed(report):
+    """포트는 누구나 열 수 있다. 한 사용자가 상한까지 열면 번호가 뒤인 서비스가 목록에서 밀려난다."""
+    def listen(*ports):
+        env = debian_env()
+        env["fs"].files["/proc/net/tcp"] = "header\n" + "".join(f"0: 0100007F:{port:04X} 00000000:0000 0A\n" for port in ports)
+        host, events = report(fs=env["fs"])
+        return [p["port"] for p in host["ports"]], host["host"]["warnings"], events
+
+    service, sockets = 60_000, range(1024, 1024 + MAX_PORTS)
+    assert listen(service) == ([service], {}, [])
+    assert listen(*sockets, service) == ([*sockets], {"network.ports": f"열린 포트 {MAX_PORTS + 1}개 가운데 {MAX_PORTS}개만 보냄"}, [])
+    assert listen(service) == ([service], {}, [])
+    assert listen() == ([], {}, [("port_closed", f"tcp/{service}", "127.0.0.1", None)])
 
 
 def test_moving_an_image_tag_is_not_an_image_change(tmp_path):

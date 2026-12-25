@@ -47,7 +47,8 @@ internal sealed class ProjectDependencySoftware(IDirectoryScanner scanner, IRead
     }
 
     protected override Parsed<List<PackageRecord>> Parse(Parsed<List<(Dependency Package, string Scope)>> found) =>
-        new(found.Value.Select(item => new PackageRecord(item.Package.Source, item.Package.Name, item.Package.Version, "", "library", item.Scope)).ToList(), found.Warning);
+        new(found.Value.Select(item => new PackageRecord(item.Package.Source, item.Package.Name, item.Package.Version, "", "library", item.Scope)).ToList(),
+            found.Warning, found.Truncated);
 }
 
 /// <summary>잠금 파일을 찾는 대로 해석해 의존성만 모은다. 원문을 모아 두면 잠금 파일 전부가 메모리에 올라간다.
@@ -84,6 +85,7 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
     private readonly Dictionary<Dependency, string> _scopes = new();
     private readonly Skipped _skipped = new(MissingRoot, UnreadableDirectory, TooDeep, TooManyEntries, UnreadableFile, TooLarge, Unparsable, Unverified);
     private bool _readable;
+    private bool _timedOut;
 
     public Parsed<List<(Dependency Package, string Scope)>> Run(IReadOnlyList<string> roots, bool configured)
     {
@@ -92,7 +94,7 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
             throw new InvalidOperationException($"프로젝트 폴더를 하나도 읽지 못했습니다({reason}). 에이전트 계정의 읽기 권한이나 SWINV_PROJECT_SCAN_ROOTS 의 경로를 확인하세요.");
         var tooMany = _scopes.Count > limits.Packages;
         if (tooMany) _skipped.Stop($"의존성 수 한도({limits.Packages}개)");
-        return new((tooMany ? FairShare() : _scopes.Keys).Order().Select(package => (package, _scopes[package])).ToList(), _skipped.Summary());
+        return new((tooMany ? FairShare() : _scopes.Keys).Order().Select(package => (package, _scopes[package])).ToList(), _skipped.Summary(), _timedOut);
     }
 
     private void Skip(string reason, string where, int count = 1)
@@ -114,7 +116,9 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
         return resolved;
     }
 
-    /// <summary>경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다. 이름순이라 시간이 아닌 한도에 걸리면 회차마다 결과가 같다.</summary>
+    /// <summary>경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다.
+    /// 이름순이라 시간이 아닌 한도에 걸리면 회차마다 결과가 같다. 그래서 시간 한도만 이전 회차와 비교할 수 없다고 알린다.
+    /// 다른 한도까지 그렇게 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끌 수 있다.</summary>
     private void Walk(HashSet<string> roots)
     {
         var now = clock();
@@ -126,6 +130,7 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
         {
             if (now >= deadline)
             {
+                _timedOut = true;
                 _skipped.Stop($"시간 한도({limits.Time.TotalSeconds}초)");
                 return;
             }

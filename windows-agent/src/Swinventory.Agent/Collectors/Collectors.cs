@@ -49,7 +49,8 @@ public sealed class SnapshotBuilder
 }
 
 /// <param name="Warning">성공했지만 일부를 건너뛴 이유(부분 수집).</param>
-public sealed record CollectorResult(string Name, bool Ok, string? Error, string? Warning = null);
+/// <param name="Truncated">무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없다.</param>
+public sealed record CollectorResult(string Name, bool Ok, string? Error, string? Warning = null, bool Truncated = false);
 
 public interface ICollector
 {
@@ -57,8 +58,8 @@ public interface ICollector
     CollectorResult Collect(SnapshotBuilder builder);
 }
 
-/// <summary>Parse 의 결과. 일부를 건너뛰었으면 Warning 에 이유를 적는다.</summary>
-public readonly record struct Parsed<T>(T Value, string? Warning = null)
+/// <summary>Parse 의 결과. 일부를 건너뛰었으면 Warning 에 이유를 적는다. Truncated 의 뜻은 CollectorResult 와 같다.</summary>
+public readonly record struct Parsed<T>(T Value, string? Warning = null, bool Truncated = false)
 {
     public static implicit operator Parsed<T>(T value) => new(value);
 }
@@ -75,9 +76,9 @@ public abstract class CollectorBase<TRaw, TValue> : ICollector
     {
         try
         {
-            var (value, warning) = Parse(Run());   // 반영은 성공이 확정된 뒤에만(실패한 수집기의 값이 남지 않게)
+            var (value, warning, truncated) = Parse(Run());   // 반영은 성공이 확정된 뒤에만(실패한 수집기의 값이 남지 않게)
             Contribute(builder, value);
-            return new CollectorResult(Name, true, null, warning);
+            return new CollectorResult(Name, true, null, warning, truncated);
         }
         catch (Exception ex)
         {
@@ -90,17 +91,20 @@ public abstract class CollectorBase<TRaw, TValue> : ICollector
 internal sealed class Skipped(params string[] reasons)
 {
     private readonly int[] _counts = new int[reasons.Length];
-    private string? _limit;
+    private readonly List<string> _limits = new();   // 걸린 순서대로 한 번씩
 
     public void Add(string reason, int count = 1) => _counts[Array.IndexOf(reasons, reason)] += count;
 
-    public void Stop(string limit) => _limit = $"{limit}에서 멈춤";
+    public void Stop(string limit)
+    {
+        if (!_limits.Contains(limit)) _limits.Add(limit);
+    }
 
     /// <summary>부분 수집 사유. 건너뛴 것이 없으면 null.</summary>
     public string? Summary()
     {
         var parts = reasons.Zip(_counts).Where(pair => pair.Second > 0).Select(pair => $"{pair.First} {pair.Second}개").ToList();
-        if (_limit is not null) parts.Add(_limit);
+        parts.AddRange(_limits.Select(limit => $"{limit}에서 멈춤"));
         return parts.Count > 0 ? string.Join(", ", parts) : null;
     }
 
@@ -324,9 +328,8 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
 
 public sealed class WinPorts(INetworkProbe probe, int ephemeralStart = 49152) : CollectorBase<(IReadOnlyList<ProbeEndpoint> Tcp, IReadOnlyList<ProbeEndpoint> Udp), List<ListeningPort>>
 {
-    // 포트는 누구나 열 수 있어, 다 보내면 한 사용자가 본문의 한도를 넘겨 이 서버의 수집 전체를 막는다.
-    // 서버가 한 번에 받는 수보다 하나 많다. 넘친 것이 있어야 서버가 잘린 목록인 줄 알고 뒤로 밀린 포트를 닫힌 것으로 적지 않는다.
-    private const int Most = 20_001;
+    // 서버가 한 번에 받는 수. 포트는 누구나 열 수 있어, 다 보내면 한 사용자가 본문의 한도를 넘겨 이 서버의 수집 전체를 막는다.
+    private const int Most = 20_000;
 
     public override string Name => "network.ports";
     protected override (IReadOnlyList<ProbeEndpoint> Tcp, IReadOnlyList<ProbeEndpoint> Udp) Run() => (probe.TcpListeners(), probe.UdpListeners());
@@ -338,7 +341,8 @@ public sealed class WinPorts(INetworkProbe probe, int ephemeralStart = 49152) : 
         // UDP 는 '리슨' 개념이 없다: 시스템이 클라이언트 소켓에 임시로 나눠주는 동적 포트 범위는 서비스가 아니라 제외한다(TCP 리스너는 실제 서비스라 유지)
         foreach (var e in raw.Udp.Where(e => e.Port < ephemeralStart)) found.Add(new ListeningPort("udp", e.Port, NetUtil.Parse(e.Address).ToString()));
         var ports = found.OrderBy(p => p.Proto, StringComparer.Ordinal).ThenBy(p => p.Port).ThenBy(p => p.Bind, StringComparer.Ordinal).Take(Most).ToList();
-        return new(ports, found.Count <= Most ? null : $"열린 포트 {found.Count}개 가운데 {Most}개만 보냄");
+        if (found.Count <= Most) return ports;
+        return new(ports, $"열린 포트 {found.Count}개 가운데 {Most}개만 보냄", Truncated: true);   // 뒤로 밀려난 포트가 닫힌 것은 아니다
     }
 
     protected override void Contribute(SnapshotBuilder b, List<ListeningPort> value) => b.Ports.AddRange(value);

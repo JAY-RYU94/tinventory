@@ -111,6 +111,7 @@
     "runtime": "containerd"
   },
   "warnings": {},
+  "truncated": [],
   "disabled": [
     "software.project_dependencies"
   ]

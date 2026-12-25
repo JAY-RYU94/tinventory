@@ -226,6 +226,13 @@ class _PartialSoftware(_OkSoftware):
         return Partial(super()._parse(raw), "읽지 못한 폴더 2개")
 
 
+class _TruncatedSoftware(_OkSoftware):
+    source = "fake_truncated"
+
+    def _parse(self, raw):
+        return Partial(super()._parse(raw), "시간 한도에서 멈춤", truncated=True)
+
+
 class _OptionalMissing(BaseCollector):
     optional = True
 
@@ -241,10 +248,10 @@ class _OptionalMissing(BaseCollector):
 
 
 def test_partial_result_is_collected_and_carries_a_warning():
-    snap = SnapshotOrchestrator(_FakeProfile([_PartialSoftware(), _OkSoftware()]), clock=lambda: NOW).collect()
-    assert snap.collected == ["software.fake_partial", "software.fake_ok"] and snap.errors == {}
-    assert snap.warnings == {"software.fake_partial": "읽지 못한 폴더 2개"}
-    assert len(snap.packages) == 2
+    snap = SnapshotOrchestrator(_FakeProfile([_PartialSoftware(), _TruncatedSoftware(), _OkSoftware()]), clock=lambda: NOW).collect()
+    assert snap.collected == ["software.fake_partial", "software.fake_truncated", "software.fake_ok"] and snap.errors == {}
+    assert snap.warnings == {"software.fake_partial": "읽지 못한 폴더 2개", "software.fake_truncated": "시간 한도에서 멈춤"}
+    assert snap.truncated == ["software.fake_truncated"] and len(snap.packages) == 3
 
 
 def test_collectors_that_are_turned_off_are_reported_as_disabled():

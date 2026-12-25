@@ -537,6 +537,16 @@
       "title": "Ports",
       "type": "array"
     },
+    "truncated": {
+      "description": "일부만 담았고 무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없는 수집기 이름. 서버는 저장하되 변경 이력을 남기지 않는다",
+      "items": {
+        "maxLength": 64,
+        "type": "string"
+      },
+      "maxItems": 64,
+      "title": "Truncated",
+      "type": "array"
+    },
     "warnings": {
       "additionalProperties": {
         "maxLength": 500,

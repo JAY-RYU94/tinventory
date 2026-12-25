@@ -66,17 +66,19 @@ def test_bind_exposure_and_ip_helpers():
 # --- 부분 수집·꺼진 수집기·판정 불가 ------------------------------------------
 
 def test_snapshot_carries_disabled_collectors_and_partial_warnings():
+    """보관했다가 다시 보내는 스냅샷도 이 모양을 거친다."""
     snap = Snapshot(host_id="h", hostname="n", collected_at="t", agent_version="v",
-                    collected=["software.project_dependencies"], disabled=["containers"],
+                    collected=["software.project_dependencies"], disabled=["containers"], truncated=["software.project_dependencies"],
                     warnings={"software.project_dependencies": "읽지 못한 폴더 2개"})
     assert snap.to_dict()["disabled"] == ["containers"]
     assert snap.to_dict()["warnings"] == {"software.project_dependencies": "읽지 못한 폴더 2개"}
+    assert snap.to_dict()["truncated"] == ["software.project_dependencies"]
     assert Snapshot.from_dict(snap.to_dict()) == snap
 
 
 def test_snapshot_without_the_new_sections_still_loads():
     old = Snapshot.from_dict({"host_id": "h", "hostname": "n", "collected_at": "t", "agent_version": "v"})
-    assert old.disabled == [] and old.warnings == {}
+    assert old.disabled == [] and old.warnings == {} and old.truncated == []
 
 
 def test_reboot_required_can_be_undetermined():

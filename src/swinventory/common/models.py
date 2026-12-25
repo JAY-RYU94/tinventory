@@ -191,6 +191,7 @@ class Snapshot:
     collected: 성공한 수집기 이름. 서버는 이 source 만 동기화한다(실패 source 는 건드리지 않음).
     errors: 실패한 수집기 이름 → 사유.
     warnings: 성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집). collected 에도 들어 있다.
+    truncated: 그 가운데 무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없는 수집기 이름. 서버는 저장하되 변경 이력을 남기지 않는다.
     disabled: 꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 현재 상태에서 비운다.
     """
 
@@ -209,6 +210,7 @@ class Snapshot:
     collected: list[str] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
     warnings: dict[str, str] = field(default_factory=dict)
+    truncated: list[str] = field(default_factory=list)
     disabled: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -228,6 +230,7 @@ class Snapshot:
             "collected": list(self.collected),
             "errors": dict(self.errors),
             "warnings": dict(self.warnings),
+            "truncated": list(self.truncated),
             "disabled": list(self.disabled),
         }
 
@@ -249,6 +252,7 @@ class Snapshot:
             collected=list(d.get("collected", [])),
             errors=dict(d.get("errors", {})),
             warnings=dict(d.get("warnings", {})),
+            truncated=list(d.get("truncated", [])),
             disabled=list(d.get("disabled", [])),
         )
 

@@ -196,7 +196,25 @@ def test_time_limit_returns_what_was_found_so_far(expires_after, expected):
     result = collect(FakeDirectoryScanner({"/srv/a/requirements.txt": pinned("a"), "/srv/b/requirements.txt": pinned("b")}),
                      clock=lambda: 1000.0 if next(ticks) <= expires_after else 1000.0 + 60)
     assert names(result) == expected
-    assert result.warning == (None if expected == ["a", "b"] else "시간 한도(60초)에서 멈춤")
+    assert (result.warning, result.truncated) == ((None, False) if expected == ["a", "b"] else ("시간 한도(60초)에서 멈춤", True))
+
+
+def test_running_out_of_time_is_told_even_if_another_limit_is_hit(monkeypatch):
+    """그 회차에는 변경 이력이 없다. 까닭을 알 수 있어야 한다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_PACKAGES", 1)
+    ticks = iter(range(100))
+    result = collect(FakeDirectoryScanner({"/srv/a/requirements.txt": pinned("a1") + pinned("a2"), "/srv/b/requirements.txt": pinned("b")}),
+                     clock=lambda: 0.0 if next(ticks) <= 3 else 60.0)
+    assert names(result) == ["a1"] and result.truncated
+    assert result.warning == "시간 한도(60초)에서 멈춤, 의존성 수 한도(1개)에서 멈춤"
+
+
+@pytest.mark.parametrize("limit", ["_MAX_DEPTH", "_MAX_DIRECTORIES", "_MAX_LISTING", "_MAX_LOCKFILES", "_MAX_PACKAGES", "_MAX_FILE_BYTES"])
+def test_the_other_limits_leave_the_result_comparable(monkeypatch, limit):
+    """같은 곳에서 멈추므로 이전 회차와 비교할 수 있다. 비교할 수 없다고 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끈다."""
+    monkeypatch.setattr(project_dependencies, limit, 1)
+    result = collect(FakeDirectoryScanner({"/srv/a/requirements.txt": pinned("a"), "/srv/a/deep/requirements.txt": pinned("deep")}, unreadable=["/srv/b"]))
+    assert result.ok and result.warning and not result.truncated
 
 
 def test_unreadable_and_oversized_files_are_skipped_alone(monkeypatch):

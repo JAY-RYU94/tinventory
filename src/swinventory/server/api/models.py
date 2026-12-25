@@ -201,7 +201,7 @@ class K8sIn(Item):
 
 @dataclass(frozen=True)
 class Accepted:
-    """받은 스냅샷. truncated 는 상한을 넘어 일부만 담긴 수집기다(무엇이 빠졌는지 모른다)."""
+    """받은 스냅샷. truncated 는 상한을 넘었거나 보낸 쪽이 알려 온, 일부만 담긴 수집기다(무엇이 빠졌는지 모른다)."""
 
     snapshot: Snapshot
     truncated: frozenset[str]
@@ -242,6 +242,8 @@ class IngestSnapshot(BaseModel):
     errors: SkipValidation[_CollectorReasons] = Field(default_factory=dict, description="실패한 수집기 이름 → 사유")
     warnings: SkipValidation[_CollectorReasons] = Field(
         default_factory=dict, description="성공했지만 일부를 건너뛴 수집기 이름 → 사유(부분 수집)")
+    truncated: SkipValidation[_CollectorNames] = Field(
+        default_factory=list, description="일부만 담았고 무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없는 수집기 이름. 서버는 저장하되 변경 이력을 남기지 않는다")
     disabled: SkipValidation[_CollectorNames] = Field(
         default_factory=list, description="꺼졌거나 이 서버에 해당하지 않는 수집기 이름. 서버는 옛 데이터를 비운다")
 
@@ -261,7 +263,7 @@ class IngestSnapshot(BaseModel):
             k8s=_record(K8sNodeInfo, k8s) if k8s and any(vars(k8s).values()) else None,
         )
         self._settle(snapshot, intake)
-        return Accepted(snapshot, intake.truncated())
+        return Accepted(snapshot, intake.truncated().union(snapshot.truncated))
 
     def _settle(self, snapshot: Snapshot, intake: Intake) -> None:
         """수집기마다 결과를 하나로 정한다. 보낸 것을 하나도 받지 못한 수집기는 실패다. 성공으로 두면 전부 제거된 것이 된다."""
@@ -280,6 +282,7 @@ class IngestSnapshot(BaseModel):
                 reported = warnings.get(name, "")[:MAX_REASON - len(notice) - 2]
                 warnings[name] = f"{reported}; {notice}" if reported else notice
         snapshot.collected, snapshot.errors, snapshot.warnings = collected, errors, warnings
+        snapshot.truncated = [name for name in collector_names(self.truncated) if name in collected]
         snapshot.disabled = [name for name in collector_names(self.disabled) if name not in errors and name not in collected]
 
 

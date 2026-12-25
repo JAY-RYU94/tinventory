@@ -15,6 +15,7 @@ class CollectorResult(Generic[T]):
     value: T | None = None
     error: str | None = None
     warning: str | None = None  # 성공했지만 일부를 건너뛴 이유(부분 수집)
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class Partial(Generic[T]):
 
     value: T
     reason: str
+    truncated: bool = False  # 무엇이 빠졌는지가 회차마다 달라 이전 회차와 비교할 수 없다
 
 
 class BaseCollector(ABC, Generic[T]):
@@ -38,7 +40,7 @@ class BaseCollector(ABC, Generic[T]):
         except Exception as exc:  # noqa: BLE001 - 수집기 격리가 목적
             return CollectorResult(self.name, False, None, f"{type(exc).__name__}: {exc}")
         if isinstance(value, Partial):
-            return CollectorResult(self.name, True, value.value, warning=value.reason)
+            return CollectorResult(self.name, True, value.value, warning=value.reason, truncated=value.truncated)
         return CollectorResult(self.name, True, value)
 
     @abstractmethod
