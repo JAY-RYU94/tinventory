@@ -347,6 +347,20 @@ def test_a_target_is_found_by_the_name_people_know(server, make_page):
     expect(page.locator(".chip")).to_contain_text("대상 f00df00d")
 
 
+def test_a_search_for_a_word_only_the_table_uses_says_how_to_find_it(server, make_page):
+    """기록에는 password, admin 으로 남고 표에는 비밀번호, 관리자로 보인다. 없다고만 하면 그런 변경이 없었던 줄 안다."""
+    server.write(AuditedChange("user.update", "user", "u-reset", {}, {"password": "초기화"}))
+    page = make_page()
+    open_route(page, server.base, "#/audit?target_id=u-reset")
+    expect(rows(page).first).to_contain_text("비밀번호")
+    search = page.get_by_label("대상·내용 검색", exact=True)
+    search.fill("비밀번호")
+    expect(page.locator("#app .empty")).to_have_text(
+        "조건에 맞는 감사 기록이 없습니다. '비밀번호', '관리자'처럼 표에서 바꿔 보여 주는 말로는 찾지 못합니다. 동작이나 대상을 골라 찾으세요.")
+    search.fill("초기화")
+    expect(rows(page)).to_have_count(1)
+
+
 def test_a_target_leads_to_everything_that_happened_to_it(server, make_page):
     call(server.base, "/v1/hosts/web-02/tags", method="PUT", body={"step": "1"})
     call(server.base, "/v1/hosts/web-02/tags", method="PUT", body={"step": "2"})

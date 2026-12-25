@@ -5,7 +5,7 @@ import {
   APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, number, PRODUCT_CATEGORIES, productLabel, requestLabel,
 } from "./labels";
 import { enc } from "./navigation";
-import { isAdminSession, session } from "./session";
+import { isAdmin, isAdminSession, session } from "./session";
 import { fmtTime, remaining, timeEl } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
@@ -104,7 +104,7 @@ export function HostSoftware({
     if (!["business_app", "needs_review"].includes(row.category)) return "제품 분류를 확인해야 요청할 수 있습니다.";
     if (!String(row.version || "").trim()) return "설치 버전이 확인된 항목만 요청할 수 있습니다.";
     if (row.approval_until && !row.renewable) return `${fmtTime(row.approval_until)}까지 승인되어 있습니다. 만료 ${RENEWAL_DAYS}일 전부터 갱신을 신청할 수 있습니다.`;
-    if (pendingRequest(row)) return isAdminSession() ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
+    if (pendingRequest(row)) return isAdmin() ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
@@ -186,7 +186,7 @@ export function HostSoftware({
     {summary && <UnjudgedNotes rows={summary} />}
     <SortableGrid frame={{ title: "설치 항목", icon: "software" }} columns={columns} rows={filtered}
       beforeRows={selectionBar} options={summary ? softwareOptions : undefined}
-      emptyMessage="조건에 맞는 소프트웨어가 없습니다."
+      emptyMessage={(summary || fallback).length ? "조건에 맞는 소프트웨어가 없습니다." : "수집된 소프트웨어가 없습니다."}
       toolbar={<><GridSearch label={assetView ? "설치 소프트웨어 검색" : "설치된 소프트웨어 검색"} placeholder="이름·버전·출처 검색" value={query}
         inputRef={searchRef} onChange={(next) => change(next, filter)} />{assetControls}</>} />
   </>;
