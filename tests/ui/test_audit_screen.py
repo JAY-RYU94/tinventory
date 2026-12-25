@@ -130,11 +130,13 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
      ["상태검토 중 → 승인", "승인 끝2027-01-01 09:00"]),
     (AuditedChange("asset.update", "asset", "9001", {"primary_owner": "김민수", "serial": "S-1"}, {"primary_owner": "", "serial": "S-2"}),
      ["시리얼S-1 → S-2", "담당자(정)김민수 → 없음"]),
+    (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0004 dpkg/bash/amd64", {"status": "needs_review", "match_source": "osv", "evidence": ""},
+                   {"status": "not_affected", "match_source": "manual", "evidence": "쓰지 않는 기능입니다."}), ["상태확인 필요 → 영향 없음 판정근거없음 → 쓰지 않는 기능입니다."]),
     (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0002 dpkg/bash/amd64", {"affected_versions": ["5.2", "5.1"]}, {"affected_versions": None}),
      ["영향받는 버전제외 5.2, 5.1"]),
     (AuditedChange("preapproval.create", "preapproval", "9002", after={"source": "windows", "name": "LibreOffice", "arch": "x86_64", "version": "24.8.1"}),
      ["이름LibreOffice", "버전24.8.1"]),
-], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "emptied-list", "preapproval"])
+], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "judgement-evidence", "emptied-list", "preapproval"])
 def test_changed_values_read_like_the_screens_they_came_from(server, make_page, change, words):
     server.write(change)
     page = make_page(timezone_id="Asia/Seoul")
