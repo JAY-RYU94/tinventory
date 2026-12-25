@@ -55,7 +55,9 @@ async def _sent(parts: deque[bytes]) -> AsyncIterator[bytes]:
 
 
 def csv_response(rows: Iterable[dict[str, Any]], columns: Sequence[str], filename: str) -> Response:
-    """다 만든 뒤에 보낸다. 만들다 난 오류가 반쪽 파일이 되지 않고, 받는 쪽이 느려도 DB 연결을 쥐고 있지 않는다."""
+    """다 만든 뒤에 보낸다. 만들다 난 오류가 반쪽 파일이 되지 않고, 받는 쪽이 느려도 DB 연결을 쥐고 있지 않는다.
+
+    rows 가 DB 를 조금씩 읽는 것이면 부른 쪽이 closing 으로 닫는다. 만들다 난 예외가 읽던 곳을 붙들어, 그냥 두면 DB 연결이 바로 풀로 돌아가지 않는다."""
     parts = deque(encode_csv(rows, columns))
     return StreamingResponse(_sent(parts), media_type="text/csv; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(sum(map(len, parts)))})

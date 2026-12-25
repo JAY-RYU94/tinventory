@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timedelta
 from typing import Any, Callable, Literal
 
@@ -184,9 +185,9 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         order = {"sort": sort, "direction": direction}
         total = repo.count_events(**where)
         if fmt == "csv":
-            response = csv_response(assets.annotated(repo.every_event(**where, **order)),
-                                    ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
-                                     "subject_key", "old_value", "new_value"], "events.csv")
+            with closing(repo.every_event(**where, **order)) as rows:
+                response = csv_response(assets.annotated(rows), ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
+                                                                 "subject_key", "old_value", "new_value"], "events.csv")
             response.headers["X-Total-Count"] = str(total)
             return response
         if page is not None or page_size is not None:

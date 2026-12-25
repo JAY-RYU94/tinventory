@@ -15,7 +15,7 @@ from typing import Iterable, Mapping
 from cryptography.fernet import Fernet, InvalidToken
 
 PREFIX = "enc:v1:"
-KEY_HINT = "python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+KEY_HINT = "openssl rand -base64 32 | tr '+/' '-_'"  # .env 를 적는 컴퓨터에는 cryptography 가 없을 수 있다
 
 
 class SecretError(RuntimeError):
