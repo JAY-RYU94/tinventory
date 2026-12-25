@@ -116,7 +116,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **동시 적재**: 같은 스냅샷/호스트가 동시에 오면 유니크 위반 → `ConflictError` → 롤백 후 1회 재시도로 `duplicate` 에 수렴. PostgreSQL 경합 테스트가 이를 강제한다(SQLite 인메모리는 경합이 없어 못 잡는다).
 - **잠그는 순서**: 한 서버의 것을 바꾸는 트랜잭션(적재·태그·삭제·신청 접수·승인·요청 범위)은 다른 행보다 먼저 `_lock_hosts` 로 `hosts` 행을 잠근다. 순서가 다르면 서로 기다리다 교착에 빠진다. 트랜잭션을 여는 함수에는 `@retry_once_on(DeadlockError)` 를 붙인다.
 - **값이 많은 `IN`**: 수가 호스트 수를 따라가는 조건은 `sql_query.one_of` 를 쓴다. `in_()` 은 값마다 변수를 써서 서버가 많아지면 DB 의 변수 수 한도에 걸린다.
-- **조회 라우트**: 정수 매개변수는 `api/params.py:DbInt` 나 `ge`·`le` 로 범위를 두고 날짜는 `parse_time` 으로 읽는다(범위가 없으면 PostgreSQL 에서 500. `test_input_bounds.py` 가 막는다). 서버 수만큼 커지는 목록은 `JSONResponse` 로 바로 돌려준다. 그대로 돌려주면 FastAPI 가 이벤트 루프에서 값마다 훑어 그동안 다른 요청이 멈춘다.
+- **조회 라우트**: 정수 매개변수는 `api/params.py:DbInt` 나 `ge`·`le` 로 범위를 두고 날짜는 `parse_time` 으로 읽는다(범위가 없으면 PostgreSQL 에서 500. `test_input_bounds.py` 가 막는다). 서버 수만큼 커지는 목록은 `JSONResponse` 로 바로 돌려준다. 그대로 돌려주면 FastAPI 가 이벤트 루프에서 값마다 훑어 그동안 다른 요청이 멈춘다. 계속 쌓이는 표(변경 이력, 감사 기록)를 모두 내보낼 때는 `sql_query.py:read_all` 로 조금씩 읽는다(한꺼번에 읽으면 이력 30만 건에 500MB 를 쓴다).
 - **여러 쿼리로 화면 하나를 읽을 때**는 `_snapshot()`(한 시점 읽기)을, 저장소 메서드 여러 개를 묶을 때는 `repo.snapshot()` 을 쓰고(읽기만 한다), 파이썬에서 만든 표를 쿼리에 넘길 때는 `table_of()` 를 쓴다. 한 요청이 DB 연결을 둘 쥐지 않는다(몰리면 서로 기다리며 멈춘다. `conftest.py:_one_connection_each` 가 막는다).
 - **DB 오류의 값은 로그에 남지 않는다**: 엔진은 `hide_parameters=True` 로 만든다(비밀번호 해시와 암호문이 문장에 섞인다). 로그인·적재처럼 드문 오류를 500 으로 두지 말고 `db_errors.py` 에서 도메인 예외로 바꾼다.
 - **삭제 순서(FK)**: 호스트 삭제·prune 은 events(→snapshots) → 자식 → snapshots → hosts. prune 은 남는 이벤트의 `snapshot_id` 를 먼저 NULL 로 만든다. `repo.prune` 은 그동안 수집이 막히지 않게 나눠서 커밋하므로 트랜잭션 안에서 부르지 않는다.

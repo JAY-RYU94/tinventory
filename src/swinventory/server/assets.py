@@ -1,7 +1,7 @@
 """자산 서비스: 저장소에서 대장·호스트·장비 정보를 읽어 AssetBook 을 만들고, 다른 목록에 자산 열을 붙인다."""
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from swinventory.server.assetview import AssetBook
 from swinventory.server.repo.base import InventoryRepository
@@ -29,3 +29,9 @@ class AssetService:
             r.update({c: view[c] for c in _LIST_COLUMNS})
             r["asset_flags"] = view["flags"]
         return out
+
+    def annotated(self, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """annotate 와 같되 한 행씩 넘긴다. 행을 읽기 전에 대장을 읽어 두어 DB 연결을 둘 쥐지 않는다."""
+        book = self.book()
+        for row in rows:
+            yield from self.annotate([row], book)

@@ -419,7 +419,7 @@ def test_a_change_in_a_long_list_keeps_what_changed(repo, clock):
 
 
 def test_repository_offers_no_way_to_change_or_delete_records():
-    assert {n for n, _ in inspect.getmembers(AuditRepository, inspect.isfunction)} == {"add_audit", "list_audit"}
+    assert {n for n, _ in inspect.getmembers(AuditRepository, inspect.isfunction)} == {"add_audit", "list_audit", "every_audit"}
 
 
 def test_pruning_and_deleting_everything_keeps_the_history(client, repo, world):

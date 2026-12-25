@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from typing import Any, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from itertools import batched
+from typing import Any
 
-from sqlalchemy import ColumnElement, Connection, String, and_, cast, func, insert, or_, select
+from sqlalchemy import ColumnElement, Connection, Select, String, and_, cast, func, insert, or_, select
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like, one_of
+from swinventory.server.repo.sql_query import escape_like, one_of, read_all
 
 _PRODUCT, _BATCH = S.software_requests.c, S.software_request_batches.c
 # 번호만으로는 알아볼 수 없는 대상의 번호와 이름. 신청 묶음은 어느 서버에 대한 것인지로 알아본다.
@@ -33,12 +34,14 @@ def _mentions(text: str) -> ColumnElement[bool]:
                *(and_(t.target_type == kind, t.target_id.in_(select(number).where(has(name, text)))) for kind, (number, name) in _NAMES.items()))
 
 
-def _target_names(conn: Connection, entries: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+def _named(conn: Connection, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """대상이 지금 쓰는 이름을 붙인다."""
     targets = defaultdict(set)
-    for entry in entries:
-        targets[entry["target_type"]].add(entry["target_id"])
-    return {(kind, target): name for kind, (number, shown) in _NAMES.items() if kind in targets
-            for target, name in conn.execute(select(number, shown).where(one_of(number, targets[kind])))}
+    for row in rows:
+        targets[row["target_type"]].add(row["target_id"])
+    names = {(kind, target): name for kind, (number, shown) in _NAMES.items() if kind in targets
+             for target, name in conn.execute(select(number, shown).where(one_of(number, targets[kind])))}
+    return [{**row, "detail": json.loads(row["detail"]), "target_name": names.get((row["target_type"], row["target_id"]))} for row in rows]
 
 
 class SqlAuditMethods(SqlMethods, AuditRepository):
@@ -46,9 +49,9 @@ class SqlAuditMethods(SqlMethods, AuditRepository):
         with self._conn(write=True) as c:
             c.execute(insert(S.audit_log), entries)
 
-    def list_audit(self, *, q: str | None = None, actor: str | None = None, action: str | None = None, target_type: str | None = None,
-                   target_id: str | None = None, since: str | None = None, until: str | None = None,
-                   offset: int = 0, limit: int | None = 100) -> tuple[int, list[dict[str, Any]]]:
+    @staticmethod
+    def _audit(q: str | None, actor: str | None, action: str | None, target_type: str | None, target_id: str | None,
+               since: str | None, until: str | None) -> Select:
         t = S.audit_log
         where = []
         if q:
@@ -65,8 +68,19 @@ class SqlAuditMethods(SqlMethods, AuditRepository):
             where.append(t.c.occurred_at >= since)
         if until:
             where.append(t.c.occurred_at < until)
+        return select(t).where(*where)
+
+    def list_audit(self, *, q: str | None = None, actor: str | None = None, action: str | None = None, target_type: str | None = None,
+                   target_id: str | None = None, since: str | None = None, until: str | None = None,
+                   offset: int = 0, limit: int = 100) -> tuple[int, list[dict[str, Any]]]:
+        stmt = self._audit(q, actor, action, target_type, target_id, since, until)
         with self._snapshot() as c:
-            total = c.execute(select(func.count()).select_from(t).where(*where)).scalar_one()
-            rows = c.execute(select(t).where(*where).order_by(t.c.id.desc()).offset(offset).limit(limit)).mappings().all()
-            names = _target_names(c, rows)
-        return total, [{**row, "detail": json.loads(row["detail"]), "target_name": names.get((row["target_type"], row["target_id"]))} for row in rows]
+            total = c.execute(stmt.with_only_columns(func.count(), maintain_column_froms=True)).scalar_one()
+            return total, _named(c, c.execute(stmt.order_by(S.audit_log.c.id.desc()).offset(offset).limit(limit)).mappings().all())
+
+    def every_audit(self, *, q: str | None = None, actor: str | None = None, action: str | None = None, target_type: str | None = None,
+                    target_id: str | None = None, since: str | None = None, until: str | None = None) -> Iterator[dict[str, Any]]:
+        stmt = self._audit(q, actor, action, target_type, target_id, since, until).order_by(S.audit_log.c.id.desc())
+        with self._snapshot() as c:
+            for rows in batched(read_all(c, stmt), 1000):
+                yield from _named(c, rows)

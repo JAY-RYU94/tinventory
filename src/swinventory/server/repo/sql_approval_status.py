@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Collection, ContextManager, Iterable, Iterator, Mapping, Sequence
 
-from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, or_, select, text
+from sqlalchemy import Connection, Select, and_, case, distinct, exists, func, or_, select
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import OPEN_STATUSES, REQUESTABLE_CATEGORIES
@@ -11,7 +11,7 @@ from swinventory.server.repo.approval_status import (ApprovalStatusRepository, E
                                                      UnapprovedHostSort, UnapprovedSort)
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like, one_of
+from swinventory.server.repo.sql_query import escape_like, one_of, read_all
 
 PRODUCT_KEY = ("source", "name", "arch")
 VERSION_KEY = (*PRODUCT_KEY, "version")
@@ -148,10 +148,7 @@ class _SqlRows(Rows):
 
     def every(self) -> Iterator[dict[str, Any]]:
         with self._connect() as c:
-            if c.dialect.name == "postgresql":  # 커서로 읽으면 앞쪽 일부만 빨리 주는 계획을 고른다. 여기서는 끝까지 읽는다
-                c.execute(text("SET LOCAL cursor_tuple_fraction = 1"))
-            found = c.execute(self._stmt.order_by(*self._order), execution_options={"yield_per": 1000})
-            yield from self._complete(c, map(dict, found.mappings()))
+            yield from self._complete(c, read_all(c, self._stmt.order_by(*self._order)))
 
 
 def _with_requests(c: Connection, rows: Iterable[dict[str, Any]], requester_id: str | None) -> list[dict[str, Any]]:
