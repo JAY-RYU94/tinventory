@@ -62,10 +62,11 @@ export function NewUserDialog({ initial, remember, submit, assignScope, ...dialo
 }
 
 export function EditUserDialog({ user, initial, remember, submit, assignScope, ...dialog }) {
-  const [draft, change] = useDraft(initial, remember);
+  const [touched, change] = useDraft(initial, remember); // 고친 칸만 남는다. 나머지까지 남기면 그 사이 다른 관리자가 바꾼 것을 되돌린다
+  const draft = { role: user.role, active: user.active, ...touched };
   const [reset, setReset] = useState(false);
   const mine = user.id === session.userId;
-  const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== user[key]));
+  const changes = Object.fromEntries(Object.entries(touched).filter(([key, value]) => value !== user[key]));
   return <ActionFormDialog title={`${user.username} 계정 변경`} label="변경 적용" {...dialog} canSubmit={reset || Object.keys(changes).length > 0}
     submit={async (data) => {
       const password = data.get("password");
