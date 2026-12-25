@@ -234,6 +234,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-row input { margin-top: 3px; }
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary, .impact-legend > summary { padding: 8px 0; cursor: pointer; }
+.impact-notes { display: grid; gap: 6px; margin: 10px 0 12px; padding: 0; list-style: none; font-size: 13px; }
 .impact-legend .detail-list { grid-template-columns: max-content minmax(0, 1fr); font-size: 13px; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
 .feed-run { margin: 10px 0 8px; }
@@ -396,8 +397,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .vulnerability-drilldown > .list-dataset { min-width: 0; margin: 0; }
 .vulnerability-drilldown .vulnerability-host-grid { min-width: 720px; }
 .vulnerability-expand-toggle { color: var(--text); }
-.workflow-state, .workflow-impact { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
-.workflow-impact.is-confirmed, .workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
+.workflow-state { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
+.workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
 .workflow-primary-link { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 .workflow-primary-link:hover { color: var(--accent); text-decoration-color: currentColor; }
 .workflow-impact-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
