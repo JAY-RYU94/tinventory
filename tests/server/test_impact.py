@@ -153,6 +153,11 @@ def summary(client, host_id):
     return {(row["source"], row["name"], row["arch"], row["version"]): (row["impact_status"], row["impact_cve_count"]) for row in response.json()["items"]}
 
 
+def whys(client, host_id):
+    """서버에 설치된 제품마다 평가하지 못한 까닭."""
+    return {(row["source"], row["name"]): row["unassessed_reason"] for row in client.get(f"/v1/hosts/{host_id}/software-summary", headers=READ).json()["items"]}
+
+
 def overview(client):
     return client.get("/v1/overview", headers=READ).json()["vulnerability_summary"]
 
@@ -400,7 +405,7 @@ def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, i
     created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
         "items": [{"source": "dpkg", "name": "openssl", "arch": "amd64", "version": "2"}]})
     [item] = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
-    assert item["security_impact"] == {"status": "confirmed", "cve_count": 120}
+    assert item["security_impact"] == {"status": "confirmed", "cve_count": 120, "unassessed_reason": None}
     shown = [(row["cve_id"], row["is_kev"], row["impact_status"]) for row in item["impact_cves"]]
     assert len(shown) == 100
     assert shown[:4] == [(cves[50], True, "confirmed"), (cves[129], True, "confirmed"), (cves[10], False, "confirmed"), (cves[11], False, "confirmed")]
@@ -420,6 +425,41 @@ def test_a_system_is_assessed_only_if_a_clean_answer_can_be_trusted(client, inst
     totals = overview(client)
     assert totals["unassessed_host_count"] == 1
     assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:11"].name, "os_version": "11", "host_count": 1}]
+
+
+@pytest.mark.parametrize("state, succeeded, answered, reason", [
+    (None, False, False, "not_synced"),
+    ("failed", False, False, "not_synced"),
+    ("failed", True, False, "not_asked"),    # 예전에 성공한 동기화 뒤에 설치됐다
+    ("partial", False, False, "not_asked"),  # 일부만 받았어도 조회는 끝까지 했다
+    ("ok", True, False, "not_asked"),
+    ("ok", True, True, "no_answer"),
+    ("disabled", True, False, "feed_off"),
+])
+def test_an_unassessed_product_tells_why(client, admin, repo, install, answers, state, succeeded, answered, reason):
+    """동기화할지, 조회를 켤지, 제조사의 공지를 볼지는 까닭에 달렸다. 신청을 검토하는 사람에게도 같은 까닭을 보인다."""
+    install("h1", "Debian:12", dpkg("corp-tool", "2"))
+    if state:
+        repo.record_vulnerability_feed("osv", state, AT, AT if succeeded else None)
+    if answered:
+        answers({("Debian:12", "dpkg", "corp-tool", "2"): ({}, "not_assessed")})
+    created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
+        "items": [{"source": "dpkg", "name": "corp-tool", "arch": "amd64", "version": "2"}]}).json()
+    assert whys(client, "h1") == {("dpkg", "corp-tool"): reason}
+    [item] = client.get(f"/v1/software-request-batches/{created['id']}", headers=admin).json()["items"]
+    assert item["security_impact"] == {"status": "not_assessed", "cve_count": 0, "unassessed_reason": reason}
+
+
+def test_only_unassessed_installations_have_a_reason(client, repo, install, known, answers):
+    """RHEL 의 rpm 은 동기화해도 판정하지 못한다. 같은 서버의 라이브러리는 판정한다."""
+    repo.record_vulnerability_feed("osv", "ok", AT, AT)
+    install("h1", "RHEL", PackageRecord("rpm", "openssl", "3", "x86_64"), PackageRecord("npm", "left-pad", "1"), PackageRecord("npm", "lodash", "4"))
+    install("h2", "Rocky Linux:9", PackageRecord("rpm", "openssl", "3", "x86_64"))
+    known("CVE-2026-1000")
+    answers({("Rocky Linux:9", "rpm", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"), ("npm", "npm", "lodash", "4"): ({}, "no_observed_match")})
+    assert whys(client, "h1") == {("rpm", "openssl"): "unsupported", ("npm", "left-pad"): "not_asked", ("npm", "lodash"): None}
+    [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
+    assert {row["host_id"]: row["unassessed_reason"] for row in match["observed_installations"]} == {"h1": "unsupported", "h2": None}
 
 
 def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, service):

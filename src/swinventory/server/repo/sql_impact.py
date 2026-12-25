@@ -16,7 +16,7 @@ from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Sel
                         union, union_all)
 
 from swinventory.server.impact import (CONFIRMED, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, WINDOWS_SOURCE,
-                                       ecosystem)
+                                       Unassessed, ecosystem)
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.sql_query import table_of
 
@@ -117,6 +117,7 @@ class ProductImpact:
 
     rank: int
     ranks: Mapping[str, int]
+    unassessed: Unassessed | None  # 평가하지 못한 까닭
 
     @property
     def status(self) -> str:
@@ -226,6 +227,25 @@ class Impacts:
         return {tuple(row) for row in self._conn.execute(union(by_feed, by_person))}
 
     # ---- 판정
+
+    @cached_property
+    def _osv(self) -> tuple[str, str | None]:
+        """OSV 의 마지막 상태와 마지막으로 성공한 시각."""
+        t = S.vulnerability_feed_status
+        return self._conn.execute(select(t.c.state, t.c.last_success_at).where(t.c.source == "osv")).first() or ("", None)
+
+    def _unassessed(self, rank: int, variant: _Variant, answer: _Answer) -> Unassessed | None:
+        """평가하지 못한 까닭. Windows 자체는 답이 없으면 재판정을 기다리므로 OSV 의 상태만 본다."""
+        if rank != NOT_ASSESSED:
+            return None
+        if not variant[-1]:
+            return "unsupported"
+        if answer.checked_at:
+            return "no_answer"
+        state, succeeded = self._osv
+        if state == "disabled":
+            return "feed_off"
+        return "not_asked" if succeeded or state == "partial" else "not_synced"
 
     def _judged(self, cve_ids: Collection[str] | None, variants: Iterable[_Variant], answers: _Answers) -> Iterator[tuple[str, _Variant, int, int]]:
         """취약점과 거기 연결된 제품 버전의 조합마다 판정과, 사람의 판정을 빼고 본 피드의 판정. cve_ids 가 None 이면 사람이 판정한 취약점 전부다."""
@@ -360,7 +380,8 @@ class Impacts:
             if variant in judged:
                 (rank, feed_rank), answer, (source, name, arch, _, place) = judged[variant], answers.of(variant), variant
                 rows.append({"host_id": host_id, "hostname": hostname, "last_seen": last_seen, "source": source, "name": name, "arch": arch, "version": version,
-                             "ecosystem": place, "rank": rank, "feed_rank": feed_rank, "grounds": grounds.get(answer.finding_set), "checked_at": answer.checked_at})
+                             "ecosystem": place, "rank": rank, "feed_rank": feed_rank, "grounds": grounds.get(answer.finding_set), "checked_at": answer.checked_at,
+                             "unassessed_reason": self._unassessed(rank, variant, answer)})
         return rows
 
     # ---- 서버 단위
@@ -442,7 +463,7 @@ class Impacts:
         kev, details = set(self._conn.scalars(select(S.kev_entries.c.cve_id))), {}
         for request_id, impact in self.requests(request_ids).items():
             cves = sorted(impact.cves(*range(len(IMPACTS))), key=lambda cve_id: (impact.ranks[cve_id], cve_id not in kev, cve_id))
-            details[request_id] = {"security_impact": {"status": impact.status, "cve_count": impact.cve_count},
+            details[request_id] = {"security_impact": {"status": impact.status, "cve_count": impact.cve_count, "unassessed_reason": impact.unassessed},
                                    "impact_cves": [{"cve_id": cve_id, "is_kev": cve_id in kev, "impact_status": IMPACTS[impact.ranks[cve_id]]}
                                                    for cve_id in cves[:_SHOWN_CVES]]}
         return details
@@ -466,7 +487,12 @@ class Impacts:
         linked = self._linked_cves({variant[:2] for variant in unsettled})
         for variant in unsettled:
             ranks[variant] = dict.fromkeys(linked.get(variant[:2], ()), answers.of(variant).otherwise) | ranks[variant]
-        return {variant: ProductImpact(_first(answers.of(variant), ranks[variant]), ranks[variant]) for variant in variants}
+        impacts = {}
+        for variant in variants:
+            answer = answers.of(variant)
+            rank = _first(answer, ranks[variant])
+            impacts[variant] = ProductImpact(rank, ranks[variant], self._unassessed(rank, variant, answer))
+        return impacts
 
     def _findings(self, finding_sets: Collection[int]) -> dict[int, dict[str, int]]:
         """답마다 걸린 취약점과 그 판정."""

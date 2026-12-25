@@ -15,6 +15,9 @@ IMPACTS: tuple[str, ...] = get_args(Impact)
 CONFIRMED, NEEDS_REVIEW, PENDING, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED = range(len(IMPACTS))
 AFFECTED = IMPACTS[:NO_MATCH]  # 사람이 할 일이 남은 판정
 
+# not_assessed 인 까닭. 지원하지 않는 배포판이나 출처, 끈 조회, 끝까지 돈 적이 없는 동기화, 마지막 동기화 뒤에 설치된 버전, 답을 얻지 못한 조회.
+Unassessed = Literal["unsupported", "feed_off", "not_synced", "not_asked", "no_answer"]
+
 MAX_ID_LENGTH = 32
 VULNERABILITY_ID = re.compile(r"[A-Za-z0-9]+(?:[-:._][A-Za-z0-9]+)+")  # CVE 가 없는 공지는 자기 번호(GHSA-, MAL-, RLSA-2024:1610)로 저장한다
 

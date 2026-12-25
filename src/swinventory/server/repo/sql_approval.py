@@ -119,7 +119,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             rows = [dict(row) for row in conn.execute(stmt).mappings()]
             impacts = Impacts(conn).installed_on(host_id, rows)
         for row, impact in zip(rows, impacts):
-            row.update(impact_status=impact.status, impact_cve_count=impact.cve_count)
+            row.update(impact_status=impact.status, impact_cve_count=impact.cve_count, unassessed_reason=impact.unassessed)
             if row["centrally_allowed"]:
                 row["approval_status"] = "active"
             if "request_id" in row:

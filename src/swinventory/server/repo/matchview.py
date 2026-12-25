@@ -10,7 +10,7 @@ from swinventory.server.impact import CONFIRMED, IMPACTS, LIBRARY_ECOSYSTEMS, NE
 
 _SHOWN_GROUNDS = 8
 _ANSWERS = (CONFIRMED, NEEDS_REVIEW, NO_MATCH)  # 피드가 답을 준 판정
-_HOST = ("host_id", "hostname", "last_seen", "source", "name", "arch", "version", "ecosystem")
+_HOST = ("host_id", "hostname", "last_seen", "source", "name", "arch", "version", "ecosystem", "unassessed_reason")
 
 
 def match_view(cve_id: str, product: tuple[str, str, str], rows: Sequence[Mapping[str, Any]], person: Mapping[str, Any] | None) -> dict[str, Any]:
