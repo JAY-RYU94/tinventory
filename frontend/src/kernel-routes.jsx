@@ -14,27 +14,29 @@ const reboots = [["", "전체"], ["1", "필요"], ["0", "필요 없음"], ["unkn
 export async function viewKernels(_, q) {
   const st = { reboot: optionFrom(q, "reboot", reboots), running: q.get("running") || "", compliant: optionFrom(q, "compliant", compliances),
     platform: optionFrom(q, "platform", platforms), distribution: q.get("distribution") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
-  const params = (query = st.q) => {
+  const params = (query = st.q, distribution = st.distribution) => {
     const p = new URLSearchParams();
     if (st.reboot) p.set("reboot_required", st.reboot);
     if (st.running) p.set("running", st.running);
     if (st.compliant) p.set("compliant", st.compliant);
     if (st.platform) p.set("platform", st.platform);
-    if (st.distribution) p.set("distribution", st.distribution);
+    if (distribution) p.set("distribution", distribution);
     tagList(st.tag).forEach((t) => p.append("tag", t));
     if (query.trim()) p.set("q", query.trim());
     return p;
   };
-  const [dist, policy, first] = await Promise.all([api("/v1/kernels"), api("/v1/settings/kernel-policy"), api(`/v1/kernels/hosts?${params()}`)]);
+  const load = (query, distribution) => api(`/v1/kernels/hosts?${params(query, distribution)}`);
+  const [dist, policy, first, choices] = await Promise.all([api("/v1/kernels"), api("/v1/settings/kernel-policy"), load(),
+    st.distribution && load(st.q, "")]); // 고른 배포판만 있는 목록으로 선택지를 만들면 다른 배포판으로 바꿀 수 없다
   const hasPolicy = policy.rules.length > 0;
-  const distributionNames = [...new Set(first.map((row) => String(row.os_name || "").trim()).filter(Boolean))]
+  const distributionNames = [...new Set((choices || first).map((row) => String(row.os_name || "").trim()).filter(Boolean))]
     .sort((left, right) => collator.compare(left, right));
   if (st.distribution && st.distribution !== "__unknown__" && !distributionNames.includes(st.distribution)) {
     distributionNames.unshift(st.distribution);
   }
   const distributionOptions = [["", "모든 배포판·제품"],
     ...distributionNames.map((name) => [name, name]),
-    ...(first.some((row) => !String(row.os_name || "").trim()) ? [["__unknown__", "미확인"]] : [])];
+    ...((choices || first).some((row) => !String(row.os_name || "").trim()) ? [["__unknown__", "미확인"]] : [])];
   if (st.distribution === "__unknown__" && !distributionOptions.some(([value]) => value === "__unknown__")) {
     distributionOptions.push(["__unknown__", "미확인"]);
   }
@@ -66,7 +68,7 @@ export async function viewKernels(_, q) {
       change={(version) => setQuery("#/kernels", { ...st, q: parseHash().query.get("q") || "", running: st.running === version ? "" : version })} /></>}
     searchLabel="호스트 검색" placeholder="호스트·자산번호 검색"
     emptyMessage="조건에 맞는 호스트가 없습니다."
-    loadRows={(query) => api(`/v1/kernels/hosts?${params(query)}`)}
+    loadRows={load}
     applySearch={(query) => replaceQuery("#/kernels", { ...st, q: query })}
     applyFilters={(patch, query) => setQuery("#/kernels", { ...st, q: query.trim(), ...patch })}
     download={(query) => download(`/v1/kernels/hosts?${withFormat(params(query))}`, "kernels-hosts.csv")}

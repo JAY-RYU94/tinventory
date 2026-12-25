@@ -155,6 +155,8 @@ def test_a_long_change_folds_until_asked(server, make_page):
                  AuditedChange("request_scope.update", "user", "u-many", {"host_ids": ["web-01"]}, {"host_ids": nodes}),
                  AuditedChange("request_scope.update", "user", "u-swap", {"host_ids": nodes[:300]}, {"host_ids": nodes[300:600]}),
                  AuditedChange("request_scope.update", "user", "u-one", {"host_ids": nodes}, {"host_ids": [node for node in nodes if node != "node-500"]}),
+                 AuditedChange("request_scope.update", "user", "u-three", {"host_ids": []}, {"host_ids": nodes[:3]}),
+                 AuditedChange("request_scope.update", "user", "u-four", {"host_ids": []}, {"host_ids": nodes[:4]}),
                  AuditedChange("cluster.rename", "cluster", "c-short", {"name": ""}, {"name": "운영"}))
     page = make_page(width=390, timezone_id="Asia/Seoul")
     detail = page.locator(".expanded-detail-row")
@@ -189,6 +191,9 @@ def test_a_long_change_folds_until_asked(server, make_page):
     expect(shown(page, server.base, "user", "u-swap")).to_contain_text("호스트 ID추가 300개 · 제외 300개")
     one = shown(page, server.base, "user", "u-one")
     expect(one.locator(".audit-change")).to_have_text("호스트 ID제외 node-500")
+    expect(shown(page, server.base, "user", "u-three")).to_contain_text("호스트 ID추가 node-000, node-001, node-002")
+    unfold(shown(page, server.base, "user", "u-four"))
+    expect(rows(page).first).to_contain_text("호스트 ID추가 4개")
     expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
 
 
@@ -245,7 +250,8 @@ def test_a_cut_name_is_whole_in_the_unfolded_row(server, make_page):
     expect(detail).to_have_text(f"사용자{actor.name}접속 주소{actor.address}대상{target}상태확인 필요 → 영향 없음 판정")
     for kind, number, brief, rest in (("token", "beef" * 8, "beefbeefAPI 토큰", "이름옛 서버권한수집 전용"), ("host", windows, "DD311CA8호스트", "호스트명WIN-OLD")):
         row = shown(page, server.base, kind, number)
-        expect(row.locator(".audit-target")).to_contain_text(brief)      # 알아볼 수 없는 번호는 앞만 적고, 펼치면 다 보인다
+        expect(row.locator(".audit-target")).to_have_text(f"{brief} · 이 대상의 기록")      # 알아볼 수 없는 번호는 앞만 적고, 펼치면 다 보인다
+        expect(row.get_by_role("link")).to_have_text(["이 대상의 기록"])                    # 지운 것은 열어 볼 화면이 없다
         row.get_by_role("button", name="모두 보기").click()
         expect(detail).to_have_text(f"대상{number}{rest}")
 
@@ -295,6 +301,7 @@ def test_person_action_and_target_narrow_the_list_and_the_csv(server, make_page)
     server.write(AuditedChange("vulnerability.match", "vulnerability", "CVE-1", {"status": None}, {"status": "confirmed"}),
                  AuditedChange("vulnerability.match.revert", "vulnerability", "CVE-1", {"status": "confirmed"}, {"status": None}),
                  AuditedChange("report.delete", "report", "3", {"model": "gpt"}), actor=who)
+    server.write(AuditedChange("report.delete", "report", "4", {"model": "gpt"}))
     page = make_page()
     open_route(page, server.base, "#/audit")
     person = page.get_by_label("사용자", exact=True)
@@ -403,6 +410,12 @@ def test_the_history_is_read_page_by_page(server, make_page):
     assert hash_query(page) == {"actor": ["page.tester"], "page": ["2"]}
     choose_grid_option(page, "동작", "호스트 태그 변경")
     expect(rows(page)).to_have_count(50)                             # 조건을 바꾸면 첫 쪽부터 본다
+    assert "page" not in hash_query(page)
+    page.get_by_role("button", name="다음").click()
+    expect(rows(page)).to_have_count(10)
+    person.fill("PAGE.tester")
+    person.press("Enter")
+    expect(rows(page)).to_have_count(50)
     assert "page" not in hash_query(page)
 
 

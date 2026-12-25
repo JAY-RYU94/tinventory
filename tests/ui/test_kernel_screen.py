@@ -76,6 +76,16 @@ def test_filters_offer_every_state_and_the_export_follows(fleet, make_page, labe
     assert set(shown(page)) == hosts
 
 
+def test_another_distribution_can_be_chosen_without_clearing_the_first(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/kernels")
+    for name, hosts in ((ROCKY.name, {"rocky-old", "rocky-no-number"}), (UBUNTU.name, {"ubuntu-new", "ubuntu-aws"})):
+        choose_grid_option(page, "배포판 및 제품 필터", name)
+        expect(grid_trigger(page, "배포판 및 제품 필터", name)).to_be_visible()
+        settle(page)
+        assert set(shown(page)) == hosts
+
+
 @pytest.mark.parametrize("title, unknown", [("준수", {"ubuntu-aws", "windows-no-ubr", "rocky-no-number"}), ("재부팅", {"ubuntu-aws", "rocky-no-number"})])
 def test_hosts_without_a_verdict_sort_last_in_both_directions(fleet, make_page, title, unknown):
     page = make_page()
