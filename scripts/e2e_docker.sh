@@ -219,7 +219,7 @@ says "서버가 센 결과로 리포트를 쓴다" "최소 커널 버전 미달"
 says "  대상 수가 맞다" "- 규모: 2 호스트" "$TMP/report"
 says "  대상 이름이 맞다" "- 대상: \`debian\`, \`ubuntu\`" "$TMP/report"
 same "리포트가 저장된다" 1 "$(get /v1/reports | field "len(d)")"
-same "근거 집계에 노출된 redis 가 들어 있다" "[6379]" "$(get /v1/reports/facts | field "[p['port'] for p in d['network']['notable_exposed_ports']]")"
+same "근거 집계에 노출된 redis 가 들어 있다" "[6379]" "$(get /v1/reports/facts | field "[p['port'] for p in d['notable_ports']['items']]")"
 docker logs "$RUN-llm" >"$TMP/llm" 2>&1
 same "연결 시험과 리포트 요청이 저장한 인증값을 보낸다" 2 "$(grep -c 'key_ok=True custom_header_ok=True' "$TMP/llm")"
 compose logs --no-color >>"$TMP/logs"

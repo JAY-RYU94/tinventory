@@ -2,10 +2,14 @@
 import csv
 import io
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import WEB_DIR, ApiSettings, create_app
@@ -40,6 +44,36 @@ def test_healthz_is_unauthenticated_and_checks_db(client, repo, monkeypatch):
     monkeypatch.setattr(repo, "ping", lambda: (_ for _ in ()).throw(RuntimeError("db down")))
     r = client.get("/healthz")
     assert r.status_code == 503 and "db down" not in r.text  # 내부 오류 내용은 노출하지 않는다
+
+
+@pytest.fixture
+def busy(file_repo, clock):
+    """남은 DB 연결도 작업 스레드도 없는 서버. 연결을 쥐지 못한 요청은 차례를 기다린다."""
+    released, holding = threading.Event(), threading.Semaphore(0)
+
+    def slow() -> None:
+        with file_repo._engine.connect():
+            holding.release()
+            released.wait(6)
+
+    app = create_app(file_repo, ApiSettings(read_tokens=("rd",)), clock=clock)
+    app.router.routes.insert(0, APIRoute("/slow", slow))  # 화면을 주는 "/" 마운트보다 앞에 둔다
+    with TestClient(app) as client, ThreadPoolExecutor(60) as pool:
+        for _ in range(60):  # 연결 15개와 작업 스레드 40개보다 많다
+            pool.submit(client.get, "/slow")
+        for _ in range(15):
+            assert holding.acquire(timeout=10)
+        try:
+            yield client
+        finally:
+            released.set()
+
+
+def test_healthz_answers_while_requests_hold_every_connection_and_thread(busy):
+    """바쁜 서버를 죽은 서버로 알면 오케스트레이터가 재시작해 처리하던 요청까지 버린다."""
+    started = time.monotonic()
+    assert busy.get("/healthz").json() == {"status": "ok"}
+    assert time.monotonic() - started < 5
 
 
 # --- 본문 크기 상한 -------------------------------------------------------
@@ -239,7 +273,7 @@ def test_concurrent_identical_ingest_converges_without_errors(repo, clock):
 
         def worker(host_id=host_id, barrier=barrier):
             try:
-                repo.ping()  # 풀 연결을 미리 확보
+                repo.list_hosts()  # 연결을 미리 맺는다
                 barrier.wait()
                 statuses[host_id].append(service.ingest(make_snapshot(
                     host_id=host_id, packages=[dpkg("bash", "5.1"), dpkg("vim", "9")])).status)

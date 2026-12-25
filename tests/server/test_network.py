@@ -9,7 +9,6 @@ from itertools import product
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.common.models import ListeningPort, NetworkInterface
 from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.diff import NetworkDiffer
@@ -188,6 +187,15 @@ def test_ip_inventory_search_duplicates_and_csv(client):
     assert [r["hostname"] for r in client.get("/v1/network/ips", params={"tag": "team:infra"}, headers=RD).json()] == ["web01", "web01"]
     csvrows = rows(client.get("/v1/network/ips", params={"format": "csv"}, headers=RD))
     assert {"ip", "cidr", "interface", "mac", "hostname", "duplicate"} <= set(csvrows[0]) and len(csvrows) == 4
+
+
+@pytest.mark.parametrize("only_web01", [{"tag": "team:infra"}, {"host": "a"}])
+def test_a_conflict_with_a_host_outside_the_filter_is_still_marked(client, only_web01):
+    """dup01 은 목록에 없지만 web01 의 10.0.0.5 는 여전히 겹친 주소다."""
+    seed(client)
+    found = client.get("/v1/network/ips", params=only_web01, headers=RD).json()
+    assert {(r["hostname"], r["ip"], r["duplicate"]) for r in found} == {("web01", "10.0.0.5", True), ("web01", "2001:db8::5", False)}
+    assert [r["ip"] for r in client.get("/v1/network/ips", params={**only_web01, "conflicts": "true"}, headers=RD).json()] == ["10.0.0.5"]
 
 
 def test_same_ip_on_two_interfaces_of_one_host_is_not_a_conflict(client):

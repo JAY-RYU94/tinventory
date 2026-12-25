@@ -119,8 +119,8 @@ def test_each_request_is_one_line_with_who_asked_for_what(client, caplog):
     ("/v1/%ED%95%9C%EA%B8%80%E2%80%AE", "/v1/%ED%95%9C%EA%B8%80%E2%80%AE"),
 ])
 def test_path_cannot_pretend_to_be_other_fields(client, caplog, sent, shown):
-    client.get(sent)
-    assert [without_time(line) for line in lines_of(caplog)] == [f"GET {shown} 404 testclient -"]
+    status = client.get(sent).status_code
+    assert [without_time(line) for line in lines_of(caplog)] == [f"GET {shown} {status} testclient -"]
 
 
 def test_health_checks_are_shown_only_when_they_fail(client, caplog, repo, monkeypatch):
@@ -188,7 +188,7 @@ def test_answer_that_breaks_off_is_cut_and_its_cause_is_logged_once(client, capl
     with live_server(client.app, access_log=False) as port:
         with pytest.raises(IncompleteRead):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/half", timeout=10).read()
-    assert "\n".join(LineFormatter().format(r) for r in caplog.records).count("RuntimeError: 도중에 실패") == 1
+    assert sum("RuntimeError: 도중에 실패" in LineFormatter().format(r) for r in caplog.records) == 1
 
 
 # --- 프록시 설정을 빠뜨린 배포 ------------------------------------------------------
@@ -198,6 +198,13 @@ def test_forwarded_address_from_an_unknown_proxy_is_pointed_out_once(client, cap
         client.get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"})
     warned = [r.getMessage() for r in caplog.records if "SWINV_TRUSTED_PROXIES" in r.getMessage()]
     assert len(warned) == 1 and "testclient" in warned[0] and "203.0.113.9" not in warned[0]
+
+
+def test_unknown_proxy_is_pointed_out_by_the_address_to_write_in_the_setting(client, caplog):
+    """IPv6 소켓으로 받으면 IPv4 주소가 이 모양으로 온다. 그대로 적으면 설정이 받지 않는다."""
+    TestClient(client.app, client=("::ffff:10.0.0.2", 1)).get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"})
+    warned = [r.getMessage() for r in caplog.records if "SWINV_TRUSTED_PROXIES" in r.getMessage()]
+    assert len(warned) == 1 and warned[0].startswith("10.0.0.2 에서")
 
 
 def test_trusted_proxy_is_not_pointed_out(repo, clock, caplog):

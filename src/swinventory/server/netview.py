@@ -13,6 +13,7 @@ from swinventory.common.ports import notable_reason, service_name
 _INTERNAL = re.compile(r"""
     docker\d+ | docker_gwbridge | br-[0-9a-f]{12} | (?:virbr|lxcbr|lxdbr|incusbr|podman|nerdctl|cni|cni-podman|cbr|vboxnet|vmnet)\d+
     | flannel.* | cilium_\w+ | (?:vxlan|vxlan-v6)\.calico | (?:wireguard|wg-v6)\.cali | tunl0 | kube-(?:ipvs0|bridge|dummy-if) | weave | antrea-gw0
+    | ovn-k8s-mp0 | ovn0 | nodelocaldns | pod-id-link0
     | vEthernet\ \((?:nat|Default\ Switch|기본\ 스위치|DockerNAT|WSL.*)\) | VMware\ Network\ Adapter\ VMnet\d+ | VirtualBox\ Host-Only\ .*
 """, re.VERBOSE)
 

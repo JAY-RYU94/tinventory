@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { EditorDialog } from "./form-controls";
 import { impactLabel } from "./labels";
 import { session } from "./session";
-import { utcTime } from "./time";
+import { timeEl, utcTime } from "./time";
 
 function canDiscardReasons(dialog) {
   const changed = [...dialog.querySelectorAll("textarea")].some((field) => field.value !== field.defaultValue);
@@ -64,6 +64,7 @@ export function ApprovalRequestDialog({
       <div className="full"><ul className="batch-request-summary">{items.map((row, index) => <li key={index}>
         <strong>{row.product_name || row.name}</strong> · {row.version}
         <span className="muted"> · {row.source}{row.arch && ` · ${row.arch}`}</span>
+        {row.approval_until && <span> · 갱신 · 지금 승인은 {timeEl(row.approval_until)}까지</span>}
         <span className="batch-request-impact"> · {impactLabel(row.impact_status)}
           {row.impact_cve_count ? ` · 연결 CVE ${row.impact_cve_count}건` : ""}
         </span>
@@ -115,10 +116,11 @@ function commonValue(items, key) {
   return value && items.every((item) => item[key] === value) ? value : "";
 }
 
-function DeadlineField({ id, label, name, initial, days, hint, busy }) {
+// from 을 주면 지금이 아니라 그 시각부터 센다.
+function DeadlineField({ id, label, name, initial, days, hint, from, busy }) {
   const field = useRef(null);
   function selectDays(count) {
-    const date = new Date();
+    const date = from ? new Date(from) : new Date();
     date.setDate(date.getDate() + count);
     field.current.value = localDateInput(date);
     field.current.focus();
@@ -127,9 +129,9 @@ function DeadlineField({ id, label, name, initial, days, hint, busy }) {
     <label htmlFor={id}>{label}</label>
     <div>
       <div className="batch-field-shortcuts" role="group" aria-label={`${label} 빠른 선택`}>
-        {days.map((day) => <button type="button" key={day} disabled={busy} onClick={() => selectDays(day)}>{day}일 후</button>)}
+        {days.map((day) => <button type="button" key={day} disabled={busy} onClick={() => selectDays(day)}>{from ? "끝난 뒤 " : ""}{day}일{from ? "" : " 후"}</button>)}
       </div>
-      <input id={id} ref={field} name={name} type="datetime-local" required aria-describedby={`${id}-hint`}
+      <input id={id} ref={field} name={name} type="datetime-local" required min={localDateInput(from)} aria-describedby={`${id}-hint`}
         defaultValue={new Date(initial).getTime() > Date.now() ? localDateInput(initial) : ""} />
       <div className="hint" id={`${id}-hint`}>{hint}</div>
     </div>
@@ -145,6 +147,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
   const reason = reasonLabels[action];
   const assignedId = commonValue(items, "assignee_id");
   const canAssignSelf = admins.some((user) => user.id === session.userId);
+  const current = items.map((item) => item.current_approval_until).filter(Boolean).sort().at(-1);
 
   async function onSubmit(event) {
     event.preventDefault();
@@ -184,8 +187,9 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
           placeholder={action !== "approve" ? `${reason}를 구체적으로 입력하세요.` : undefined} /></div>
       </>}
       {action === "approve" && <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
-        initial={commonValue(items, "approval_until")} days={[30, 90]} busy={busy}
-        hint="선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다." />}
+        initial={commonValue(items, "approval_until")} days={[30, 90]} from={current} busy={busy}
+        hint={current ? <>지금 승인은 {timeEl(current)}에 끝납니다. 갱신은 그때부터 이어집니다.</>
+          : "선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다."} />}
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
         <div><textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={3}

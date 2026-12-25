@@ -104,7 +104,8 @@ def test_plain_http_needs_an_explicit_flag(tmp_path):
 
 
 @pytest.mark.parametrize("url", ["https://", "https://host:port", "https://host:99999", "https://[bad", "https://user:SECRET@host", "https://host/?a=1", "https://host?",
-                                 "https://host/#a", "https://host:0", "https://ho st", "https://host\n", "ftp://host", "host"])
+                                 "https://host/#a", "https://host:0", "https://ho st", "https://host\n", "ftp://host", "host",
+                                 "https://a..b", "https://" + "a" * 64 + ".com", "https://서버.example.com", "https://host/경로"])
 def test_an_address_that_can_never_work_is_a_config_error(tmp_path, url):
     """연결 실패로 다루면 고칠 때까지 보관만 하면서 성공으로 끝난다."""
     with pytest.raises(ConfigError) as error:
@@ -112,7 +113,8 @@ def test_an_address_that_can_never_work_is_a_config_error(tmp_path, url):
     assert "SECRET" not in str(error.value)
 
 
-@pytest.mark.parametrize("url", ["https://inv.example.com", "https://inv.example.com:8443/base/", "https://[::1]:8443", "https://10.0.0.5"])
+@pytest.mark.parametrize("url", ["https://inv.example.com", "https://inv.example.com.", "https://inv.example.com:8443/base/", "https://xn--9t4b11yi5a.kr",
+                                 "https://inv_1.local", "https://[::1]:8443", "https://10.0.0.5"])
 def test_usual_addresses_are_accepted(tmp_path, url):
     load(tmp_path, server_url=url).validate()
 
@@ -120,6 +122,7 @@ def test_usual_addresses_are_accepted(tmp_path, url):
 @pytest.mark.parametrize(("content", "problem"), [
     ("[1, 2]", "객체"), ('"text"', "객체"), ("{broken", "읽지 못했습니다"), ('{"sever_url": "https://a"}', "sever_url"),
     ('{"server_url": 5}', "server_url"), ('{"timeout": "soon"}', "숫자"), ('{"spool_max_items": 0}', "1 이상"),
+    ('{"timeout": 0}', "3600 이하"), ('{"timeout": NaN}', "3600 이하"), ('{"timeout": 30000}', "3600 이하"),      # 밀리초로 적은 값
 ])
 def test_config_file_mistakes_are_config_errors(tmp_path, content, problem):
     path = tmp_path / "agent.json"

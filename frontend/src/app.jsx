@@ -1,7 +1,8 @@
 import { viewMyAccount, viewTokens, viewUsers } from "./account-routes";
 import { ApiError } from "./api-client";
-import { viewBusinessSoftware, viewSoftwareRequests } from "./approval-routes";
+import { viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
+import { viewBusinessSoftware } from "./business-app-routes";
 import { viewContainers } from "./container-routes";
 import { viewEnroll } from "./enrollment-routes";
 import { viewEvents } from "./event-routes";
@@ -12,8 +13,9 @@ import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
 import { claimDrafts, expandedServers, forgetDrafts, inventorySort, leaveScreens, unsavedAsset } from "./screen-state";
-import { api, endSession, loadIdentity, onSessionEnd, session, signInWithAccount, signInWithToken } from "./session";
+import { api, endSession, loadIdentity, onSessionEnd, session } from "./session";
 import { viewSettings } from "./settings-routes";
+import { Login, unfinishedSignIn } from "./sign-in";
 import { viewSoftware } from "./software-routes";
 import { viewVulnerabilities } from "./vulnerability-routes";
 import { SCREEN_BROKEN, screenNames, updateWorkspace } from "./workspace";
@@ -26,7 +28,9 @@ const VIEWS = {
   cves: viewVulnerabilities, events: viewEvents, reports: viewReports, enroll: viewEnroll, users: viewUsers, tokens: viewTokens,
   settings: viewSettings, accounts: viewMyAccount,
 };
-const REQUESTER_VIEWS = new Set(["hosts", "events", "cves", "sw-requests", "accounts"]); // 서버가 지정된 호스트로 거르는 화면
+// 서버가 지정된 호스트로 거르는 화면
+const REQUESTER_VIEWS = new Set(["hosts", "events", "cves", "sw-requests", "accounts"]);
+const REQUESTER_PATHS = new Set(["business-apps/allowlist", "business-apps/expiring"]);
 
 let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한다
 let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
@@ -85,13 +89,15 @@ async function render() {
   document.title = documentTitle(name);
   const mine = ++generation;
   pendingFocus = rememberFocus() || pendingFocus;
-  updateWorkspace({ signedIn: true, route: name, role: session.role, authKind: session.authKind, retry: render, view: { loading: true } });
+  const kept = session.pending && leaveScreens(); // 화면을 바꾸기 전에 남겨야 한다. 바꾸면 양식이 사라진다
+  updateWorkspace({ signedIn: !session.pending, route: name, role: session.role, authKind: session.authKind, retry: render, view: { loading: true } });
   try {
     if (!session.role && !(await loadIdentity())) return;
     if (mine !== generation) return;
     claimDrafts(session.userId);
+    if (session.pending) return renderUnfinished(kept);
     updateWorkspace({ role: session.role, authKind: session.authKind });
-    if (session.role === "request" && !REQUESTER_VIEWS.has(name) && path !== "business-apps/allowlist") {
+    if (session.role === "request" && !REQUESTER_VIEWS.has(name) && !REQUESTER_PATHS.has(path)) {
       if (name === "overview") { location.replace("#/hosts"); return; }
       throw new ApiError(403, "요청자 계정으로 볼 수 없는 화면입니다. 메뉴에서 다른 화면을 여세요.");
     }
@@ -109,15 +115,23 @@ async function render() {
   }
 }
 
-function renderLogin(message) {
+function renderSignedOut(title, element) {
   lastPath = "";
-  document.title = "로그인 · swinventory";
-  updateWorkspace({ signedIn: false, role: "", authKind: "",
-    view: { login: { id: ++loginViewId, message, onAccount: signInWithAccount, onToken: signInWithToken } },
-  });
+  document.title = `${title} · swinventory`;
+  updateWorkspace({ signedIn: false, role: "", authKind: "", view: { element } });
+}
+const renderLogin = (message) => renderSignedOut("로그인", <Login key={++loginViewId} message={message} />);
+function renderUnfinished(keptAsset) {
+  const { title, element } = unfinishedSignIn(session.pending, keptAsset, logout);
+  renderSignedOut(title, element);
+  focusTitle();
 }
 
-const LOGOUT_UNCONFIRMED = "이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, 바로 끝내려면 서버에 다시 연결됐을 때 로그인해 비밀번호를 바꾸세요.";
+// 서버에 닿지 않아 로그아웃을 확인하지 못했을 때, 로그인 종류마다 남은 것과 끝내는 방법
+const LOGOUT_UNCONFIRMED = {
+  session: "이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, 바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.",
+  api: "이 탭에서는 로그아웃했지만 토큰은 회수하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 회수해야 합니다.",
+};
 async function logout() {
   if (unsavedAsset.current?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
   let notice;
@@ -125,7 +139,7 @@ async function logout() {
     await api("/v1/auth/logout", { method: "POST", signal: AbortSignal.timeout(5000) });
   } catch (err) {
     // 401 은 이미 끝난 로그인이고, 공용 토큰(legacy)은 로그아웃해도 서버에서 끝나는 것이 없다.
-    if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED;
+    if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED[session.authKind === "api" ? "api" : "session"];
   }
   forgetDrafts();
   endSession(notice);

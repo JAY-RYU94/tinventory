@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
-import { impactLabel, requestLabel } from "./labels";
+import { softwareHref } from "./cells";
+import { approvalPeriodBadge, impactLabel, requestLabel } from "./labels";
 import { enc } from "./navigation";
 import { deadlineEl, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
@@ -184,7 +185,7 @@ export function RequestDetail({ initial, back, admins, submit }) {
     { title: "호스트", render: (row) => <a href={`#/hosts/${enc(row.host_id)}`}>{row.host_id}</a> },
     { title: "승인 버전", render: (row) => row.version },
     { title: "유효 기간", render: (row) => <>{timeEl(row.valid_from)} – {timeEl(row.valid_until)}</> },
-    { title: "상태", render: (row) => <span className={`badge ${row.effective_state === "active" ? "ok" : "neutral"}`}>{row.effective_state}</span> },
+    { title: "상태", render: (row) => approvalPeriodBadge(row.effective_state) },
     { title: "결정자 / 사유", render: (row) => `${row.decided_by_name} · ${row.reason}` },
   ];
   const historyColumns = [
@@ -212,7 +213,7 @@ export function RequestDetail({ initial, back, admins, submit }) {
     </div>
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
-        <dt>제품</dt><dd><a href={`#/software/${enc(item.name)}`}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
+        <dt>제품</dt><dd><a href={softwareHref(item)}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
         <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
         <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <a key={host.host_id} href={`#/hosts/${enc(host.host_id)}`}>{host.hostname}</a>)}</dd>
         <dt>요청 사유</dt><dd>{item.purpose}</dd>

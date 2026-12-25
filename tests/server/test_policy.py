@@ -69,6 +69,23 @@ def test_each_release_is_judged_by_its_own_rule(os, running, rule, compliant):
     assert (verdict.rule, verdict.compliant) == (rule, compliant)
 
 
+@pytest.mark.parametrize("base, r2, minimum, running", [
+    ("windows:2012", "windows:2012r2", "6.2.9200.24710", (WINDOWS_2012_R2, "6.3.9600.17031")),
+    ("windows:2008", "windows:2008r2", "6.0.6003.22000", (("windows", "Windows Server 2008 R2 Enterprise", "7601"), "6.1.7601.17514")),
+])
+def test_r2_is_another_windows_not_a_later_patch(base, r2, minimum, running):
+    """2012 의 기준으로 2012 R2 를 보면 빌드 번호가 늘 커서 한 번도 패치하지 않은 서버까지 준수가 된다."""
+    assert policy((base, minimum)).evaluate(host(*running)) == (None, None, None)
+    assert policy((base, minimum), ("windows", "6.3.9600.20000")).evaluate(host(*running)).rule == "windows"
+    assert policy((base, minimum), (r2, running[1])).evaluate(host(*running)) == (r2, running[1], True)
+    assert policy((r2, running[1])).evaluate(host(("windows", running[0][1].replace(" R2", ""), ""), minimum)).rule is None
+
+
+def test_a_windows_client_release_covers_its_long_term_editions():
+    ltsc = ("windows", "Windows 10 Enterprise LTSC 2021", "21H2")
+    assert policy(("windows:10", "10.0.19044.4000")).evaluate(host(ltsc, "10.0.19044.3930")) == ("windows:10", "10.0.19044.4000", False)
+
+
 OWN_NUMBERING = [
     (UBUNTU_22, "5.15.0-1004-aws"), (UBUNTU_22, "5.15.0-1060-azure-fde"), (UBUNTU_22, "5.15.0-1037-realtime"), (UBUNTU_22, "5.15.0-1040-nvidia-lowlatency"),
     (UBUNTU_22, "6.6.12-linuxkit"), (DEBIAN_12, "6.5.13-5-pve"), (DEBIAN_12, "6.1.0-18-rt-amd64"),
@@ -227,8 +244,8 @@ def test_every_screen_and_export_gives_the_same_judgement(fleet):
 
     below = [host_id for host_id, judged in want.items() if judged[-1] is False]
     overview, facts = fleet.get("/v1/overview", headers=RD).json(), fleet.get("/v1/reports/facts", headers=RD).json()
-    assert overview["noncompliant_count"] == facts["kernel_policy"]["noncompliant_count"] == len(below)
-    assert sorted((h["hostname"], h["min_kernel"]) for h in facts["noncompliant_hosts"]) == sorted((host_id, want[host_id][1]) for host_id in below)
+    assert overview["noncompliant_count"] == facts["noncompliant_hosts"]["count"] == len(below)
+    assert sorted((h["hostname"], h["min_kernel"]) for h in facts["noncompliant_hosts"]["items"]) == sorted((host_id, want[host_id][1]) for host_id in below)
 
 
 @pytest.mark.parametrize("compliant, count, expected", [

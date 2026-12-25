@@ -1,23 +1,30 @@
-"""리포트의 근거가 되는 집계(facts). LLM 은 이 숫자만 근거로 서술하고, 계산은 서버가 한다.
+"""리포트의 근거 집계(facts). 계산은 서버가 하고 LLM 은 이 숫자로 서술만 한다.
 
-호스트명·태그·오류 문자열은 에이전트/관리자가 넣은 신뢰할 수 없는 값이라 정제하고 목록에는 상한을 둔다
-(총계는 정확히 유지하고 목록만 자른다).
+개요에도 있는 수는 개요의 조각이나 같은 저장소 계산에서 얻는다. 목록은 모두 listed() 로 만들어, 자른 뒤에 세는 일이 없게 한다.
 """
 from __future__ import annotations
 
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
-from typing import Any
+from operator import itemgetter
+from typing import Any, Callable, Mapping, Sequence
 
+from swinventory.common.ports import NOTABLE_PORTS, notable_reason, service_name
+from swinventory.server.domain import host_status
 from swinventory.server.netview import annotate_port, ip_conflicts
+from swinventory.server.overview import Overview, OverviewSection
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.services.approval import RENEWAL_WINDOW
 from swinventory.server.timeutil import normalize_ts
 
+SHOWN, SHOWN_CVES, SHOWN_INSIDE = 20, 10, 10  # 목록, 취약점 목록, 목록의 한 줄에 딸린 목록에 담는 수. AI 입력의 크기를 정한다
 NO_TEAM = "(태그 없음)"
-CAP_HOSTS, CAP_STALE_ERR, CAP_DIST, CAP_SPREAD, CAP_KERNEL_CHANGES = 50, 30, 15, 20, 20
-CAP_ACTION_CVES, CAP_CVE_INSTALLATIONS = 10, 50
+_LONG_TEXT = {"description": 500}
+_EVENT_DAYS = 7
+
+type _Row = Mapping[str, Any]
 
 
 def clean(value: Any, limit: int = 200) -> str:
@@ -26,260 +33,166 @@ def clean(value: Any, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def build_facts(repo: InventoryRepository, policy: KernelPolicy, *, now: datetime,
-                stale_after_hours: float, since_days: int = 7) -> dict[str, Any]:
-    cutoff = normalize_ts(now - timedelta(hours=stale_after_hours))
-    since = normalize_ts(now - timedelta(days=since_days))
-    hosts = repo.list_hosts()
-
-    team_of = lambda h: clean(h["tags"].get("team") or NO_TEAM, 64)  # noqa: E731
-    rows, totals = [], {"hosts": len(hosts), "ok": 0, "error": 0, "stale": 0, "reboot_required": 0}
-    by_team: dict[str, dict[str, int]] = defaultdict(lambda: {"hosts": 0, "noncompliant": 0, "reboot_required": 0, "stale": 0, "error": 0})
-    os_counts: dict[str, int] = defaultdict(int)
-    for h in hosts:
-        status = "stale" if h["last_seen"] < cutoff else ("error" if h["last_errors"] else "ok")
-        _, minimum, compliant = policy.evaluate(h)
-        totals[status] += 1
-        totals["reboot_required"] += bool(h["reboot_required"])
-        team = by_team[team_of(h)]
-        team["hosts"] += 1
-        team["noncompliant"] += compliant is False
-        team["reboot_required"] += bool(h["reboot_required"])
-        team["stale"] += status == "stale"
-        team["error"] += status == "error"
-        os_counts[clean(h["os_name"] or "(알 수 없음)", 80)] += 1
-        rows.append((h, status, minimum, compliant))
-
-    by_name = lambda r: r[0]["hostname"]  # noqa: E731
-    noncompliant = sorted((r for r in rows if r[3] is False), key=by_name)
-    reboot = sorted((r for r in rows if r[0]["reboot_required"]), key=by_name)
-    errors = sorted((r for r in rows if r[1] == "error"), key=by_name)
-    stale = sorted((r for r in rows if r[1] == "stale"), key=by_name)
-
-    ports = [annotate_port(r) for r in repo.list_ports()]
-    conflicts = ip_conflicts(repo.list_ips())
-    exposed_notable: dict[tuple[str, int], dict[str, Any]] = {}
-    for r in ports:
-        if r["notable"]:
-            e = exposed_notable.setdefault((r["proto"], r["port"]), {"proto": r["proto"], "port": r["port"], "service": r["service"],
-                                                                    "reason": r["notable_reason"], "hosts": set(), "hostnames": set()})
-            e["hosts"].add(r["host_id"])
-            e["hostnames"].add(clean(r["hostname"]))
-    reporting = {h["host_id"] for h in hosts if h["ips"]} | {r["host_id"] for r in ports}
-    network = {
-        "hosts_reporting": len(reporting), "hosts_without_network_data": len(hosts) - len(reporting),
-        "ip_conflict_count": len(conflicts),
-        "ip_conflicts": [{"ip": ip, "hosts": sorted({clean(r["hostname"]) for r in rows})[:5]}
-                         for ip, rows in sorted(conflicts.items())[:20]],
-        "ip_conflicts_truncated": len(conflicts) > 20 or any(
-            len({r["host_id"] for r in rows}) > 5 for rows in conflicts.values()),
-        "notable_exposed_host_count": len({r["host_id"] for r in ports if r["notable"]}),
-        "notable_exposed_port_count": len(exposed_notable),
-        "notable_exposed_ports": [{"proto": e["proto"], "port": e["port"], "service": e["service"], "reason": e["reason"],
-                                   "host_count": len(e["hosts"]),
-                                   "hosts": sorted(e["hostnames"])[:CAP_HOSTS],
-                                   "hosts_truncated": len(e["hosts"]) > CAP_HOSTS}
-                                  for e in sorted(exposed_notable.values(), key=lambda e: (-len(e["hosts"]), e["port"]))[:20]],
-        "note": "노출 판정은 바인딩 주소 기준이며 방화벽 규칙은 반영하지 않는다",
-    }
-
-    def vulnerability_actions(impact: str) -> tuple[int, list[dict[str, Any]]]:
-        total, candidates = repo.list_vulnerabilities(impact_status=impact, limit=CAP_ACTION_CVES)
-        selected = []
-        for candidate in candidates:
-            if impact == "needs_review" and not candidate["needs_review_host_count"]:
-                continue
-            detail = repo.vulnerability_detail(candidate["cve_id"])
-            if not detail:
-                continue
-            products = []
-            for match in detail["matches"]:
-                wanted = "confirmed" if impact == "confirmed" else "needs_review"
-                installations = [
-                    {"hostname": clean(row["hostname"]), "name": clean(row["name"], 120),
-                     "version": clean(row["version"], 128), "source": clean(row["source"], 32)}
-                    for row in match["observed_installations"] if row["impact_status"] == wanted
-                ]
-                if not installations:
-                    continue
-                products.append({
-                    "name": clean(match["name"], 120), "source": clean(match["source"], 32),
-                    "arch": clean(match["arch"], 32),
-                    "installations": installations[:CAP_CVE_INSTALLATIONS],
-                    "installations_truncated": len(installations) > CAP_CVE_INSTALLATIONS,
-                })
-            if not products:
-                continue
-            selected.append({
-                "cve_id": clean(candidate["cve_id"], 32),
-                "description": clean(candidate["description"], 500),
-                "cvss_score": clean(candidate["cvss_score"] or "", 16),
-                "cvss_severity": clean(candidate["cvss_severity"] or "", 16),
-                "kev": candidate["date_added"] is not None,
-                "kev_vendor": clean(candidate["vendor"] or "", 120),
-                "kev_product": clean(candidate["product"] or "", 120),
-                "kev_date_added": candidate["date_added"],
-                "kev_due_date": candidate["due_date"],
-                "kev_ransomware_use": clean(candidate["ransomware_use"] or "", 32),
-                "host_count": candidate["confirmed_host_count"] if impact == "confirmed"
-                    else candidate["needs_review_host_count"],
-                "products": products,
-            })
-        return total, selected
-
-    confirmed_cve_count, confirmed_cves = vulnerability_actions("confirmed")
-    review_cve_count, review_cves = vulnerability_actions("needs_review")
-    return {
-        "generated_at": normalize_ts(now),
-        "vulnerabilities": {
-            "confirmed_count": confirmed_cve_count, "confirmed": confirmed_cves,
-            "confirmed_truncated": confirmed_cve_count > len(confirmed_cves),
-            "needs_review_count": len(review_cves), "needs_review": review_cves,
-            "needs_review_truncated": review_cve_count > CAP_ACTION_CVES,
-        },
-        "network": network,
-        "stale_after_hours": stale_after_hours,
-        "totals": totals,
-        "kernel_policy": {"active": policy.active, "rules": policy.to_dicts(), "noncompliant_count": len(noncompliant)},
-        "noncompliant_hosts": [{"hostname": clean(h["hostname"]), "os_family": h["os_family"], "running": clean(h["running"]),
-                                "min_kernel": minimum, "team": team_of(h)} for h, _s, minimum, _c in noncompliant[:CAP_HOSTS]],
-        "noncompliant_hosts_truncated": len(noncompliant) > CAP_HOSTS,
-        "reboot_required_hosts": [{"hostname": clean(h["hostname"]), "running": clean(h["running"]),
-                                   "latest_installed": clean(h["latest_installed"]), "team": team_of(h)}
-                                  for h, *_ in reboot[:CAP_HOSTS]],
-        "reboot_required_hosts_truncated": len(reboot) > CAP_HOSTS,
-        "error_hosts": [{"hostname": clean(h["hostname"]), "team": team_of(h),
-                         "errors": {clean(k, 64): clean(v) for k, v in h["last_errors"].items()}}
-                        for h, *_ in errors[:CAP_STALE_ERR]],
-        "error_hosts_truncated": len(errors) > CAP_STALE_ERR,
-        "stale_hosts": [{"hostname": clean(h["hostname"]), "team": team_of(h), "last_seen": h["last_seen"]}
-                        for h, *_ in stale[:CAP_STALE_ERR]],
-        "stale_hosts_truncated": len(stale) > CAP_STALE_ERR,
-        "kernel_distribution": [{"version": clean(k["version"]), "host_count": k["host_count"]}
-                                for k in repo.kernel_distribution()[:CAP_DIST]],
-        "os_distribution": [{"os": name, "host_count": n}
-                            for name, n in sorted(os_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:CAP_DIST]],
-        "package_version_spread": [{"source": clean(p["source"]), "name": clean(p["name"], 120), "version_count": p["version_count"], "host_count": p["host_count"]}
-                                   for p in repo.package_version_spread(3, CAP_SPREAD)],
-        "by_team": dict(sorted(by_team.items(), key=lambda kv: (-kv[1]["noncompliant"], -kv[1]["hosts"], kv[0]))[:30]),
-        "recent_events": {
-            "since_days": since_days,
-            "counts": repo.count_events_by_type(since),
-            "kernel_changes": [{"hostname": clean(e["hostname"]), "from": clean(e["old_value"]), "to": clean(e["new_value"]),
-                                "at": e["occurred_at"]} for e in repo.list_events(event_type="kernel_changed", since=since,
-                                                                                   limit=CAP_KERNEL_CHANGES)],
-        },
-    }
+def _cleaned(value: Any, limit: int = 200) -> Any:
+    """안에 든 모든 문자열을 정제한다. 담는 자리마다 정제하면 빠뜨린 자리의 값이 그대로 AI 로 나간다."""
+    if isinstance(value, str):
+        return clean(value, limit)
+    if isinstance(value, dict):
+        return {key: _cleaned(item, _LONG_TEXT.get(key, limit)) for key, item in value.items()}
+    return [_cleaned(item, limit) for item in value] if isinstance(value, list) else value
 
 
-def build_action_facts(facts: dict[str, Any]) -> dict[str, Any]:
-    """AI 에 전달할 조치 항목만 선택한다. 상태 요약이나 버전 분포는 조치 근거가 아니므로 제외한다."""
-    totals = facts["totals"]
-    items: list[dict[str, Any]] = []
-    vulnerabilities = facts["vulnerabilities"]
-    if vulnerabilities["confirmed_count"]:
-        items.append({
-            "type": "confirmed_cve",
-            "title": "설치 버전 영향이 확인된 취약점",
-            "count": vulnerabilities["confirmed_count"],
-            "count_label": "CVE",
-            "cves": vulnerabilities["confirmed"],
-            "details_truncated": vulnerabilities["confirmed_truncated"],
-            "recommended_action": "CVE 별 공급업체 보안 권고를 확인해 수정 버전으로 업데이트하거나 완화 조치를 적용한다. CISA KEV 에 포함된 항목은 우선 검토한다.",
-        })
-    if vulnerabilities["needs_review_count"]:
-        items.append({
-            "type": "cve_impact_review",
-            "title": "설치 버전 영향 판정 재검토 필요",
-            "count": vulnerabilities["needs_review_count"],
-            "count_label": "표시된 CVE" if vulnerabilities["needs_review_truncated"] else "CVE",
-            "cves": vulnerabilities["needs_review"],
-            "details_truncated": vulnerabilities["needs_review_truncated"],
-            "recommended_action": "제품·버전 근거를 확인해 영향 여부를 확정하고, 제품 매핑 상태를 갱신한다.",
-        })
-    policy = facts["kernel_policy"]
-    if not policy["active"] and totals["hosts"]:
-        items.append({
-            "type": "kernel_policy_missing",
-            "title": "커널 최소 버전 정책 미설정",
-            "count": totals["hosts"],
-            "count_label": "호스트",
-            "recommended_action": "OS 계열별 최소 허용 커널 버전을 정하고 정책을 활성화한다.",
-        })
-    elif policy["noncompliant_count"]:
-        items.append({
-            "type": "kernel_below_minimum",
-            "title": "최소 커널 버전 미달",
-            "count": policy["noncompliant_count"],
-            "count_label": "호스트",
-            "hosts": facts["noncompliant_hosts"],
-            "hosts_truncated": facts["noncompliant_hosts_truncated"],
-            "recommended_action": "대상 호스트의 실행 커널을 OS 별 최소 기준 이상으로 업데이트한다.",
-        })
+def listed(rows: Sequence[Any], describe: Callable[[Any], Any], *, shown: int = SHOWN, total: int | None = None) -> dict[str, Any]:
+    """전체 수와 앞의 shown 개. rows 가 이미 DB 에서 잘린 목록이면 전체 수를 total 로 준다."""
+    count, items = len(rows) if total is None else total, [describe(row) for row in rows[:shown]]
+    return {"count": count, "items": items, "truncated": count > len(items)}
 
-    if totals["reboot_required"]:
-        items.append({
-            "type": "reboot_required",
-            "title": "커널 적용을 위한 재부팅 필요",
-            "count": totals["reboot_required"],
-            "count_label": "호스트",
-            "hosts": facts["reboot_required_hosts"],
-            "hosts_truncated": facts["reboot_required_hosts_truncated"],
-            "recommended_action": "업무 영향을 조율한 뒤 대상 호스트를 재부팅하고 실행 커널을 확인한다.",
-        })
 
-    if totals["error"]:
-        items.append({
-            "type": "collection_error",
-            "title": "수집 오류",
-            "count": totals["error"],
-            "count_label": "호스트",
-            "hosts": facts["error_hosts"],
-            "hosts_truncated": facts["error_hosts_truncated"],
-            "recommended_action": "오류가 난 수집기와 에이전트 상태를 확인해 정상 수집을 복구한다.",
-        })
+def _columns(*names: str) -> Callable[[_Row], dict[str, Any]]:
+    return lambda row: {name: row[name] for name in names}
 
-    if totals["stale"]:
-        items.append({
-            "type": "stale_host",
-            "title": "수집이 끊긴 호스트",
-            "count": totals["stale"],
-            "count_label": "호스트",
-            "stale_after_hours": facts["stale_after_hours"],
-            "hosts": facts["stale_hosts"],
-            "hosts_truncated": facts["stale_hosts_truncated"],
-            "recommended_action": "호스트 가동 여부와 에이전트의 서버 연결 상태를 확인한다.",
-        })
 
-    network = facts["network"]
-    if network["ip_conflict_count"]:
-        items.append({
-            "type": "ip_conflict",
-            "title": "IP 중복 사용",
-            "count": network["ip_conflict_count"],
-            "count_label": "IP 주소",
-            "conflicts": network["ip_conflicts"],
-            "details_truncated": network["ip_conflicts_truncated"],
-            "recommended_action": "네트워크 할당 현황과 대조해 중복 IP 를 사용하는 호스트를 확인하고 할당을 바로잡는다.",
-        })
+def _team(host: _Row) -> str:
+    return host["tags"].get("team") or NO_TEAM
 
-    if network["notable_exposed_host_count"]:
-        items.append({
-            "type": "notable_port_exposure",
-            "title": "주의 포트 바인딩 확인 필요",
-            "count": network["notable_exposed_host_count"],
-            "count_label": "호스트",
-            "ports": network["notable_exposed_ports"],
-            "details_truncated": network["notable_exposed_port_count"] > len(network["notable_exposed_ports"]),
-            "note": network["note"],
-            "recommended_action": "서비스와 바인딩 주소를 확인하고 불필요한 리스너는 제한한다. 방화벽 규칙을 확인해 실제 외부 접근 가능 여부를 검증한다.",
-        })
 
-    selected = {"generated_at": facts["generated_at"], "action_items": items}
-    # 하한선 미달 호스트는 상세 근거로도 함께 보관해 리포트 이력을 검토하기 쉽게 한다.
-    for item in items:
-        if item["type"] == "kernel_below_minimum":
-            selected["noncompliant_hosts"] = item["hosts"]
-            selected["noncompliant_hosts_truncated"] = item["hosts_truncated"]
-            break
-    return selected
+def _server(host: _Row, *columns: str) -> dict[str, Any]:
+    return {"hostname": host["hostname"], "team": _team(host), **{name: host[name] for name in columns}}
+
+
+def _reasons(by_collector: Mapping[str, str]) -> dict[str, Any]:
+    return listed(sorted(by_collector.items()), lambda item: {"collector": item[0], "reason": item[1]}, shown=SHOWN_INSIDE)
+
+
+def _hostnames(rows: Sequence[_Row]) -> dict[str, Any]:
+    """서버마다 이름 하나. 이름이 같아도 host_id 가 다르면 다른 서버다."""
+    return listed(sorted({row["host_id"]: row["hostname"] for row in rows}.values()), str, shown=SHOWN_INSIDE)
+
+
+class ReportFacts:
+    def __init__(self, repo: InventoryRepository, load_policy: Callable[[], KernelPolicy], sections: Sequence[OverviewSection],
+                 clock: Callable[[], datetime], stale_after_hours: float):
+        """sections 는 개요 화면과 함께 쓰는 조각이다."""
+        self._repo, self._load_policy, self._sections = repo, load_policy, sections
+        self._clock, self._stale_after_hours = clock, stale_after_hours
+
+    def build(self) -> dict[str, Any]:
+        with self._repo.snapshot():  # 모으는 사이에 수집이 들어와도 한 리포트 안의 수가 서로 맞는다
+            return _cleaned(self._collect())
+
+    def _collect(self) -> dict[str, Any]:
+        now, policy = self._clock(), self._load_policy()
+        stale_before = normalize_ts(now - timedelta(hours=self._stale_after_hours))
+        hosts = sorted(self._repo.list_hosts(), key=itemgetter("hostname", "host_id"))
+        for host in hosts:
+            host["status"] = host_status(host, stale_before)
+            host["kernel_rule"], host["min_kernel"], host["compliant"] = policy.evaluate(host)
+        return {
+            "generated_at": normalize_ts(now), "stale_after_hours": self._stale_after_hours,
+            **Overview(self._sections, lambda: now).build(),
+            **self._collection(hosts, stale_before), **self._kernels(hosts, policy), **self._network(),
+            "confirmed_cves": self._vulnerabilities("confirmed"), "needs_review_cves": self._vulnerabilities("needs_review"),
+            **self._approvals(now), **self._distributions(hosts), "events": self._events(now),
+        }
+
+    def _collection(self, hosts: list[dict[str, Any]], stale_before: str) -> dict[str, Any]:
+        """자료를 얼마나 온전하게 받았는가."""
+        repo, outdated = self._repo, defaultdict(list)
+        for row in repo.outdated_sources(stale_before):
+            outdated[row["host_id"]].append(row)
+        return {
+            "host_count": len(hosts), "healthy_count": sum(host["status"] == "ok" for host in hosts),
+            "error_hosts": listed([host for host in hosts if host["status"] == "error"],
+                                  lambda host: {**_server(host), "collectors": _reasons(host["last_errors"])}),
+            "stale_hosts": listed([host for host in hosts if host["status"] == "stale"], lambda host: _server(host, "last_seen")),
+            "partial_hosts": listed([host for host in hosts if host["warnings"]],
+                                    lambda host: {**_server(host), "collectors": _reasons(host["warnings"])}),
+            "outdated_hosts": listed([host for host in hosts if host["host_id"] in outdated], lambda host: {
+                **_server(host), "collectors": listed(outdated[host["host_id"]], _columns("source", "last_success_at"), shown=SHOWN_INSIDE)}),
+            "clock_skew_hosts": listed([host for host in hosts if host["clock_skew_seconds"] is not None],
+                                       lambda host: _server(host, "clock_skew_seconds")),
+            "identity_conflict_hosts": listed([host for host in hosts if host["identity_conflict"]],
+                                              lambda host: {**_server(host), "hostnames": host["identity_conflict"]["hostnames"]}),
+            "hosts_without": {area: listed([host for host in hosts if host["host_id"] in without], _server) for area, without in (
+                ("software", repo.hosts_without("software.")), ("kernel", {host["host_id"] for host in hosts if host["running"] is None}),
+                ("addresses", repo.hosts_without("network.interfaces")), ("ports", repo.hosts_without("network.ports")))},
+        }
+
+    @staticmethod
+    def _kernels(hosts: list[dict[str, Any]], policy: KernelPolicy) -> dict[str, Any]:
+        """커널을 받지 못한 서버는 hosts_without 에만 센다. 개요와 커널 화면도 그 서버를 빼고 센다."""
+        known = [host for host in hosts if host["running"] is not None]
+        return {
+            "kernel_policy": {"active": policy.active, "rules": policy.to_dicts()},
+            "noncompliant_hosts": listed([host for host in known if host["compliant"] is False],
+                                         lambda host: _server(host, "os_name", "running", "min_kernel")),
+            "kernel_unjudged_hosts": listed([host for host in known if policy.active and host["compliant"] is None],
+                                            lambda host: _server(host, "os_name", "running", "kernel_rule")),
+            "reboot_required_hosts": listed([host for host in known if host["reboot_required"]],
+                                            lambda host: _server(host, "running", "latest_installed")),
+            "reboot_unknown_hosts": listed([host for host in known if host["reboot_required"] is None],
+                                           lambda host: _server(host, "running", "latest_installed")),
+        }
+
+    def _network(self) -> dict[str, Any]:
+        opened = defaultdict(list)
+        for row in self._repo.list_ports(ports=NOTABLE_PORTS):
+            if annotate_port(row)["notable"]:
+                opened[row["port"], row["proto"]].append(row)
+        ports = [{"proto": proto, "port": port, "service": service_name(port), "reason": notable_reason(proto, port), "hosts": _hostnames(rows)}
+                 for (port, proto), rows in sorted(opened.items(), key=itemgetter(0))]
+        return {
+            "ip_conflicts": listed(list(ip_conflicts(self._repo.list_ips()).items()), lambda item: {"ip": item[0], "hosts": _hostnames(item[1])}),
+            "notable_exposed_host_count": len({row["host_id"] for rows in opened.values() for row in rows}),
+            "notable_ports": listed(sorted(ports, key=lambda port: -port["hosts"]["count"]), dict),
+        }
+
+    def _vulnerabilities(self, status: str) -> dict[str, Any]:
+        total, rows = self._repo.list_vulnerabilities(impact_status=status, limit=SHOWN_CVES)
+        places = self._repo.vulnerable_places([row["cve_id"] for row in rows], SHOWN_INSIDE)
+
+        def describe(row: _Row) -> dict[str, Any]:
+            place = places[row["cve_id"]]
+            return {**_columns("cve_id", "description", "cvss_score", "cvss_severity", "malicious")(row),
+                    "kev": _columns("vendor", "product", "date_added", "due_date", "ransomware_use")(row) if row["date_added"] else None,
+                    "hosts": listed(place["hosts"], str, total=place["host_count"]),
+                    "products": listed(place["products"], dict, total=place["product_count"])}
+
+        return listed(rows, describe, total=total)
+
+    def _approvals(self, now: datetime) -> dict[str, Any]:
+        """승인 없이 쓰는 업무용 앱과 곧 끝나는 승인. 조회 권한으로 볼 수 없는 신청 번호와 신청자는 담지 않는다."""
+        at, until, anywhere = normalize_ts(now), normalize_ts(now + RENEWAL_WINDOW), {"host": None, "q": ""}
+        missing_count, missing = self._repo.unapproved_software(
+            at, category="business_app", source=None, **anywhere, sort="hosts", direction="desc").page(0, SHOWN)
+        ending_count, ending = self._repo.expiring_approvals(
+            at, until, host_ids=None, **anywhere, requester_id=None, include_request_state=False, sort="until", direction="asc").page(0, SHOWN)
+        return {"unapproved_software": listed(missing, _columns("source", "name", "version", "host_count"), total=missing_count),
+                "expiring_approvals": listed(ending, _columns("hostname", "source", "name", "version", "approval_until"), total=ending_count)}
+
+    def _distributions(self, hosts: list[dict[str, Any]]) -> dict[str, Any]:
+        """조치 항목은 아니지만 배경으로 볼 분포."""
+        by_team = defaultdict(list)
+        for host in hosts:
+            by_team[_team(host)].append(host)
+        teams = [{"team": team, "host_count": len(members), "stale_count": sum(host["status"] == "stale" for host in members),
+                  "error_count": sum(host["status"] == "error" for host in members),
+                  "noncompliant_count": sum(host["compliant"] is False for host in members),
+                  "reboot_required_count": sum(host["reboot_required"] is True for host in members),
+                  "reboot_unknown_count": sum(host["running"] is not None and host["reboot_required"] is None for host in members)}
+                 for team, members in by_team.items()]
+        systems = Counter(host["os_name"] or "(알 수 없음)" for host in hosts)
+        spread_count, spread = self._repo.package_version_spread(3, SHOWN)
+        return {
+            "teams": listed(sorted(teams, key=lambda team: (-team["noncompliant_count"], -team["host_count"], team["team"])), dict),
+            "systems": listed(sorted(systems.items(), key=lambda item: (-item[1], item[0])), lambda item: {"os_name": item[0], "host_count": item[1]}),
+            "running_kernels": listed(self._repo.kernel_distribution(), dict),
+            "version_spread": listed(spread, dict, total=spread_count),
+        }
+
+    def _events(self, now: datetime) -> dict[str, Any]:
+        since = normalize_ts(now - timedelta(days=_EVENT_DAYS))
+        counts = self._repo.count_events_by_type(since)
+        changes = self._repo.list_events(event_type="kernel_changed", since=since, limit=SHOWN)
+        return {"since_days": _EVENT_DAYS, "counts": counts,
+                "kernel_changes": listed(changes, _columns("hostname", "old_value", "new_value", "occurred_at"), total=counts.get("kernel_changed", 0))}

@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from swinventory.server.feeds.base import clean_text, dicts, strings
 from swinventory.server.feeds.fetcher import FeedError, JsonFetcher, PatientFetcher, Timer
-from swinventory.server.feeds.osv_assessment import Query
+from swinventory.server.feeds.osv_question import Query
 
 QUERY_URL = "https://api.osv.dev/v1/querybatch"
 ADVISORY_URL = "https://api.osv.dev/v1/vulns/"

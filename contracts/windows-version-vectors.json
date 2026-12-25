@@ -66,6 +66,18 @@
    "kernel": null
   },
   {
+   "name": "앞뒤 공백을 떼고 빈 값은 없는 것으로 본다",
+   "registry": {"CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0, "CurrentBuildNumber": " 22631 ", "UBR": " ", "ProductName": " Windows 10 Pro ", "DisplayVersion": " ", "ReleaseId": " 2009 "},
+   "os": {"name": "Windows 11 Pro", "version": "2009"},
+   "kernel": "10.0.22631"
+  },
+  {
+   "name": "값 이름의 대소문자를 가리지 않는다",
+   "registry": {"CURRENTMAJORVERSIONNUMBER": 10, "currentminorversionnumber": 0, "currentbuildnumber": "20348", "ubr": 2461, "productname": "Windows Server 2022 Standard", "displayversion": "21H2"},
+   "os": {"name": "Windows Server 2022 Standard", "version": "21H2"},
+   "kernel": "10.0.20348.2461"
+  },
+  {
    "name": "키가 없으면 둘 다 실패다",
    "registry": null,
    "os": null,

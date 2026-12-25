@@ -8,6 +8,8 @@ from typing import Callable, Iterator
 
 from fastapi import HTTPException
 
+from swinventory.server.auth import Sender
+
 AT_ONCE = 3              # 응답을 기다리다 끊고 다시 보낸 것까지는 받는다
 PER_HOUR = 300           # 서버는 한 시간에 한 번 보낸다. 오래 끊겼다 이어지면 보관하던 200건을 한꺼번에 보낸다
 MOST_VALUES = 2_000_000  # 모든 목록을 상한까지 채운 스냅샷이 105만 개다
@@ -28,7 +30,8 @@ def refuse_dense(body: bytes) -> None:
 class SenderLimits:
     """본문을 읽기 전에 차례를 준다. 읽고 푸는 메모리와 그 뒤에 쥐는 DB 연결이 모두 이 차례에 묶인다.
 
-    공용 토큰은 여러 서버가 함께 쓰므로 주소로 나누고, 한 주소 뒤에 서버가 몇 대인지 모르므로 횟수는 세지 않는다. 이벤트 루프에서만 부른다."""
+    서버 하나에 고정되지 않은 토큰은 여러 서버가 함께 쓰므로 주소로 나누고, 한 주소 뒤에 서버가 몇 대인지 모르므로 횟수는 세지 않는다.
+    이벤트 루프에서만 부른다."""
 
     def __init__(self, clock: Callable[[], datetime]):
         self._clock = clock
@@ -36,17 +39,18 @@ class SenderLimits:
         self._sent: dict[str, tuple[int, int]] = {}  # 토큰 → (세기 시작한 시각, 횟수). 시작한 순서로 놓인다
 
     @contextmanager
-    def turn(self, token_id: str | None, address: str) -> Iterator[None]:
-        sender = token_id or address
-        if self._running[sender] >= AT_ONCE:
+    def turn(self, sender: Sender, address: str) -> Iterator[None]:
+        token_id = sender.token_id if sender.host_id else None
+        place = token_id or address
+        if self._running[place] >= AT_ONCE:
             raise HTTPException(429, "이 서버가 먼저 보낸 스냅샷을 처리하고 있습니다. 잠시 뒤 다시 보내세요.", headers={"Retry-After": "30"})
         if token_id:
             self._count(token_id)
-        self._running[sender] += 1
+        self._running[place] += 1
         try:
             yield
         finally:
-            self._running[sender] -= 1
+            self._running[place] -= 1
             self._running += Counter()  # 0 이 된 것을 지운다
 
     def _count(self, token_id: str) -> None:

@@ -1,0 +1,353 @@
+"""사용자 관리: 임시 비밀번호 전달, 권한 변경과 요청 호스트 범위, 잠긴 계정, 로그인 끝내기와 다중 인증 초기화."""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from urllib.error import HTTPError
+
+import pytest
+from tests.server.access import PASSWORD, TEMPORARY
+from tests.ui.account_site import assert_usable, heading, phone, running_accounts
+from tests.ui.browser import choose_grid_option, expect, grid_trigger, hash_query, log_in, open_route
+from tests.ui.site import ADM, call, sign_in
+
+NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with running_accounts(tmp_path_factory.mktemp("users")) as running:
+        yield running
+
+
+def user_of(base: str, username: str) -> dict:
+    return next(user for user in call(base, "/v1/users") if user["username"] == username)
+
+
+def attempt(base: str, username: str, password: str, code: str | None = None) -> dict:
+    return call(base, "/v1/auth/login", method="POST", body={"username": username, "password": password, "code": code})
+
+
+def lock(base: str, username: str) -> None:
+    for _ in range(5):
+        with pytest.raises(HTTPError, match="401"):
+            attempt(base, username, "wrong battery staple horse")
+    with pytest.raises(HTTPError, match="429"):
+        attempt(base, username, PASSWORD)
+
+
+def works(base: str, token: str) -> bool:
+    try:
+        return bool(call(base, "/v1/auth/me", token))
+    except HTTPError as refused:
+        assert refused.code == 401
+        return False
+
+
+def row_of(page, username: str):
+    return page.locator("tbody tr").filter(has=page.get_by_text(username, exact=True))
+
+
+def dialog(page):
+    return page.get_by_role("dialog")
+
+
+def handed_over(page) -> str:
+    """창에 보인, 본인에게 전할 임시 비밀번호."""
+    return dialog(page).locator("dt:text-is('임시 비밀번호') + dd").inner_text()
+
+
+def edit(page, username: str) -> None:
+    row_of(page, username).get_by_role("button", name="권한·계정 변경").click()
+
+
+# --- 임시 비밀번호 ---
+
+@pytest.mark.parametrize("width, scheme", [(1360, "light"), (390, "dark")])
+def test_a_new_user_starts_with_a_password_the_admin_can_hand_over(server, make_page, width, scheme):
+    username = "n" * 58 + str(width)                                       # 가장 긴 ID 는 64자다
+    page = make_page(width=width, scheme=scheme)
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    offered = dialog(page).get_by_label("임시 비밀번호")
+    first = offered.input_value()
+    assert_usable(page)
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="사용자 추가").click()
+    assert re.fullmatch(r"([a-z2-9]{4}-){3}[a-z2-9]{4}", offered.input_value()) and offered.input_value() != first
+    dialog(page).get_by_label("새 사용자 ID").fill(username)
+    password = offered.input_value()
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+
+    expect(dialog(page)).to_contain_text("임시 비밀번호는 지금만 볼 수 있습니다.")
+    expect(dialog(page)).to_contain_text("로그인하면 새 비밀번호부터 정하게 됩니다.")
+    expect(dialog(page)).to_contain_text(username)
+    assert handed_over(page) == password
+    expect(dialog(page).get_by_role("button", name="ID와 임시 비밀번호 복사")).to_be_focused()
+    assert_usable(page)
+    dialog(page).get_by_role("button", name="닫기").click()
+    expect(row_of(page, username)).to_contain_text("임시 비밀번호")
+    assert password not in page.content()
+    assert_usable(page)
+    assert page.problems == []
+
+    theirs = make_page(token=None)
+    theirs.goto(server.base + "/")
+    log_in(theirs, username, password)
+    expect(heading(theirs, "새 비밀번호 정하기")).to_be_visible()
+
+
+def test_the_admin_may_choose_the_password(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("chosen-one")
+    dialog(page).get_by_label("임시 비밀번호").fill("password-123456")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page).get_by_role("alert")).to_contain_text("쉽게 맞힐 수 있는")
+    expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value("chosen-one")
+    dialog(page).get_by_label("임시 비밀번호").fill(TEMPORARY)
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
+    assert handed_over(page) == TEMPORARY
+
+
+def test_an_unfinished_new_user_survives_a_visit_elsewhere_without_the_password(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    create = page.get_by_role("button", name="사용자 추가")
+    create.click()
+    dialog(page).get_by_label("새 사용자 ID").fill("draft-user")
+    dialog(page).get_by_label("초기 권한").select_option("admin")
+    dialog(page).get_by_label("임시 비밀번호").fill("private-password-1234")
+    page.evaluate("() => { location.hash = '#/kernels'; }")
+    expect(heading(page, "커널 버전")).to_be_visible()
+    page.evaluate("() => { location.hash = '#/users'; }")
+    create.click()
+    expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value("draft-user")
+    expect(dialog(page).get_by_label("초기 권한")).to_have_value("admin")
+    assert "private-password-1234" not in dialog(page).get_by_label("임시 비밀번호").input_value()
+    assert "private-password-1234" not in str(page.evaluate("() => ({...sessionStorage, ...localStorage})"))
+    page.keyboard.press("Escape")
+    expect(dialog(page)).to_have_count(0)
+    expect(create).to_be_focused()
+    create.click()
+    expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value("")
+    expect(dialog(page).get_by_label("초기 권한")).to_have_value("read")
+
+
+@pytest.mark.parametrize("refuse, words", [
+    (lambda route: route.fulfill(status=409, json={"detail": "이미 사용 중인 ID입니다."}), "이미 사용 중인 ID입니다."),
+    (lambda route: route.fulfill(status=503, json={"detail": "지금은 저장할 수 없습니다. 잠시 뒤 다시 시도하세요."}), "잠시 뒤 다시 시도하세요."),
+    (lambda route: route.abort(), NET_DOWN),
+], ids=["taken", "unavailable", "unreachable"])
+def test_a_refused_change_keeps_what_was_typed(server, make_page, request, refuse, words):
+    username = f"again-{request.node.callspec.id}"
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill(username)
+    password = dialog(page).get_by_label("임시 비밀번호").input_value()
+    page.route("**/v1/users", lambda route: refuse(route) if route.request.method == "POST" else route.fallback())
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page).get_by_role("alert")).to_contain_text(words)
+    expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value(username)
+    expect(dialog(page).get_by_label("임시 비밀번호")).to_have_value(password)
+    page.unroute("**/v1/users")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
+    assert handed_over(page) == password
+
+
+def test_a_password_that_was_set_is_shown_even_if_the_list_cannot_be_read_again(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("no-refresh")
+    page.route("**/v1/users", lambda route: route.abort() if route.request.method == "GET" else route.fallback())
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
+    assert attempt(server.base, "no-refresh", handed_over(page))["pending"] == "password_change_required"
+    dialog(page).get_by_role("button", name="닫기").click()
+    expect(page.locator(".feedback")).to_have_text(re.compile(r"^목록을 새로 불러오지 못했습니다: 서버에 연결할 수 없습니다"))
+
+
+# --- 잠긴 계정 ---
+
+def test_a_locked_account_is_shown_with_the_way_to_open_it(server, make_page):
+    sign_in(server.base, "forgetful", "read")
+    lock(server.base, "forgetful")
+    until = datetime.fromtimestamp(user_of(server.base, "forgetful")["locked_until"]).strftime("%H:%M")
+    page = make_page(width=390)
+    open_route(page, server.base, "#/users?state=locked")
+    expect(page.locator("tbody tr")).to_have_count(1)
+    expect(row_of(page, "forgetful")).to_contain_text(f"잠김 · {until}까지")
+    expect(page.locator(".notice")).to_contain_text("비밀번호를 초기화하면 바로 풀립니다.")
+    assert_usable(page)
+    edit(page, "forgetful")
+    expect(dialog(page)).to_contain_text(f"{until}까지 로그인이 막혀 있습니다.")
+    save = dialog(page).get_by_role("button", name="변경 적용")
+    expect(save).to_be_disabled()
+    dialog(page).get_by_label("비밀번호 초기화").check()
+    assert_usable(page)
+    save.click()
+    expect(dialog(page)).to_contain_text("로그인 제한도 풀렸습니다.")
+    password = handed_over(page)
+    dialog(page).get_by_role("button", name="닫기").click()
+    expect(page.locator("tbody tr")).to_have_count(0)
+    expect(page.locator(".notice")).to_have_count(0)
+    assert attempt(server.base, "forgetful", password)["pending"] == "password_change_required"
+
+
+# --- 권한과 요청 호스트 범위 ---
+
+def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
+    admin = sign_in(site.base, "scope-admin", "admin")
+    reader = sign_in(site.base, "future-requester", "read")
+    page = make_page(token=admin, width=390)
+    open_route(page, site.base, "#/users?q=future-requester")
+    edit(page, "future-requester")
+    dialog(page).get_by_label("사용자 권한").select_option("request")
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    expect(dialog(page)).to_contain_text("요청자는 지정한 호스트만 볼 수 있습니다.")
+    assert_usable(page)
+    dialog(page).get_by_role("button", name="요청 호스트 범위 지정").click()
+    expect(dialog(page).get_by_role("heading", name="future-requester · 요청 호스트 범위")).to_be_visible()
+    host = call(site.base, "/v1/hosts")[0]
+    dialog(page).get_by_label("호스트 범위 검색").fill(host["host_id"])
+    dialog(page).get_by_role("checkbox").check()
+    dialog(page).get_by_role("button", name="범위 저장").click()
+    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    expect(row_of(page, "future-requester")).to_contain_text("요청자")
+    assert not works(site.base, reader)
+    theirs = attempt(site.base, "future-requester", PASSWORD)["access_token"]
+    assert [row["host_id"] for row in call(site.base, "/v1/hosts", theirs)] == [host["host_id"]]
+
+    edit(page, "future-requester")
+    dialog(page).get_by_label("사용자 권한").select_option("read")
+    expect(dialog(page)).to_contain_text("지정한 호스트 범위도 비워집니다.")
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    expect(dialog(page)).to_have_count(0)
+    expect(row_of(page, "future-requester")).to_contain_text("조회")
+    assert page.problems == []
+
+
+def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("scopeless")
+    dialog(page).get_by_label("초기 권한").select_option("request")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page)).to_contain_text("개인 관리자 계정으로 로그인하면 범위를 지정할 수 있습니다.")
+    expect(dialog(page).get_by_role("button", name="요청 호스트 범위 지정")).to_have_count(0)
+    assert handed_over(page)
+
+
+def test_cancelling_changes_nothing_and_the_search_stays(server, make_page):
+    sign_in(server.base, "stay-active", "read")
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_label("사용자 검색").fill("STAY-active")
+    save = dialog(page).get_by_role("button", name="변경 적용")
+    edit(page, "stay-active")
+    expect(save).to_be_disabled()
+    dialog(page).get_by_label("계정 활성").uncheck()
+    expect(save).to_be_enabled()
+    dialog(page).get_by_role("button", name="취소").click()
+    expect(dialog(page)).to_have_count(0)
+    assert user_of(server.base, "stay-active")["active"]
+    edit(page, "stay-active")
+    dialog(page).get_by_label("계정 활성").uncheck()
+    save.click()
+    expect(dialog(page)).to_have_count(0)
+    expect(row_of(page, "stay-active")).to_contain_text("비활성")
+    expect(page.locator(".feedback")).to_contain_text("stay-active 계정을 변경했습니다.")
+    expect(page.get_by_label("사용자 검색")).to_have_value("STAY-active")
+    choose_grid_option(page, "계정 상태", "비활성")
+    assert hash_query(page) == {"q": ["STAY-active"], "state": ["inactive"]}
+    page.reload()
+    expect(grid_trigger(page, "계정 상태", "비활성")).to_be_visible()
+    expect(page.locator("tbody tr")).to_have_count(1)
+
+
+# --- 본인 ---
+
+def test_my_own_row_leads_to_my_account(server, make_page):
+    page = make_page(token=sign_in(server.base, "self-admin", "admin"))
+    open_route(page, server.base, "#/users?q=self-admin")
+    mine = row_of(page, "self-admin")
+    expect(mine.get_by_role("button")).to_have_text(["권한·계정 변경"])
+    edit(page, "self-admin")
+    expect(dialog(page)).to_contain_text("본인 계정입니다.")
+    expect(dialog(page).get_by_label("비밀번호 초기화")).to_have_count(0)
+    dialog(page).get_by_role("link", name="내 계정").click()
+    expect(heading(page, "내 계정")).to_be_visible()
+    expect(dialog(page)).to_have_count(0)
+
+
+# --- 로그인 끝내기와 다중 인증 초기화 ---
+
+def test_an_admin_can_end_logins_and_reset_a_lost_device(server, make_page):
+    token = sign_in(server.base, "lost-phone", "read")
+    secret = call(server.base, "/v1/auth/mfa/setup", token, "POST", {"password": PASSWORD})["secret"]
+    call(server.base, "/v1/auth/mfa/enable", token, "POST", {"code": phone(secret).code()})
+    page = make_page(width=390)
+    open_route(page, server.base, "#/users?q=lost-phone")
+    row = row_of(page, "lost-phone")
+    row.get_by_role("button", name="로그인 끝내기").click()
+    expect(dialog(page)).to_contain_text("API 토큰은 그대로입니다.")
+    assert_usable(page)
+    assert works(server.base, token)
+    dialog(page).get_by_role("button", name="로그인 끝내기").click()
+    expect(page.locator(".feedback")).to_contain_text("lost-phone 사용자의 로그인 1개를 끝냈습니다.")
+    assert not works(server.base, token)
+
+    expect(row).to_contain_text("켜짐")
+    row.get_by_role("button", name="다중 인증 초기화").click()
+    expect(dialog(page)).to_contain_text("본인이 요청한 것이 맞는지 먼저 확인하세요.")
+    assert_usable(page)
+    dialog(page).get_by_role("button", name="다중 인증 초기화").click()
+    expect(row).to_contain_text("꺼짐")
+    expect(row.get_by_role("button", name="다중 인증 초기화")).to_have_count(0)
+    assert attempt(server.base, "lost-phone", PASSWORD)["pending"] is None
+    assert page.problems == []
+
+
+def test_an_api_token_sees_why_account_changes_are_off(server, make_page):
+    owner = sign_in(server.base, "token-admin", "admin")
+    call(server.base, "/v1/users", method="POST", body={"username": "someone-else", "password": TEMPORARY, "role": "read"})
+    issued = call(server.base, "/v1/tokens", owner, "POST", {
+        "name": "ops", "role": "admin", "user_id": call(server.base, "/v1/auth/me", owner)["user_id"], "expires_hours": 1})
+    page = make_page(token=issued["access_token"])
+    open_route(page, server.base, "#/users?q=someone-else")
+    reason = "API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요."
+    for button in (page.get_by_role("button", name="사용자 추가"), row_of(page, "someone-else").get_by_role("button", name="권한·계정 변경")):
+        expect(button).to_be_disabled()
+        expect(button).to_have_attribute("title", reason)
+    expect(page.locator("#app")).to_contain_text(reason)
+    row_of(page, "someone-else").get_by_role("button", name="로그인 끝내기").click()
+    dialog(page).get_by_role("button", name="로그인 끝내기").click()
+    expect(page.locator(".feedback")).to_contain_text("로그인한 곳이 없었습니다.")
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("role, words", [("read", "관리자 권한으로 로그인해야 합니다"), ("request", "요청자 계정으로 볼 수 없는 화면입니다.")])
+def test_others_are_told_that_it_is_for_admins(server, make_page, role, words):
+    page = make_page(token=sign_in(server.base, f"curious-{role}", role))
+    page.goto(server.base + "/#/users")
+    expect(page.locator("#app")).to_contain_text(words)
+    assert page.problems == []
+
+
+def test_an_admin_whose_login_ended_meanwhile_is_asked_to_sign_in_again(server, make_page):
+    page = make_page(token=sign_in(server.base, "ended-admin", "admin"))
+    server.invite("bystander")
+    open_route(page, server.base, "#/users?q=bystander")
+    edit(page, "bystander")
+    dialog(page).get_by_label("사용자 권한").select_option("admin")
+    call(server.base, f"/v1/users/{user_of(server.base, 'ended-admin')['id']}/sessions", ADM, "DELETE")
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    expect(heading(page, "로그인")).to_be_visible()
+    expect(dialog(page)).to_have_count(0)
+    assert user_of(server.base, "bystander")["role"] == "read"

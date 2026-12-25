@@ -45,7 +45,11 @@ internal sealed class ServerTrust
         if (errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch)) reasons.Add($"인증서의 이름이 서버 주소와 다릅니다({certificate?.Subject})");
         foreach (var problem in chain?.ChainStatus ?? Array.Empty<X509ChainStatus>())
         {
-            var culprit = chain!.ChainElements.FirstOrDefault(e => e.ChainElementStatus.Any(s => s.Status == problem.Status))?.Certificate ?? certificate;
+            // Windows 는 끊긴 사슬을 인증서마다가 아니라 사슬 전체의 상태로만 알린다. 끊긴 곳은 마지막 인증서의 발급자다
+            var element = problem.Status == X509ChainStatusFlags.PartialChain
+                ? chain!.ChainElements.LastOrDefault()
+                : chain!.ChainElements.FirstOrDefault(e => e.ChainElementStatus.Any(s => s.Status == problem.Status));
+            var culprit = element?.Certificate ?? certificate;
             reasons.Add(problem.Status switch
             {
                 X509ChainStatusFlags.NotTimeValid => $"인증서의 유효 기간이 아닙니다({culprit?.Subject}, {culprit?.NotBefore:yyyy-MM-dd} ~ {culprit?.NotAfter:yyyy-MM-dd})",

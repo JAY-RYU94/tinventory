@@ -1,0 +1,311 @@
+"""승인 현황: 승인 없이 쓰는 소프트웨어와 곧 끝나는 승인을 모든 호스트에서 찾고, 거기서 신청·사전 허용·분류로 이어지는가."""
+from __future__ import annotations
+
+import csv
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from tests.server.approvals import product
+from tests.server.conftest import dpkg
+from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
+from tests.ui.browser import choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.site import serving
+
+UNAPPROVED, EXPIRING = "#/business-apps/unapproved", "#/business-apps/expiring"
+DESK, NOTES = product("CorpDesk"), product("CorpNotes", "2.0")
+TOOLS = 55
+UNCLASSIFIED, BUSINESS = TOOLS + 6, 3
+
+
+@pytest.fixture(scope="module")
+def office(tmp_path_factory):
+    """CorpDesk 는 app1(kim, 10일 남음)·app2(kim, 20일 남음, 갱신 신청 중)에서, CorpNotes 는 app1(lee, 5일 남음)·app2(200일 남음)에서 승인됐다.
+    app3 에는 둘 다 승인 없이 있다. win1 에는 분류하지 않은 앱이 두 쪽을 채우고, 그 가운데 tool-54 만 win2 에도 있다.
+    tool-00 은 출처가 다른 것이 app3 에, 버전이 다른 것이 win2 에 있다."""
+    site = past_office(tmp_path_factory.mktemp("office"), days_ago=40)
+    site.approved("kim", "app1", DESK, days=50.5)
+    site.approved("kim", "app2", DESK, days=60.5)
+    site.approved("lee", "app1", NOTES, days=45.5)
+    site.approved("kim", "app2", NOTES, days=240)
+    catch_up(site)
+    site.install("app3", dpkg("CorpDesk", "1.0"), dpkg("CorpNotes", "2.0"), dpkg("CorpDraw", "3.0"), dpkg("CorpCalc", "1.0"), dpkg("CorpPaint", "1.0"),
+                 unclassified("tool-00", source="dpkg"))
+    for name, category in (("CorpDraw", "business_app"), ("CorpCalc", "business_app"), ("CorpPaint", "business_app"), ("CorpPaint", "needs_review")):
+        site.classify(name, category)
+    assert site.post("alice", "/v1/software-preapprovals", product("CorpDraw", "3.0")).status_code == 201
+    tools = [unclassified(f"tool-{number:02d}") for number in range(TOOLS)]
+    site.install("win1", *tools, unclassified(HTML), unclassified(QUOTED), unclassified(LONG, "9" * 250), sources=("win_registry",))
+    site.install("win2", tools[-1], unclassified("tool-00", "2.0"), sources=("win_registry",))
+    asset = {"asset_no": "IT-0003", "kind": "virtual", "host_id": "app3", "primary_owner": "홍길동", "secondary_owner": "김부관"}
+    assert site.post("alice", "/v1/assets", asset).status_code == 201
+    site.requested("kim", "app2", DESK)
+    with serving(site.client.app) as site.base:
+        yield site
+
+
+def rows(page, table: str):
+    return page.get_by_role("region", name=table, exact=True).locator("tbody > tr:not(.expanded-detail-row)")
+
+
+def unapproved(page):
+    return rows(page, "승인 없이 쓰는 소프트웨어 집계")
+
+
+def expiring(page):
+    return rows(page, "곧 끝나는 승인 목록")
+
+
+def total(page):
+    return page.locator(".grid-toolbar-count").first
+
+
+def expand(page, name: str, version: str = "1.0"):
+    """소프트웨어 한 줄을 펼쳐 나온 설치 호스트의 행들"""
+    unapproved(page).get_by_role("button", name=name, exact=True).click()
+    return rows(page, f"{name} {version} 설치 호스트")
+
+
+def test_a_reader_finds_every_host_that_uses_software_without_an_approval(office, make_page):
+    page = make_page(token(office, "read"))
+    open_route(page, office.base, f"{UNAPPROVED}?category=business_app")
+    expect(unapproved(page).locator("td:first-child")).to_have_text(["CorpCalc", "CorpDesk", "CorpNotes"])       # 사전 허용한 CorpDraw 는 없다
+    expect(unapproved(page).nth(1).locator("td")).to_have_text(["CorpDesk", "1.0", "dpkg · amd64", "Example", "업무용 앱", "1"])
+    hosts = expand(page, "CorpDesk")
+    expect(hosts.locator("td")).to_have_text(["app3.example", "IT-0003", "정홍길동부김부관"])
+    expect(hosts.get_by_role("link", name="app3.example")).to_have_attribute("href", "#/hosts/app3")
+    expect(page.locator("#app").get_by_role("button", name=re.compile("사전 허용|분류 편집"))).to_have_count(0)  # 조회 역할이 할 수 없는 일은 보이지 않는다
+    assert page.problems == []
+
+
+def test_unapproved_software_is_filtered_and_exported_as_shown(office, make_page):
+    page = make_page(token(office, "read"))
+    open_route(page, office.base, UNAPPROVED)
+    expect(total(page)).to_have_text(f"{UNCLASSIFIED + BUSINESS}개")
+    choose_grid_option(page, "분류 필터", "분류 확인 필요")
+    expect(total(page)).to_have_text(f"{UNCLASSIFIED}개")
+    choose_grid_option(page, "서버 필터", "win2.example")
+    settle(page)
+    page.get_by_role("searchbox", name="승인 없이 쓰는 소프트웨어 검색").fill(f"tool-{TOOLS - 1}")
+    expect(unapproved(page).locator("td")).to_have_text([f"tool-{TOOLS - 1}", "1.0", "win_registry · x64", "미기록", "분류 확인 필요", "1"])
+    expect(expand(page, f"tool-{TOOLS - 1}").locator("td:first-child")).to_have_text(["win2.example"])           # 고른 서버만 펼친다
+    assert hash_query(page) == {"category": ["needs_review"], "host": ["win2"], "q": [f"tool-{TOOLS - 1}"]}
+    for button, filename, column, value in (("CSV 내보내기", "unapproved-software.csv", "host_count", "1"),
+                                            ("호스트별 CSV", "unapproved-software-hosts.csv", "hostname", "win2.example")):
+        with page.expect_download() as saved:
+            page.get_by_role("button", name=button).click()
+        assert saved.value.suggested_filename == filename
+        [row] = csv.DictReader(Path(saved.value.path()).read_text(encoding="utf-8-sig").splitlines())           # 화면의 조건과 같은 한 줄
+        assert (row["name"], row[column]) == (f"tool-{TOOLS - 1}", value)
+
+
+def test_the_same_name_from_another_source_or_version_lists_its_own_hosts(office, make_page):
+    page = make_page(token(office, "read"))
+    open_route(page, office.base, f"{UNAPPROVED}?q=tool-00")
+    expect(unapproved(page).locator("td:nth-child(3)")).to_have_text(["dpkg · x64", "win_registry · x64", "win_registry · x64"])
+    expect(unapproved(page).locator("td:nth-child(2)")).to_have_text(["1.0", "1.0", "2.0"])
+    for toggle, host in zip(unapproved(page).get_by_role("button").all(), ("app3.example", "win1.example", "win2.example")):
+        toggle.click()
+        expect(page.locator(".expanded-detail-row tbody td:first-child")).to_have_text([host])
+        toggle.click()
+
+
+def test_sorting_unapproved_software_covers_every_page(office, make_page):
+    page = make_page(token(office, "read"))
+    open_route(page, office.base, f"{UNAPPROVED}?category=needs_review")
+    expect(unapproved(page)).to_have_count(50)
+    choose_grid_option(page, "표 정렬 기준", "호스트 수 ↓")
+    expect(unapproved(page).first).to_contain_text(f"tool-{TOOLS - 1}")                                         # 이름순으로는 둘째 쪽에 있다
+    page.get_by_role("button", name="다음", exact=True).click()
+    expect(unapproved(page)).to_have_count(UNCLASSIFIED - 50)
+    asked = {"category": ["needs_review"], "sort": ["hosts"], "direction": ["desc"], "page": ["2"]}
+    assert hash_query(page) == asked
+    page.reload()
+    expect(unapproved(page)).to_have_count(UNCLASSIFIED - 50)
+    expect(grid_trigger(page, "표 정렬 기준", "호스트 수 ↓")).to_be_visible()
+
+
+def test_an_administrator_goes_on_to_request_the_software_on_that_host(office, make_page):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, UNAPPROVED)
+    expand(page, "CorpNotes", "2.0").get_by_role("link", name="app3.example에서 CorpNotes 2.0 승인 신청").click()
+    expect(page.get_by_role("heading", name="app3.example")).to_be_visible()
+    shown = page.locator(".software-table tbody tr")
+    expect(shown).to_have_count(1)
+    shown.get_by_role("checkbox", name="CorpNotes 2.0 선택", exact=True).check()
+    page.get_by_role("button", name="선택 항목 승인 요청").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("요청 사유").fill("회의록 작성에 필요합니다.")
+    dialog.get_by_role("button", name="승인 요청 제출").click()
+    expect(page.locator(".batch-item-table")).to_contain_text("CorpNotes")
+    assert page.problems == []
+
+
+def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, f"{UNAPPROVED}?q=CorpCalc")
+    page.get_by_role("button", name="CorpCalc 1.0 사전 허용", exact=True).click()
+    dialog = page.get_by_role("dialog", name="중앙 사전 허용 등록")
+    for label, value in (("패키지명", "CorpCalc"), ("출처", "dpkg"), ("아키텍처", "amd64"), ("버전", "1.0")):
+        expect(dialog.get_by_label(label, exact=True)).to_have_value(value)
+    dialog.get_by_role("button", name="사전 허용 등록").click()
+    expect(page.locator(".empty")).to_have_text("조건에 맞는 소프트웨어가 없습니다.")
+    expect(page.locator(".feedback")).to_contain_text("CorpCalc 1.0을(를) 모든 호스트에 허용했습니다.")
+    assert hash_query(page) == {"q": ["CorpCalc"]}
+
+
+def test_an_unclassified_app_is_classified_in_place(office, make_page):
+    """이미 분류한 적이 있는 제품도 저장된다. 창을 열 때 읽은 개정을 보내지 않으면 서버가 충돌로 거절한다."""
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, f"{UNAPPROVED}?q=CorpPaint")
+    expect(unapproved(page).locator("td").nth(4)).to_have_text("분류 확인 필요")
+    page.get_by_role("button", name="CorpPaint 분류 편집", exact=True).click()
+    dialog = page.get_by_role("dialog", name="CorpPaint 분류")
+    expect(dialog.get_by_label("관리자 분류 근거")).to_have_value("제품과 사용 범위를 확인했습니다.")
+    expect(dialog).to_contain_text("최근 변경 alice")
+    dialog.get_by_label("분류", exact=True).select_option("업무용 앱")
+    dialog.get_by_role("button", name="분류 저장").click()
+    expect(dialog).to_have_count(0)
+    expect(unapproved(page).locator("td").nth(4)).to_have_text("업무용 앱")
+
+
+def test_a_shared_administrator_token_is_told_why_it_cannot_preapprove(office, make_page):
+    page = make_page(token(office, "admin"))
+    open_route(page, office.base, f"{UNAPPROVED}?q=CorpDesk")
+    expect(page.locator("#app").get_by_role("button", name=re.compile("사전 허용|분류 편집"))).to_have_count(0)
+    expect(page.locator("#app")).to_contain_text("사전 허용과 분류는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")
+    expect(expand(page, "CorpDesk").get_by_role("link", name=re.compile("승인 신청$"))).to_have_count(1)          # 신청은 공용 토큰으로도 할 수 있다
+
+
+def test_a_requester_opens_only_the_two_lists_limited_to_assigned_hosts(office, make_page):
+    page = make_page(token(office, "kim"))
+    open_route(page, office.base, "#/sw-requests")
+    page.get_by_role("link", name="곧 끝나는 승인", exact=True).click()
+    settle(page)
+    tabs = page.get_by_role("navigation", name="업무용 앱 보기")
+    expect(tabs.get_by_role("link")).to_have_text(["곧 끝나는 승인", "중앙 허용 목록"])
+    expect(tabs.locator("[aria-current=page]")).to_have_text("곧 끝나는 승인")
+    expect(page.get_by_role("link", name="← SW 사용 승인")).to_have_attribute("href", "#/sw-requests")
+    page.goto(fresh_url(office.base, UNAPPROVED))
+    expect(page.locator("#app").get_by_role("alert")).to_contain_text("요청자 계정으로 볼 수 없는 화면입니다")
+
+
+def test_the_soonest_ending_approvals_come_first_and_show_what_to_do(office, make_page):
+    page = make_page(token(office, "alice"), timezone_id="Asia/Seoul")
+    open_route(page, office.base, EXPIRING)
+    expect(expiring(page).locator("td:first-child")).to_have_text(["app1.example", "app1.example", "app2.example"])
+    expect(expiring(page).locator("td:nth-child(2)")).to_contain_text(["CorpNotes", "CorpDesk", "CorpDesk"])
+    ends = expiring(page).locator("td:nth-child(4)")
+    expect(ends).to_contain_text(["5일 남음", "10일 남음", "20일 남음"])
+    until = office.get("alice", "/v1/software-approvals/expiring")["items"][0]["approval_until"]
+    shown = datetime.fromisoformat(until).astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")
+    expect(ends.nth(0).locator("time")).to_have_text(shown)
+    actions = expiring(page).locator("td:last-child")
+    expect(actions.nth(0).get_by_role("link")).to_have_text(["갱신 신청"])
+    expect(actions.nth(2).get_by_role("link")).to_have_text([re.compile(r"^접수 · SW-\d{6}$")])                  # 이미 신청한 것은 다시 신청하지 않는다
+    actions.nth(2).get_by_role("link").click()
+    expect(page.locator(".batch-item-table")).to_contain_text("CorpDesk")
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("later, left", [(5, "하루 안에 끝남"), (6, "끝남")])
+def test_an_approval_that_is_about_to_end_does_not_show_zero_days(office, make_page, later, left):
+    page = make_page(token(office, "read"))
+    page.clock.set_fixed_time(datetime.now(timezone.utc) + timedelta(days=later))                               # 서버의 시각은 그대로다
+    open_route(page, office.base, EXPIRING)
+    expect(expiring(page).first.locator("td:nth-child(4) .batch-item-sub")).to_have_text(left)
+
+
+def test_a_requester_sees_only_the_state_of_their_own_request(office, make_page):
+    """lee 가 신청한 CorpNotes 도 kim 의 호스트에 있어 목록에 나오지만, 누가 어떻게 신청했는지는 보이지 않는다."""
+    page = make_page(token(office, "kim"))
+    open_route(page, office.base, EXPIRING)
+    expect(expiring(page)).to_have_count(3)
+    expect(expiring(page).nth(0).locator("td:last-child")).to_have_text("갱신 신청")
+    expect(expiring(page).nth(2).locator("td:last-child")).to_have_text(re.compile("^접수 · SW-"))
+    expect(page.locator("#app").get_by_role("link", name="IT-0003")).to_have_count(0)
+    page = make_page(token(office, "lee"))
+    open_route(page, office.base, EXPIRING)
+    expect(expiring(page).locator("td:first-child")).to_have_text(["app1.example", "app1.example"])
+
+
+def test_a_reader_sees_when_approvals_end_but_no_request_controls(office, make_page):
+    page = make_page(token(office, "read"))
+    open_route(page, office.base, EXPIRING)
+    expect(expiring(page)).to_have_count(3)
+    expect(page.get_by_role("columnheader")).to_have_text(["호스트", "소프트웨어", "버전", "승인 만료", "담당자(정/부)"])
+    expect(page.get_by_role("link", name=re.compile("갱신 신청"))).to_have_count(0)
+
+
+def test_expiring_approvals_are_filtered_sorted_and_exported_as_shown(office, make_page):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, EXPIRING)
+    choose_grid_option(page, "기간 필터", "14일 안")
+    expect(expiring(page)).to_have_count(2)
+    choose_grid_option(page, "표 정렬 기준", "소프트웨어 ↑")
+    expect(expiring(page).locator("td:nth-child(2)")).to_contain_text(["CorpDesk", "CorpNotes"])
+    page.get_by_role("searchbox", name="곧 끝나는 승인 검색").fill("notes")
+    expect(expiring(page)).to_have_count(1)
+    asked = {"days": ["14"], "sort": ["name"], "direction": ["asc"], "q": ["notes"]}
+    assert hash_query(page) == asked
+    assert csv_query(page) == {**asked, "format": ["csv"]}
+    page.reload()
+    expect(expiring(page)).to_have_count(1)
+    expect(grid_trigger(page, "기간 필터", "14일 안")).to_be_visible()
+
+
+@pytest.mark.parametrize("address, chosen", [
+    *((f"{EXPIRING}?{query}", ("기간 필터", "30일 안")) for query in ("days=0", "days=abc", "days=3650", "sort=owner&direction=desc")),
+    (f"{UNAPPROVED}?category=os_package&q=Corp", ("분류 필터", "모든 분류")), ("#/business-apps?category=nope&q=Corp", ("업무용 앱 분류", "모든 분류"))])
+def test_an_address_with_an_unknown_filter_or_order_opens_the_usual_list(office, make_page, address, chosen):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, address)
+    expect(page.locator(".data-grid tbody tr").first).to_be_visible()
+    expect(grid_trigger(page, *chosen)).to_be_visible()
+
+
+def test_the_renewal_link_leads_to_a_request_that_can_be_sent(office, make_page):
+    page = make_page(token(office, "kim"))
+    open_route(page, office.base, EXPIRING)
+    page.get_by_role("link", name="app1.example CorpDesk 1.0 갱신 신청", exact=True).click()
+    expect(page.get_by_role("heading", name="app1.example")).to_be_visible()
+    chosen = page.get_by_role("checkbox", name="CorpDesk 1.0 선택", exact=True)
+    expect(page.locator(".software-table tbody tr")).to_have_count(1)
+    expect(chosen).to_be_enabled()
+
+
+@pytest.mark.parametrize("width", [1360, 390])
+def test_hostile_names_stay_inside_their_cells(office, make_page, width):
+    page = make_page(token(office, "alice"), width=width)
+    open_route(page, office.base, f"{UNAPPROVED}?host=win1&sort=name&direction=desc")
+    for name in (LONG, HTML, QUOTED):
+        page.get_by_role("searchbox", name="승인 없이 쓰는 소프트웨어 검색").fill(name[:200])
+        expect(unapproved(page)).to_have_count(1)
+        hosts = expand(page, name, "9" * 250 if name == LONG else "1.0")
+        expect(hosts).to_have_count(1)
+        assert spilled_cells(page) == []
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator("#app img").count() == 0 and page.problems == []
+
+
+@pytest.mark.parametrize("route, path, title", [(UNAPPROVED, "**/software-approvals/unapproved?*", "승인 없이 쓰는 소프트웨어"),
+                                                (EXPIRING, "**/software-approvals/expiring?*", "곧 끝나는 승인")])
+def test_a_list_that_fails_while_refreshing_says_so_and_keeps_the_controls(office, make_page, route, path, title):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, route)
+    page.route(path, lambda call: call.abort())
+    page.get_by_role("searchbox", name=f"{title} 검색").fill("corp")
+    expect(page.locator("#app").get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(path)
+    page.get_by_role("searchbox", name=f"{title} 검색").fill("corpdesk")
+    expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
+
+
+def test_hosts_that_cannot_be_read_do_not_look_like_no_hosts(office, make_page):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, f"{UNAPPROVED}?q=CorpDesk")
+    page.route("**/software-approvals/unapproved/hosts?*", lambda call: call.fulfill(status=503, json={"detail": "데이터베이스에 연결하지 못했습니다."}))
+    unapproved(page).get_by_role("button", name="CorpDesk", exact=True).click()
+    expect(page.locator("#app").get_by_role("alert")).to_contain_text("호스트 목록을 불러오지 못했습니다: 데이터베이스에 연결하지 못했습니다.")

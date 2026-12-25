@@ -329,7 +329,7 @@ def test_mono_cells_never_break_inside_a_token(site, make_page):
 
 def test_h1_mono_keeps_the_heading_size(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl?below=9.0")
+    open_route(page, site.base, "#/software/openssl?source=dpkg&below=9.0")
     size = page.locator("h1.mono").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
     assert size >= 18, size
     assert page.locator("td.mono").first.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") <= 14   # 표 안 mono 는 작게 유지
@@ -371,7 +371,7 @@ def test_filtered_grids_share_controls_with_their_headers(site, make_page, route
     ("#/containers/list", "호스트별 컨테이너", True),
     ("#/network", "호스트별 IP·MAC", True),
     ("#/network/ports", "호스트별 열린 포트", True),
-    ("#/business-apps", "업무용 앱", False),
+    ("#/business-apps", "제품 목록", False),
     ("#/business-apps/allowlist", "중앙 허용 목록", False),
 ])
 def test_inventory_lists_keep_heading_toolbar_and_rows_in_one_grid(site, make_page, route, heading, grouped):
@@ -647,9 +647,9 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # 커널: 실행 중 커널 + 재부팅 + 검색
     open_route(page, site.base, "#/kernels?reboot=1&q=web")
     expect(page.get_by_label("호스트 검색")).to_have_value("web")
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
+    expect(grid_trigger(page, "재부팅 여부", "필요")).to_be_visible()
     q = csv_query(page)
-    assert q == {"reboot_required": ["true"], "q": ["web"], "format": ["csv"]}, q
+    assert q == {"reboot_required": ["1"], "q": ["web"], "format": ["csv"]}, q
 
     # 자산: 상태(불일치) + 구분 + 검색
     open_route(page, site.base, "#/assets?status=mismatch&kind=physical")
@@ -710,7 +710,7 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 
 def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl")
+    open_route(page, site.base, "#/software/openssl?source=dpkg")
     version_row = page.get_by_role("row").filter(has=page.get_by_role("link", name="3.0.2", exact=True))
     exact_count = int(version_row.get_by_role("cell").last.inner_text())
     assert exact_count > 0
@@ -721,7 +721,7 @@ def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make
     expect(page.locator(".server-group-body tbody tr")).to_have_count(exact_count)
     assert set(page.locator(".server-group-body tbody td:nth-child(4)").all_inner_texts()) == {"3.0.2"}
     query = csv_query(page)
-    assert query["version"] == ["3.0.2"] and query["format"] == ["csv"]
+    assert query["source"] == ["dpkg"] and query["version"] == ["3.0.2"] and query["format"] == ["csv"]
 
     page.get_by_role("link", name="← 이전 화면", exact=True).click()
     below = page.get_by_role("textbox", name="이 버전 미만 호스트 보기")
@@ -952,15 +952,15 @@ def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(sit
     expect(page.get_by_label("태그 필터")).to_have_value("team:infra")
     expect(page.get_by_label("태그 필터")).to_be_focused()
 
-    open_route(page, site.base, "#/kernels")
-    page.get_by_label("재부팅 필요만").focus()
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")
-    expect(page).to_have_url(re.compile(r"reboot=1"))
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")      # 그 체크박스를 이어서 조작한다
-    expect(page.get_by_label("재부팅 필요만")).not_to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()
+    open_route(page, site.base, "#/network/ports")
+    page.get_by_label("주의 포트만").focus()
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")
+    expect(page).to_have_url(re.compile(r"notable=1"))
+    expect(page.get_by_label("주의 포트만")).to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")      # 그 체크박스를 이어서 조작한다
+    expect(page.get_by_label("주의 포트만")).not_to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()
     assert hash_query(page) == {}
     assert page.problems == []
 
@@ -1891,7 +1891,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     page.on("request", lambda request: requests.append(urlparse(request.url).path))
     open_route(page, site.base, "#/software?q=open", expand_inventory=False)
     catalog = page.get_by_role("region", name="소프트웨어", exact=True)
-    product = catalog.get_by_role("button", name="openssl", exact=True)
+    product = catalog.get_by_role("row", name=re.compile("^openssl dpkg ")).get_by_role("button", name="openssl", exact=True)
     expect(product).to_have_attribute("aria-expanded", "false")
     assert "/v1/software-versions" not in requests and "/v1/software-installations" not in requests
 
@@ -1912,7 +1912,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     with page.expect_response(lambda response: "/v1/software-installations?" in response.url) as installations:
         table.get_by_role("button", name=version, exact=True).click()
     query = parse_qs(urlparse(installations.value.url).query)
-    assert query["name"] == ["openssl"] and query["version"] == [version]
+    assert query["source"] == ["dpkg"] and query["name"] == ["openssl"] and query["version"] == [version]
     listed = installations.value.json()
     assert listed["items"] and all(row["version"] == version for row in listed["items"])
     hosts = page.get_by_role("region", name=f"openssl {version} 설치 호스트", exact=True)
@@ -1978,39 +1978,6 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         call(site.base, path, method="PUT", body={"rules": original, "expected_revision": saved["revision"]})
 
 
-def test_id_password_login_change_password_and_server_logout(site, make_page):
-    username, password = 'ui-personal', 'ui-river-lamp-1234'
-    call(site.base, '/v1/users', method='POST', body={'username':username,'password':password,'role':'read'})
-    page = make_page(token=None, width=390)
-    page.goto(site.base + '/#/accounts')
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    expect(page.get_by_label('비밀번호',exact=True)).to_have_attribute('autocomplete','current-password')
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill(password)
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    expect(page.get_by_role('heading',name='내 비밀번호 변경')).to_be_visible()
-    assert page.get_by_role('heading',name='사용자 관리',exact=True).count() == 0
-    old=page.evaluate("sessionStorage.getItem('swinv.token')")
-    assert old.count('.')==2
-    page.get_by_label('현재 비밀번호',exact=True).fill(password)
-    page.get_by_label('새 비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='비밀번호 변경',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+old}).status==401
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    current=page.evaluate("sessionStorage.getItem('swinv.token')")
-    page.get_by_role('button',name='로그아웃',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+current}).status==401
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-
-
 def test_admin_issues_host_scoped_ingest_token(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/tokens")
@@ -2033,8 +2000,9 @@ def test_admin_assigns_permissions_and_issues_and_revokes_jwt(site,make_page,wid
     open_route(page,site.base,'#/users')
     page.get_by_role('button',name='사용자 추가',exact=True).click()
     page.get_by_label('새 사용자 ID',exact=True).fill(username)
-    page.get_by_label('초기 비밀번호',exact=True).fill(password)
+    page.get_by_label('임시 비밀번호',exact=True).fill(password)
     page.get_by_role('button',name='사용자 생성',exact=True).click()
+    page.get_by_role('button',name='닫기',exact=True).click()
     row=page.locator('tr').filter(has=page.get_by_role('cell',name=username,exact=True)).first
     expect(row).to_be_visible()
     row.get_by_role('button',name='권한·계정 변경').click()
@@ -2159,30 +2127,6 @@ def test_overview_collection_counts_match_the_host_lists_they_open(site, make_pa
         expect(page.get_by_role("heading", name=f"호스트 ({count})", exact=True)).to_be_visible()
 
 
-def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):
-    created=call(site.base,'/v1/users',method='POST',body={'username':'ux-editor','password':'ux-river-lamp-1234','role':'read'})
-    page=make_page()
-    open_route(page,site.base,'#/users')
-    expect(page.get_by_label('현재 비밀번호',exact=True)).to_have_count(0)
-    page.get_by_label('사용자 검색',exact=True).fill('ux-editor')
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ux-editor',exact=True))
-    row.get_by_role('button',name='권한·계정 변경').click()
-    dialog=page.get_by_role('dialog')
-    save=dialog.get_by_role('button',name='변경 적용',exact=True)
-    expect(save).to_be_disabled()
-    dialog.get_by_label('계정 활성',exact=True).uncheck()
-    expect(save).to_be_enabled()
-    dialog.get_by_role('button',name='취소',exact=True).click()
-    expect(dialog).to_have_count(0)
-    assert next(u for u in call(site.base,'/v1/users') if u['id']==created['id'])['active']
-    row.get_by_role('button',name='권한·계정 변경').click()
-    dialog.get_by_label('계정 활성',exact=True).uncheck();save.click()
-    expect(dialog).to_have_count(0)
-    expect(page.get_by_label('사용자 검색',exact=True)).to_have_value('ux-editor')
-    expect(row.get_by_role('cell',name='비활성',exact=True)).to_be_visible()
-    expect(page.get_by_role('status').filter(has_text='변경했습니다')).to_be_visible()
-
-
 def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site,make_page):
     call(site.base,'/v1/tokens',method='POST',body={'name':'ux-protected','role':'ingest','expires_hours':1})
     page=make_page();open_route(page,site.base,'#/tokens')
@@ -2206,28 +2150,6 @@ def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site
     page.goto(page.url.split('#')[0]+'#/tokens')
     page.get_by_role('button',name='API 토큰 발급',exact=True).click()
     expect(page.get_by_role('dialog').get_by_label('토큰 이름',exact=True)).to_have_value('unfinished-token')
-
-
-def test_console_user_draft_never_retains_password_and_escape_cancels(site,make_page):
-    page=make_page();open_route(page,site.base,'#/users')
-    create=page.get_by_role('button',name='사용자 추가',exact=True)
-    create.click();dialog=page.get_by_role('dialog')
-    dialog.get_by_label('새 사용자 ID',exact=True).fill('draft-user')
-    dialog.get_by_label('초기 권한',exact=True).select_option('admin')
-    dialog.get_by_label('초기 비밀번호',exact=True).fill('private-password-1234')
-    page.goto(page.url.split('#')[0]+'#/tokens')
-    expect(page.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
-    page.goto(page.url.split('#')[0]+'#/users')
-    create.click()
-    expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('draft-user')
-    expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('admin')
-    expect(dialog.get_by_label('초기 비밀번호',exact=True)).to_have_value('')
-    page.keyboard.press('Escape')
-    expect(dialog).to_have_count(0);expect(create).to_be_focused()
-    create.click()
-    expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('')
-    expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('read')
-    assert 'private-password-1234' not in str(page.evaluate('({...sessionStorage})'))
 
 
 def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):

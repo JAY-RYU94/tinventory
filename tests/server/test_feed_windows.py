@@ -238,5 +238,6 @@ def test_before_the_first_full_download_nothing_is_called_clean(repo, windows, s
     waiting = []
     for nvd in ("partial", "ok", "partial"):
         sync(nvd)
-        waiting.append(repo.vulnerability_overview()["pending_host_count"])
-    assert waiting == [1, 0, 0]
+        totals = repo.vulnerability_overview()
+        waiting.append((totals["pending_host_count"], totals["unassessed_host_count"]))
+    assert waiting == [(1, 0), (0, 0), (0, 0)]

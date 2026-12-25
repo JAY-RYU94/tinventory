@@ -287,6 +287,18 @@ public class CliTests : IDisposable
         Assert.Empty(_host.Sleeps);
     }
 
+    [Theory]
+    [InlineData("--config", "")] [InlineData("--server-url", " ")] [InlineData("--json-dir", "")] [InlineData("--json-dir", " ")] [InlineData("--spool-path", "")]
+    public void An_empty_option_is_an_error_because_the_snapshot_would_go_to_the_configured_server(string option, string empty)
+    {
+        var http = new FakeHttp();
+        _host.Http = http;
+        var cfg = _host.Config(new { server_url = "https://inv.example.com", token = "t", spool_path = _host.Spool });
+        Assert.Equal(2, _host.Run("collect", "--config", cfg, option, empty));
+        Assert.Contains($"{option} 의 값이 비어 있습니다", _host.Err);
+        Assert.Empty(http.Requests);
+    }
+
     [Fact]
     public void Help_lists_every_command_and_exit_code()
     {

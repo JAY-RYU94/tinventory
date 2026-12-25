@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import unquote
@@ -124,10 +125,15 @@ def advisory(advisory_id: str, *, modified: str = "2026-11-01T00:00:00Z", **fiel
             "summary": f"{advisory_id} 요약", "references": [{"type": "ADVISORY", "url": f"https://distro.example/{advisory_id}"}], **fields}
 
 
-def _order(version: str) -> tuple[int, list[int]]:
-    """버전의 순서. epoch 이 먼저다."""
+def _order(version: str) -> tuple[int, list[int], list[int]]:
+    """버전의 순서. epoch 이 먼저이고 ~ 는 끝보다도 앞이다. 릴리스가 없는 버전(0)은 있는 버전(0-0.25)보다 낮지 않다."""
     epoch, _, rest = version.rpartition(":")
-    return int(epoch or 0), [int(number) for number in re.findall(r"[0-9]+", rest)]
+    upstream, _, release = rest.partition("-")
+    return int(epoch or 0), _parts(upstream), _parts(release or "99999999")
+
+
+def _parts(text: str) -> list[int]:
+    return [*(-1 if part == "~" else int(part) + 1 for part in re.findall(r"[0-9]+|~", text)), 0]
 
 
 class FakeOsv:
@@ -137,7 +143,7 @@ class FakeOsv:
         self.page_size = page_size
         self.advisories: dict[str, dict[str, Any]] = {}
         self.affected: dict[tuple[str, str, str], list[str]] = {}   # (생태계, 패키지, 버전) → 공지 번호
-        self.fixed: list[tuple[str, str, str, str]] = []            # (공지 번호, 생태계, 패키지, 고친 버전). 그보다 낮은 버전이 모두 걸린다
+        self.fixed: list[tuple[str, str, str, str | None]] = []     # (공지 번호, 생태계, 패키지, 고친 버전). 그보다 낮은 버전이 모두 걸린다
         self.sources: dict[str, list[str]] = {}                     # 우분투 바이너리 → 소스 패키지
         self.bodies: list[dict[str, Any]] = []                      # 보낸 요청 본문 전부
         self.details: list[str] = []                                # 상세를 요청한 공지 번호
@@ -145,13 +151,14 @@ class FakeOsv:
         self.unknown: set[str] = set()                              # OSV 가 모르는 생태계. 하나라도 있으면 요청 전체를 거절한다
         self.query_error: FeedError | None = None
 
-    def put(self, advisory_id: str, *installed: tuple[str, str, str], fixed: tuple[str, str, str] | None = None, **fields: Any) -> None:
-        """공지를 더하고, 영향받는 (생태계, 패키지, 버전)이나 고친 버전을 적는다."""
-        self.advisories[advisory_id] = advisory(advisory_id, **fields)
+    def put(self, advisory_id: str, *installed: tuple[str, str, str], fixed: Iterable[tuple[str, str, str | None]] = (), **fields: Any) -> None:
+        """공지를 더하고, 영향받는 (생태계, 패키지, 버전)이나 고친 버전들을 적는다. 고친 버전이 없으면 None 이다."""
+        self.advisories[advisory_id] = advisory(advisory_id, **fields, affected=[
+            {"package": {"ecosystem": place, "name": name}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, *([{"fixed": version}] if version else [])]}]}
+            for place, name, version in fixed])
         for query in installed:
             self.affected.setdefault(query, []).append(advisory_id)
-        if fixed:
-            self.fixed.append((advisory_id, *fixed))
+        self.fixed += [(advisory_id, *package) for package in fixed]
 
     @property
     def queried(self) -> set[tuple[str, str, str]]:
@@ -179,7 +186,7 @@ class FakeOsv:
         asked = (query["package"]["ecosystem"], query["package"]["name"], query["version"])
         # 버전을 비워 물으면 그 패키지의 공지를 모두 돌려준다.
         found = self.affected.get(asked, []) if asked[2] else [i for key, ids in self.affected.items() if key[:2] == asked[:2] for i in ids]
-        found = [*found, *(i for i, *package, version in self.fixed if package == [*asked[:2]] and _order(asked[2]) < _order(version))]
+        found = dict.fromkeys([*found, *(i for i, *package, version in self.fixed if package == [*asked[:2]] and (version is None or _order(asked[2]) < _order(version)))])
         listed = [i for i in found if "withdrawn" not in self.advisories[i]]
         start = int(query.get("page_token", "0"))
         page, following = listed[start:start + self.page_size], start + self.page_size

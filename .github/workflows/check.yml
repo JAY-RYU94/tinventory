@@ -30,7 +30,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/dev.txt
       - run: python -m pip install --no-deps --no-build-isolation -e .
-      - run: python -m ruff check src scripts
+      - run: python -m ruff check src scripts tests
       - run: shellcheck -x -S warning scripts/*.sh deploy/agent/*.sh windows-agent/*.sh
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run check
@@ -84,15 +84,20 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements/lowest.txt
       - run: python -m pytest -q -n auto tests/server tests/test_e2e.py
 
-  agent-python39:
-    name: 에이전트 (Python 3.9)
+  # 배포판에 기본으로 든 Python: RHEL 9(3.9), Ubuntu 22.04(3.10), Debian 12(3.11), Ubuntu 24.04(3.12), Debian 13(3.13)
+  linux-agent:
+    name: 에이전트 (Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.9"
+          python-version: ${{ matrix.python }}
       - run: python -m pip install --require-hashes -r requirements/agent.txt
       - run: python -m pytest -q tests/agent tests/common
       - run: python scripts/build_agent.py && python dist/swinventory-agent.pyz print > /dev/null

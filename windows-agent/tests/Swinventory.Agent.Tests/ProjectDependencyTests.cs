@@ -272,7 +272,6 @@ public class ProjectDependencyTests
 
     [Theory]
     [MemberData(nameof(FolderNames), "skipped")]
-    [InlineData("$RECYCLE.BIN")] [InlineData("System Volume Information")]      // 드라이브마다 있고 관리자만 읽는다
     public void Installed_packages_and_tool_folders_are_not_projects(string folder)
     {
         var scanner = new FakeDirectoryScanner(new() { [$"/srv/{folder}/requirements.txt"] = Pin("django") });
@@ -284,6 +283,22 @@ public class ProjectDependencyTests
     [Theory, MemberData(nameof(FolderNames), "scanned")]
     public void Ordinary_folder_names_are_scanned(string folder) =>
         Expect(["django"], null, new FakeDirectoryScanner(new() { [$"/srv/{folder}/requirements.txt"] = Pin("django") }));
+
+    [Fact]
+    public void Shared_limits()
+    {
+        var limits = SharedVectors.Load("lockfile-vectors.json").GetProperty("limits");
+        int Of(string name) => limits.GetProperty(name).GetInt32();
+        Assert.Equal(new ScanLimits
+        {
+            Depth = Of("depth"), Directories = Of("folders"), Listing = Of("folder_entries"), Lockfiles = Of("lockfiles"), FileBytes = Of("file_bytes"),
+            Packages = Of("packages"), Time = TimeSpan.FromSeconds(Of("seconds")), AreaLockfiles = Of("area_lockfiles"), AreaTime = TimeSpan.FromSeconds(Of("area_seconds")),
+        }, new ScanLimits());
+
+        Lockfile Lines(int count) => new("requirements.txt", string.Concat(Enumerable.Repeat("a==1\n", count)));
+        Assert.Equal(Of("file_entries"), Lockfiles.Parse(Lines(Of("file_entries"))).Packages.Count);
+        Assert.Throws<LockfileException>(() => Lockfiles.Parse(Lines(Of("file_entries") + 1)));
+    }
 
     [Fact]
     public void Manifest_is_read_only_next_to_a_lockfile_and_never_required()
