@@ -308,11 +308,12 @@ def test_a_check_that_could_not_reach_the_server_can_be_tried_again(fleet, make_
     expect(dialog.get_by_role("alert")).to_have_count(0)
 
 
-def test_when_the_answer_is_lost_the_user_can_see_whether_it_was_saved(fleet, make_page):
+@pytest.mark.parametrize("check_again", [True, False])
+def test_when_the_answer_is_lost_the_user_can_see_whether_it_was_saved(fleet, make_page, check_again):
     """큰 파일은 앞단의 시간 제한에 걸려 끊겨도 서버는 끝까지 저장한다."""
     page = on_assets(make_page(), fleet)
-    dialog = choose_csv(page, "asset_no,note\r\nP-1,메모\r\n")
-    expect(tally(dialog)).to_contain_text("수정 1개")
+    dialog = choose_csv(page, "asset_no,kind\r\nN-1,physical\r\n")
+    expect(tally(dialog)).to_contain_text("추가 1개")
 
     def lose_the_answer(route):
         route.fetch()
@@ -321,9 +322,12 @@ def test_when_the_answer_is_lost_the_user_can_see_whether_it_was_saved(fleet, ma
     page.route("**/v1/assets/import", lose_the_answer, times=1)
     save(dialog).click()
     expect(dialog.get_by_role("alert")).to_contain_text("저장됐는지 알 수 없습니다. '다시 확인'을 눌러 남은 변경이 있는지 보세요.")
-    assert ledger(fleet)["P-1"]["note"] == "메모"
-    dialog.get_by_role("button", name="다시 확인").click()
-    expect(dialog.get_by_text(NOTHING)).to_be_visible()
+    if check_again:
+        dialog.get_by_role("button", name="다시 확인").click()
+        expect(dialog.get_by_text(NOTHING)).to_be_visible()
+    dialog.get_by_role("button", name="취소").click()
+    expect(page.get_by_role("link", name="N-1", exact=True)).to_be_visible()
+    expect(page.get_by_text("CSV 자산 정보를 반영했습니다.")).to_have_count(0)      # 확인하지 못한 것을 했다고 하지 않는다
 
 
 # --- 엑셀의 한국어 형식 ---

@@ -106,7 +106,7 @@ const importRows = (mode, { rows }, options) =>
 const refusalOf = (failure) => failure.status === 413 ? "파일이 커서 서버가 받지 못했습니다. 행을 나눠 여러 번 올려 주세요." : errMsg(failure);
 const isUnanswered = (failure) => failure.status === 0 || failure.status >= 500;
 
-// onClose 에는 대장에 저장했는지를 넘긴다.
+// onClose 에는 저장한 결과를 넘긴다: "saved", 답을 듣지 못했으면 "unknown", 저장하지 않았으면 빈 값
 export function AssetCsvImportDialog({ opener, onClose }) {
   const [mode, setMode] = useState("upsert");
   const [file, setFile] = useState(null); // 다 읽은 파일
@@ -115,6 +115,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
   const [busy, setBusy] = useState(false);
   const reading = useRef(null);
   const turn = useRef(0);
+  const unanswered = useRef(false);
 
   // 파일이나 방식을 바꿀 때마다 다시 묻는다. 그 뒤에 온 앞의 답은 버린다.
   async function inspect(method) {
@@ -141,6 +142,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
     try { setResult(await importRows(mode, file)); }
     catch (failure) {
       const again = isUnanswered(failure);
+      if (again) unanswered.current = true;
       setCheck({ again, error: refusalOf(failure) + (again ? " 저장됐는지 알 수 없습니다. '다시 확인'을 눌러 남은 변경이 있는지 보세요." : "") });
     } finally { setBusy(false); }
   }
@@ -148,7 +150,8 @@ export function AssetCsvImportDialog({ opener, onClose }) {
   const tally = ({ inserted, updated, unchanged, skipped }) => [["추가", inserted], ["수정", updated], ["그대로", unchanged],
     ["건너뜀", skipped + file.skipped]].map(([name, count]) => `${name} ${number(count)}개`).join(" · ");
 
-  return <EditorDialog title="자산 CSV 가져오기" opener={opener} onClose={() => onClose(Boolean(result))} busy={busy} className="asset-import-dialog">
+  return <EditorDialog title="자산 CSV 가져오기" opener={opener} busy={busy} className="asset-import-dialog"
+    onClose={() => onClose(result ? "saved" : unanswered.current ? "unknown" : "")}>
     {(close) => <div className="form">
       {result ? <div className="full">
         <p className="notice" role="status">완료: {tally(result)}</p>
