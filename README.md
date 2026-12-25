@@ -496,7 +496,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 - `server_url` 과 `json_dir`, `token` 과 `token_file` 은 하나만 쓴다. 같은 곳에 둘 다 적으면 설정 오류이고, 명령 옵션이나 환경변수로 하나를 정하면 설정 파일의 다른 쪽은 무시한다.
 - 토큰 파일에는 토큰 한 줄만 둔다.
-- `server_url` 은 https 만 허용한다(실험실 전용 `allow_insecure_http`). 사설 CA(`ca_file`)와 mTLS 를 지원하고, 호스트명 검증은 항상 켜져 있다.
+- `server_url` 은 https 만 허용한다(실험실 전용 `allow_insecure_http`). 사설 CA(`ca_file`)와 mTLS 를 지원하고, 호스트명 검증은 항상 켜져 있다. `ca_file` 에는 루트 CA 까지 넣는다. 중간 CA 나 서버 인증서만 넣으면 Windows 와 Python 3.12 이하에서 거부한다.
   ⚠️ Python 3.13 부터는 인증서를 엄격하게 검사해서 **basicConstraints·keyUsage 가 없는 사설 CA 를 거부**한다(3.9~3.12 는 통과). 올바른 확장을 넣어 CA 를 만든다.
 - `host_id` 는 `/etc/machine-id`(비었거나 없으면 `/var/lib/dbus/machine-id`)다. 둘 다 없으면 `systemd-machine-id-setup` 안내와 함께 실패한다(복제한 이미지나 컨테이너에서 생긴다).
 - **수집기 하나가 실패해도 나머지는 계속한다.** 실패는 `snapshot.errors[이름]` 에, 일부만 수집한 사유는 `snapshot.warnings[이름]` 에 적는다.
@@ -683,7 +683,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   - `--token-days 90` 은 만료되거나 회수된 지 그만큼 지난 토큰의 행을 지운다. 감사 기록은 지우지 않는다.
 - **서버의 토큰 교체**: **API 토큰** 화면에서 그 서버의 수집 토큰을 회수하고, 대상 서버에서 설치 명령을 새 등록 토큰으로 다시 실행한다(Ansible 은 `-e swinv_force=true --limit 서버`). 회수한 동안의 스냅샷은 보관됐다가 다시 등록하면 전송된다.
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
-- **업그레이드**: 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다. 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+- **업그레이드**: 서버를 먼저 올리고 에이전트는 그 뒤에 올린다. 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
 
 ### 예약 실행
 
@@ -834,7 +834,7 @@ tests/          agent/ common/ server/ ui/ 와 층을 잇는 시험
 - 포트의 노출은 바인딩 주소만으로 본다. 방화벽·보안 그룹·NAT 은 반영되지 않는다. 포트를 연 프로세스는 root 가 있어야 알 수 있어 수집하지 않는다.
 - RHEL 7·8 에 기본으로 든 Python 3.6 에서는 Linux 에이전트가 돌지 않는다. 3.9 이상을 따로 설치해야 한다.
 - Ubuntu 에서 이름이 그대로인 커널 패키지만 갱신되면 재부팅이 필요한지 알 수 없다(Ubuntu 는 보통 갱신마다 이름의 번호를 올린다).
-- 호스트명까지 같은 복제본은 식별자가 겹쳐도 알아내지 못한다.
+- 호스트명까지 같거나 48시간보다 드물게 보고하는 복제본은 식별자가 겹쳐도 알아내지 못한다.
 - 상한을 늘 넘는 수집기는 비교할 온전한 회차가 없어 변경 이력이 남지 않는다.
 - 등록 토큰으로도 수집을 받게 하면(`SWINV_REQUIRE_SCOPED_INGEST=false`) 시간당 횟수는 세지 않고, 접속 주소마다 동시 3건만 막는다.
 
