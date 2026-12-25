@@ -414,7 +414,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   - 파일에는 `asset_no` 와 바꿀 열만 있으면 된다. 있는 열의 빈 칸은 값을 비운다. `collected_` 로 시작하는 열과 `status`·`match_by`·`flags` 는 참고용이라 읽지 않는다.
   - `revision` 열을 남겨 두면, 내려받은 뒤에 다른 사람이 고친 자산을 덮어쓰지 않고 알려 준다.
   - 화면에서는 한 번에 5,000행, 파일 5 MiB 까지다. 넘으면 나눠 올린다.
-  - 엑셀에서는 **CSV UTF-8(쉼표로 분리)** 로 저장한다. 0 으로 시작하거나 12자리가 넘는 숫자 자산번호는 엑셀이 바꿔 버려 가져오기가 거절된다. **데이터 → 텍스트/CSV** 로 열면서 그 열을 텍스트로 지정한다. 날짜처럼 보이는 값(`1/2`)은 엑셀이 바꿔도 알아낼 수 없다.
+  - 엑셀에서는 **CSV UTF-8(쉼표로 분리)** 로 저장한다. 0 으로 시작하거나 12자리 이상인 숫자 자산번호는 엑셀이 바꿔 버려 가져오기가 거절된다. **데이터 → 텍스트/CSV** 로 열면서 그 열을 텍스트로 지정한다. 날짜처럼 보이는 값(`1/2`)은 엑셀이 바꿔도 알아낼 수 없다.
 - **수집되는 장비 정보**(수집기 `hardware`): 구분(물리/VM/컨테이너/알 수 없음)·하이퍼바이저·제조사·모델·시리얼·FQDN·도메인. Linux 는 DMI(`/sys/class/dmi/id`)·`systemd-detect-virt`(없으면 DMI 문자열·CPU 플래그·컨테이너 표식 파일), Windows 는 `Win32_ComputerSystem`·`Win32_BIOS`. **근거가 없으면 `unknown`** — 물리로 단정하지 않는다.
 - **시리얼(Linux)**: 커널이 `product_serial` 을 root 만 읽게 하므로 설치 스크립트(root)가 설치 때 한 번 읽어 `/etc/swinventory/dmi_serial`(`root:swinventory 0640`)에 저장하고, 비특권 에이전트는 그 파일을 읽는다. 읽을 파일은 `--dmi-serial-file` 로 지정할 수 있다. `To Be Filled By O.E.M.`·`0000…` 같은 자리표시자 값은 시리얼로 쓰지 않는다.
 - API: `GET/POST /v1/assets`(`status`=linked·uncollected·unregistered·**mismatch**, `q` 검색에 담당자 포함), `GET/PUT/DELETE /v1/assets/{id}`, `GET /v1/assets/summary`, CSV `?format=csv`(담당자 정/부 열 포함).
