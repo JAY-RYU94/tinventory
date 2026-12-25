@@ -976,6 +976,17 @@ def test_uninstall_stops_collection_and_keeps_settings_unless_purged(box):
     assert not box.conf.exists() and not box.state.exists() and box.log("deleted") == ["swinventory"]
 
 
+def test_a_removal_that_stopped_halfway_says_so_and_can_be_repeated(box):
+    """수집 계정의 프로세스가 남아 있으면 userdel 이 거절한다."""
+    assert box.install().returncode == 0
+    userdel = (box.bin / "userdel").read_text(encoding="utf-8")
+    (box.bin / "userdel").write_text("#!/bin/sh\necho 'userdel: user swinventory is currently used by process 814' >&2\nexit 8\n", encoding="utf-8")
+    r = box.run("--uninstall", "--purge")
+    assert r.returncode == 1 and "process 814" in r.stderr and "마치지 못했습니다" in r.stderr and "바꾸지 않았습니다" not in r.stderr, r.stderr
+    (box.bin / "userdel").write_text(userdel, encoding="utf-8")
+    assert box.run("--uninstall", "--purge").returncode == 0 and not box.conf.exists() and not box.state.exists()
+
+
 def test_help_lists_the_options_and_exit_codes():
     r = run("--help")
     assert r.returncode == 0 and "종료 코드" in r.stdout and "#" not in r.stdout
