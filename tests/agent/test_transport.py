@@ -88,7 +88,7 @@ def test_error_message_is_one_short_line():
 
 
 @pytest.mark.parametrize("cause", [
-    http.client.BadStatusLine("\x1b]0;title\x07\r\n2026-12-24 09:00:00 INFO 가짜 기록 " + "x" * 60_000),
+    http.client.BadStatusLine("\x1b]0;title\x07\x9b31m\u202e\r\n2026-12-24 09:00:00 INFO 가짜 기록 " + "x" * 60_000),
     OSError("Tunnel connection failed: 403 \x1b[31mForbidden\r\n" + "x" * 3000),
 ], ids=["상태 줄", "프록시의 거절"])
 def test_words_of_the_other_side_in_an_exception_are_one_short_line_too(cause):
