@@ -47,11 +47,13 @@ class TokenDirectory(AccountPart):
 
     def find(self, *, q: str = "", role: str | None = None, status: TokenStatus | None = None, alert: TokenAlert | None = None,
              host_id: str | None = None, enrolled_with: str | None = None, sort: TokenSort = "created_at", descending: bool = True) -> list[dict[str, Any]]:
-        """조건에 맞는 토큰 전부. q 는 토큰·서버·사용자 이름과 서버 ID 의 일부이거나 토큰 번호다."""
+        """조건에 맞는 토큰 전부. q 는 토큰·서버·사용자 이름의 일부이거나 서버 ID 의 앞부분, 또는 토큰 번호다.
+        ID 는 무작위 16진수라 한가운데까지 찾으면 db1 같은 이름에 상관없는 서버가 걸린다."""
         term = q.strip().casefold()
         rows = [self._judged(row) for row in self.repo.list_tokens(role=role, host_id=host_id, enrolled_with=enrolled_with)]
         found = [row for row in rows if status in (None, row["status"]) and alert in (None, row["alert"])
-                 and (not term or term == row["id"] or any(term in (row[key] or "").casefold() for key in ("name", "hostname", "host_id", "username")))]
+                 and (not term or term == row["id"] or (row["host_id"] or "").casefold().startswith(term)
+                      or any(term in (row[key] or "").casefold() for key in ("name", "hostname", "username")))]
         return sorted(found, key=_SORT[sort], reverse=descending)
 
     def alerts(self) -> dict[str, int]:

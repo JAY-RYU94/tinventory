@@ -111,7 +111,9 @@ export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialo
   const [search, setSearch] = useState("");
   const term = search.trim().toLowerCase();
   const assigned = new Set(initialIds);
-  const found = hosts.filter((host) => [host.hostname, host.host_id, host.asset_no, ...(host.ips || [])].join(" ").toLowerCase().includes(term))
+  // ID 는 무작위 16진수라 한가운데까지 찾으면 db1 같은 이름에 다른 서버가 걸린다
+  const found = hosts.filter((host) => host.host_id.toLowerCase().startsWith(term)
+      || [host.hostname, host.asset_no, ...(host.ips || [])].join(" ").toLowerCase().includes(term))
     .sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
   const columns = [
     { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },

@@ -62,7 +62,7 @@ def world(client, repo, service):
     from tests.server.test_v4_read_projections import _nvd
 
     service.ingest(make_snapshot(packages=[dpkg("corp-app", "1.0"), dpkg("bash", "5.2")], containers=[ctr()], k8s=k8s()))
-    service.ingest(make_snapshot(host_id="h2", hostname="db01"))
+    service.ingest(make_snapshot(host_id="h2", hostname="store01"))
     repo.upsert_nvd_vulnerabilities([_nvd("CVE-2026-0001")], AT)
     people = {name: create_user(client, name, role) for name, role in (("admin-a", "admin"), ("admin-b", "admin"), ("asker", "request"), ("viewer", "read"))}
     admin = session(client, "admin-a")
@@ -373,7 +373,7 @@ def test_history_is_found_by_the_names_people_know(client, world):
     asset = str(world["asset"]["id"])
     batch = next(e["target_id"] for e in _entries(client, action="request.create")["items"])
     assert found("WEB01") == {("host.tags", "h1"), ("request.create", batch)}
-    assert found("db01") == {("host.delete", "h2")}, "지운 서버는 기록에 남은 이름으로 찾는다"
+    assert found("store01") == {("host.delete", "h2")}, "지운 서버는 기록에 남은 이름으로 찾는다"
     assert found("q-7") == found("P-1") == {("asset.create", asset), ("asset.update", asset)}
     about = lambda name: {("user.create", world["people"][name]["id"]), ("user.password_change", world["people"][name]["id"])}  # noqa: E731
     assert found("viewer") == {*about("viewer"), ("token.create", token)}
@@ -382,8 +382,23 @@ def test_history_is_found_by_the_names_people_know(client, world):
     assert found("corp-app 1.0") == {("request.withdraw", request)}
     assert found("old-app") == {("preapproval.create", str(world["rule"]["id"]))}
     assert found("C:\\Program") == found("100%") == found("인프라") == {("host.tags", "h1")}, "역슬래시와 LIKE 기호를 글자 그대로 찾는다"
-    rows = csv.DictReader(io.StringIO(client.get("/v1/audit?format=csv&q=db01", headers=admin).text.lstrip("\ufeff")))
+    rows = csv.DictReader(io.StringIO(client.get("/v1/audit?format=csv&q=store01", headers=admin).text.lstrip("\ufeff")))
     assert [row["target_id"] for row in rows] == ["h2"]
+
+
+@pytest.mark.parametrize("q, value, found", [
+    ("db1", "250244e3bfcf2786db1e5e69340a1e85", False), ("db1", "8adb1bf0-e29b-41d4-a716-446655440000", False), ("DB1", "8a7b0cf0-e29b-41d4-a716-4466db144000", False),
+    ("db1", "db144e3bfcf2786e5e69340a1e8250e5", True), ("8ADB1BF0-e29b", "8adb1bf0-e29b-41d4-a716-446655440000", True),
+    ("db1", "db1.example.com", True), ("db1", "mydb1", True), ("db1", "backup-20261225-DB1", True), ("db1", "dpkg/libdb1/amd64", True),
+    ("1234", "210235978112345678", True),
+])
+def test_a_name_is_not_found_in_the_middle_of_a_random_number(repo, clock, q, value, found):
+    """db1·dc01 처럼 16진수로만 된 이름은 서버·사용자·토큰의 번호 한가운데에도 우연히 나온다. 3,000대를 등록한 서버에서는 db1 에 상관없는 기록이 44건 섞였다."""
+    trail, person = AuditTrail(repo, clock), Actor("session", "u1", "kim")
+    trail.write(person, AuditedChange("host.tags", "host", value, None, {"team": "x"}))
+    trail.write(person, AuditedChange("request_scope.update", "user", "u2", {"host_ids": []}, {"host_ids": ["h1", value]}))
+    assert repo.list_audit(q=q)[0] == (2 if found else 0)
+    assert repo.list_audit(q=value)[0] == 2
 
 
 def test_records_survive_the_deletion_of_their_target(client, world):

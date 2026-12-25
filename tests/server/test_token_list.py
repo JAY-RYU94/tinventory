@@ -107,6 +107,14 @@ def test_token_named_in_an_audit_entry_can_be_found_by_its_number(client, fleet)
     assert names(client, q=fleet["DB 수집"]["id"][:8]) == [], "이름에서 찾는 글자가 번호의 일부와 우연히 맞으면 안 된다"
 
 
+def test_a_server_is_found_by_the_start_of_its_number(client):
+    for name, host_id in (("web 수집", "250244e3bfcf2786db1e5e69340a1e85"), ("DB1 수집", "9C0F44E3-E29B-41D4-A716-446655440000")):
+        issue(client, name, host_id=host_id)
+    assert names(client, q="db1") == ["DB1 수집"], "서버 이름을 찾는 글자가 다른 서버의 번호 한가운데와 우연히 맞으면 안 된다"
+    assert names(client, q="250244E3") == names(client, q="250244e3bfcf2786db1e5e69340a1e85") == ["web 수집"]
+    assert names(client, q="9c0f44e3-e29b") == ["DB1 수집"]
+
+
 def test_pages_cover_every_token_once(client, clock):
     for number in range(7):
         issue(client, f"토큰 {number}")  # 같은 시각에 발급해도 쪽이 겹치지 않아야 한다
