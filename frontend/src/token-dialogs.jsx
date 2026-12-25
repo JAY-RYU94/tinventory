@@ -38,6 +38,7 @@ export function RevokeDialog({ tokens, submit, ...dialog }) {
   const [together, setTogether] = useState(false);
   const live = tokens.filter((token) => token.status === VALID);
   const hosts = new Set(live.map((token) => token.host_id).filter(Boolean)).size;
+  const stopping = together || hosts > 0;
   return <ActionFormDialog title="토큰 회수" label="회수" danger {...dialog}
     submit={() => submit(together ? { enrolled_with: installer.id } : { ids: tokens.map((token) => token.id) })}>
     <div className="full">
@@ -50,11 +51,11 @@ export function RevokeDialog({ tokens, submit, ...dialog }) {
         <input type="checkbox" checked={together} onChange={(event) => setTogether(event.target.checked)} />이 토큰으로 등록한 {servers(enrolled)}의 토큰도 함께 회수</label>}
       <p>회수하면 되돌릴 수 없습니다.</p>
       <ul className="effects">
-        {live.some(isEnrollment) && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.{!together && " 이미 등록한 서버는 계속 보고합니다."}</li>}
-        {(together || hosts > 0) && <ServersStop count={together ? enrolled : hosts} />}
+        {live.some(isEnrollment) && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.{!stopping && " 이미 등록한 서버는 계속 보고합니다."}</li>}
+        {stopping && <ServersStop count={together ? enrolled : hosts} />}
         {live.some((token) => token.role !== "ingest") && <li>이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.</li>}
         {tokens.some((token) => token.alert === "key_changed") && <li>키가 바뀌어 쓸 수 없는 토큰입니다. 회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.</li>}
-        {!live.length && <li>이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.</li>}
+        {!live.length && !stopping && <li>이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.</li>}
       </ul>
     </div>
   </ActionFormDialog>;
