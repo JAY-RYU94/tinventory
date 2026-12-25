@@ -392,7 +392,7 @@ def test_a_typed_reason_is_kept_however_often_escape_is_pressed(office, make_pag
     expect(reason).to_have_value("다른 제품으로 표준화했습니다.")
     answer(True)
     expect(dialog_of(page)).to_have_count(0)
-    assert asked == ["작성한 사유를 지우고 닫을까요?"] * 6
+    assert asked == ["쓰던 글을 지우고 닫을까요?"] * 6
     expect(page.get_by_role("button", name=re.compile("반려$"))).to_be_focused()
 
 

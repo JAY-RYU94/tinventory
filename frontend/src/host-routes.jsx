@@ -96,7 +96,7 @@ async function hostDetail(hostId, q) {
       await api(`/v1/hosts/${enc(hostId)}`, { method: "DELETE" });
       if (button.isConnected) location.hash = "#/hosts";
     } catch (err) {
-      alert(errMsg(err, "삭제 실패"));
+      alert(errMsg(err, `${host.hostname} 삭제 실패`));
       button.disabled = !isAdmin();
     }
   };

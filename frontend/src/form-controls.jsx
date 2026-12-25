@@ -44,11 +44,17 @@ export function CopyButton({ text, label, source, failed = "복사하지 못했�
   }}>{label}</button><span className="muted" role="status">{result}</span></>;
 }
 
-// canClose 는 취소·Escape 로 닫기 전에만 묻는다. 처리를 마친 close(값)은 묻지 않고 닫는다.
-export function EditorDialog({ title, opener, onClose, busy, canClose = () => true, className = "", children }) {
+// 여러 줄로 쓴 글은 취소나 Escape 한 번에 사라지지 않게 묻는다.
+function mayDiscard(dialog) {
+  const written = [...dialog.querySelectorAll("textarea")].some((field) => field.value !== field.defaultValue);
+  return !written || confirm("쓰던 글을 지우고 닫을까요?");
+}
+
+// 취소·Escape 로 닫을 때만 묻는다. 처리를 마친 close(값)은 묻지 않고 닫는다.
+export function EditorDialog({ title, opener, onClose, busy, className = "", children }) {
   const id = useId();
   const dialog = useRef(null);
-  const mayLeave = () => !busy && canClose(dialog.current);
+  const mayLeave = () => !busy && mayDiscard(dialog.current);
   const close = (value) => { if (value || mayLeave()) dialog.current?.close(value); };
   useLayoutEffect(() => {
     dialog.current.showModal();

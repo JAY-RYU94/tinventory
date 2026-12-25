@@ -6,11 +6,6 @@ import { timeEl, utcTime } from "./time";
 
 const REASON_LENGTH = 5; // 서버가 받는 가장 짧은 사유
 
-function canDiscardReasons(dialog) {
-  const changed = [...dialog.querySelectorAll("textarea")].some((field) => field.value !== field.defaultValue);
-  return !changed || window.confirm("작성한 사유를 지우고 닫을까요?");
-}
-
 export function ApprovalRequestDialog({
   items, hostName, assetNo, submit, onAccepted, onClose, opener, receiptLink, queueLink,
 }) {
@@ -56,7 +51,7 @@ export function ApprovalRequestDialog({
   }
 
   return <EditorDialog title={receipts ? `SW별 신청 ${receipts.length}건 접수` : `소프트웨어 승인 요청 · ${items.length}개`}
-    className="batch-request-dialog" opener={opener} busy={busy} canClose={canDiscardReasons}
+    className="batch-request-dialog" opener={opener} busy={busy}
     onClose={() => {
       onClose();
       if (receipts && opener.isConnected) location.hash = queueLink;
@@ -169,7 +164,7 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
     catch (err) { setError(err.message); setBusy(false); }
   }
 
-  return <EditorDialog title={label} className="batch-action-dialog" opener={opener} busy={busy} canClose={canDiscardReasons} onClose={onClose}>
+  return <EditorDialog title={label} className="batch-action-dialog" opener={opener} busy={busy} onClose={onClose}>
     {(close) => <form className="form batch-action-form" onSubmit={onSubmit}>
       <p className="batch-action-targets">{items.length}개 소프트웨어 요청 · {items.map((item) =>
         `${item.product_name || item.name} ${item.version || ""}`).join(" · ")}</p>

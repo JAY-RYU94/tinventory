@@ -139,6 +139,23 @@ def test_a_note_can_be_removed_without_touching_the_judgement(site, opened, prod
     assert site.matches(product.cve)[product.name, "amd64"]["status"] == "affected_confirmed"
 
 
+def test_the_evidence_being_written_is_not_lost_without_asking(opened, product):
+    """근거를 쓰다가 Escape 나 '취소'를 누르면 묻지 않고 닫혀 글이 사라졌다."""
+    page, asked = opened(), []
+    dialog = edit(page, product.name)
+    page.once("dialog", lambda question: (asked.append(question.message), question.dismiss()))
+    page.keyboard.press("Escape")                       # 쓴 것이 없으면 묻지 않는다
+    expect(dialog).to_have_count(0)
+    assert asked == []
+    edit(page, product.name).get_by_label("근거").fill(NOTE)
+    page.keyboard.press("Escape")
+    expect(dialog.get_by_label("근거")).to_have_value(NOTE)
+    page.once("dialog", lambda question: (asked.append(question.message), question.accept()))
+    dialog.get_by_role("button", name="취소").click()
+    expect(dialog).to_have_count(0)
+    assert asked == ["쓰던 글을 지우고 닫을까요?"] * 2
+
+
 def test_an_untouched_automatic_judgement_has_nothing_to_undo(opened, product):
     page = opened()
     expect(card(page, product.name).get_by_role("button", name="판정 근거 편집")).to_be_visible()

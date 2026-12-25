@@ -42,7 +42,7 @@ async function reportDetail(id, alive) {
       await api(`/v1/reports/${enc(id)}`, { method: "DELETE" });
       if (alive()) location.hash = "#/reports";
     } catch (err) {
-      alert(errMsg(err));
+      alert(errMsg(err, `리포트 #${id} 삭제 실패`)); // 그사이 다른 화면으로 옮겼을 수 있다
       button.disabled = !isAdmin();
     }
   };

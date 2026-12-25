@@ -545,7 +545,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             page.once("dialog", keep_draft)
             purpose.press("Escape")
-            assert confirmations == ["작성한 사유를 지우고 닫을까요?"]
+            assert confirmations == ["쓰던 글을 지우고 닫을까요?"]
             expect(purpose).to_have_value("배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다.")
             page.once("dialog", keep_draft)
             dialog.get_by_role("button", name="취소", exact=True).click()
@@ -749,7 +749,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
                 confirmations.clear()
                 admin_page.once("dialog", keep_draft)
                 leave()
-                assert confirmations == ["작성한 사유를 지우고 닫을까요?"]
+                assert confirmations == ["쓰던 글을 지우고 닫을까요?"]
                 expect(reject_reason).to_have_value("이번 배포에서는 대체 도구를 사용합니다.")
             with admin_page.expect_response(lambda response: response.request.method == "POST"
                     and response.url.endswith(f"/v1/software-request-batches/{batch_id}/actions")) as reject_response:
