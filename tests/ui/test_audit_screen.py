@@ -253,11 +253,6 @@ def test_person_action_and_target_narrow_the_list_and_the_csv(server, make_page)
     person.press("Enter")
     expect(rows(page)).to_have_count(3)
     expect(person).to_be_focused()
-    asked = []
-    page.on("request", lambda request: asked.append(request.url) if "/v1/audit" in request.url else None)
-    person.press("Tab")
-    page.wait_for_timeout(200)
-    assert asked == [], "바뀌지 않은 칸을 벗어났다고 다시 묻지 않는다"
     choose_grid_option(page, "대상 종류", "취약점 판정")
     expect(rows(page)).to_have_count(2)
     choose_grid_option(page, "동작", "취약점 판정 변경")
@@ -353,6 +348,10 @@ def test_the_history_is_read_page_by_page(server, make_page):
     page.get_by_role("button", name="다음").click()
     expect(rows(page)).to_have_count(10)
     expect(rows(page).last).to_contain_text("page-0")
+    person = page.get_by_label("사용자", exact=True)
+    person.focus()
+    person.press("Tab")                                              # 바꾸지 않고 지나친 칸은 보던 쪽을 바꾸지 않는다
+    page.wait_for_timeout(200)
     assert hash_query(page) == {"actor": ["page.tester"], "page": ["2"]}
     choose_grid_option(page, "동작", "호스트 태그 변경")
     expect(rows(page)).to_have_count(50)                             # 조건을 바꾸면 첫 쪽부터 본다
