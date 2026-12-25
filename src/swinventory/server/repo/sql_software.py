@@ -111,9 +111,11 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
 
     def software_hosts(self, q: str, *, source: str | None, host: str | None) -> list[dict[str, Any]]:
         p, h = S.installed_packages, S.hosts
-        stmt = (select(p.c.host_id, h.c.hostname, func.count().label("package_count"))
-                .select_from(p.join(h, h.c.host_id == p.c.host_id)).where(*_installed(q, source, host))
-                .group_by(p.c.host_id, h.c.hostname).order_by(h.c.hostname, p.c.host_id))
+        # 서버마다 센 뒤에 이름을 붙인다. 먼저 붙이면 PostgreSQL 이 설치마다 이름을 비교해 열 배 느리다.
+        counted = (select(p.c.host_id, func.count().label("package_count")).where(*_installed(q, source, host))
+                   .group_by(p.c.host_id).subquery("counted"))
+        stmt = (select(counted.c.host_id, h.c.hostname, counted.c.package_count)
+                .select_from(counted.join(h, h.c.host_id == counted.c.host_id)).order_by(h.c.hostname, counted.c.host_id))
         with self._conn() as c:
             return [dict(r) for r in c.execute(stmt).mappings()]
 
