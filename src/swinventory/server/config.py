@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from swinventory.server.accounts import MFA_REQUIRED_FOR, MIN_SIGNING_KEY_BYTES, check_password, username_key
 from swinventory.server.auth import ApiSettings
 from swinventory.server.retention import MAX_DAYS, Retention
-from swinventory.server.secrets import SecretBox, SecretError, listed
+from swinventory.server.secrets import KEY_HINT, SecretBox, SecretError, listed
 
 T = TypeVar("T")
 MIN_TOKEN_LENGTH = 16
@@ -174,7 +174,7 @@ class FernetKeys(Listed):
         try:
             SecretBox(value)
         except SecretError:
-            raise ValueError("Fernet 키 형식이 아닙니다(암호화 키 생성 방법은 README 를 보세요)") from None
+            raise ValueError(f"Fernet 키 형식이 아닙니다. 새 키 생성: {KEY_HINT}") from None
         return value
 
 

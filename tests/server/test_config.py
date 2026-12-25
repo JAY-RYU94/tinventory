@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import fields
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from cryptography.fernet import Fernet
 from swinventory.agent.config import AgentConfig
 from swinventory.server.cli import main
 from swinventory.server.config import ConfigError, ServerConfig
+from swinventory.server.secrets import KEY_HINT
 
 TOKEN = "r" * 32
 BASE = {"SWINV_DB_URL": "sqlite://", "SWINV_READ_TOKENS": TOKEN}
@@ -60,6 +62,14 @@ def test_unusable_value_is_refused_and_named(name, bad):
     message = str(caught.value)
     assert name in message
     assert len(bad) < 4 or bad not in message, "이름은 알리되 값(비밀일 수 있다)은 싣지 않는다"
+
+
+@pytest.mark.parametrize("name", ["SWINV_SECRET_KEY", "SWINV_SECRET_KEY_PREVIOUS"])
+def test_a_malformed_key_tells_how_to_make_one(name):
+    with pytest.raises(ConfigError, match=re.escape(KEY_HINT)):
+        ServerConfig.from_env({**BASE, name: "not-a-fernet-key"})
+    assert f"# 생성: {KEY_HINT}\n" in (ROOT / ".env.example").read_text(encoding="utf-8")
+    ServerConfig.from_env({**BASE, name: subprocess.run(["sh", "-c", KEY_HINT], capture_output=True, text=True, check=True).stdout.strip()})
 
 
 def test_every_problem_is_reported_at_once():
