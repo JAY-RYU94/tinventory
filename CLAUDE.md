@@ -154,6 +154,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **정렬은 파이썬에서**: SQL `ORDER BY` 의 문자열 정렬은 DB 콜레이션마다 달라 PostgreSQL 과 SQLite 의 순서가 다르다(`"::"` vs `"0.0.0.0"`). 주소·포트는 IP 숫자값으로 정렬한다(`sql_query.py:ip_sort_key`·`bind_sort_key`).
 - **수신 검증은 관대하게**: 거절하는 것은 신원(`host_id`·`hostname`·`collected_at`)이 틀린 스냅샷뿐이다. 나머지는 틀린 항목만 고치거나 버리고 그 수를 경고로 남긴다(항목 하나가 호스트 전체의 수집을 막지 않게). 구버전 에이전트(네트워크 필드 없음)는 계속 받는다 — `contracts/golden/snapshot.debian.v1-legacy.json`.
   수신 항목은 `api/intake.py:Item` 을 상속하고 필드의 제약이 곧 받는 규칙이다. 설명 값에는 `Mend.CUT`, 잘리면 다른 것을 가리키는 값에는 `Mend.BLANK`, 모르는 종류에는 `Mend.DEFAULT` 를 붙인다. 표시가 없으면 그 항목을 버린다. 상한은 항목을 읽기 전에 적용한다. 상한을 넘은 회차는 저장하되 이벤트를 만들지 않고 다음 온전한 회차를 기준선으로 삼는다.
+  에이전트도 일부만 보냈고 **무엇이 빠졌는지가 회차마다 다르면** 수집기 이름을 `truncated` 에 적어 같은 처리를 받는다(`Partial(truncated=True)`. 지금은 프로젝트 의존성의 시간 한도와 포트의 상한뿐이다). 이름순으로 늘 같은 곳에서 멈추는 한도에는 켜지 않는다 — 켜면 한 사용자가 자기 폴더를 채워 그 서버 전체의 이력을 끌 수 있다.
 - 호스트 삭제·prune 의 FK 삭제 목록에 새 테이블(`host_addresses`·`host_interfaces`·`host_ports`)을 넣는 것을 잊지 않는다(테스트가 강제).
 
 ## Windows 에이전트(C#, `windows-agent/`) 규칙
