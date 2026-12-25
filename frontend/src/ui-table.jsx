@@ -246,9 +246,11 @@ export function HostGroupSort({ value, onChange }) {
   ]} />;
 }
 
-export function GridSearch({ label, placeholder, value, onChange, inputRef, maxLength }) {
+const SEARCH_LENGTH = 200; // 서버의 목록이 검색어로 받는 길이
+
+export function GridSearch({ label, placeholder, value, onChange, inputRef }) {
   return <label className="grid-search"><Icon name="search" />
-    <input type="search" aria-label={label} placeholder={placeholder} value={value} ref={inputRef} maxLength={maxLength}
+    <input type="search" aria-label={label} placeholder={placeholder} value={value} ref={inputRef} maxLength={SEARCH_LENGTH}
       onChange={(event) => onChange(event.target.value)} />
   </label>;
 }

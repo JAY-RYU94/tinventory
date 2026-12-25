@@ -57,6 +57,18 @@ def test_an_unexpected_answer_leaves_the_menu_and_a_way_to_retry(site, make_page
     expect(alert).to_have_count(0)
 
 
+@pytest.mark.parametrize("address, box", [("#/hosts", "호스트 검색"), ("#/network", "IP·MAC 검색")])
+def test_a_long_line_pasted_into_a_search_box_is_searched_for(site, make_page, address, box):
+    """서버는 200자까지 받는다. 넘겨 보내면 까닭을 알 수 없는 오류만 남고 목록이 사라진다."""
+    page = make_page()
+    open_route(page, site.base, address)
+    page.get_by_role("searchbox", name=box).focus()
+    with page.expect_response(lambda response: "q=" in response.url) as asked:
+        page.evaluate("(text) => document.execCommand('insertText', false, text)", "web01 " * 60)
+    assert asked.value.status == 200
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
 FIXED = {"allowlist", "batches", "clusters", "edit", "expiring", "facts", "images", "list", "new", "ports", "refused", "unapproved"}
 REFUSED = re.compile("요청자 계정으로 볼 수 없는 화면입니다|^(관리자 권한으로 로그인해야 합니다|이 계정에는 승인 요청 권한이 없습니다.)$")
 
