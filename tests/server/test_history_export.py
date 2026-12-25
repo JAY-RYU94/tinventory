@@ -1,6 +1,7 @@
 """변경 이력과 감사 기록의 CSV: 몇 해치가 쌓여도 서버의 메모리에 한꺼번에 올리지 않는다."""
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import tracemalloc
@@ -55,6 +56,27 @@ def test_a_failure_halfway_does_not_become_a_shorter_file():
         raise ConnectionError("DB 연결이 끊겼다")
     with pytest.raises(ConnectionError):
         csv_response(rows(), ["id"], "events.csv")
+
+
+def test_the_rest_of_the_file_is_not_sent_to_a_reader_who_left():
+    """끊긴 줄 모르고 계속 보내면 남은 조각마다 asyncio 의 경고가 로그에 남는다."""
+    response, sent = csv_response(({"id": "x" * 1000} for _ in range(10_000)), ["id"], "events.csv"), []
+
+    async def download():
+        left = asyncio.Event()
+
+        async def send(message):
+            sent.append(message)
+            asyncio.get_running_loop().call_soon(left.set)
+
+        async def receive():
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        await response({"type": "http"}, receive, send)
+
+    asyncio.run(download())
+    assert len(sent) < 10
 
 
 @pytest.mark.parametrize("path", ["/v1/events", "/v1/audit", "/v1/software-approvals/unapproved/hosts"])
