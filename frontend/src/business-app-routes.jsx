@@ -49,31 +49,31 @@ const versionText = (row) => row.version || "버전 미기록";
 const allCategories = [["", "모든 분류"], ...Object.entries(PRODUCT_CATEGORIES)];
 
 async function viewProducts(q, alive) {
-  const initial = { q: q.get("q") || "", category: optionFrom(q, "category", allCategories), page: pageNumber(q) };
-  const load = loader("/v1/software-products");
-  const columns = (refresh, notify) => [
-    { title: "제품", icon: "software", sort: (p) => p.product_name || p.name, render: (p) => <>
+  const columns = [
+    { title: "제품", icon: "software", serverSort: "name", render: (p) => <>
       <a className="record-link" href={softwareHref(p)}>{p.product_name || p.name}</a>{alias(p)}
     </> },
     { title: "출처 / 아키텍처", render: (p) => `${p.source} · ${p.arch || "-"}` },
-    { title: "분류", sort: (p) => productLabel(p.category), render: (p) => <span className={`badge ${p.category === "business_app" ? "ok" :
+    { title: "분류", serverSort: "category", render: (p) => <span className={`badge ${p.category === "business_app" ? "ok" :
       p.category === "needs_review" ? "warn" : "neutral"}`}>{productLabel(p.category)}</span> },
-    { title: "설치 / 호스트 / 버전", desc: true, sort: (p) => p.install_count,
+    { title: "설치 / 호스트 / 버전", desc: true, serverSort: "installs",
       render: (p) => `${number(p.install_count)}설치 · ${number(p.host_count)}대 · ${number(p.version_count)}개 버전` },
     { title: "게시자 / 근거", render: (p) => <span title={p.classification_evidence || "분류 이력이 없습니다."}>
       {p.publisher || "게시자 미기록"} · {p.classification_evidence || "분류 근거 없음"}
     </span> },
-    { title: "작업", render: (p) => <span className="row-actions">
-      {isAdminSession() && <>
-        <button type="button" onClick={(event) => editClassification(p, event.currentTarget, refresh, notify)}>분류 편집</button>
-        <button type="button" onClick={(event) => showClassificationHistory(p, event.currentTarget, notify)}>분류 이력</button>
-      </>}
-      {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
-        onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
-      {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
-      {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
-    </span> },
   ];
+  const actionColumn = (refresh, notify) => ({ title: "작업", render: (p) => <span className="row-actions">
+    {isAdminSession() && <>
+      <button type="button" onClick={(event) => editClassification(p, event.currentTarget, refresh, notify)}>분류 편집</button>
+      <button type="button" onClick={(event) => showClassificationHistory(p, event.currentTarget, notify)}>분류 이력</button>
+    </>}
+    {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
+      onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
+    {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
+    {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
+  </span> });
+  const load = loader("/v1/software-products");
+  const initial = { q: q.get("q") || "", category: optionFrom(q, "category", allCategories), ...sortFrom(q, columns), page: pageNumber(q) };
   async function requestProduct(product, opener) {
     if (!canSubmitSoftware()) return;
     try {
@@ -104,7 +104,8 @@ async function viewProducts(q, alive) {
   return <BusinessAppList tab={productTab} frame={{ title: "제품 목록", countUnit: "건",
     actions: canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a> }}
     before={<SubmitAccessNote />}
-    initial={initial} initialResult={await load(initial)} columns={columns} load={load}
+    initial={initial} initialResult={await load(initial)} load={load} sortControl={serverSortControl(columns)}
+    columns={(refresh, notify) => [...columns, actionColumn(refresh, notify)]}
     search={{ label: "업무용 앱 검색", placeholder: "패키지 이름 검색" }}
     filters={(criteria, go) => <GridSelect label="분류" ariaLabel="업무용 앱 분류" value={criteria.category}
       options={allCategories} onChange={(category) => go({ category, page: 1 })} />}
@@ -217,46 +218,48 @@ const renewalActions = (row) => <span className="row-actions">
 
 async function viewPreapprovals(q, alive) {
   const [, , path] = allowlistTab;
-  const initial = { q: q.get("q") || "", page: pageNumber(q) };
+  const columns = [
+    { title: "패키지명", icon: "software", serverSort: "name", render: (row) => <strong>{row.name}</strong> },
+    { title: "버전", mono: true, render: (row) => row.version },
+    { title: "출처", serverSort: "source", render: (row) => row.source },
+    { title: "아키텍처", serverSort: "arch", render: (row) => row.arch || "미기록" },
+    { title: "등록자", icon: "accounts", serverSort: "registered_by", render: (row) => row.registered_by_name },
+    { title: "등록일", icon: "events", desc: true, serverSort: "registered_at", render: (row) => timeEl(row.registered_at) },
+  ];
+  const actionColumn = (refresh, notify) => ({ title: "작업", render: (row) => <span className="row-actions">
+    <button type="button" onClick={async (event) => {
+      if (!confirm(`${row.name} ${row.version}의 중앙 허용을 해제할까요? 별도 호스트 승인이 있는 설치 항목은 계속 허용됩니다.`)) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      notify("");
+      try {
+        await api(`/v1/software-preapprovals/${row.id}`, { method: "DELETE" });
+        notify("중앙 허용을 해제했습니다.");
+        refresh();
+      } catch (err) {
+        notify(errMsg(err), "alert");
+        button.disabled = false;
+      }
+    }}>허용 해제</button>
+  </span> });
+  const initial = { q: q.get("q") || "", ...sortFrom(q, columns), page: pageNumber(q) };
+  const loadPage = loader("/v1/software-preapprovals");
   const load = async (criteria) => {
-    const result = await api(`/v1/software-preapprovals?${new URLSearchParams(criteria)}`);
-    const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
-    if (!result.items.length && criteria.page > lastPage) return load({ ...criteria, page: lastPage });
-    return { rows: result.items, total: result.total, page: criteria.page };
+    const found = await loadPage(criteria);
+    const lastPage = Math.max(1, Math.ceil(found.total / pageSize));
+    if (!found.rows.length && criteria.page > lastPage) return load({ ...criteria, page: lastPage });
+    return { ...found, page: criteria.page };
   };
   const initialResult = await load(initial);
   if (alive() && initialResult.page !== initial.page) replaceQuery(path, { ...initial, page: initialResult.page });
-  const columns = (refresh, notify) => [
-    { title: "패키지명", icon: "software", sort: (row) => row.name, render: (row) => <strong>{row.name}</strong> },
-    { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version },
-    { title: "출처", sort: (row) => row.source, render: (row) => row.source },
-    { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "미기록" },
-    { title: "등록자", icon: "accounts", sort: (row) => row.registered_by_name, render: (row) => row.registered_by_name },
-    { title: "등록일", icon: "events", sort: (row) => row.registered_at, render: (row) => timeEl(row.registered_at) },
-    ...(isAdminSession() ? [{ title: "작업", render: (row) => <span className="row-actions">
-      <button type="button" onClick={async (event) => {
-        if (!confirm(`${row.name} ${row.version}의 중앙 허용을 해제할까요? 별도 호스트 승인이 있는 설치 항목은 계속 허용됩니다.`)) return;
-        const button = event.currentTarget;
-        button.disabled = true;
-        notify("");
-        try {
-          await api(`/v1/software-preapprovals/${row.id}`, { method: "DELETE" });
-          notify("중앙 허용을 해제했습니다.");
-          refresh();
-        } catch (err) {
-          notify(errMsg(err), "alert");
-          button.disabled = false;
-        }
-      }}>허용 해제</button>
-    </span> }] : []),
-  ];
   const actions = ({ resetSearch, notify }) => isAdminSession() && <button type="button" className="primary" onClick={(event) =>
     registerPreapproval(event.currentTarget, () => {
       notify("중앙 허용 목록에 등록했습니다.");
       resetSearch();
     })}>사전 허용 등록</button>;
   return <BusinessAppList documentTitle="중앙 허용 목록" tab={allowlistTab} frame={{ title: "중앙 허용 목록", actions, countUnit: "건" }}
-    initial={initial} initialResult={initialResult} columns={columns} load={load}
+    initial={initial} initialResult={initialResult} load={load} sortControl={serverSortControl(columns)}
+    columns={(refresh, notify) => isAdminSession() ? [...columns, actionColumn(refresh, notify)] : columns}
     search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색" }}
     emptyMessage="조건에 맞는 중앙 사전 허용 항목이 없습니다."
     after={<>

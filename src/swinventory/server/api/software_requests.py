@@ -15,8 +15,9 @@ from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
 from swinventory.server.impact import IMPACTS
-from swinventory.server.repo.approval import SoftwareApprovalRepository
+from swinventory.server.repo.approval import PreapprovalSort, ProductSort, SoftwareApprovalRepository
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, DeadlockError, retry_once_on
+from swinventory.server.repo.software import Direction
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, ApprovalError, DecisionConflict,
                                                  InvalidRequest, OutOfScope, RequestNotFound, SoftwareApprovalService)
 from swinventory.server.timeutil import normalize_ts
@@ -311,10 +312,12 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
 
     @router.get("/software-products", dependencies=read)
     def products(q: str = Query("", max_length=200), category: str | None = Query(None),
+                 sort: ProductSort = "name", direction: Direction = "asc",
                  page: DbInt = 1, page_size: int = Query(50, ge=1, le=200)):
         if category is not None and category not in _CATEGORIES:
             raise HTTPException(422, "분류값을 확인하세요.")
-        total, items = repo.list_software_products(q.strip(), category, (page - 1) * page_size, page_size)
+        total, items = repo.list_software_products(q.strip(), category, sort=sort, direction=direction,
+                                                   offset=(page - 1) * page_size, limit=page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     @router.get("/hosts/{host_id:path}/software-summary")
@@ -343,9 +346,10 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         return repo.software_classification_history(source, name, arch)
 
     @router.get("/software-preapprovals", dependencies=[Depends(access.signed_in)])
-    def preapprovals(q: str = Query("", max_length=200), page: DbInt = 1,
-                     page_size: int = Query(50, ge=1, le=200)):
-        total, items = repo.list_software_preapprovals(q.strip(), (page - 1) * page_size, page_size)
+    def preapprovals(q: str = Query("", max_length=200), sort: PreapprovalSort = "name", direction: Direction = "asc",
+                     page: DbInt = 1, page_size: int = Query(50, ge=1, le=200)):
+        total, items = repo.list_software_preapprovals(q.strip(), sort=sort, direction=direction,
+                                                       offset=(page - 1) * page_size, limit=page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     @router.post("/software-preapprovals", status_code=201, dependencies=admin)

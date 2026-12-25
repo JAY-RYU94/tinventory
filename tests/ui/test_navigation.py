@@ -167,7 +167,7 @@ def test_a_reason_the_server_wrote_is_shown_as_it_is(site, make_page, purpose, r
 
 
 @pytest.mark.parametrize("address, last_request", [("#/assets/{asset}?saved=1", "**/v1/hosts/*"),
-                                                   ("#/business-apps/allowlist?page=5", "**/v1/software-preapprovals?q=&page=1")])
+                                                   ("#/business-apps/allowlist?page=5", "**/v1/software-preapprovals?page=1&*")])
 def test_a_screen_left_while_loading_does_not_change_the_address(site, make_page, address, last_request):
     """늦게 끝난 조회가 '저장됨' 표시나 없어진 쪽을 고치려고 주소를 바꾸면, 그 사이 옮겨 간 화면의 주소가 바뀐다."""
     page, held = make_page(), []

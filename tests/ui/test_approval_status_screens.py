@@ -127,6 +127,35 @@ def test_sorting_unapproved_software_covers_every_page(office, make_page):
     expect(grid_trigger(page, "표 정렬 기준", "호스트 수 ↓")).to_be_visible()
 
 
+def test_sorting_the_products_covers_every_page(office, make_page):
+    page = make_page(token(office, "read"))
+    open_route(page, office.base, "#/business-apps")
+    products = rows(page, "표 데이터")
+    expect(products).to_have_count(50)
+    choose_grid_option(page, "표 정렬 기준", "설치 / 호스트 / 버전 ↓")
+    expect(products.locator("td:first-child")).to_contain_text(["CorpDesk", "CorpNotes", "tool-00", f"tool-{TOOLS - 1}"])  # 이름순으로는 둘째 쪽에 있다
+    page.get_by_role("button", name="다음", exact=True).click()
+    expect(products).not_to_have_count(50)
+    assert hash_query(page) == {"sort": ["installs"], "direction": ["desc"], "page": ["2"]}
+
+
+def test_sorting_the_allowed_software_covers_every_page(tmp_path, make_page):
+    site = past_office(tmp_path, days_ago=1)
+    for number in range(55):
+        site.clock.advance(seconds=1)
+        assert site.post("alice", "/v1/software-preapprovals", product(f"kit-{number:02d}")).status_code == 201
+    with serving(site.client.app) as base:
+        page = make_page(token(site, "read"))
+        open_route(page, base, "#/business-apps/allowlist")
+        allowed = rows(page, "표 데이터")
+        expect(allowed).to_have_count(50)
+        page.get_by_role("button", name=re.compile("^등록일 정렬")).click()
+        expect(allowed.first).to_contain_text("kit-54")                                                         # 이름순으로는 둘째 쪽에 있다
+        page.get_by_role("button", name="다음", exact=True).click()
+        expect(allowed.locator("td:first-child")).to_have_text([f"kit-{number:02d}" for number in range(4, -1, -1)])
+        assert hash_query(page) == {"sort": ["registered_at"], "direction": ["desc"], "page": ["2"]}
+
+
 def test_an_administrator_goes_on_to_request_the_software_on_that_host(office, make_page):
     page = make_page(token(office, "alice"))
     open_route(page, office.base, UNAPPROVED)
