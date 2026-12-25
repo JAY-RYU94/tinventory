@@ -384,6 +384,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             with accounts.admin(_bearer(authorization)):
                 actor = _actor(accounts, authorization, "admin")
                 previous = repo.get_software_classification(body.source, body.name, body.arch)
+                if previous and previous["revision"] != body.expected_revision and values.items() <= previous.items():
+                    return previous    # 답만 잃고 다시 보낸 것이다
                 saved = repo.set_software_classification(body.source, body.name, body.arch, values,
                     actor["user_id"], normalize_ts(clock()), body.expected_revision)
                 record("software.classify", "software", f"{body.source}/{body.name}/{body.arch}", before={k: previous[k] for k in values} if previous else {}, after=values)

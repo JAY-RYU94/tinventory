@@ -361,6 +361,19 @@ def test_a_lost_answer_is_settled_by_the_page_once_the_window_is_closed(site, op
     expect(page.locator(".feedback")).to_contain_text("화면을 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
 
 
+def test_a_judgement_whose_answer_was_lost_is_finished_by_another_try(site, opened, product):
+    page = opened()
+    page.route("**/v1/vulnerabilities/matches", lambda route: (route.fetch(), route.abort()), times=1)
+    dialog = edit(page, product.name)
+    dialog.get_by_label("판정", exact=True).select_option(label="영향 없음 판정")
+    save(dialog)
+    expect(dialog.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    dialog.get_by_role("button", name="판정 저장").click()
+    expect(dialog).to_have_count(0)
+    expect(page.locator(".feedback")).to_contain_text("판정을 저장했습니다.")
+    expect(card(page, product.name)).to_contain_text("영향 없음 판정")
+
+
 def test_a_conflict_does_not_change_what_was_left_as_it_was(site, opened, product):
     """근거만 고치던 창의 판정이 다른 사람의 것으로 바뀌면, 다시 저장할 때 내 근거가 반대되는 판정에 붙는다."""
     site.judge(site.judge_token, product.cve, product.name, "affected_confirmed", affected_versions=["1.0", "1.1"])

@@ -266,6 +266,24 @@ def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(office, 
     expect(allow).to_have_count(0)
 
 
+def test_a_classification_whose_answer_was_lost_is_finished_by_another_try(office, make_page):
+    """저장은 됐고 답만 잃었다. 다시 누르면 다른 관리자가 바꿨다고 해, 창을 닫고 다시 써야 하는 줄 알았다."""
+    page = make_page(token(office, "alice"))
+    page.route("**/v1/software-products/classification", lambda route: (route.fetch(), route.abort()), times=1)
+    office.install("lost2", unclassified("CorpPaint"), sources=("win_registry",))
+    open_route(page, office.base, f"{UNAPPROVED}?host=lost2")
+    page.get_by_role("button", name="CorpPaint 분류 편집", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("분류", exact=True).select_option("업무용 앱")
+    dialog.get_by_label("관리자 분류 근거").fill("설계팀이 쓰는 앱입니다.")
+    dialog.get_by_role("button", name="분류 저장").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    dialog.get_by_role("button", name="분류 저장").click()
+    expect(dialog).to_have_count(0)
+    expect(page.locator(".feedback")).to_contain_text("CorpPaint 분류를 저장했습니다.")
+    expect(unapproved(page).first.locator("td").nth(4)).to_have_text("업무용 앱")
+
+
 def test_the_notice_names_the_version_that_was_registered(office, make_page):
     """창에서 버전을 고쳐 등록했는데 행의 버전을 허용했다고 하면, 그 버전은 계속 막혀 있는 줄 모른다."""
     page = make_page(token(office, "alice"))
