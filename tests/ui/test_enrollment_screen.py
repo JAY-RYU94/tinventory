@@ -137,6 +137,19 @@ def test_newcomers_are_still_there_after_looking_at_one_or_refreshing(site, open
     assert page.problems == []
 
 
+def test_a_screen_refreshed_a_day_later_counts_from_then(site, open_enroll):
+    """며칠 전에 연 탭을 새로 고칠 때까지 이어서 세면 '방금'이 아니고, 스냅샷을 정리한 뒤에는 모든 서버가 새로 등록한 것으로 보인다."""
+    page = open_enroll()
+    report(site, "enroll-yesterday", "yesterday01")
+    poll(page)
+    found = page.get_by_role("region", name="방금 등록한 서버")
+    page.clock.fast_forward("24:00:00")
+    poll(page)
+    expect(found.locator("tbody tr")).to_have_count(1)          # 열어 둔 화면의 목록은 그대로 둔다
+    page.reload()
+    expect(page.get_by_text("등록 대기 중")).to_be_visible()
+
+
 def test_leaving_before_the_starting_point_arrives_does_not_touch_the_next_screen(site, make_page):
     page = make_page()
     held = []
