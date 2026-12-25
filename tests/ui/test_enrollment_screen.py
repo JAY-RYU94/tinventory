@@ -63,11 +63,12 @@ def test_only_servers_reported_after_the_screen_opened_are_listed_without_loadin
 
 def test_more_newcomers_than_the_answer_holds_are_counted(open_enroll):
     page = open_enroll()
-    page.route(NEWCOMERS, lambda route: route.fulfill(json={"cursor": 1, "total": 240, "hosts": [
+    page.route(NEWCOMERS, lambda route: route.fulfill(json={"cursor": 1, "total": 1240, "hosts": [
         {"host_id": f"h{number}", "hostname": f"web{number}", "os_name": None} for number in range(100)]}))
     poll(page)
     found = page.get_by_role("region", name="방금 등록한 서버")
-    expect(found).to_contain_text("240대")
+    expect(found).to_contain_text("1,240대")
+    expect(page.get_by_text("서버 1,240대가 등록됐습니다.")).to_have_role("status")
     expect(found).to_contain_text("최근 100대만 보여 줍니다")
     expect(found.locator("tbody tr").first).to_contain_text("-")
 

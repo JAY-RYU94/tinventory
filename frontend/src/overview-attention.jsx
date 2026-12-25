@@ -1,4 +1,4 @@
-import { badge, problemLabel } from "./labels";
+import { badge, number, problemLabel } from "./labels";
 import { isAdmin } from "./session";
 import { timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
@@ -18,7 +18,7 @@ const brokenRow = ({ problem, last_success_at: at }, { label, href }, reason) =>
 
 function countedRows(level, rows) {
   return rows.filter((row) => row.count > 0).map(({ label, count, unit = "대", detail, href, adminOnly }) => ({
-    label, level, mark: `${count.toLocaleString("ko-KR")}${unit}`,
+    label, level, mark: `${number(count)}${unit}`,
     ...(adminOnly && !isAdmin() ? { detail: `${detail}. 관리자에게 알려 주세요.` } : { detail, href }),
   }));
 }
@@ -49,13 +49,13 @@ function rowsOf({ tokens, software_approvals: approvals, assets, ...o }) {
       { label: "주의 포트", count: o.notable_exposed_host_count, detail: "민감 서비스의 외부 바인딩 확인 필요", href: "#/network/ports?notable=1" },
       { label: "커널 하한선 미달", count: o.noncompliant_count, detail: "최소 커널 버전보다 낮음", href: "#/kernels?compliant=false" },
       { label: "재부팅 필요", count: o.reboot_required_count, detail: "설치한 커널이 아직 적용되지 않음", href: "#/kernels?reboot=1" },
-      { label: "승인 없는 소프트웨어", count: approvals.unapproved.software, unit: "개", detail: `승인 없이 쓰는 업무용 앱. 서버 ${approvals.unapproved.hosts}대에 설치됨`, href: "#/business-apps/unapproved?category=business_app" },
+      { label: "승인 없는 소프트웨어", count: approvals.unapproved.software, unit: "개", detail: `승인 없이 쓰는 업무용 앱. 서버 ${number(approvals.unapproved.hosts)}대에 설치됨`, href: "#/business-apps/unapproved?category=business_app" },
       { label: "곧 끝나는 승인", count: approvals.expiring.approvals, unit: "건", detail: `${approvals.expiring.within_days}일 안에 끝나는 사용 승인`, href: "#/business-apps/expiring" },
     ]),
     ...countedRows("", [
       { label: "커널 하한선을 판정하지 못함", count: o.kernel_unjudged_count, detail: "맞는 규칙이 없거나 커널 번호를 모름", href: "#/kernels?compliant=unknown" },
       { label: "재부팅 여부를 확인하지 못함", count: o.reboot_unknown_count, detail: "재부팅이 필요한 서버가 더 있을 수 있음", href: "#/kernels?reboot=unknown" },
-      { label: "분류하지 않은 소프트웨어", count: approvals.unclassified.software, unit: "개", detail: `승인이 필요한 업무용 앱인지 모름. 서버 ${approvals.unclassified.hosts}대에 설치됨`, href: "#/business-apps/unapproved?category=needs_review" },
+      { label: "분류하지 않은 소프트웨어", count: approvals.unclassified.software, unit: "개", detail: `승인이 필요한 업무용 앱인지 모름. 서버 ${number(approvals.unclassified.hosts)}대에 설치됨`, href: "#/business-apps/unapproved?category=needs_review" },
       { label: "자산 미등록", count: assets.unregistered, detail: "자산 대장에 없는 서버", href: "#/assets?status=unregistered" },
       { label: "자산 미수집", count: assets.uncollected, detail: "대장에 있지만 수집되지 않은 자산", href: "#/assets?status=uncollected" },
     ]),

@@ -93,7 +93,7 @@ const EVENT_CHANGES = {
 export function eventColumns(withHost = true) {
   return [
     { title: "시각", desc: true, serverSort: "occurred_at", sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-    ...(withHost ? [{ ...hostColumn, serverSort: "hostname" }, ...assetCols] : []),
+    ...(withHost ? [{ ...hostColumn, cls: "event-host", serverSort: "hostname" }, ...assetCols] : []),
     { title: "유형", serverSort: "event_type", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
     { title: "대상", mono: true, cls: "event-subject", serverSort: "subject_key", sort: (e) => e.subject_key, render: (e) => EVENT_SUBJECTS[e.event_type] ?? e.subject_key },
     { title: "변경", mono: true, cls: "event-change", render: (e) => EVENT_CHANGES[e.event_type]?.(e) ?? `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },

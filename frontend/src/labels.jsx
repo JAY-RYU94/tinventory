@@ -110,6 +110,7 @@ export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0]
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
 const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue: ["밀림"], stale: ["오래됨"] };
 export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
+export const number = (value) => value.toLocaleString("ko-KR"); // 12,345
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));
