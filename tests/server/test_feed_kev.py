@@ -44,7 +44,7 @@ def test_values_from_nvd_survive_later_kev_syncs(repo, clock, web, sync):
     sync()
     after = repo.vulnerability_detail(CVE)
     assert after["kev"]["vendor"] == "Example"
-    assert {**after, "kev": None, "feed_status": None} == {**before, "kev": None, "feed_status": None}
+    assert {**after, "kev": None} == {**before, "kev": None}
 
 
 def test_nvd_values_replace_the_kev_summary_when_they_arrive(repo, clock, web, sync):
