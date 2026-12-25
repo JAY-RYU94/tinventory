@@ -1,5 +1,6 @@
 import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
+import { session } from "./session";
 import { stamp, timeEl } from "./time";
 
 export const link = (text, hash, cls) => <a href={hash} className={cls}>{text}</a>;
@@ -9,6 +10,9 @@ export const hostColumn = { title: "호스트", sort: (row) => row.hostname, ren
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
 // 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처를 빼면 열린 화면에서 다시 골라야 한다.
 export const softwareHref = ({ source, name }, scope) => hashOf(`#/software/${enc(name)}`, { source, ...scope });
+// 요청자는 소프트웨어 화면을 열 수 없고, Windows 자체는 소프트웨어 목록에 없다. 그때는 글자만 적는다.
+export const softwareLink = (text, product, { scope, cls } = {}) => (session.role === "request" || product.source === "windows_os" ? text
+  : <a className={cls} href={softwareHref(product, scope)}>{text}</a>);
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.

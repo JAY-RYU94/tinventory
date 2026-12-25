@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tests.ui.site import ADM, RD, call, serving, sign_in  # 먼저 가져와야 uvicorn 이 없는 환경에서 모듈이 건너뛰어진다
-from swinventory.common.models import PackageRecord
+from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.feeds.osv import OsvFeed
 from swinventory.server.impact import Assessment, Finding
@@ -47,6 +47,10 @@ class SecuritySite:
         sources = sorted({package.source for package in packages} | {"dpkg", "rpm", "npm"})
         snapshot = make_snapshot(host_id=host_id, hostname=f"{host_id}.example", at=self.clock(), packages=packages, sources=sources)
         self._ingest.ingest(replace(snapshot, os=SYSTEMS[system]))
+
+    def windows(self, host_id: str, name: str, build: str) -> None:
+        snapshot = make_snapshot(host_id=host_id, hostname=f"{host_id}.example", at=self.clock(), kernel=build)
+        self._ingest.ingest(replace(snapshot, os=OsInfo("windows", name, "21H2")))
 
     def sync(self, *, exclude: tuple[str, ...] = ()) -> None:
         result = OsvFeed(self.repo, self.clock, self.web, FakeTimer(self.clock), exclude).sync(lambda done, total: None)

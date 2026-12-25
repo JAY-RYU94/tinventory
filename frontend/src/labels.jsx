@@ -43,6 +43,7 @@ const SEVERITY = {
   CRITICAL: ["치명", "err"], HIGH: ["높음", "warn"], MEDIUM: ["보통", "neutral"], LOW: ["낮음", "neutral"], NONE: ["없음", ""],
   UNSCORED: ["심각도 없음", ""],
 };
+const JUDGED_BY = { osv: ["자동 판정 · OSV", ""], nvd_cpe: ["자동 판정 · NVD CPE", ""], manual: ["관리자 판정", "neutral"] };
 // 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).
 export const TOKEN_STATUS = {
   "유효": ["유효", "ok"], "회수됨": ["회수됨", ""], "만료": ["만료", "warn"], "계정 변경으로 무효": ["계정 변경으로 무효", "warn"], "키 변경으로 무효": ["키 변경으로 무효", "err"],
@@ -85,6 +86,7 @@ export const impactBadge = (status, link) => {
   const [label, tone] = entryOf(IMPACT_STATUS, status);
   return link ? <a className={`badge ${tone}`} {...link}>{label}</a> : badge(label, tone);
 };
+export const judgedByBadge = (source) => badge(...entryOf(JUDGED_BY, source));
 // 공지에는 점수 없이 등급만, NVD 의 오래된 자료에는 등급 없이 점수만 있기도 하다.
 export const severityBadge = ({ cvss_score: score, cvss_severity: severity }) => {
   const [label, tone] = score && !severity ? ["CVSS", "neutral"] : entryOf(SEVERITY, severity || "UNSCORED");
