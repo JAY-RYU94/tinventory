@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ownerLines } from "./cells";
 import { expandedServers } from "./screen-state";
-import { collator } from "./ui-table";
+import { collator, useShowMore } from "./ui-table";
 import { Icon } from "./workspace";
 
 export function orderGroups(entries, sort) {
@@ -30,16 +30,19 @@ export function HostGroups({ entries, label, previewTitle, renderGroup, showOwne
   const duplicates = new Map();
   for (const { host } of entries) duplicates.set(host.hostname, (duplicates.get(host.hostname) || 0) + 1);
   const preview = previewTitle != null;
-  return <div className="server-groups">
+  const list = useRef(null);
+  const [limit, more] = useShowMore(entries.length, (shown) => list.current?.querySelectorAll(".server-group > summary")[shown]?.focus());
+  return <div className="server-groups" ref={list}>
     <div className={`group-columns${preview ? " with-preview" : ""}${showOwners ? " with-owners" : ""}`} aria-hidden="true">
       <span className="grid-cell grid-column group-host"><Icon name="hosts" />호스트</span>
       {showOwners && <span className="grid-cell grid-column group-owners">담당자(정/부)</span>}
       {preview && <span className="grid-cell grid-column">{previewTitle}</span>}
       <span className="grid-cell grid-column numeric">{label}</span>
     </div>
-    {entries.map((entry) => <HostGroup key={entry.host.host_id} entry={entry}
+    {entries.slice(0, limit).map((entry) => <HostGroup key={entry.host.host_id} entry={entry}
       duplicate={duplicates.get(entry.host.hostname) > 1} preview={preview} label={label}
       renderGroup={renderGroup} showOwners={showOwners} />)}
+    {more}
     {!entries.length && <div className="empty">{emptyMessage}</div>}
   </div>;
 }

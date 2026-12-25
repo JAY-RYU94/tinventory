@@ -98,3 +98,9 @@ class HostRepository(ABC):
                      exposure: str | None = None) -> list[dict[str, Any]]:
         """(프로토콜, 포트)별 호스트 수: proto, port, host_count, exposed_count(루프백이 아닌 주소로 연 호스트 수).
         exposure 는 any|specific|loopback|exposed(루프백이 아닌 전부)."""
+
+    @abstractmethod
+    def port_hosts(self, tags: dict[str, str] | None = None, *, host_id: str | None = None, exposure: str | None = None,
+                   notable: bool = False, ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
+        """조건에 맞는 리슨 포트가 있는 호스트와 그 수: host_id, hostname, port_count, exposed_count(루프백이 아닌 것), notable_count(주의 포트).
+        조건의 뜻은 port_summary·list_ports 와 같다."""

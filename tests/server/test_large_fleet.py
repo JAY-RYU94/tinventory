@@ -74,7 +74,7 @@ def test_a_question_about_some_ports_does_not_read_every_port(client, repo, monk
     """포트는 서버마다 수십 개라 가장 큰 표다. 모두 읽으면 서버 7만 대에서 개요 하나에 20초가 든다."""
     read, list_ports = [], repo.list_ports
     monkeypatch.setattr(repo, "list_ports", lambda *args, **options: read.append(rows := list_ports(*args, **options)) or rows)
-    for path in ("/v1/overview", "/v1/network/ports", "/v1/network/listening?port=80", "/v1/network/listening?notable=true", "/v1/network/listening?host=h1"):
+    for path in ("/v1/overview", "/v1/network/ports", "/v1/network/port-hosts", "/v1/network/port-hosts?q=ssh", "/v1/network/listening?port=80", "/v1/network/listening?notable=true", "/v1/network/listening?host=h1"):
         assert client.get(path, headers=bearer(STATIC["read"])).status_code == 200, path
     assert [(r["host_id"], r["port"]) for rows in read for r in rows] == [("h1", 22), ("h1", 8125)]
 

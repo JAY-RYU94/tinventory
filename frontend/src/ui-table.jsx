@@ -252,19 +252,31 @@ export function GridSearch({ label, placeholder, value, onChange, inputRef, maxL
   </label>;
 }
 
-const ROWS_AT_ONCE = 200; // 나머지는 '더 보기'로 잇는다
+const ROWS_AT_ONCE = 200;
+
+// 긴 목록을 나눠 그린다: 지금까지 보일 수와 '더 보기'. 마지막까지 이으면 단추가 사라지므로 초점을 받을 곳을 onEnd(직전까지 보인 수)가 정한다.
+export function useShowMore(total, onEnd) {
+  const [limit, setLimit] = useState(ROWS_AT_ONCE);
+  const shownBefore = useRef(null);
+  const remaining = total - limit;
+  useLayoutEffect(() => {
+    if (shownBefore.current == null) return;
+    onEnd(shownBefore.current);
+    shownBefore.current = null;
+  }); // 단추가 사라진 바로 그 화면에서 한 번 한다
+  const more = total > ROWS_AT_ONCE && <div className="more">
+    <button type="button" hidden={remaining <= 0} onClick={() => {
+      if (remaining <= ROWS_AT_ONCE) shownBefore.current = limit;
+      setLimit((current) => current + ROWS_AT_ONCE);
+    }}>{Math.min(ROWS_AT_ONCE, Math.max(0, remaining))}개 더 보기</button>
+    <span className="muted" role="status">전체 {total}개 중 {Math.min(limit, total)}개 표시</span>
+  </div>;
+  return [limit, more];
+}
 
 export function GridBody({ columns, rows, options = {}, sortIndex = -1, direction = "asc", toggle, emptyMessage, footer, beforeRows }) {
-  const [limit, setLimit] = useState(ROWS_AT_ONCE);
   const scroll = useRef(null);
-  const focusAfterMore = useRef(false);
-  const remaining = rows.length - limit;
-  useLayoutEffect(() => {
-    if (focusAfterMore.current) {
-      focusAfterMore.current = false;
-      scroll.current?.focus();
-    }
-  }, [limit]);
+  const [limit, more] = useShowMore(rows.length, () => scroll.current?.focus());
   const visibleRows = rows.slice(0, limit);
   return <>{beforeRows?.(visibleRows)}<div className={classes("table-wrap", options.wrapClass)}>
     <div className={classes("scroll", rows.length > 10 && "tall")} tabIndex={0} role="region"
@@ -272,13 +284,7 @@ export function GridBody({ columns, rows, options = {}, sortIndex = -1, directio
       <DataTable columns={columns} rows={visibleRows} options={options} sortIndex={sortIndex} direction={direction} toggle={toggle} />
     </div>
     {!rows.length && <div className="empty">{emptyMessage}</div>}
-    {rows.length > ROWS_AT_ONCE && <div className="more">
-      <button type="button" hidden={remaining <= 0} onClick={() => {
-        focusAfterMore.current = remaining <= ROWS_AT_ONCE;
-        setLimit((current) => current + ROWS_AT_ONCE);
-      }}>{Math.min(ROWS_AT_ONCE, Math.max(0, remaining))}개 더 보기</button>
-      <span className="muted" role="status">전체 {rows.length}개 중 {Math.min(limit, rows.length)}개 표시</span>
-    </div>}
+    {more}
     {footer}
   </div></>;
 }

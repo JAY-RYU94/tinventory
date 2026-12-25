@@ -1,7 +1,8 @@
-import { Fragment, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { badge, collectorState } from "./labels";
+import { Lazy } from "./lazy";
 import { enc } from "./navigation";
-import { api, errMsg } from "./session";
+import { api } from "./session";
 import { ago, duration, stamp, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
@@ -83,19 +84,14 @@ const received = [
 
 // 스냅샷을 누가 어디서 보냈는지. 관리자만 받을 수 있고, 펼칠 때 받는다.
 export function ReceivedSnapshots({ hostId, sectionRef }) {
-  const [state, setState] = useState({});
-  async function load() {
-    setState({ loading: true });
-    try { setState({ rows: await api(`/v1/hosts/${enc(hostId)}/snapshots`) }); }
-    catch (error) { setState({ error: errMsg(error) }); }
-  }
+  const [opened, setOpened] = useState(false);
+  const load = useCallback(() => api(`/v1/hosts/${enc(hostId)}/snapshots`), [hostId]);
   return <details className="asset-collection-details" ref={sectionRef}
-    onToggle={(event) => { if (event.currentTarget.open && !state.rows && !state.loading) load(); }}>
+    onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
     <summary>받은 기록</summary>
-    {state.loading && <p role="status">불러오는 중…</p>}
-    {state.error && <div className="error" role="alert">받은 기록을 불러오지 못했습니다: {state.error}{" "}
-      <button type="button" onClick={load}>다시 시도</button></div>}
-    {state.rows && <SortableGrid frame={{ title: "받은 기록", icon: "events" }} columns={received} rows={state.rows} emptyMessage="보관한 기록이 없습니다." />}
+    {opened && <Lazy what="받은 기록을" load={load}>
+      {(rows) => <SortableGrid frame={{ title: "받은 기록", icon: "events" }} columns={received} rows={rows} emptyMessage="보관한 기록이 없습니다." />}
+    </Lazy>}
     <p className="table-note">최근 50건까지 보여 줍니다. 보고한 이름·주소·토큰이 번갈아 바뀌면 다른 서버가 같은 식별자로 보낸 것일 수 있습니다.</p>
   </details>;
 }
