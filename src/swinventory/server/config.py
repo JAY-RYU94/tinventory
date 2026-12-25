@@ -206,9 +206,11 @@ class DatabaseUrl(Text):
         from sqlalchemy.exc import ArgumentError
 
         try:
-            make_url(raw.strip())
+            url = make_url(raw.strip())
         except ArgumentError:
             raise ValueError("SQLAlchemy 주소 형식이 아닙니다(예: postgresql+psycopg://swinv@db:5432/swinv)") from None
+        if "@" in (url.host or ""):  # 비밀번호의 뒷부분이 호스트 이름이 됐다. 접속 오류가 그 이름을 로그에 적는다
+            raise ValueError("비밀번호에 @ 가 있으면 비밀번호만 SWINV_DB_PASSWORD 에 따로 적으세요")
         return raw.strip()
 
 
@@ -306,7 +308,7 @@ class ServerConfig:
         known = {s.name for s in cls.settings()}
         found = []
         for name in sorted(n for n in env if n.startswith("SWINV_") and n not in known):
-            close = difflib.get_close_matches(name, known, n=1, cutoff=0.93)
+            close = difflib.get_close_matches(name, known, n=1, cutoff=0.88)
             if close:
                 found.append(f"{name}: 없는 이름입니다. {close[0]} 의 오타인지 확인하세요")
         return found
