@@ -28,7 +28,7 @@ function Command({ text, commandRef }) {
   </>;
 }
 
-function AgentCard({ title, hint, agent, command }) {
+function AgentCard({ title, hint, agent, command, waiting }) {
   const commandRef = useRef(null);
   return <section className="panel">
     <h2>{title} <span className={`badge ${agent.available ? "ok" : "err"}`}>{agent.available ? "배포 가능" : "서버에 없음"}</span></h2>
@@ -40,7 +40,7 @@ function AgentCard({ title, hint, agent, command }) {
     </dl>}
     {command ? <>
       <Command text={command} commandRef={commandRef} />
-      <div className="toolbar"><CopyButton className="primary" key={command} text={command} label="복사" source={commandRef} /></div>
+      <div className="toolbar"><CopyButton className="primary" key={command} text={command} label="복사" source={commandRef} disabled={waiting} /></div>
     </> : <div className="empty">이 서버에는 배포용 파일이 없습니다.</div>}
   </section>;
 }
@@ -72,18 +72,15 @@ function Guide() {
 
 const POLL_MS = 5000;
 
-function RegistrationMonitor({ openedAt, newcomers, columns }) {
-  const cursor = useRef(openedAt); // 옮기지 않는다. 옮기면 먼저 찾은 서버가 목록에서 빠진다
+function RegistrationMonitor({ initial = { total: 0, hosts: [] }, newcomers, columns }) {
   const failures = useRef(0);
-  const [found, setFound] = useState({ total: 0, hosts: [] });
+  const [found, setFound] = useState(initial);
   const [error, setError] = useState("");
   usePolling(async () => {
     try {
-      const answer = await newcomers(cursor.current);
-      cursor.current ??= answer.cursor;
+      setFound(await newcomers());
       failures.current = 0;
       setError("");
-      setFound(answer);
     } catch (failure) {
       failures.current++;
       if (failures.current >= 3) setError(errMsg(failure));
@@ -106,7 +103,7 @@ const loadError = (failure) => failure.status === 422
   ? "서버 주소를 https://inventory.example.com 처럼 https 로 시작하는 주소로 고치세요. 공백·ID·비밀번호·쿼리는 넣을 수 없습니다. 처음에 채워지는 주소는 서버 설정 SWINV_PUBLIC_URL 로 정합니다."
   : errMsg(failure, "명령을 만들지 못했습니다");
 
-export function Enrollment({ openedAt, load, newcomers, columns }) {
+export function Enrollment({ found, load, newcomers, columns }) {
   const disabledReason = adminOnlyReason();
   const [base, setBase] = useState(null);
   const [options, setOptions] = useState({ base_url: "", ca: false, include_token: false });
@@ -128,18 +125,18 @@ export function Enrollment({ openedAt, load, newcomers, columns }) {
   }, [load, options]);
 
   const available = data && (data.agents.linux.available || data.agents.windows.available);
-  const withAddress = (previous, patch) => ({ ...previous, base_url: base?.trim() ?? previous.base_url, ...patch });
-  function change(patch) {
+  // again: 고른 것이 그대로여도 다시 묻는다.
+  function change(patch, again = false) {
     setOptions((previous) => {
-      const next = withAddress(previous, patch);
-      return Object.keys(next).every((key) => next[key] === previous[key]) ? previous : next;
+      const next = { ...previous, base_url: base?.trim() ?? previous.base_url, ...patch };
+      return !again && Object.keys(next).every((key) => next[key] === previous[key]) ? previous : next;
     });
+    if (!base?.trim()) setBase(null); // 비우면 서버가 정한 주소를 쓴다. 칸에도 그 주소를 다시 보인다
   }
-  const reload = () => setOptions((previous) => withAddress(previous));
   return <div>
     <h1>서버 등록</h1>
     <p className="muted">대상 서버에서 설치 명령을 실행하면 에이전트가 설치되고, 첫 수집이 끝나면 서버가 등록됩니다.</p>
-    <form className="toolbar" onSubmit={(event) => { event.preventDefault(); reload(); }}>
+    <form className="toolbar" onSubmit={(event) => { event.preventDefault(); change({}, true); }}>
       <label htmlFor="enroll-base">서버 주소</label>
       <input id="enroll-base" type="text" value={base ?? data?.base_url ?? ""} size={40} placeholder="https://inventory.example.com"
         title="대상 서버가 접근할 수 있는 이 서버의 주소"
@@ -160,7 +157,7 @@ export function Enrollment({ openedAt, load, newcomers, columns }) {
     </> : <div className="notice">서버 설정(SWINV_INGEST_TOKENS)에 등록 토큰이 없습니다. <a href="#/tokens">API 토큰</a>에서 발급하세요.</div>)}
     {available && <><Guide /><div className="enroll-grid">
       {platforms.map(([key, title, hint]) => <AgentCard key={key} title={title} hint={hint} agent={data.agents[key]}
-        command={data.commands[key]} />)}
-    </div><RegistrationMonitor openedAt={openedAt} newcomers={newcomers} columns={columns} /></>}
+        command={data.commands[key]} waiting={!!message.pending} />)}
+    </div><RegistrationMonitor initial={found} newcomers={newcomers} columns={columns} /></>}
   </div>;
 }

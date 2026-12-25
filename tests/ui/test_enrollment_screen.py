@@ -114,6 +114,40 @@ def test_the_starting_point_is_asked_again_when_the_first_answer_failed(site, ma
     report(site, "enroll-late-cursor", "late01")
     poll(page)
     expect(page.get_by_role("region", name="방금 등록한 서버").locator("tbody tr")).to_have_count(1)
+    page.reload()
+    expect(page.get_by_role("region", name="방금 등록한 서버").locator("tbody tr")).to_have_count(1)
+
+
+def test_newcomers_are_still_there_after_looking_at_one_or_refreshing(site, open_enroll):
+    page = open_enroll()
+    report(site, "enroll-looked-at", "looked01")
+    poll(page)
+    found = page.get_by_role("region", name="방금 등록한 서버")
+    found.get_by_role("link", name="looked01").click()
+    expect(page.get_by_role("heading", name="looked01", level=1)).to_be_visible()
+    report(site, "enroll-meanwhile", "meanwhile01")
+    page.go_back()
+    expect(found.locator("tbody tr")).to_have_count(2)          # 시계를 멈췄으므로 다음 확인을 기다리지 않고 보인 것이다
+    page.reload()
+    expect(found.locator("tbody tr")).to_have_count(2)
+    page.get_by_role("link", name="설정", exact=True).click()
+    expect(page.get_by_role("heading", name="설정", level=1)).to_be_visible()
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="서버 등록", exact=True).click()
+    expect(page.get_by_text("등록 대기 중")).to_be_visible()    # 메뉴로 다시 열면 그때부터 센다
+    assert page.problems == []
+
+
+def test_leaving_before_the_starting_point_arrives_does_not_touch_the_next_screen(site, make_page):
+    page = make_page()
+    held = []
+    page.route(NEWCOMERS, held.append)
+    with page.expect_request(NEWCOMERS):
+        page.goto(fresh_url(site.base_with_agents, "#/enroll"))
+    page.evaluate("() => { location.hash = '#/settings'; }")
+    expect(page.get_by_role("heading", name="설정", level=1)).to_be_visible()
+    held[0].fulfill(json={"cursor": 7, "total": 0, "hosts": []})
+    page.wait_for_timeout(100)
+    assert page.evaluate("() => history.state") is None and page.problems == []
 
 
 def test_a_slow_server_is_asked_once_at_a_time_and_not_at_all_after_leaving(open_enroll):
@@ -182,6 +216,26 @@ def test_the_command_is_copied_as_the_server_made_it_and_points_out_every_path_t
     expect(page.locator("pre.cmd mark")).to_have_text([expected["Linux"][0], expected["Windows Server"][0]])
 
 
+def test_a_command_about_to_be_replaced_cannot_be_copied(site, open_enroll):
+    """새 명령을 기다리는 동안에는 앞의 주소로 만든 명령이 남아 있다. 그것을 복사하면 대상 서버가 다른 곳으로 접속한다."""
+    page = open_enroll()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
+    copies = page.locator(".enroll-grid").get_by_role("button", name="복사", exact=True)
+    expect(copies).to_have_count(2)
+    held = []
+    page.route("**/v1/enrollment?*", held.append)
+    page.get_by_label("서버 주소").fill("https://other.example.test")
+    page.get_by_label("사설 CA 사용").check()
+    for copy in copies.all():
+        expect(copy).to_be_disabled()
+    for request in held:
+        request.continue_()
+    copies.first.click()
+    expect(page.locator(".enroll-grid").get_by_role("status").first).to_contain_text("복사했습니다")
+    copied = page.evaluate("() => navigator.clipboard.readText()")
+    assert "https://other.example.test" in copied and "/path/to/ca.pem" in copied, copied
+
+
 def test_the_registration_token_of_the_server_settings_can_be_copied(site, open_enroll):
     page = open_enroll()
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
@@ -228,6 +282,21 @@ def test_a_wrong_address_is_explained_in_the_words_of_the_screen_and_kept(open_e
     address.fill("https://other.example.test")
     address.press("Enter")
     expect(page.locator(".enroll-grid pre.cmd").first).to_contain_text("https://other.example.test")
+
+
+@pytest.mark.parametrize("key", ["Enter", "Tab"])
+def test_an_emptied_address_goes_back_to_the_one_the_server_uses(site, open_enroll, key):
+    """비우면 서버가 정한 주소로 명령을 만든다. 칸이 빈 채로 남으면 어느 주소의 명령인지 알 수 없다."""
+    page = open_enroll()
+    address, command = page.get_by_label("서버 주소"), page.locator(".enroll-grid pre.cmd").first
+    usual = address.input_value()
+    address.fill("https://other.example.test")
+    address.press("Enter")
+    expect(command).to_contain_text("https://other.example.test")
+    address.fill("  ")
+    address.press(key)
+    expect(command).to_contain_text(usual)
+    expect(address).to_have_value(usual)
 
 
 @pytest.mark.parametrize("failure, reason", [
