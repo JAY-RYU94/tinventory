@@ -1,6 +1,7 @@
 """OSV 동기화. 공지를 받아 두는 방법, 외부로 나가는 이름, 판정 결과를 확인한다."""
 import json
 import tracemalloc
+from datetime import datetime
 
 import pytest
 from sqlalchemy import func, select
@@ -197,6 +198,7 @@ V3, V4 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CVSS:4.0/AV:N/AC:L/AT:
 @pytest.mark.parametrize("fields, expected", [
     ({"severity": [{"type": "CVSS_V3", "score": V3}]}, ("9.1", "CRITICAL", "GHSA-1")),
     ({"severity": [{"type": "CVSS_V3", "score": V3}], "database_specific": {"severity": "HIGH"}}, ("9.1", "CRITICAL", "GHSA-1")),
+    ({"severity": [{"type": "CVSS_V3", "score": V3.replace("C:H", "C:N")}, {"type": "CVSS_V3", "score": V3}]}, ("9.1", "CRITICAL", "GHSA-1")),
     ({"severity": [{"type": "CVSS_V4", "score": V4}], "database_specific": {"severity": "HIGH"}}, (None, "HIGH", "GHSA-1")),  # 점수 계산은 3 판만 안다
     ({"database_specific": {"severity": "MODERATE"}}, (None, "MEDIUM", "GHSA-1")),
     ({"severity": [{"type": "Ubuntu", "score": "negligible"}]}, (None, "LOW", "GHSA-1")),
@@ -425,7 +427,7 @@ def test_excluded_names_never_leave_the_server(repo, osv, install, sync):
     result = sync(exclude=("@corp/*", "CORP-*"))
     assert (result.state, result.records) == ("ok", 1)
     assert "corp" not in json.dumps(osv.bodies).casefold()
-    assert osv.queried == {("npm", "lodash", "4.17.20"), ("Ubuntu:22.04:LTS", "openssl", "3.0.2-0")}
+    assert {name for _, name, _ in osv.queried} == {"lodash", "openssl"}
     assert judged(repo, "@corp/billing-core") == {} and judged(repo, "libthing1") == {}
 
 
@@ -462,7 +464,7 @@ def test_when_disabled_nothing_is_sent_and_nothing_stale_remains(repo, clock, os
     ("Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9"), {"openssl-libs"}),
     ("AlmaLinux:8", rpm("vim-minimal", "2:8.0.1763-19.el8", of="vim"), {"vim-minimal"}),                  # 소스 이름이 없는 공지가 있다
     ("Debian:12", deb("libssl3", "3.0.11-1", of="openssl"), {"openssl"}),
-    ("Ubuntu:22.04:LTS", deb("libssl3", "3.0.2-0", of="openssl"), {"openssl"}),
+    ("Ubuntu:23.10", deb("libssl3", "3.0.2-0", of="openssl"), {"openssl"}),
 ])
 def test_each_distribution_is_asked_with_the_names_its_advisories_use(osv, install, sync, system, package, asked):
     install("h1", system, package)
@@ -485,9 +487,9 @@ def test_rocky_writes_only_the_last_digit_of_an_epoch(repo, osv, install, sync, 
     for system in ("Rocky Linux:9", "AlmaLinux:8"):
         for state, version in (("old", "32:9.16.23-10.el9"), ("patched", "32:9.16.23-11.el9")):
             install(f"{system[:4]}-{state}", system, rpm("bind-utils", version, of="bind"))
-    osv.put("RLSA-1", fixed=("Rocky Linux:9", "bind", fixed), upstream=["CVE-2024-1000"])
-    osv.put("RLSA-0", fixed=("Rocky Linux:9", "bind", fixed.replace("-11", "-9")), upstream=["CVE-2023-1000"])  # 두 서버가 모두 고쳤다
-    osv.put("ALSA-1", fixed=("AlmaLinux:8", "bind-utils", "32:9.16.23-11.el9"), upstream=["CVE-2024-1000"])
+    osv.put("RLSA-1", fixed=[("Rocky Linux:9", "bind", fixed)], upstream=["CVE-2024-1000"])
+    osv.put("RLSA-0", fixed=[("Rocky Linux:9", "bind", fixed.replace("-11", "-9"))], upstream=["CVE-2023-1000"])  # 두 서버가 모두 고쳤다
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "bind-utils", "32:9.16.23-11.el9")], upstream=["CVE-2024-1000"])
     assert sync().records == 1
     assert on_hosts(repo, "CVE-2024-1000") == {"Rock-old": "confirmed", "Alma-old": "confirmed", "Rock-patched": "no_observed_match", "Alma-patched": "no_observed_match"}
     assert [row["cve_id"] for row in repo.list_vulnerabilities()[1]] == ["CVE-2024-1000"] and sorted(osv.details) == ["ALSA-1", "RLSA-1"]
@@ -522,11 +524,250 @@ def test_a_binary_from_several_ubuntu_sources_is_confirmed_only_when_all_are_aff
 
 
 def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, install, sync):
-    """데비안 공지는 소스 이름으로만 적혀 있다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
+    """데비안 공지는 소스 이름으로만, Rocky 공지는 둘을 섞어 적는다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
     install("h1", "Debian:12", PackageRecord("dpkg", "libssl3", "3.0.11-1", "amd64"), PackageRecord("dpkg", "curl", "7.88-1", "amd64"))
+    install("h2", "Rocky Linux:9", PackageRecord("rpm", "openssl-libs", "1:3.0.7-24.el9", "x86_64"), PackageRecord("rpm", "curl", "7.76-1.el9", "x86_64"))
     osv.put("DSA-1", ("Debian:12", "curl", "7.88-1"), upstream=["CVE-2024-1000"])
+    osv.put("RLSA-1", ("Rocky Linux:9", "curl", "7.76-1.el9"), upstream=["CVE-2024-1000"])
     sync()
     assert on_tab(repo, "h1") == {"libssl3": ("not_assessed", 0), "curl": ("confirmed", 1)}
+    assert on_tab(repo, "h2") == {"openssl-libs": ("not_assessed", 0), "curl": ("confirmed", 1)}
+
+
+# ---- 우분투 Pro. 표준 지원이 끝난 뒤의 취약점과, 유료 지원으로만 고친 것은 다른 생태계에 적혀 있다
+
+def test_flaws_found_after_standard_support_are_asked_from_ubuntu_pro(repo, osv, install, sync):
+    install("h1", "Ubuntu:20.04:LTS", deb("libssl1.1", "1.1.1-16", of="openssl"), deb("bash", "5.0-6"))
+    osv.put("UBUNTU-CVE-2026-1000", fixed=[("Ubuntu:Pro:20.04:LTS", "openssl", None)], upstream=["CVE-2026-1000"])
+    assert sync().records == 1
+    assert on_tab(repo, "h1") == {"libssl1.1": ("confirmed", 1), "bash": ("no_observed_match", 0)}
+
+
+def test_a_fix_from_ubuntu_pro_counts_as_a_fix(repo, osv, install, sync):
+    """일반 생태계에는 고친 버전이 없다고만 적혀 있다."""
+    for host_id, version in (("attached", "5.1.0-1ubuntu0.1"), ("plain", "5.1.0-1")):
+        install(host_id, "Ubuntu:22.04:LTS", deb("lua5.1", version))
+    osv.put("UBUNTU-CVE-2024-1000", upstream=["CVE-2024-1000"],
+            fixed=[("Ubuntu:22.04:LTS", "lua5.1", None), ("Ubuntu:Pro:22.04:LTS", "lua5.1", "5.1.0-1ubuntu0.1")])
+    osv.put("UBUNTU-CVE-2024-2000", upstream=["CVE-2024-2000"], fixed=[("Ubuntu:22.04:LTS", "lua5.1", None)])
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"attached": "no_observed_match", "plain": "confirmed"}
+    assert on_hosts(repo, "CVE-2024-2000") == {"attached": "confirmed", "plain": "confirmed"}
+
+
+def test_a_release_without_ubuntu_pro_is_not_judged_from_half_an_answer(repo, osv, install, sync):
+    install("h1", "Ubuntu:20.04:LTS", deb("openssl", "1.1.1-16"))
+    install("h2", "Debian:12", deb("openssl", "3.0.11-1"))
+    osv.unknown = {"Ubuntu:Pro:20.04:LTS"}
+    result = sync()
+    assert result.state == "partial" and "Ubuntu:Pro:20.04:LTS" in result.error
+    assert on_tab(repo, "h1") == {"openssl": ("not_assessed", 0)} and on_tab(repo, "h2") == {"openssl": ("no_observed_match", 0)}
+
+
+# ---- 지원이 끝난 배포판과 백포트
+
+@pytest.mark.parametrize("system, today, expected", [
+    ("Debian:11", "2026-08-31T12:00:00+00:00", "no_observed_match"),
+    ("Debian:11", "2026-09-01T12:00:00+00:00", "not_assessed"),
+    ("Debian:12", "2026-09-01T12:00:00+00:00", "no_observed_match"),
+    ("Ubuntu:23.10", "2024-07-31T12:00:00+00:00", "no_observed_match"),
+    ("Ubuntu:23.10", "2024-08-01T12:00:00+00:00", "not_assessed"),
+])
+def test_an_unsupported_release_is_not_shown_as_safe(repo, osv, install, sync, clock, system, today, expected):
+    """지원이 끝나면 새로 찾은 취약점과 고치지 않은 취약점이 공지에서 빠진다."""
+    clock.now = datetime.fromisoformat(today)
+    install("h1", system, deb("openssl", "1.1.1-1"), deb("curl", "7.74-1"))
+    osv.put("DLA-1", (system, "openssl", "1.1.1-1"), upstream=["CVE-2024-1000"])
+    sync()
+    assert on_tab(repo, "h1") == {"openssl": ("confirmed", 1), "curl": (expected, 0)}
+    assert repo.vulnerability_overview()["unassessed_host_count"] == (expected == "not_assessed")
+
+
+@pytest.mark.parametrize("package, asked", [
+    (deb("golang-1.23", "1.23.8-1~bpo12+1"), ("golang-1.23", "1.23.8-1")),
+    (deb("linux-image-6.12.9-amd64", "6.12.9-1~bpo12+1", of="linux-signed-amd64", source_version="6.12.9+1~bpo12+1"), ("linux", "6.12.9-1")),
+])
+def test_a_backport_is_judged_as_the_release_it_came_from(repo, osv, install, sync, package, asked):
+    """백포트는 다음 릴리스의 버전을 옮겨 만든다. 설치한 릴리스의 고친 버전보다 늘 높아서 그대로 견주면 걸리지 않는다."""
+    install("h1", "Debian:12", package)
+    osv.put("DEBIAN-CVE-2025-1000", ("Debian:13", *asked), upstream=["CVE-2025-1000"])
+    sync()
+    assert osv.queried == {("Debian:13", *asked)} and judged(repo, package.name) == {"CVE-2025-1000": ([package.version], [])}
+
+
+# ---- rpm 모듈. 한 제품의 여러 스트림(nodejs:20, nodejs:22)이 같은 이름으로 나오고, 공지는 스트림마다 따로 나온다
+
+def built(version, number, *, epoch="1:"):
+    return f"{epoch}{version}-1.module_el8.10.0+{number}+3f200bda"
+
+
+def node(*versions, companion=None):
+    """nodejs 모듈 공지가 고친 패키지들."""
+    return [*(("AlmaLinux:8", "nodejs", version) for version in versions), *([("AlmaLinux:8", "nodejs-nodemon", companion)] if companion else [])]
+
+
+@pytest.fixture
+def streams(osv):
+    """20 과 22 가 번갈아 나온다. 20 의 마지막 공지는 22 의 마지막 공지보다 오래됐다."""
+    shared = built("3.0.1", 100)
+    osv.put("ALSA-1", fixed=node(built("20.1.0", 100), companion=shared), upstream=["CVE-2024-0100"], summary="Important: nodejs:20 security update")
+    osv.put("ALSA-2", fixed=node(built("22.1.0", 150), companion=built("3.0.1", 150)), upstream=["CVE-2024-0100"], summary="Important: nodejs:22 security update")
+    osv.put("ALSA-3", fixed=node(built("20.2.0", 200), companion=shared), upstream=["CVE-2024-1000"], summary="Moderate: nodejs:20 security update")
+    osv.put("ALSA-4", fixed=node(built("22.2.0", 250), companion=built("3.0.1", 250)), upstream=["CVE-2024-1000", "CVE-2024-2200"],
+            summary="Moderate: nodejs:22 security update")
+
+
+def test_an_advisory_for_another_stream_does_not_make_a_patched_server_affected(repo, osv, install, sync, streams):
+    for host_id, version in (("old20", built("20.1.0", 100)), ("new20", built("20.2.0", 200)), ("old22", built("22.1.0", 150)), ("new22", built("22.2.0", 250))):
+        install(host_id, "AlmaLinux:8", rpm("nodejs", version, of="nodejs"))
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"old20": "confirmed", "new20": "no_observed_match", "old22": "confirmed", "new22": "no_observed_match"}
+    # 20 의 공지가 다룬 적 없는 취약점이다. 해당하지 않아서인지 아직 고치지 않아서인지 알 수 없다.
+    assert on_hosts(repo, "CVE-2024-2200") == {"old20": "needs_review", "new20": "needs_review", "old22": "confirmed", "new22": "no_observed_match"}
+    assert "CVE-2024-0100" not in {row["cve_id"] for row in repo.list_vulnerabilities(impact_status="affected")[1]}
+    evidence = repo.vulnerability_detail("CVE-2024-1000")["matches"][0]["evidence"]
+    assert "ALSA-3 (nodejs:20 스트림), ALSA-4 (nodejs:22 스트림)" in evidence
+
+
+def test_a_companion_package_is_judged_by_the_stream_it_was_built_in(repo, osv, install, sync, streams):
+    """함께 빌드한 패키지는 모듈의 모든 공지에 실린다. 다른 스트림의 공지에 실렸다는 것은 그 패키지에 대해 알려 주는 것이 없다."""
+    for host_id, version in (("old22", built("3.0.1", 150)), ("new20", built("3.0.1", 100)), ("unlisted", built("3.0.1", 90))):
+        install(host_id, "AlmaLinux:8", rpm("nodejs-nodemon", version, of="nodejs-nodemon"))
+    sync()
+    assert on_hosts(repo, "CVE-2024-2200") == {"old22": "confirmed", "new20": "no_observed_match", "unlisted": "needs_review"}
+
+
+def test_the_number_of_a_stream_is_compared_whole(repo, osv, install, sync):
+    """ruby:3.1 은 3.10.2 의 앞부분이 아니다."""
+    install("h1", "AlmaLinux:8", rpm("rubygem-rexml", built("3.10.1", 100), of="rubygem-rexml"))
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "rubygem-rexml", built("3.10.1", 100))], upstream=["CVE-2024-1000"], summary="Moderate: ruby:3.3 security update")
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "rubygem-rexml", built("3.10.2", 200))], upstream=["CVE-2024-2000"], summary="Moderate: ruby:3.1 security update")
+    sync()
+    assert on_tab(repo, "h1") == {"rubygem-rexml": ("no_observed_match", 0)}
+
+
+@pytest.mark.parametrize("summary, expected", [
+    ("Important: idm:DL1 and idm:client security update", "confirmed"),
+    ("Important: idm:DL1 security update", "needs_review"),
+    ("Important: idm:client security update", "needs_review"),
+])
+def test_a_build_shared_by_two_streams_is_confirmed_only_by_an_advisory_for_both(repo, osv, install, sync, summary, expected):
+    package = rpm("ipa-client", built("4.9.2", 100, epoch=""), of="ipa")
+    install("h1", "AlmaLinux:8", package)
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "ipa-client", package.version)], upstream=["CVE-2024-1000"], summary="Moderate: idm:DL1 and idm:client security update")
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "ipa-client", built("4.9.8", 200, epoch=""))], upstream=["CVE-2024-2000"], summary=summary)
+    sync()
+    assert on_hosts(repo, "CVE-2024-2000") == {"h1": expected} and "CVE-2024-1000" not in judged(repo, "ipa-client")
+
+
+def test_a_module_advisory_may_also_fix_the_default_package(repo, osv, install, sync):
+    install("default", "Rocky Linux:8", rpm("python3-lxml", "4.2.3-3.el8", of="python-lxml"))
+    install("module", "Rocky Linux:8", rpm("python2-lxml", "4.2.3-3.module+el8.4.0+403+9ae17a31", of="python-lxml"))
+    fixes = [("Rocky Linux:8", "python-lxml", "0:4.2.3-4.module+el8.4.0+403+9ae17a31"), ("Rocky Linux:8", "python-lxml", "0:4.2.3-4.el8")]
+    osv.put("RLSA-1", fixed=fixes, upstream=["CVE-2024-1000"], summary="Moderate: python27:2.7 security update")
+    osv.put("RLSA-2", fixed=fixes[:1], upstream=["CVE-2024-2000"], summary="Moderate: python27:2.7 security update")
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"default": "confirmed", "module": "confirmed"}
+    assert on_hosts(repo, "CVE-2024-2000") == {"module": "confirmed"}
+
+
+@pytest.mark.parametrize("system, name", [("Rocky Linux:9", "postgresql"), ("AlmaLinux:8", "postgresql-server")])
+def test_module_advisories_do_not_confirm_the_default_package(repo, osv, install, sync, system, name):
+    for host_id, version in (("old", "13.22-1.el9"), ("new", "13.23-1.el9")):
+        install(host_id, system, rpm("postgresql-server", version, of="postgresql"))
+    install("module", system, rpm("postgresql-server", "16.11-1.module+el9.7.0+300+5d0ea70e", of="postgresql"))
+    osv.put("SA-1", fixed=[(system, name, "0:13.23-1.el9")], upstream=["CVE-2025-1000"], summary="Important: postgresql security update")
+    osv.put("SA-2", fixed=[(system, name, "0:16.11-1.module+el9.7.0+300+5d0ea70e")], upstream=["CVE-2025-1000", "CVE-2025-1600"],
+            summary="Important: postgresql:16 security update")
+    osv.put("SA-3", fixed=[(system, name, "0:16.12-1.module+el9.7.0+400+5d0ea70e")], upstream=["CVE-2025-1612"], summary="Low: postgresql:16 security update")
+    osv.put("SA-4", fixed=[(system, name, "0:15.15-1.module+el9.7.0+200+5d0ea70e")], upstream=["CVE-2025-1500"], summary="Low: postgresql:15 security update")
+    sync()
+    assert on_hosts(repo, "CVE-2025-1000") == {"old": "confirmed", "new": "no_observed_match", "module": "no_observed_match"}
+    assert on_hosts(repo, "CVE-2025-1600") == {"old": "needs_review", "new": "needs_review", "module": "no_observed_match"}
+    assert on_hosts(repo, "CVE-2025-1612") == {"old": "needs_review", "new": "needs_review", "module": "confirmed"}
+
+
+def test_a_build_no_advisory_lists_belongs_to_the_only_stream_there_is(repo, osv, install, sync):
+    """버그만 고친 빌드는 공지에 없다. 스트림이 여럿이면 어느 것인지 알 수 없다."""
+    package = rpm("podman", built("4.9.4", 77, epoch="4:"), of="podman")
+    install("h1", "AlmaLinux:8", package)
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "podman", built("4.9.4", 90, epoch="4:"))], upstream=["CVE-2024-1000"], summary="Important: container-tools:rhel8 security update")
+    sync()
+    assert judged(repo, "podman") == {"CVE-2024-1000": ([package.version], [])}
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "podman", built("4.0.2", 80, epoch="3:"))], upstream=["CVE-2024-2000"], summary="Important: container-tools:4.0 security update")
+    sync()
+    assert judged(repo, "podman") == {"CVE-2024-1000": ([], [package.version])}
+
+
+def test_a_stream_without_a_number_is_compared_with_every_other(repo, osv, install, sync):
+    """container-tools:4.0 의 지원이 끝난 뒤의 취약점은 container-tools:rhel8 의 공지에만 있다."""
+    package = rpm("buildah", built("1.24.7", 80, epoch="1:"), of="buildah")
+    install("h1", "AlmaLinux:8", package)
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "buildah", package.version)], upstream=["CVE-2024-1000"], summary="Important: container-tools:4.0 security update")
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "buildah", built("1.33.8", 90, epoch="2:"))], upstream=["CVE-2024-2000"], summary="Important: container-tools:rhel8 security update")
+    sync()
+    assert judged(repo, "buildah") == {"CVE-2024-2000": ([], [package.version])}
+
+
+def test_an_advisory_that_does_not_name_its_stream_needs_a_look(repo, osv, install, sync):
+    mine, other = built("3.1.7", 100, epoch=""), built("3.3.5", 200, epoch="")
+    install("h1", "AlmaLinux:8", rpm("ruby", mine, of="ruby"))
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "ruby", mine)], upstream=["CVE-2024-1000"], summary="Moderate: ruby:3.1 security update")
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "ruby", other)], upstream=["CVE-2024-2000"], summary="Moderate: ruby security update")
+    osv.put("ALSA-3", fixed=[("AlmaLinux:8", "ruby", mine), ("AlmaLinux:8", "ruby", other)], upstream=["CVE-2024-3000"], summary="Moderate: ruby security update")
+    osv.put("ALSA-4", fixed=[("AlmaLinux:8", "ruby", other)], upstream=["CVE-2024-3000"], summary="Moderate: ruby:3.3 security update")
+    sync()
+    assert judged(repo, "ruby") == {"CVE-2024-2000": ([], [mine])}
+
+
+def test_a_snapshot_version_is_compared_with_all_of_its_advisories(repo, osv, install, sync):
+    """0-0.25.20130910svn 처럼 0 으로 시작하는 버전도 있다. 그 공지까지 모두 받아야 어느 스트림인지 안다."""
+    mine, other = "0-0.25.20130910svn.module_el8.6.0+2786+d7c38b21", "3.0.2-7.module_el8.10.0+3805+55513176"
+    install("h1", "AlmaLinux:8", rpm("jsr-305", mine, of="jsr-305"))
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "jsr-305", mine)], upstream=["CVE-2024-1000"], summary="Moderate: maven:3.6 security update")
+    osv.put("ALSA-2", fixed=[("AlmaLinux:8", "jsr-305", other)], upstream=["CVE-2024-2000"], summary="Moderate: maven:3.8 security update")
+    sync()
+    assert on_tab(repo, "h1") == {"jsr-305": ("no_observed_match", 0)}
+
+
+def test_a_server_that_uses_no_modules_is_not_confirmed_by_a_module_advisory(repo, osv, install, sync):
+    package = rpm("nginx", "2:1.20.1-24.el9", of="nginx")
+    install("h1", "Rocky Linux:9", package)
+    osv.put("RLSA-1", fixed=[("Rocky Linux:9", "nginx", "2:1.24.0-5.module+el9.7.0+200+5d0ea70e")], upstream=["CVE-2026-1000"], summary="Important: nginx:1.24 security update")
+    sync()
+    assert judged(repo, "nginx") == {"CVE-2026-1000": ([], [package.version])}
+
+
+def test_a_module_build_is_not_confirmed_by_an_advisory_for_the_default_package(repo, osv, install, sync):
+    package = rpm("python2-lxml", "4.2.3-4.module+el8.4.0+403+9ae17a31", of="python-lxml")
+    install("h1", "Rocky Linux:8", package)
+    osv.put("RLSA-1", fixed=[("Rocky Linux:8", "python-lxml", f"0:{package.version}"), ("Rocky Linux:8", "python-lxml", "0:4.2.3-4.el8")],
+            upstream=["CVE-2024-1000"], summary="Moderate: python-lxml security update")
+    osv.put("RLSA-2", fixed=[("Rocky Linux:8", "python-lxml", "0:4.2.3-5.el8")], upstream=["CVE-2024-2000"], summary="Moderate: python-lxml security update")
+    sync()
+    assert judged(repo, "python2-lxml") == {"CVE-2024-2000": ([], [package.version])}
+
+
+def test_every_rebuild_in_an_advisory_is_a_fixed_one(repo, osv, install, sync):
+    """한 공지가 같은 패키지를 부 버전마다 다시 빌드해 싣기도 한다. 낮은 쪽을 설치해도 고친 것이다."""
+    lower, higher = built("20.1.0", 100), built("20.1.0", 119)
+    for host_id, version in (("lower", lower), ("older", built("20.0.0", 90))):
+        install(host_id, "AlmaLinux:8", rpm("nodejs", version, of="nodejs"))
+    osv.put("ALSA-1", fixed=node(lower, higher), upstream=["CVE-2024-1000"], summary="Important: nodejs:20 security update")
+    sync()
+    assert on_hosts(repo, "CVE-2024-1000") == {"lower": "no_observed_match", "older": "confirmed"}
+
+
+def test_the_whole_list_of_advisories_is_asked_only_for_modules(osv, install, sync):
+    install("h1", "AlmaLinux:8", rpm("openssl", "1:1.1.1-1.el8", of="openssl"), rpm("nodejs", built("20.1.0", 100), of="nodejs"))
+    osv.put("ALSA-1", fixed=[("AlmaLinux:8", "openssl", "1:1.1.1-2.el8")], upstream=["CVE-2024-1000"], summary="Moderate: openssl security update")
+    sync()
+    assert {version for _, _, version in osv.queried} == {"1:1.1.1-1.el8", built("20.1.0", 100)}
+    osv.put("ALSA-2", fixed=node(built("20.2.0", 200)), upstream=["CVE-2024-2000"], summary="Moderate: nodejs:20 security update")
+    osv.put("ALSA-3", fixed=node(built("18.1.0", 50)), upstream=["CVE-2023-1800"], summary="Moderate: nodejs:18 security update")
+    result = sync()
+    assert sorted(name for _, name, _ in osv.queried) == ["nodejs", "nodejs", "openssl"]
+    assert osv.details == ["ALSA-2", "ALSA-3"] and result.records == 2
 
 
 # ---- 판정
@@ -534,14 +775,14 @@ def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, instal
 def test_the_same_version_is_judged_for_each_distribution(repo, osv, install, sync):
     package = deb("openssl", "3.0.11-1")
     install("h1", "Debian:12", package)
-    install("h2", "Debian:11", package)
+    install("h2", "Debian:13", package)
     osv.put("DSA-1", ("Debian:12", "openssl", "3.0.11-1"), upstream=["CVE-2024-1000", "CVE-2024-2000"])
-    osv.put("DLA-1", ("Debian:11", "openssl", "3.0.11-1"), upstream=["CVE-2024-2000"])
+    osv.put("DSA-2", ("Debian:13", "openssl", "3.0.11-1"), upstream=["CVE-2024-2000"])
     sync()
     assert on_hosts(repo, "CVE-2024-1000") == {"h1": "confirmed", "h2": "no_observed_match"}
     assert on_hosts(repo, "CVE-2024-2000") == {"h1": "confirmed", "h2": "confirmed"}
     conditions = repo.vulnerability_detail("CVE-2024-2000")["matches"][0]["conditions"]
-    assert "Debian:11, Debian:12" in conditions
+    assert "Debian:12, Debian:13" in conditions
 
 
 def test_distributions_that_are_never_asked_stay_unassessed(repo, osv, install, sync):

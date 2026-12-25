@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { openHostRequest, pendingRequest, registerPreapproval, requestableSoftware } from "./approval-actions";
-import { IMPACT_STATUS, impactLabel, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
-import { enc, hashOf } from "./navigation";
+import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
+import { softwareHref } from "./cells";
+import { APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactLabel, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
+import { enc } from "./navigation";
 import { isAdminSession, session } from "./session";
+import { fmtTime, remaining, timeEl } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
@@ -11,11 +13,10 @@ const softwareOptions = {
   fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table",
   ariaLabel: "설치 소프트웨어 및 승인·취약점 상태", caption: "설치 소프트웨어",
 };
-const approval = { active: "승인됨", not_active: "미승인", not_required: "대상 제외", classification_required: "분류 확인 필요" };
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
 const impacts = { confirmed: 0, needs_review: 1, pending: 2, no_observed_match: 3, not_affected: 4, not_assessed: 5 };
 
-const detailHref = (hostId, row) => hashOf(`#/software/${enc(row.name)}`, { host: hostId, version: row.version, return: location.hash });
+const detailHref = (hostId, row) => softwareHref(row, { version: row.version, host: hostId, return: location.hash });
 
 function softwareColumns(hostId, onPreapproved) {
   const statusAccess = session.role === "admin" || session.role === "request";
@@ -35,7 +36,9 @@ function softwareColumns(hostId, onPreapproved) {
       render: (row) => row.category_label || productLabel(row.category) },
     { title: "사용 승인", cls: "software-approval", sort: (row) => row.approval_status,
       render: (row) => row.centrally_allowed ? <span className="central-permission">중앙 사전 허용</span> : <>
-        {approval[row.approval_status] || "확인 필요"}
+        {approvalLabel(row.approval_status)}
+        {row.renewable && ` · ${remaining(row.approval_until)}`}
+        {row.approval_until && <span className="batch-item-sub">{timeEl(row.approval_until)}까지</span>}
         {canPreapprove && row.version && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
           onClick={(event) => registerPreapproval(event.currentTarget, onPreapproved, row)}>사전 허용</button>}
@@ -110,7 +113,7 @@ export function HostSoftware({
     if (row.category === "development_dependency") return "개발 라이브러리·의존성은 사용 승인 요청 대상이 아닙니다.";
     if (!["business_app", "needs_review"].includes(row.category)) return "제품 분류를 확인해야 요청할 수 있습니다.";
     if (!String(row.version || "").trim()) return "설치 버전이 확인된 항목만 요청할 수 있습니다.";
-    if (row.approval_status === "active") return "현재 유효한 승인이 있습니다.";
+    if (row.approval_until && !row.renewable) return `${fmtTime(row.approval_until)}까지 승인되어 있습니다. 만료 ${RENEWAL_DAYS}일 전부터 갱신을 신청할 수 있습니다.`;
     if (pendingRequest(row)) return isAdminSession() ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
@@ -157,13 +160,13 @@ export function HostSoftware({
           onClick={(event) => openHostRequest(hostId, host, assetNo, [...selected.values()], event.currentTarget, clearSelection)}>선택 항목 승인 요청</button>
       </div>
       <span className="batch-selection-limit" role="alert">{limitMessage}</span>
-      <p className="batch-selection-note">여러 앱을 선택해 묶어서 또는 SW별로 신청할 수 있습니다. 중앙 사전 허용 항목은 자동으로 허용 목록에 표시됩니다.</p>
+      <p className="batch-selection-note">여러 앱을 선택해 묶어서 또는 SW별로 신청할 수 있습니다. 중앙 사전 허용 항목은 자동으로 허용 목록에 표시됩니다. 승인은 만료 {RENEWAL_DAYS}일 전부터 갱신을 신청할 수 있습니다.</p>
       {scopeMessage && <p className="batch-selection-scope" role="status">{scopeMessage}</p>}
     </div>;
   } : undefined;
   const assetControls = assetView && <>
     <GridSelect label="사용 승인" ariaLabel="사용 승인 필터" value={facets.approval}
-      options={[["", "모든 승인 상태"], ...Object.entries(approval)]} onChange={(value) => change(query, filter, { ...facets, approval: value })} />
+      options={[["", "모든 승인 상태"], ...labelOptions(APPROVAL_STATUS)]} onChange={(value) => change(query, filter, { ...facets, approval: value })} />
     <GridSelect label="취약점 영향" ariaLabel="취약점 영향 필터" value={facets.impact}
       options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]} onChange={(value) => change(query, filter, { ...facets, impact: value })} />
     <button type="button" className="link table-filter-reset" onClick={() => {

@@ -160,6 +160,18 @@ function Get-OpenPort {
     }
 }
 
+# '설치된 앱'에 보이는 프로그램의 이름과 버전. 32비트 프로그램은 따로 등록된다.
+# Windows PowerShell 은 서버의 응답에서 영문이 아닌 글자를 잘못 읽어, 그런 이름은 견주지 않는다.
+function Get-Program {
+    foreach ($software in 'SOFTWARE', 'SOFTWARE\WOW6432Node') {
+        foreach ($key in Get-ChildItem -LiteralPath "HKLM:\$software\Microsoft\Windows\CurrentVersion\Uninstall") {
+            $name, $version, $hidden, $parent, $update = 'DisplayName', 'DisplayVersion', 'SystemComponent', 'ParentKeyName', 'ReleaseType' |
+                ForEach-Object { ("$($key.GetValue($_))" -split "`0")[0].Trim() }
+            if ($name -match '^[ -~]+$' -and $hidden -ne '1' -and -not $parent -and -not $update -and $key.PSChildName -notmatch '^KB\d+$') { "$name $version" }
+        }
+    }
+}
+
 function Test-RebootPending {
     $markers = 'Component Based Servicing\RebootPending', 'WindowsUpdate\Auto Update\RebootRequired'
     [bool]($markers | Where-Object { Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\$_" })
@@ -382,6 +394,8 @@ try {
         $kind = if ($system.HypervisorPresent) { 'virtual' } else { 'physical' }
         Check-Sent '장비 정보가 모두 서버에 있다' @("종류 $kind", "제조사 $($system.Manufacturer)", "모델 $($system.Model)", "시리얼 $($bios.SerialNumber)") `
             @("종류 $($hardware.kind)", "제조사 $($hardware.vendor)", "모델 $($hardware.model)", "시리얼 $($hardware.serial)")
+        Check-Sent '설치된 프로그램이 모두 서버에 있다' @(Get-Program | Sort-Object -Unique) `
+            @($view.packages | Where-Object { $_.source -eq 'win_registry' } | ForEach-Object { "$($_.name) $($_.version)" })
         Check-Sent '설치된 핫픽스가 모두 서버에 있다' @(Get-HotFix | ForEach-Object { $_.HotFixID } | Where-Object { $_ } | Sort-Object -Unique) `
             @($view.packages | Where-Object { $_.source -eq 'win_hotfix' } | ForEach-Object { $_.name })
         Check-Sent '프로젝트 폴더의 의존성이 모두 서버에 있다' @('django 4.2.1', 'flask 3.0.2') @($view.packages | Where-Object { $_.source -eq 'pypi' } | ForEach-Object { "$($_.name) $($_.version)" })

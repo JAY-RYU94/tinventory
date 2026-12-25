@@ -67,6 +67,15 @@ class SqlMethods(ABC):
             yield conn
 
     @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        with self._snapshot() as conn:
+            token = self._tx.set(conn)
+            try:
+                yield
+            finally:
+                self._tx.reset(token)
+
+    @contextmanager
     def without_time_limit(self) -> Iterator[None]:
         token = self._unlimited.set(True)
         try:
@@ -77,7 +86,3 @@ class SqlMethods(ABC):
     def _lift_time_limit(self, conn: Connection) -> None:
         if self._unlimited.get() and conn.dialect.name == "postgresql":
             conn.execute(text("SET LOCAL statement_timeout = 0"))  # 이 트랜잭션에만 적용된다
-
-    def ping(self) -> None:
-        with self._conn() as c:
-            c.execute(select(1))

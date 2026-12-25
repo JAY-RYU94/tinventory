@@ -64,6 +64,10 @@ class AccountRepository(AccountLookup, ABC):
         """키마다 (세기 시작한 시각, 횟수). since 이전에 세기 시작한 것과 없는 키는 빠진다."""
 
     @abstractmethod
+    def repeated_login_failures(self, least: int, since: int) -> list[tuple[str, str, int, int]]:
+        """since 뒤에 세기 시작해 least 번 이상 틀린 것의 (key, subject, 세기 시작한 시각, 횟수)."""
+
+    @abstractmethod
     def add_login_failure(self, key: str, subject: str, now: int, since: int) -> None:
         """이 키의 횟수를 하나 늘린다. since 이전에 세기 시작한 행은 키와 관계없이 지운다."""
 

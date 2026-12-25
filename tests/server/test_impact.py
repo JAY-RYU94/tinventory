@@ -153,6 +153,11 @@ def summary(client, host_id):
     return {(row["source"], row["name"], row["arch"], row["version"]): (row["impact_status"], row["impact_cve_count"]) for row in response.json()["items"]}
 
 
+def whys(client, host_id):
+    """서버에 설치된 제품마다 평가하지 못한 까닭."""
+    return {(row["source"], row["name"]): row["unassessed_reason"] for row in client.get(f"/v1/hosts/{host_id}/software-summary", headers=READ).json()["items"]}
+
+
 def overview(client):
     return client.get("/v1/overview", headers=READ).json()["vulnerability_summary"]
 
@@ -223,8 +228,23 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     totals = overview(client)
     assert [totals[f"{status}_cve_count"] for status in ("confirmed", "needs_review", "pending")] == [numbers[status] for status in ("confirmed", "needs_review", "pending")]
     assert totals["pending_host_count"] == len(rules.waiting())
-    answered = {place for (place, *_), (findings, otherwise) in lookups.items() if findings or otherwise != "not_assessed"}
+    answered = {place for (place, *_), (_, otherwise) in lookups.items() if otherwise != "not_assessed"}
     assert totals["unassessed_host_count"] == sum(not {place_of[host_id, "dpkg"], place_of[host_id, "rpm"]} & answered for host_id in hosts)
+    unassessed = {tuple(product) for _, place, *product in rules.installed if rules.product(place, *product)[0] == "not_assessed"}
+    assert totals["unassessed_software_count"] == len(unassessed)
+    assert {row["source"]: row["software_count"] for row in totals["unassessed_sources"]} == Counter(source for source, *_ in unassessed)
+
+    # 취약점마다 서버와 제품
+    places = repo.vulnerable_places(cves, 100)
+    assert places.keys() == {cve_id for cve_id in cves if expected[cve_id]}
+    for cve_id, found in places.items():
+        urgent = {(host_id, source, name, version) for host_id, place, source, name, arch, version in rules.installed
+                  if cve_id in rules.linked(source, name, arch) and rules.one(cve_id, place, source, name, arch, version) == status_of[cve_id]}
+        assert found["hosts"] == sorted({host_id for host_id, *_ in urgent})
+        assert found["host_count"] == len(found["hosts"]) == everything[cve_id][f"{status_of[cve_id]}_host_count"]
+        products = Counter(tuple(product) for _, *product in urgent)
+        assert {(row["source"], row["name"], row["version"]): row["host_count"] for row in found["products"]} == products
+        assert found["product_count"] == len(products)
 
     # 상세
     for cve_id in cves:
@@ -385,7 +405,7 @@ def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, i
     created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
         "items": [{"source": "dpkg", "name": "openssl", "arch": "amd64", "version": "2"}]})
     [item] = client.get(f"/v1/software-request-batches/{created.json()['id']}", headers=admin).json()["items"]
-    assert item["security_impact"] == {"status": "confirmed", "cve_count": 120}
+    assert item["security_impact"] == {"status": "confirmed", "cve_count": 120, "unassessed_reason": None}
     shown = [(row["cve_id"], row["is_kev"], row["impact_status"]) for row in item["impact_cves"]]
     assert len(shown) == 100
     assert shown[:4] == [(cves[50], True, "confirmed"), (cves[129], True, "confirmed"), (cves[10], False, "confirmed"), (cves[11], False, "confirmed")]
@@ -395,16 +415,51 @@ def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, i
     assert [row["cve_id"] for row in item["impact_cves"]] == [cves[1], cves[50], cves[0]]
 
 
-def test_a_system_with_a_judged_package_is_assessed(client, install, known, answers):
-    """소스 패키지를 몰라 '일치 없음'이라고 답하지 못하는 버전이라도, 걸린 것이 있으면 조회하는 배포판이다."""
-    install("h1", "Ubuntu:22.04:LTS", dpkg("linux-image", "5"))
-    install("h2", "Debian:12", dpkg("linux-image", "5"))
+def test_a_system_is_assessed_only_if_a_clean_answer_can_be_trusted(client, install, known, answers):
+    """지원이 끝난 배포판에도 오래된 공지는 걸린다. 그것만으로 판정한 서버로 세면 나머지가 안전해 보인다."""
+    install("h1", "Ubuntu:22.04:LTS", dpkg("openssl", "3"))
+    install("h2", "Debian:11", dpkg("openssl", "1"))
     known("CVE-2026-1000")
-    answers({("Ubuntu:22.04:LTS", "dpkg", "linux-image", "5"): ({"CVE-2026-1000": "needs_review"}, "not_assessed"),
-             ("Debian:12", "dpkg", "linux-image", "5"): ({}, "not_assessed")})
+    answers({("Ubuntu:22.04:LTS", "dpkg", "openssl", "3"): ({}, "no_observed_match"),
+             ("Debian:11", "dpkg", "openssl", "1"): ({"CVE-2026-1000": "confirmed"}, "not_assessed")})
     totals = overview(client)
     assert totals["unassessed_host_count"] == 1
-    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:12"].name, "os_version": "12", "host_count": 1}]
+    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:11"].name, "os_version": "11", "host_count": 1}]
+
+
+@pytest.mark.parametrize("state, succeeded, answered, reason", [
+    (None, False, False, "not_synced"),
+    ("failed", False, False, "not_synced"),
+    ("failed", True, False, "not_asked"),    # 예전에 성공한 동기화 뒤에 설치됐다
+    ("partial", False, False, "not_asked"),  # 일부만 받았어도 조회는 끝까지 했다
+    ("ok", True, False, "not_asked"),
+    ("ok", True, True, "no_answer"),
+    ("disabled", True, False, "feed_off"),
+])
+def test_an_unassessed_product_tells_why(client, admin, repo, install, answers, state, succeeded, answered, reason):
+    """동기화할지, 조회를 켤지, 제조사의 공지를 볼지는 까닭에 달렸다. 신청을 검토하는 사람에게도 같은 까닭을 보인다."""
+    install("h1", "Debian:12", dpkg("corp-tool", "2"))
+    if state:
+        repo.record_vulnerability_feed("osv", state, AT, AT if succeeded else None)
+    if answered:
+        answers({("Debian:12", "dpkg", "corp-tool", "2"): ({}, "not_assessed")})
+    created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
+        "items": [{"source": "dpkg", "name": "corp-tool", "arch": "amd64", "version": "2"}]}).json()
+    assert whys(client, "h1") == {("dpkg", "corp-tool"): reason}
+    [item] = client.get(f"/v1/software-request-batches/{created['id']}", headers=admin).json()["items"]
+    assert item["security_impact"] == {"status": "not_assessed", "cve_count": 0, "unassessed_reason": reason}
+
+
+def test_only_unassessed_installations_have_a_reason(client, repo, install, known, answers):
+    """RHEL 의 rpm 은 동기화해도 판정하지 못한다. 같은 서버의 라이브러리는 판정한다."""
+    repo.record_vulnerability_feed("osv", "ok", AT, AT)
+    install("h1", "RHEL", PackageRecord("rpm", "openssl", "3", "x86_64"), PackageRecord("npm", "left-pad", "1"), PackageRecord("npm", "lodash", "4"))
+    install("h2", "Rocky Linux:9", PackageRecord("rpm", "openssl", "3", "x86_64"))
+    known("CVE-2026-1000")
+    answers({("Rocky Linux:9", "rpm", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"), ("npm", "npm", "lodash", "4"): ({}, "no_observed_match")})
+    assert whys(client, "h1") == {("rpm", "openssl"): "unsupported", ("npm", "left-pad"): "not_asked", ("npm", "lodash"): None}
+    [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
+    assert {row["host_id"]: row["unassessed_reason"] for row in match["observed_installations"]} == {"h1": "unsupported", "h2": None}
 
 
 def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, service):
@@ -414,6 +469,21 @@ def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, s
     totals = overview(client)
     assert (totals["unassessed_host_count"], len(totals["unassessed_systems"])) == (27, 20)
     assert [(row["os_name"], row["host_count"]) for row in totals["unassessed_systems"][:2]] == [("Corp Linux 24", 3), ("Corp Linux 00", 1)]
+
+
+def test_places_are_counted_before_they_are_cut(service, repo, known, answers):
+    """이름이 같은 서버도 따로 센다. 한 서버에 여러 아키텍처로 설치된 제품은 한 번만 센다."""
+    for n in range(12):
+        packages = [dpkg("openssl", "2"), dpkg("openssl", "2", "i386"), dpkg("curl", str(n))]
+        service.ingest(replace(make_snapshot(host_id=f"h{n}", hostname=f"web{n // 2}", packages=packages), os=SYSTEMS["Debian:12"]))
+    known("CVE-2026-1000", "CVE-2026-2000")
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "needs_review"}, "no_observed_match"),
+             **{("Debian:12", "dpkg", "curl", str(n)): ({"CVE-2026-1000": "needs_review"}, "no_observed_match") for n in range(12)}})
+    assert repo.vulnerable_places(["CVE-2026-1000", "CVE-2026-2000"], 3) == {"CVE-2026-1000": {
+        "host_count": 12, "hosts": ["web0", "web0", "web1"], "product_count": 13,
+        "products": [{"source": "dpkg", "name": "openssl", "version": "2", "host_count": 12}, {"source": "dpkg", "name": "curl", "version": "0", "host_count": 1},
+                     {"source": "dpkg", "name": "curl", "version": "1", "host_count": 1}]}}
+    assert repo.vulnerable_places([], 3) == {}
 
 
 def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, repo, install, known, answers):
@@ -427,23 +497,68 @@ def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, rep
     assert {row["severity"]: row["cve_count"] for row in totals["severity_distribution"]} == {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "UNSCORED": 0}
 
 
-def test_a_requester_learns_nothing_about_other_servers(client, admin, install, known, answers):
+@pytest.fixture
+def asker(client, admin, install):
+    """openssl 3 이 설치된 mine 서버만 볼 수 있는 요청자."""
     install("mine", "Debian:12", dpkg("openssl", "3"))
-    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
-    known("CVE-2026-1000")
-    answers({("Debian:12", "dpkg", "openssl", "3"): ({}, "no_observed_match"), ("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
-    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "curl", "arch": "amd64",
-        "status": "needs_review", "evidence": "다른 서버의 제품에 남긴 메모"}).status_code == 200
     user = create_user(client, "asker", "request")
     assert client.put(f"/v1/software-request-scopes/{user['id']}", headers=admin, json={"host_ids": ["mine"]}).status_code == 200
-    asker = session(client, "asker")
+    return session(client, "asker")
+
+
+def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, repo, asker, install, known, answers):
+    """다른 서버의 버전에 걸린 취약점은 '일치 없음'이나 '평가하지 않음'이라고만 해도 어딘가에 그 버전이 있다는 뜻이다."""
+    install("mine", "Debian:12", dpkg("openssl", "3"), dpkg("curl", "7"))
+    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
+    known("CVE-2026-1000", "CVE-2026-2000")
+    repo.fill_vulnerabilities([{"cve_id": "MAL-2026-1", "description": "", "references": [], "malicious": True}])
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed", "MAL-2026-1": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "curl", "7"): ({}, "not_assessed"), ("Debian:12", "dpkg", "curl", "8"): ({"CVE-2026-2000": "confirmed"}, "no_observed_match")})
     [row] = client.get("/v1/vulnerabilities", headers=asker, params={"host": "mine", "impact": "all"}).json()["items"]
-    assert (row["impact_status"], row["host_count"], row["confirmed_host_count"], row["no_observed_match_host_count"]) == ("no_observed_match", 0, 0, 1)
+    assert (row["cve_id"], row["impact_status"], row["host_count"], row["confirmed_host_count"]) == ("CVE-2026-1000", "confirmed", 1, 1)
+    assert client.get("/v1/vulnerabilities", headers=asker, params={"host": "mine", "impact": "no_observed_match"}).json()["total"] == 0
+    assert {cve_id: row["impact_status"] for cve_id, row in listed(client, host="mine", impact="all").items()} == {
+        "CVE-2026-1000": "confirmed", "CVE-2026-2000": "not_assessed", "MAL-2026-1": "no_observed_match"}
+
+    def detail(headers, cve_id):
+        response = client.get(f"/v1/vulnerabilities/{cve_id}", headers=headers)
+        return response.status_code, [(match["affected_versions"], [row["host_id"] for row in match["observed_installations"]])
+                                      for match in response.json().get("matches", ())]
+
+    assert detail(asker, "CVE-2026-1000") == (200, [(["3"], ["mine"])]) and detail(READ, "CVE-2026-1000") == (200, [(["2", "3"], ["mine", "other"])])
+    assert detail(asker, "CVE-2026-2000") == (200, []) and detail(READ, "CVE-2026-2000") == (200, [(["8"], ["mine", "other"])])
+    assert detail(asker, "MAL-2026-1") == (404, []), "NVD 에 없는 번호는 어느 서버에서 걸려야 생긴다"
+
+
+def test_a_requester_cannot_tell_which_products_and_versions_others_have(client, admin, asker, install, known, answers):
+    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    for judged in ({"name": "curl", "status": "needs_review"},
+                   {"name": "openssl", "status": "affected_confirmed", "affected_versions": ["2"], "unaffected_versions": ["1", "3"]}):
+        matches = {match["name"]: match["revision"] for match in client.get("/v1/vulnerabilities/CVE-2026-1000", headers=admin).json()["matches"]}
+        response = client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "arch": "amd64", **judged,
+            "evidence": "버전마다 직접 확인했습니다.", "expected_revision": matches.get(judged["name"])})
+        assert response.status_code == 200, response.text
     [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
-    assert (match["status"], match["impact_status"], match["affected_versions"], match["evidence"]) == (None, "no_observed_match", [], "")
-    assert {row["host_id"] for row in match["observed_installations"]} == {"mine"}
-    [_, everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
-    assert (everyone["name"], everyone["impact_status"], everyone["affected_versions"]) == ("openssl", "confirmed", ["2"])
+    assert (match["name"], match["impact_status"], match["affected_versions"], match["unaffected_versions"]) == ("openssl", "not_affected", [], ["3"])
+
+    def found(headers, **params):
+        return client.get("/v1/vulnerabilities", headers=headers, params={"impact": "all", **params}).json()["total"]
+
+    assert (found(asker, host="mine", q="curl"), found(asker, host="mine", q="OpenSSL"), found(READ, q="curl")) == (0, 1, 1)
+
+
+def test_a_requester_is_not_given_the_totals_of_the_feeds(client, repo, asker, known):
+    """모든 서버에서 찾은 수와, 다른 서버의 배포판이 적힌 오류다."""
+    refused = "OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99."
+    known("CVE-2026-1000")
+    repo.record_vulnerability_feed("osv", "partial", AT, AT, error=refused, records=314)
+    for path, key in (("/v1/vulnerabilities?host=mine", "feeds"), ("/v1/vulnerabilities/CVE-2026-1000", "feed_status")):
+        for headers, expected in ((asker, (None, "")), (READ, (314, refused))):
+            [feed] = client.get(path, headers=headers).json()[key]
+            assert (feed["source"], feed["state"], feed["last_success_at"], feed["records"], feed["last_error"]) == ("osv", "partial", AT, *expected)
 
 
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):

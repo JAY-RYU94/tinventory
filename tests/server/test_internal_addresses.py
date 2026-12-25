@@ -5,10 +5,8 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.server.ai.facts import build_facts
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.netview import is_internal
-from swinventory.server.policy import KernelPolicy
 from tests.server.conftest import T0, iface, make_snapshot
 
 ING, RD, AD = ({"Authorization": f"Bearer {token}"} for token in ("ing", "rd", "adm"))
@@ -17,7 +15,7 @@ ING, RD, AD = ({"Authorization": f"Bearer {token}"} for token in ("ing", "rd", "
 @pytest.mark.parametrize("name", [
     "docker0", "docker_gwbridge", "br-1a2b3c4d5e6f", "virbr0", "virbr12", "lxcbr0", "lxdbr0", "incusbr0", "podman0", "nerdctl0", "cni0", "cni-podman0", "cbr0",
     "flannel.1", "flannel-v6.1", "flannel-wg", "cilium_host", "cilium_net", "vxlan.calico", "vxlan-v6.calico", "wireguard.cali", "tunl0",
-    "kube-ipvs0", "kube-bridge", "kube-dummy-if", "weave", "antrea-gw0", "vboxnet0", "vmnet8",
+    "kube-ipvs0", "kube-bridge", "kube-dummy-if", "weave", "antrea-gw0", "ovn-k8s-mp0", "ovn0", "nodelocaldns", "pod-id-link0", "vboxnet0", "vmnet8",
     "vEthernet (nat)", "vEthernet (Default Switch)", "vEthernet (기본 스위치)", "vEthernet (WSL)", "vEthernet (WSL (Hyper-V firewall))",
     "VMware Network Adapter VMnet8", "VirtualBox Host-Only Network", "VirtualBox Host-Only Ethernet Adapter #2",
 ])
@@ -63,12 +61,11 @@ def docker_hosts(client):
     return client
 
 
-def test_only_addresses_seen_from_outside_can_conflict(docker_hosts, repo, clock):
+def test_only_addresses_seen_from_outside_can_conflict(docker_hosts):
     assert [(row["ip"], sorted(host["hostname"] for host in row["hosts"])) for row in get(docker_hosts, "/v1/network/ip-conflicts")] == [
         ("192.168.10.5", ["api", "web"])]
     assert get(docker_hosts, "/v1/overview")["ip_conflict_count"] == 1
-    network = build_facts(repo, KernelPolicy(), now=clock(), stale_after_hours=72)["network"]
-    assert network["ip_conflict_count"] == 1 and "172.17.0.1" not in str(network)
+    assert [row["ip"] for row in get(docker_hosts, "/v1/reports/facts")["ip_conflicts"]["items"]] == ["192.168.10.5"]
     assert {row["ip"] for row in get(docker_hosts, "/v1/network/ips?conflicts=true")} == {"192.168.10.5"}
 
 
@@ -91,6 +88,7 @@ def test_an_internal_address_is_not_a_duplicate_of_a_real_one(client):
     assert [sorted(host["host_id"] for host in row["hosts"]) for row in get(client, "/v1/network/ip-conflicts")] == [["real-1", "real-2"]]
     assert {(row["host_id"], row["duplicate"]) for row in get(client, "/v1/network/ips?q=172.17.0.9")} == {
         ("docker", False), ("real-1", True), ("real-2", True)}
+    assert {row["host_id"] for row in get(client, "/v1/network/ips?conflicts=true")} == {"real-1", "real-2"}
 
 
 def test_hosts_list_the_real_address_first(docker_hosts):

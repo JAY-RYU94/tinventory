@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -26,7 +25,7 @@ def _as_bool(value: Any) -> bool:
 
 
 def _is_plain(text: str) -> bool:
-    return text.isprintable() and " " not in text
+    return text.isascii() and text.isprintable() and " " not in text
 
 
 def parse_token(text: str | bytes, source: str) -> str:
@@ -41,7 +40,7 @@ def parse_token(text: str | bytes, source: str) -> str:
         raise ConfigError(f"{source}에 토큰이 없습니다. 토큰 한 줄을 넣으세요.")
     if len(token.splitlines()) > 1:
         raise ConfigError(f"{source}에 여러 줄이 있습니다. 새 토큰 한 줄만 남기세요.")
-    if not (_is_plain(token) and token.isascii()):
+    if not _is_plain(token):
         raise ConfigError(f"{source}의 토큰에 공백이나 쓸 수 없는 문자가 있습니다. 토큰을 다시 복사해 넣으세요.")
     return token
 
@@ -94,8 +93,8 @@ class AgentConfig:
             cfg.timeout = float(cfg.timeout)
         except (ValueError, TypeError, OverflowError) as exc:
             raise ConfigError("spool_max_items 와 timeout 은 숫자여야 합니다.") from exc
-        if cfg.spool_max_items < 1 or not math.isfinite(cfg.timeout) or cfg.timeout <= 0:
-            raise ConfigError("spool_max_items 는 1 이상, timeout 은 0보다 큰 유한한 수여야 합니다.")
+        if cfg.spool_max_items < 1 or not 0 < cfg.timeout <= 3600:
+            raise ConfigError("spool_max_items 는 1 이상, timeout 은 0보다 크고 3600 이하인 숫자(초)여야 합니다.")
         cfg.allow_insecure_http = _as_bool(cfg.allow_insecure_http)
         cfg.spool_path = cfg.spool_path or _default_spool_path(env)
         return cfg
@@ -134,12 +133,13 @@ class AgentConfig:
         """요청조차 할 수 없는 주소는 연결 실패가 아니라 설정 오류다. 보관만 하면서 성공으로 끝나지 않게 먼저 거른다."""
         try:
             url = urlsplit(text)
-            usable = url.hostname and url.port != 0 and _is_plain(text) and not set("?#@") & set(text)
+            name = (url.hostname or "").encode("idna")  # 빈 마디나 64자를 넘는 마디가 있으면 UnicodeError
+            usable = name and url.port != 0 and _is_plain(text) and not set("?#@") & set(text)
         except ValueError:
             usable = False
         if not usable:
             raise ConfigError("server_url 이 올바르지 않습니다. https://서버이름[:포트][/경로] 형식으로 적으세요. "
-                              "공백, 계정 정보(@), ? 와 # 은 넣을 수 없습니다.")
+                              "영문, 숫자, 기호만 쓸 수 있고 공백, 계정 정보(@), ? 와 # 은 넣을 수 없습니다.")
         if url.scheme != "https" and not (url.scheme == "http" and self.allow_insecure_http):
             raise ConfigError("server_url 은 https 로 시작해야 합니다(개발할 때만 allow_insecure_http 로 http 를 허용합니다).")
 

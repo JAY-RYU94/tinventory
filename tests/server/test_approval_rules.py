@@ -40,6 +40,23 @@ def test_an_administrator_classification_overrides_the_reported_type(site):
     assert site.submit("alice", "lib1", product("report-tool", "3.1")).status_code == 201
 
 
+def test_the_saved_classification_can_be_read_back_and_edited(site):
+    """제품 목록을 거치지 않은 화면도 지금 저장된 값에서 이어서 고친다."""
+    site.install("lib1", PackageRecord("dpkg", "report-tool", "3.1", "amd64", package_type="application"))
+    path, tool = "/v1/software-products/classification", {"source": "dpkg", "name": "report-tool", "arch": "amd64"}
+    assert site.get("read", path, **tool) is None
+    for category in ("needs_review", "business_app"):
+        site.classify("report-tool", category)
+    saved = site.get("read", path, **tool)
+    assert {key: saved[key] for key in ("category", "product_name", "publisher", "evidence")} == {
+        "category": "business_app", "product_name": "report-tool", "publisher": "Example", "evidence": "제품과 사용 범위를 확인했습니다."}
+    edited = {**tool, "category": "needs_review", "evidence": "다시 확인합니다."}
+    responses = [site.client.put(path, headers=site.headers("alice"), json={**edited, "expected_revision": revision}).status_code
+                 for revision in (None, saved["revision"])]
+    assert responses == [409, 200]
+    assert site.get("read", path, **{**tool, "arch": ""}) is None, "아키텍처가 다르면 다른 제품이다"
+
+
 # --- 보완 요청과 재제출 ---
 
 @pytest.fixture

@@ -179,6 +179,43 @@ def test_other_account_changes_do_not_reopen_a_blocked_address(app, pauses):
     assert login(at(app, HOME)).status_code == 429
 
 
+def locked(app) -> dict[str, int | None]:
+    return {user["username"]: user["locked_until"] for user in TestClient(app).get("/v1/users", headers=ADMIN).json()}
+
+
+def test_admins_see_who_is_locked_and_until_when(app, clock, pauses):
+    create_user(TestClient(app), "bob", "read")
+    fail(at(app, HOME), 4)
+    assert locked(app) == {"alice": None, "bob": None}
+    fail(at(app, HOME), 1)
+    opens = int(clock().timestamp()) + 900
+    assert locked(app) == {"alice": opens, "bob": None}
+    clock.advance(minutes=5)
+    fail(at(app, OFFICE), 5)
+    assert locked(app) == {"alice": opens + 300, "bob": None}, "막힌 곳이 모두 풀리는 시각"
+    clock.advance(minutes=15)
+    assert locked(app) == {"alice": None, "bob": None}
+
+
+def test_a_user_who_is_only_slowed_down_is_not_shown_as_locked(app, pauses):
+    for n in range(12):
+        fail(at(app, f"203.0.113.{n}"), 1)
+    assert locked(app) == {"alice": None} and login(at(app, OFFICE)).status_code == 200
+
+
+def test_a_user_who_cannot_confirm_the_password_is_shown_as_locked(app, pauses):
+    """첫 로그인의 비밀번호 변경에서 막힌 사람은 로그인은 되지만 아무것도 할 수 없다."""
+    client = TestClient(app)
+    alice = session(client, "alice")
+    for n in range(5):
+        assert locked(app) == {"alice": None}, n
+        client.post("/v1/auth/password", headers=alice, json={"current_password": "wrong-password", "new_password": NEW_PASSWORD})
+    assert locked(app)["alice"] is not None
+    (user,) = client.get("/v1/users", headers=ADMIN).json()
+    client.patch(f"/v1/users/{user['id']}", headers=ADMIN, json={"password": NEW_PASSWORD})
+    assert locked(app) == {"alice": None}
+
+
 @pytest.mark.parametrize("content_type", ["application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "text/plain", "text/plain; application/json", None])
 def test_forms_posted_by_other_sites_are_refused_and_not_counted(app, pauses, content_type):
     """브라우저는 다른 사이트의 양식도 이 형식들로는 물어보지 않고 보낸다. 방문만으로 직원의 주소가 막히면 안 된다."""

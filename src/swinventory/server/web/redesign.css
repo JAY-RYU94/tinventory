@@ -219,6 +219,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .login .token-login { border-top: 1px solid var(--line); }
 .login .token-login summary { margin-bottom: 0; }
 .login form > button { margin-top: 5px; }
+.login > .link { margin-top: 14px; }
 @media (min-width: 901px) and (max-width: 1150px) {
   :root { --lte-sidebar-width: 192px; }
 }
@@ -279,6 +280,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .asset-views a[aria-current] { color: var(--text); background: var(--selected); font-weight: 600; }
 .asset-views a span { font-size: 12px; font-variant-numeric: tabular-nums; }
 .asset-views .asset-kind-count { margin-inline-start: auto; font-size: 12px; }
+.list-workspace > .hint + .list-dataset { margin-top: 10px; }
 .list-workspace > .notice { margin-top: 12px; padding: 7px 11px; font-size: 12px; }
 .list-workspace .data-grid .asset-owner-label { font-size: 11px; color: var(--muted); }
 .list-workspace td.asset-owners { width: 9em; min-width: 7em; }

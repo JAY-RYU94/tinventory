@@ -32,5 +32,9 @@ class InventoryRepository(IngestRepository, HostRepository, SettingRepository, A
         """중첩 호출은 바깥 트랜잭션에 합류한다. 예외 시 전체 롤백."""
 
     @abstractmethod
+    def snapshot(self) -> ContextManager[None]:
+        """안에서 부르는 조회가 모두 한 시점의 자료를 본다. 읽기만 한다."""
+
+    @abstractmethod
     def ping(self) -> None:
         """DB 연결 확인(헬스체크). 실패하면 예외."""

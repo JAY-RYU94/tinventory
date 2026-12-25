@@ -27,7 +27,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER_A = "a1" * 32
 BIG_HOST = "b" * 32
 RD, ADM, ING = "rd", "adm", "ing"
-PASSWORD = "correct horse battery staple"
 
 
 @contextmanager
@@ -89,7 +88,8 @@ def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
 SCREENS = (
     "#/overview", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
     "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
-    "#/business-apps", "#/business-apps/allowlist", "#/sw-requests", "#/cves", "#/events", "#/reports", "#/reports/facts", "#/enroll",
+    "#/business-apps", "#/business-apps/unapproved", "#/business-apps/expiring", "#/business-apps/allowlist", "#/sw-requests", "#/cves",
+    "#/events", "#/reports", "#/reports/facts", "#/enroll",
     "#/settings", "#/accounts", "#/users", "#/tokens",
 )
 ASSET_TABS = ("overview", "software", "cves", "network", "history")

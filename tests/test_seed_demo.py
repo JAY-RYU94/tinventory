@@ -36,6 +36,8 @@ def test_approval_demo_is_ready_for_scoped_requests_and_review(tmp_path):
             by_name = {row["name"]: row for row in rows}
             assert by_name["7-Zip"]["approval_status"] == "active"
         assert client.get(f"/v1/hosts/{other_host}/software-summary", headers=requester).status_code == 404
+        unapproved = client.get("/v1/software-approvals/unapproved", params={"page_size": 200}, headers=admin).json()["items"]
+        assert {row["name"] for row in unapproved} == {"DBeaver Community", "draw.io Desktop", "Notepad++"}, "OS 패키지는 승인 대상이 아니다"
         pending = client.get("/v1/software-request-batches", params={"scope": "pending"}, headers=admin).json()["items"]
         assert len(pending) == 1 and pending[0]["host"]["host_id"] == host_id
         batch_path = f"/v1/software-request-batches/{pending[0]['id']}"
@@ -68,7 +70,9 @@ def test_demo_server_starts_with_fresh_credentials_and_cleans_up(monkeypatch, ca
                     password = next(line.split(" / ")[1] for line in printed.splitlines() if name in line)
                     assert client.post("/v1/auth/login", json={"username": name, "password": password}).status_code == 200
                 token = next(line.split(": ")[1] for line in printed.splitlines() if "토큰" in line)
-                assert client.get("/v1/overview", headers={"Authorization": f"Bearer {token}"}).json()["host_count"] == 30
+                reader = {"Authorization": f"Bearer {token}"}
+                assert client.get("/v1/overview", headers=reader).json()["host_count"] == 30
+                assert client.get("/v1/enrollment", headers=reader).status_code == 200    # 데모의 주소는 http 라 그대로는 설치 명령을 만들지 못한다
             seen.append((options["host"], options["port"], env["SWINV_SECRET_FILE"], token))
         return server_command(argv, env=env, run=check)
 

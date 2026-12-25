@@ -112,11 +112,12 @@ internal sealed class Skipped(params string[] reasons)
 
 internal static class Values
 {
-    /// <summary>값이 없으면 빈 문자열, 글자나 정수가 아니면(REG_BINARY·REG_MULTI_SZ) null.</summary>
+    /// <summary>값이 없으면 빈 문자열, 글자나 정수가 아니면(REG_BINARY·REG_MULTI_SZ) null.
+    /// 글자는 레지스트리 편집기처럼 첫 NUL 까지만 본다. .NET 은 설치 프로그램이 그 뒤에 남긴 쓰레기까지 돌려준다.</summary>
     public static string? Str(IReadOnlyDictionary<string, object?> v, string key) => v.GetValueOrDefault(key) switch
     {
         null => "",
-        string text => text.Trim(),
+        string text => text.Split('\0')[0].Trim(),
         int or long => Convert.ToString(v[key], CultureInfo.InvariantCulture),
         _ => null,
     };
@@ -304,8 +305,8 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
         foreach (var pi in raw)
         {
             if (pi.InterfaceType == "Loopback") continue;
-            // 전역 주소만(루프백·링크 로컬은 식별 정보가 아니고 잡음이다). IPv4 먼저, 같은 체계 안에서는 숫자순
-            var addresses = pi.Addresses.Select(a => (Ip: NetUtil.Parse(a.Ip), a.PrefixLength))
+            // 바뀌지 않는 전역 주소만(루프백·링크 로컬은 식별 정보가 아니고, 임시 주소는 바뀔 때마다 변경 이력이 쌓인다). IPv4 먼저, 같은 체계 안에서는 숫자순
+            var addresses = pi.Addresses.Where(a => !a.Temporary).Select(a => (Ip: NetUtil.Parse(a.Ip), a.PrefixLength))
                 .Where(a => !IPAddress.IsLoopback(a.Ip) && !NetUtil.IsLinkLocal(a.Ip))
                 .OrderBy(a => a.Ip.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).ThenBy(a => Convert.ToHexString(a.Ip.GetAddressBytes()))
                 .Select(a => $"{a.Ip}/{a.PrefixLength}").ToList();

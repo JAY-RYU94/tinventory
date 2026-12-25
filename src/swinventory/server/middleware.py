@@ -11,7 +11,8 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Collection, Mapping
+from ipaddress import IPv4Address, IPv6Address, ip_network
+from typing import Collection, Iterable, Mapping
 from uuid import uuid4
 
 import anyio
@@ -20,8 +21,8 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from swinventory.common.net import parse_ip
 from swinventory.server.auth import Authenticator, client_address
 from swinventory.server.sender_limits import SenderLimits, refuse_dense
 
@@ -159,28 +160,68 @@ class UnexpectedErrorMiddleware(HttpMiddleware):
             await answer(request.scope, receive, send)
 
 
-class TrustedProxyMiddleware(ProxyHeadersMiddleware):
-    """믿는 프록시가 전한 접속 주소와 https 여부를 쓴다."""
+def _address(text: str) -> IPv4Address | IPv6Address | None:
+    """'주소'·'IPv4:포트'·'[IPv6]:포트' 의 주소. 프록시마다 적는 모양이 다르다. 주소가 아니면('unknown' 등) None."""
+    host = text.strip()
+    if host.startswith("["):
+        host = host[1:].partition("]")[0]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+    try:
+        return parse_ip(host)
+    except ValueError:
+        return None
 
-    _unlisted_seen = False
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if not self._unlisted_seen and scope["type"] == "http" and scope.get("client") and scope["client"][0] not in self.trusted_hosts \
-                and any(name == b"x-forwarded-for" for name, _ in scope["headers"]):
+class TrustedProxyMiddleware(HttpMiddleware):
+    """믿는 프록시가 전한 접속 주소와 https 여부를 쓴다. 같은 접속자는 늘 같은 글자의 주소로 적는다(횟수 제한과 기록의 단위)."""
+
+    def __init__(self, app: ASGIApp, trusted: Iterable[str]):
+        super().__init__(app)
+        self._trusted = [ip_network(each) for each in trusted]
+        self._unlisted_seen = False
+
+    def _trusts(self, address: IPv4Address | IPv6Address | None) -> bool:
+        return address is not None and any(address in network for network in self._trusted)
+
+    def _origin(self, proxy: IPv4Address | IPv6Address, forwarded: list[str]) -> IPv4Address | IPv6Address:
+        """오른쪽부터 읽어 처음 만나는, 믿지 않는 주소. 그 왼쪽은 접속자가 지어낼 수 있다."""
+        origin = proxy
+        for entry in reversed(",".join(forwarded).split(",")):
+            if (address := _address(entry)) is None:
+                break
+            origin = address
+            if not self._trusts(address):
+                break
+        return origin
+
+    async def handle(self, request: Request, receive: Receive, send: Send) -> None:
+        scope, peer, forwarded = request.scope, client_address(request), request.headers.getlist("x-forwarded-for")
+        address = _address(peer)
+        if self._trusts(address):
+            address = self._origin(address, forwarded)
+            scheme = request.headers.getlist("x-forwarded-proto")[-1:]
+            if scheme in (["http"], ["https"]):
+                scope["scheme"] = scheme[0]
+        elif forwarded and not self._unlisted_seen:
             self._unlisted_seen = True
             log.warning("%s 에서 X-Forwarded-For 머리글이 왔습니다. 이 주소가 프록시라면 SWINV_TRUSTED_PROXIES 에 적으세요. 적지 않으면 모든 사용자가 "
-                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", scope["client"][0])
-        await super().__call__(scope, receive, send)
+                        "이 주소에서 접속한 것으로 보여 로그인 횟수 제한을 나눠 씁니다. 프록시가 아니면 고칠 것이 없습니다.", address or peer)
+        if address is not None:
+            scope["client"] = (str(address), 0)
+        await self.app(scope, receive, send)
 
 
 class RejectNulMiddleware(HttpMiddleware):
     """경로·쿼리에 NUL(%00)이 있으면 400. PostgreSQL 은 NUL 이 든 문자열 파라미터를 거부해 500 이 되고,
-    입력 하나하나를 라우트마다 정제하기보다 경계에서 한 번에 막는 편이 빠짐이 없다."""
+    입력 하나하나를 라우트마다 정제하기보다 경계에서 한 번에 막는 편이 빠짐이 없다. 경로에는 줄바꿈도 받지 않는다."""
 
     async def handle(self, request: Request, receive: Receive, send: Send) -> None:
         target = request.scope.get("raw_path", b"") + b"?" + request.scope.get("query_string", b"")
         if b"\x00" in target or b"%00" in target:
             raise HTTPException(400, "주소에 NUL 문자(%00)를 넣을 수 없습니다. 주소를 확인하세요.")
+        if "\n" in request.scope["path"]:  # 옛 Starlette 의 라우터는 끝의 줄바꿈을 빼고 견준다. 경로로 찾는 본문 규칙과 어긋난다
+            raise HTTPException(400, "경로에 줄바꿈(%0A)을 넣을 수 없습니다. 주소를 확인하세요.")
         await self.app(request.scope, receive, send)
 
 
@@ -191,7 +232,7 @@ class BodyRule:
     limit: int
     roles: tuple[str, ...] | None = ("ingest", "read", "request", "admin")  # None 이면 토큰 없이도 받는다
     seconds: float = 120.0  # 이 시간 안에 모두 도착해야 한다
-    from_agent: bool = False  # 토큰마다 몫을 정해 받고, 깨진 문자는 라우트가 고친다
+    from_agent: bool = False  # 수집을 보낼 수 있는 토큰만, 토큰마다 몫을 정해 받는다. 깨진 문자는 라우트가 고친다
 
     def too_large(self) -> HTTPException:
         return HTTPException(413, f"요청 본문이 너무 큽니다. {self.limit:,}바이트 이하로 줄여 다시 보내세요.")
@@ -230,10 +271,10 @@ class BodyGateMiddleware(HttpMiddleware):
         path = request.scope["path"]
         rule = self._rules.get(path) or (API_BODY if _is_api(path) else PUBLIC_BODY)
         declared = self._declared_length(request)
-        caller = await run_in_threadpool(self._auth.may_send_body, request, rule.roles) if rule.roles else None
+        caller = await run_in_threadpool(self._auth.may_send_body, request, rule.roles, reporting=rule.from_agent) if rule.roles else None
         if declared > rule.limit:
             raise rule.too_large()
-        with self._senders.turn(request.state.sender.token_id, client_address(request)) if rule.from_agent else nullcontext():
+        with self._senders.turn(request.state.sender, client_address(request)) if rule.from_agent else nullcontext():
             started = time.monotonic()
             body = await self._read(receive, rule)
             if body is None:
@@ -247,7 +288,6 @@ class BodyGateMiddleware(HttpMiddleware):
                 return next(replay, None) or await receive()
 
             await self.app(request.scope, receive_again, send)
-
 
     @staticmethod
     def _declared_length(request: Request) -> int:

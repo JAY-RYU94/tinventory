@@ -1,6 +1,7 @@
 """스풀(보내지 못한 스냅샷의 보관함)과 재전송 순서."""
 import json
 import sqlite3
+import threading
 from contextlib import closing
 from dataclasses import replace
 
@@ -74,19 +75,22 @@ def test_server_errors_are_remembered(spool):
 
 def test_cap_drops_the_oldest(tmp_path):
     spool = SqliteSpool(tmp_path / "s.db", max_items=3)
-    for n in range(1, 6):
+    for n in (3, 5, 1, 4, 2):
         spool.put(snap(n))
     assert list(waiting(spool)) == [3, 4, 5]
 
 
 def test_both_storage_budgets_are_enforced(tmp_path):
-    size = len(json.dumps(snap(1).to_dict(), ensure_ascii=False).encode())
+    def item(n):
+        return replace(snap(n), hostname="가" * 500)  # 글자 수와 바이트 수가 다르다
+
+    size = len(json.dumps(item(1).to_dict(), ensure_ascii=False).encode())
     spool = SqliteSpool(tmp_path / "s.db", max_items=10, max_bytes=size * 2 + 10)
     for n in range(1, 5):
-        spool.put(snap(n))
+        spool.put(item(n))
     assert list(waiting(spool)) == [3, 4]
     for n in range(5, 10):
-        spool.put(snap(n))
+        spool.put(item(n))
         spool.reject(spool.oldest(), "422")
     assert spool.rejected_count() == 2
     with pytest.raises(SpoolError):
@@ -104,7 +108,8 @@ def test_space_is_returned_to_the_disk(tmp_path):
     assert path.stat().st_size < full / 4
 
 
-@pytest.mark.parametrize("payload", ["{broken", "[1, 2]", "5", '{"host_id": "h"}', '{"packages": [1]}', "[" * 100_000, b"\xff\xfe\x00"])
+@pytest.mark.parametrize("payload", ["{broken", "[1, 2]", "5", '{"host_id": "h"}', '{"packages": [1]}', "[" * 100_000, b"\xff\xfe\x00",
+                                     json.dumps({**snap(1).to_dict(), "ports": [{"proto": "tcp", "port": float("inf"), "bind": "::"}]})])
 def test_an_unreadable_item_is_set_aside(tmp_path, payload):
     spool = SqliteSpool(tmp_path / "s.db")
     spool.put(snap(2))
@@ -131,6 +136,18 @@ def test_spool_file_is_private(tmp_path):
     assert (tmp_path / "old.db").stat().st_mode & 0o077 == 0
 
 
+def test_waits_for_another_run_that_is_writing(tmp_path):
+    spool = SqliteSpool(tmp_path / "s.db")
+    spool.put(snap(1))
+    with closing(sqlite3.connect(tmp_path / "s.db", check_same_thread=False)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        release = threading.Timer(0.2, other.rollback)
+        release.start()
+        spool.put(snap(2))
+        release.join()
+    assert list(waiting(spool)) == [1, 2]
+
+
 def test_a_spool_written_before_errors_were_counted_still_works(tmp_path):
     with closing(sqlite3.connect(tmp_path / "s.db")) as conn, conn:
         conn.execute("CREATE TABLE spool (id INTEGER PRIMARY KEY AUTOINCREMENT, collected_at TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL)")
@@ -154,7 +171,12 @@ def scribbled(path):
     path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 40_000)
 
 
-@pytest.mark.parametrize("damage", [garbage, truncated, scribbled])
+def misspelled(path):
+    """SQLite 가 깨진 글자를 오류 문구에 옮겨 적는다."""
+    path.write_bytes(path.read_bytes().replace(b"CREATE INDEX", b"CREATE \xffNDEX"))
+
+
+@pytest.mark.parametrize("damage", [garbage, truncated, scribbled, misspelled])
 def test_a_corrupt_file_is_moved_aside_and_only_the_latest_copy_is_kept(tmp_path, damage):
     path = tmp_path / "s.db"
     for n in range(1, 20):

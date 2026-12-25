@@ -54,6 +54,9 @@ a.badge:hover { text-decoration: underline; }
 .error { border-left-color: var(--err); color: var(--err); white-space: pre-line; } /* 서버는 고칠 곳이 여럿이면 줄을 나눠 알린다 */
 .notice { border-left-color: var(--muted); }
 .notice a { color: inherit; font-weight: 600; }
+.notice > p { margin: 0; }
+.notice > p + p { margin-top: 6px; }
+.notice > p + button { margin-top: 8px; }
 .notice > div + button { margin-top: 8px; }
 dl.kv + .toolbar { margin: 12px 0 0; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -68,7 +71,8 @@ dl.kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .hint { color: var(--muted); }
 .field-error, .error-text, .result-err { color: var(--err); }
 .rules { margin: 10px 0; }
-.rule { display: grid; grid-template-columns: 200px minmax(0, 1fr) auto; gap: 8px; max-width: 760px; margin-bottom: 8px; }
+.rule { display: grid; grid-template-columns: 215px 170px minmax(0, 1fr) auto; gap: 8px; max-width: 860px; margin-bottom: 8px; }
+.rule > .field-error { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .ai-extra-headers { min-width: 0; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
 .ai-extra-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
 .ai-extra-heading h3 { margin: 0; font-size: 14px; }
@@ -84,10 +88,12 @@ dl.kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .ai-header-state { color: var(--muted); font-size: 12px; text-align: right; }
 .ai-auth-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 10px 14px; margin: 14px 0 8px; }
 .ai-auth-row select { width: 100%; }
-.ai-extra-headers > .notice { margin: 10px 0 0; }
+.ai-origin-notice { margin: 0; }
+.ai-test-warning { display: block; margin: 8px 0 0; }
+.settings-page .form ~ .toolbar { margin-top: 12px; }
 .ai-extra-headers > .hint { margin: 8px 0; }
 .result-ok { color: var(--text); }
-.msg { display: inline-block; }
+.msg { display: inline-block; min-width: 0; overflow-wrap: anywhere; }
 .md h2, .md h3, .md h4 { margin: 20px 0 8px; }
 .md h2 { padding-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 17px; }
 .md p { margin: 8px 0; }
@@ -151,6 +157,14 @@ details > summary { margin: 12px 0 6px; color: var(--muted); cursor: pointer; }
 .tab.active { border-bottom: 2px solid var(--accent); background: transparent; color: var(--text); font-weight: 600; }
 .enroll-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .enroll-grid .panel h2 { margin: 0 0 6px; font-size: 15px; }
+.enroll-guide { margin-bottom: 14px; }
+.enroll-guide :is(ol, ul), .placeholders ul { margin: 0; padding-inline-start: 20px; }
+.enroll-guide li + li { margin-top: 6px; }
+.enroll-guide pre.cmd { margin: 6px 0; }
+pre.cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.enroll-grid pre.cmd { max-height: 15em; margin: 10px 0 6px; }
+pre.cmd mark { padding: 0 2px; border-radius: 3px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.placeholders { margin-bottom: 10px; }
 .pulse { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--ok); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
@@ -184,8 +198,24 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .token-login { margin-top: 20px; }
 .token-login > summary { padding: 10px 0; cursor: pointer; }
 .token-login form { margin-top: 10px; }
-.personal-form { margin-top: 14px; }
-.section-hint { margin-bottom: 14px; }
+.my-account > .panel { margin-bottom: 16px; }
+.my-account .form, .my-account .hint + button { margin-top: 12px; }
+.mfa-step > p, .mfa-step > .check { margin: 12px 0; }
+.check { display: flex; align-items: baseline; gap: 8px; }
+.qr-code { display: block; width: min(100%, 228px); }
+.recovery-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px 16px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--toolbar-bg); list-style: none; }
+.recovery-codes li { white-space: nowrap; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.cell-note { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.data-grid .token-name { min-width: 18em; overflow-wrap: anywhere; }
+.data-grid .token-owner { min-width: 14em; overflow-wrap: anywhere; }
+.data-grid .token-status { min-width: 9em; }
+.picked-tokens, .effects { margin: 0 0 12px; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.editor-dialog .check { margin-bottom: 12px; }
+.data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
+.data-grid .user-status { min-width: 170px; }
+.data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */
+.editor-dialog .kv + button { margin-top: 12px; }
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .row-actions button, .button-link { white-space: nowrap; }
 .button-link { display: inline-flex; min-height: 34px; align-items: center; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); text-decoration: none; }
@@ -205,9 +235,12 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary { padding: 8px 0; cursor: pointer; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
+.feed-run { margin: 10px 0 8px; }
 .feed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
-.feed-status { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
-.feed-status > span { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status { display: grid; grid-template-columns: auto 1fr; align-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
+.feed-status > span:not(.badge), .feed-status > progress { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status > .badge { justify-self: start; }
+.feed-status > progress { width: 100%; accent-color: var(--accent); }
 .kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }
@@ -244,11 +277,11 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 /* 이름 열은 너비를 정하지 않아 남는 폭을 쓴다. 너비의 합이 100% 가 되면 너비를 빠뜨린 열은 0 이 된다. */
 .software-table .software-select-column { width: 4%; }
 .software-table .software-version { width: 11%; }
-.software-table .software-source { width: 14%; }
-.software-table .software-scope { width: 9%; }
-.software-table .software-category { width: 12%; }
-.software-table .software-approval { width: 11%; }
-.software-table .software-request-state { width: 11%; }
+.software-table .software-source { width: 12%; }
+.software-table .software-scope { width: 8%; }
+.software-table .software-category { width: 11%; }
+.software-table .software-approval { width: 16%; }
+.software-table .software-request-state { width: 10%; }
 .software-table .software-impact { width: 10%; }
 .software-select-column { text-align: center; }
 .batch-selection-label { display: inline-flex; min-width: 28px; min-height: 30px; align-items: center; justify-content: center; cursor: pointer; }
@@ -388,6 +421,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 @media (max-width: 760px) {
   .grid2, .enroll-grid, .request-grid, .feed-grid { grid-template-columns: minmax(0, 1fr); }
   .form, .rule { grid-template-columns: minmax(0, 1fr); }
+  .rule { margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .rule > button { order: 1; justify-self: start; }
   .form label { margin-top: 4px; }
   .detail-list { grid-template-columns: minmax(95px, .65fr) minmax(0, 1fr); gap: 8px 10px; }
   .ai-extra-heading { flex-direction: column; align-items: flex-start; }

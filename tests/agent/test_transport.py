@@ -87,6 +87,15 @@ def test_error_message_is_one_short_line():
     assert str(failure(HttpResponse(502))).endswith("(HTTP 502)")
 
 
+@pytest.mark.parametrize("cause", [
+    http.client.BadStatusLine("\x1b]0;title\x07\x9b31m\u202e\r\n2026-12-24 09:00:00 INFO 가짜 기록 " + "x" * 60_000),
+    OSError("Tunnel connection failed: 403 \x1b[31mForbidden\r\n" + "x" * 3000),
+], ids=["상태 줄", "프록시의 거절"])
+def test_words_of_the_other_side_in_an_exception_are_one_short_line_too(cause):
+    message = str(failure(cause))
+    assert message.isprintable() and len(message) < 400 and "xxx" in message
+
+
 def test_the_servers_own_explanation_is_shown_as_text():
     assert "호스트별 수집 토큰이 필요합니다." in str(failure(HttpResponse(403, json.dumps({"detail": "호스트별 수집 토큰이 필요합니다."}).encode())))
     assert '"loc"' in str(failure(HttpResponse(422, b'{"detail": [{"loc": ["body", "hostname"]}]}')))
@@ -111,7 +120,7 @@ def test_a_token_sent_back_by_a_proxy_is_not_repeated(echo):
     assert "secret" not in message and "someone" not in message and "***" in message
 
 
-@pytest.mark.parametrize("cause", [http.client.BadStatusLine("X-Echo: secret-token"), OSError("proxy said Bearer secret-token")])
+@pytest.mark.parametrize("cause", [http.client.BadStatusLine("X-Echo: secret-token"), OSError("proxy said Bearer secret-token"), OSError("x" * 190 + "secret-token")])
 def test_a_token_in_an_exception_is_not_repeated(cause):
     assert "secret" not in str(failure(cause))
 

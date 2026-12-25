@@ -21,6 +21,7 @@ from swinventory.server.accounts.limits import MAX_PER_ADDRESS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
 from swinventory.server.repo.errors import RepositoryBusyError
+from swinventory.server.secrets import SecretError
 from tests.server.access import PASSWORD, STATIC, api_routes, bearer, create_user, session
 from tests.server.conftest import make_snapshot
 from tests.server.live import live_server
@@ -146,6 +147,30 @@ def test_large_limits_are_only_for_the_role_that_needs_them(app, path, other_rol
         assert (reply.status, reply.read, reply.detail) == (403, 0, "insufficient role")
 
 
+def test_line_break_in_the_path_is_refused(app):
+    """지원하는 Starlette 가운데에는 끝의 줄바꿈을 빼고 경로를 견주는 것이 있다. 관문은 글자 그대로 견주므로 수집을 다른 규칙으로 받게 된다."""
+    reply = send(app, "/v1/ingest\n", {**ING, "content-length": "64000"}, chunks_of(64_000))
+    assert (reply.status, reply.read) == (400, 0) and "%0A" in reply.detail
+    assert TestClient(app).get("/v1/software?q=bash%0A", headers=RD).status_code == 200
+
+
+def test_token_that_only_enrolls_is_refused_before_a_snapshot_is_read(make_app):
+    """등록 토큰은 새 서버마다 나눠 준다. 저장하지도 않을 본문을 이 토큰으로 상한까지 읽게 할 수 있으면 안 된다."""
+    app = make_app(require_scoped_ingest=True)
+    refused = send(app, "/v1/ingest", {**ING, "content-length": str(64 * MIB)}, chunks_of(64_000))
+    assert (refused.status, refused.read) == (403, 0) and "enroll" in refused.detail
+    enrolled = json.loads(send(app, "/v1/enroll", {**ING, "content-type": "application/json"}, [b'{"host_id": "h1", "hostname": "web01"}']).body)
+    snapshot = json.dumps(make_snapshot(host_id="h1").to_dict()).encode()
+    assert send(app, "/v1/ingest", {**bearer(enrolled["token"]), "content-type": "application/json"}, [snapshot]).status == 200
+
+
+def test_the_route_refuses_an_enrollment_token_by_itself(make_app, monkeypatch):
+    """관문은 경로로 규칙을 찾는다. 규칙이 빠져도 등록 토큰으로 수집이 저장되면 안 된다."""
+    monkeypatch.setattr("swinventory.server.app.body_rules", lambda limit: {})
+    refused = TestClient(make_app(require_scoped_ingest=True)).post("/v1/ingest", json=make_snapshot(host_id="h1").to_dict(), headers=ING)
+    assert refused.status_code == 403 and "enroll" in refused.json()["detail"]
+
+
 @pytest.mark.parametrize("path, headers, limit", [
     ("/v1/ingest", ING, INGEST_LIMIT), ("/v1/assets/import", AD, 8 * MIB), ("/v1/enroll", ING, MIB), ("/v1/settings/ai", AD, MIB),
     ("/mcp", RD, 256 * KIB), ("/mcp/", RD, 256 * KIB), ("/v1/auth/login", {}, 64 * KIB), ("/", {}, 64 * KIB),
@@ -169,17 +194,20 @@ def test_token_is_looked_up_once_and_not_on_the_event_loop(app, repo, monkeypatc
         assert listed.status_code == 200 and loops == [None, None]
 
 
-def test_database_trouble_while_checking_the_token_is_retryable(app, repo, monkeypatch):
-    client = TestClient(app)
+@pytest.mark.parametrize("trouble, retry_after", [(RepositoryBusyError("연결 실패"), "30"), (SecretError("키 없음"), None)])
+def test_trouble_while_checking_the_token_is_answered_the_same_with_a_body(app, repo, monkeypatch, trouble, retry_after):
+    """본문이 있는 요청의 토큰은 라우트 밖에서 확인한다. 거기서 난 예외도 이유 없는 500 이 되면 안 된다."""
+    client = TestClient(app, raise_server_exceptions=False)
     create_user(client, "boss", "admin")
     admin = session(client, "boss")
 
-    def busy(digest):
-        raise RepositoryBusyError("연결 실패")
+    def broken(digest):
+        raise trouble
 
-    monkeypatch.setattr(repo, "find_token", busy)
-    reply = client.put("/v1/hosts/h1/tags", json={"team": "infra"}, headers=admin)
-    assert reply.status_code == 503 and reply.headers["retry-after"] == "30"
+    monkeypatch.setattr(repo, "find_token", broken)
+    for reply in (client.get("/v1/hosts", headers=admin), client.put("/v1/hosts/h1/tags", json={"team": "infra"}, headers=admin)):
+        assert (reply.status_code, reply.headers.get("retry-after")) == (503, retry_after), reply.request.method
+        assert reply.json()["detail"].endswith(("다시 시도하세요.", "요청하세요."))
 
 
 def test_token_revoked_during_a_long_upload_is_refused(app, repo, monkeypatch):
@@ -213,11 +241,19 @@ class Raw:
     def __exit__(self, *exc) -> None:
         self._socket.close()
 
+    def send(self, data: bytes) -> None:
+        self._socket.sendall(data)
+
     def request(self, path: str, headers: str, body: bytes = b"", method: str = "POST") -> None:
-        self._socket.sendall(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n{headers}\r\n".encode() + body)
+        self.send(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n{headers}\r\n".encode() + body)
 
     def status(self) -> int:
         return int(self._socket.recv(65536).split()[1])
+
+    def read_until_closed(self) -> None:
+        """서버가 연결을 닫을 때까지 읽는다. 끊어 버렸으면(RST) ConnectionResetError, 열어 두면 TimeoutError 가 난다."""
+        while self._socket.recv(65536):
+            pass
 
     def seconds_until_closed(self, limit: float) -> float:
         """0.05초마다 한 바이트를 보내며 서버가 연결을 끊을 때까지 걸린 시간."""
@@ -253,6 +289,17 @@ def test_slow_body_times_out_where_no_token_is_needed(make_app, monkeypatch, met
         assert raw.seconds_until_closed(5) < 3
 
 
+def test_refused_sender_can_finish_before_the_connection_closes(app):
+    """받다 말고 닫으면 보내던 쪽의 연결이 끊긴다. nginx 는 그것을 502 로 바꾸고, 에이전트는 거절을 서버 장애로 안다."""
+    with live_server(app) as port, Raw(port) as raw:
+        raw.request("/v1/ingest", "Content-Length: 60000\r\n", b"{")
+        assert raw.status() == 401
+        for size in (30_000, 29_999):
+            raw.send(b" " * size)
+            time.sleep(0.1)
+        raw.read_until_closed()
+
+
 @pytest.mark.parametrize("token, status", [("nope", 401), (STATIC["ingest"], 413)])
 def test_agent_reads_the_refusal_even_if_it_was_still_sending(app, token, status):
     """바로 끊으면 에이전트는 응답 대신 연결 오류를 보고, 거절된 스냅샷을 네트워크 장애로 알아 계속 다시 보낸다."""
@@ -270,6 +317,15 @@ def test_connection_is_reused_when_the_body_was_read(app):
             response.read()
             assert not response.will_close, path
         connection.close()
+
+
+def test_request_head_is_limited_even_if_httptools_is_installed(tmp_path):
+    """uvicorn 은 httptools 가 있으면 그것을 고르는데, 머리글을 끝없이 모은다. 토큰 없는 요청 하나로 서버의 메모리를 다 쓸 수 있다."""
+    app, options = served(tmp_path)
+    assert options["http"] == "h11"
+    with live_server(app, **options) as port, Raw(port) as raw:
+        raw.send(b"GET / HTTP/1.1\r\nHost: x\r\n" + b"X: y\r\n" * 8000)
+        assert raw.status() == 400
 
 
 # --- 깨진 문자 ------------------------------------------------------------
@@ -340,9 +396,9 @@ def test_unreadable_login_is_a_client_error(app, body):
 
 # --- 프록시 뒤의 접속 주소 ------------------------------------------------
 
-def recorded_address(client, headers: dict[str, str]) -> str:
+def recorded_address(client, headers: list[tuple[str, str]]) -> str:
     """서버가 감사 기록에 남긴 접속 주소."""
-    assert client.post("/v1/tokens", headers={**AD, **headers}, json={"name": "probe", "role": "ingest"}).status_code == 201
+    assert client.post("/v1/tokens", headers=[*AD.items(), *headers], json={"name": "probe", "role": "ingest"}).status_code == 201
     return client.get("/v1/audit", headers=AD).json()["items"][0]["address"]
 
 
@@ -350,35 +406,56 @@ def recorded_address(client, headers: dict[str, str]) -> str:
     ("10.0.0.2", "203.0.113.9", "203.0.113.9"),
     ("10.0.0.2", "198.51.100.1, 203.0.113.9", "203.0.113.9"),                # 맨 왼쪽은 접속자가 지어낸 값일 수 있다
     ("10.0.0.2", "198.51.100.1, 203.0.113.9, 10.0.0.3", "203.0.113.9"),      # 프록시 두 단계
+    ("10.0.0.2", "203.0.113.9, ::ffff:10.0.0.3", "203.0.113.9"),             # IPv4 와 IPv6 를 한 소켓으로 받는 프록시가 앞단의 주소를 적는 모양
+    ("10.0.0.2", "203.0.113.9, ::ffff:192.0.2.3", "203.0.113.9"),
+    ("10.0.0.2", "198.51.100.1, ::ffff:203.0.113.9", "203.0.113.9"),         # 같은 접속자가 적는 모양에 따라 두 곳이 되면 횟수 제한도 두 배가 된다
+    ("::ffff:10.0.0.2", "203.0.113.9", "203.0.113.9"),                       # 서버가 IPv6 소켓으로 받으면 프록시의 주소가 이 모양이다
+    ("::ffff:203.0.113.66", "10.0.0.9", "203.0.113.66"),
+    ("10.0.0.2", "198.51.100.1, unknown", "10.0.0.2"),                       # 읽을 수 없는 값의 왼쪽은 믿을 수 없다
+    ("10.0.0.2", "10.0.0.4, 10.0.0.3", "10.0.0.4"),                          # 프록시 자신이 보낸 요청
+    ("10.0.0.2", "203.0.113.9:51234", "203.0.113.9"),                        # 포트까지 주소로 보면 접속마다 다른 곳이 되어 횟수 제한이 풀린다
+    ("10.0.0.2", "[2001:db8::9]:51234", "2001:db8::9"),
     ("fd00::2", "2001:db8::9", "2001:db8::9"),
     ("10.0.0.2", "", "10.0.0.2"),
     ("203.0.113.66", "10.0.0.9", "203.0.113.66"),                            # 프록시를 거치지 않고 머리글만 붙였다
     ("127.0.0.1", "10.0.0.9", "127.0.0.1"),
 ])
 def test_forwarded_address_is_believed_only_from_trusted_proxies(make_app, peer, forwarded, address):
-    client = TestClient(make_app(trusted_proxies=("10.0.0.0/8", "fd00::/8")), client=(peer, 50000))
-    headers = {"X-Forwarded-For": forwarded} if forwarded else {}
-    assert recorded_address(client, headers) == address
+    client = TestClient(make_app(trusted_proxies=("10.0.0.0/8", "192.0.2.3", "fd00::/8")), client=(peer, 50000))
+    assert recorded_address(client, [("X-Forwarded-For", forwarded)] if forwarded else []) == address
 
 
-@pytest.mark.parametrize("peer, scheme", [("10.0.0.2", "https"), ("203.0.113.66", "http")])
-def test_forwarded_scheme_is_believed_only_from_trusted_proxies(make_app, peer, scheme):
+def test_the_proxy_wins_over_the_same_header_sent_by_the_visitor(make_app):
+    """머리글을 덮어쓰지 않고 하나 더 붙이는 프록시가 있다. 접속자가 보낸 것이 앞에 온다."""
+    client = TestClient(make_app(trusted_proxies=("10.0.0.2",)), client=("10.0.0.2", 50000))
+    assert recorded_address(client, [("X-Forwarded-For", "198.51.100.1"), ("X-Forwarded-For", "203.0.113.9")]) == "203.0.113.9"
+    scheme = client.get("/v1/enrollment", headers=[*RD.items(), ("X-Forwarded-Proto", "http"), ("X-Forwarded-Proto", "https")]).json()
+    assert scheme.get("base_url") == "https://testserver"
+
+
+@pytest.mark.parametrize("peer, sent, scheme", [("10.0.0.2", "https", "https"), ("203.0.113.66", "https", "http"), ("10.0.0.2", "ftp", "http")])
+def test_forwarded_scheme_is_believed_only_from_trusted_proxies(make_app, peer, sent, scheme):
     """설치 명령의 서버 주소와 MCP 의 Origin 검사가 이 값을 쓴다."""
     with TestClient(make_app(trusted_proxies=("10.0.0.2",)), client=(peer, 50000)) as client:
-        headers = {**RD, "X-Forwarded-Proto": "https", "Accept": "application/json, text/event-stream"}
+        headers = {**RD, "X-Forwarded-Proto": sent, "Accept": "application/json, text/event-stream"}
         assert client.get("/v1/enrollment", headers=headers).json().get("base_url") == ("https://testserver" if scheme == "https" else None)
         for origin in ("http", "https"):
             reply = client.post("/mcp", headers={**headers, "Origin": f"{origin}://testserver"}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             assert reply.status_code == (200 if origin == scheme else 403)
 
 
+def served(tmp_path, **env):
+    """serve 명령이 uvicorn 에 넘기는 앱과 설정."""
+    started = []
+    env = {"SWINV_DB_URL": f"sqlite:///{tmp_path}/serve.db", "SWINV_ADMIN_TOKENS": "a" * 32, "SWINV_JWT_SECRET": "k" * 40, **env}
+    assert main(["serve"], env=env, run=lambda app, **options: started.append((app, options))) == 0
+    return started[0]
+
+
 @pytest.mark.parametrize("trusted, address", [("127.0.0.1", "203.0.113.9"), ("", "127.0.0.1")])
 def test_serve_command_resolves_addresses_by_the_setting_only(tmp_path, trusted, address):
     """uvicorn 도 기본값으로 127.0.0.1 의 X-Forwarded-For 를 믿는다. 해석하는 곳이 둘이면 설정하지 않은 주소를 믿게 된다."""
-    started = []
-    env = {"SWINV_DB_URL": f"sqlite:///{tmp_path}/serve.db", "SWINV_ADMIN_TOKENS": "a" * 32, "SWINV_JWT_SECRET": "k" * 40, "SWINV_TRUSTED_PROXIES": trusted}
-    assert main(["serve"], env=env, run=lambda app, **options: started.append((app, options))) == 0
-    app, options = started[0]
+    app, options = served(tmp_path, SWINV_TRUSTED_PROXIES=trusted)
     with live_server(app, **options) as port, httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=bearer("a" * 32), trust_env=False) as client:
         assert client.post("/v1/tokens", headers={"X-Forwarded-For": "203.0.113.9"}, json={"name": "probe", "role": "ingest"}).status_code == 201
         assert client.get("/v1/audit").json()["items"][0]["address"] == address

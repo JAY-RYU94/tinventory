@@ -431,6 +431,7 @@ osv_advisories = Table("osv_advisories", metadata,
     Column("aliases", Text, nullable=False), Column("upstream", Text, nullable=False),
     Column("severity", Text, nullable=False), Column("severity_label", String(32), nullable=False),
     Column("fetched_at", _TS, nullable=False), Column("summary", Text, nullable=False), Column("links", Text, nullable=False),
+    Column("module", Text, nullable=False, default="{}"),  # rpm 모듈의 스트림과 고친 버전. 모듈의 공지가 아니면 비어 있다
 )
 vulnerability_feed_status = Table("vulnerability_feed_status", metadata,
     Column("source", String(16), primary_key=True), Column("state", String(16), nullable=False),

@@ -99,7 +99,7 @@ def test_enrollment_requires_auth_and_describes_both_platforms(client):
     r = enroll(client, base_url="https://inv.example.com")
     assert r.status_code == 200
     b = r.json()
-    assert b["base_url"] == "https://inv.example.com" and b["insecure"] is False and b["token_included"] is False
+    assert b["base_url"] == "https://inv.example.com" and b["token_included"] is False
     assert b["agents"]["linux"] == {"available": True, "file": "swinventory-agent.pyz", "size": len(PYZ), "sha256": sha(PYZ),
                                     "url": "https://inv.example.com/download/swinventory-agent.pyz",
                                     "installer_url": "https://inv.example.com/install/linux.sh",

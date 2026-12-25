@@ -36,6 +36,14 @@ class IngestRepository(HostLookup, ABC):
         """수집기별 마지막 결과: source, state(ok | failed | disabled), last_success_at, last_attempt_at, last_error."""
 
     @abstractmethod
+    def hosts_without(self, collectors: str) -> set[str]:
+        """이름이 collectors 로 시작하는 수집기의 값이 하나도 없는 호스트. 성공한 적이 없거나 꺼 두었다."""
+
+    @abstractmethod
+    def outdated_sources(self, before: str) -> list[dict[str, Any]]:
+        """before 뒤에도 보고한 호스트가 아직 보이고 있는, 그 전에 모은 값: host_id, source, last_success_at."""
+
+    @abstractmethod
     def forget_collectors(self, host_id: str, collectors: Iterable[str]) -> None:
         """마지막 결과를 지운다."""
 

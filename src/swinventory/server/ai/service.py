@@ -6,15 +6,18 @@ from datetime import datetime
 from typing import Any, Callable
 
 from swinventory.server.ai.config import AiConfigStore, AiNotConfigured
-from swinventory.server.ai.facts import build_action_facts, build_facts
+from swinventory.server.ai.facts import ReportFacts
+from swinventory.server.ai.findings import build_action_facts, describe_gaps
 from swinventory.server.ai.llm import LlmError, LlmFactory
 from swinventory.server.ai.prompt import SAMPLE_FACTS, build_messages
 from swinventory.server.audit import Recorder
-from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.timeutil import normalize_ts
 
 _UNCONFIRMED = "이 AI 서버는 답이 끝까지 왔는지(finish_reason) 알려 주지 않습니다. 리포트가 중간에 끊기지 않았는지 직접 확인하세요."
+_NOTHING_TO_DO = "## 조치 필요 항목 없음\n\n수집된 인벤토리에서 조치가 필요한 항목이 확인되지 않았습니다."
+_NOTHING_FOUND = "## 확인된 조치 항목 없음\n\n판정할 수 있는 범위에서는 조치할 항목이 확인되지 않았습니다. 아래의 판정하지 못한 부분에는 문제가 있을 수 있습니다."
+_GAPS = "## 판정하지 못했거나 온전하지 않은 부분\n\n문제가 없다는 뜻이 아니라, 근거가 없거나 모자라 이 보고서로는 알 수 없는 부분입니다.\n\n"
 
 
 class ReportBusy(RuntimeError):
@@ -24,14 +27,13 @@ class ReportBusy(RuntimeError):
 class ReportService:
     """리포트 생성. 동시에 하나만 돌린다(비용·중복 방지; 프로세스 단위 잠금)."""
 
-    def __init__(self, repo: InventoryRepository, ai_store: AiConfigStore, load_policy: Callable[[], KernelPolicy],
-                 llm_factory: LlmFactory, clock: Callable[[], datetime], stale_after_hours: float):
-        self._repo, self._ai, self._policy = repo, ai_store, load_policy
-        self._factory, self._clock, self._stale = llm_factory, clock, stale_after_hours
+    def __init__(self, repo: InventoryRepository, ai_store: AiConfigStore, facts: ReportFacts, llm_factory: LlmFactory, clock: Callable[[], datetime]):
+        self._repo, self._ai, self._facts = repo, ai_store, facts
+        self._factory, self._clock = llm_factory, clock
         self._lock = threading.Lock()
 
     def facts(self) -> dict[str, Any]:
-        return build_facts(self._repo, self._policy(), now=self._clock(), stale_after_hours=self._stale)
+        return self._facts.build()
 
     def test_connection(self) -> dict[str, Any]:
         """리포트와 같은 방법으로 예시 리포트를 만들어 본다. 짧은 인사로는 출력 한도·제한 시간·필터에 걸리는 설정을 찾지 못한다."""
@@ -50,20 +52,20 @@ class ReportService:
         try:
             cfg = self._ai.resolve()                       # AiNotConfigured
             facts = self.facts()
-            action_facts = build_action_facts(facts)
+            action_facts, gaps = build_action_facts(facts), describe_gaps(facts)
             if action_facts["action_items"]:
                 result = self._factory(cfg).complete(*build_messages(action_facts))  # LlmError
-                notice = "" if result.finish_known else f"**{_UNCONFIRMED}**\n\n"
-                model, markdown = cfg.model, notice + result.text
+                model, sections = cfg.model, [result.text] if result.finish_known else [f"**{_UNCONFIRMED}**", result.text]
                 prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
             else:
                 # 조치가 없으면 인벤토리를 외부 AI 로 보내지 않고 규칙 기반 결과만 기록한다.
-                model = "규칙 판정 (AI 미호출)"
-                markdown = "## 조치 필요 항목 없음\n\n현재 수집된 인벤토리에서 사전 정의된 조치 조건이 확인되지 않았습니다. 수집되지 않은 데이터는 평가할 수 없습니다."
+                model, sections = "규칙 판정 (AI 미호출)", [_NOTHING_FOUND if gaps else _NOTHING_TO_DO]
                 prompt_tokens = completion_tokens = None
+            if gaps:
+                sections.append(_GAPS + "\n".join(f"- {gap}" for gap in gaps))
             report_facts = {**facts, "ai_input": action_facts}
             with self._repo.transaction():
-                report_id = self._repo.add_report(normalize_ts(self._clock()), model, markdown, report_facts,
+                report_id = self._repo.add_report(normalize_ts(self._clock()), model, "\n\n".join(sections), report_facts,
                                                   prompt_tokens, completion_tokens)
                 record("report.create", "report", report_id, after={"model": model})
             return self._repo.get_report(report_id)

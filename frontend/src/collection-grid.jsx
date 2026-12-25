@@ -36,6 +36,16 @@ export function Pagination({ page, size, total, navigate }) {
 // 처리하거나 삭제한 사이 목록이 짧아져 없어진 쪽을 열었을 때. '없습니다'라고만 하면 남은 항목이 없는 줄 안다.
 export const emptyPageMessage = (total, emptyMessage) => total > 0 ? "이 페이지에는 표시할 항목이 없습니다. 이전 페이지로 이동하세요." : emptyMessage;
 
+export function ExportButton({ label = "CSV 내보내기", run }) {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" disabled={busy} onClick={async () => {
+    setBusy(true);
+    try { await run(); }
+    catch (failure) { alert(`내보내기 실패: ${failure.message}`); }
+    finally { setBusy(false); }
+  }}>{label}</button>;
+}
+
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
   load, replace, navigate, search, download, emptyMessage, pageSize, sortControl, sortLabel, options,
@@ -44,7 +54,6 @@ export function CollectionGrid({
   const [result, setResult] = useState(initialResult);
   const [query, setQuery] = useState(initial.q || "");
   const [error, setError] = useState("");
-  const [exporting, setExporting] = useState(false);
   const [revision, setRevision] = useState(0);
   const [notify, feedback] = useFeedback();
   const lastLoaded = useRef({ criteria, revision: 0 });
@@ -83,13 +92,6 @@ export function CollectionGrid({
     return () => { ignore = true; clearTimeout(timer); };
   }, [criteria, load, replace, revision]);
 
-  async function exportCsv() {
-    setExporting(true);
-    try { await download(criteria); }
-    catch (failure) { alert(`내보내기 실패: ${failure.message}`); }
-    finally { setExporting(false); }
-  }
-
   const tools = <>
     {search && <GridSearch {...search} value={query} onChange={(value) => {
       setQuery(value);
@@ -97,14 +99,14 @@ export function CollectionGrid({
     }} />}
     {filters?.(criteria, go, apply, result, resetSearch)}
   </>;
-  const actions = typeof frame.actions === "function" ? frame.actions({ refresh, resetSearch, notify }) : frame.actions;
+  const actions = typeof frame.actions === "function" ? frame.actions({ criteria, refresh, resetSearch, notify }) : frame.actions;
   const heading = { count: result.count ?? result.total ?? result.rows.length, ...frame,
     as: frame.as || (title ? "h2" : "h1"), actions: <>
       {actions}
-      {download && <button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>}
+      {download && <ExportButton run={() => download(criteria)} />}
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
-  const errorView = error ? <div className="error" role="alert">{error}</div> : null;
+  const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
     {before}
@@ -114,6 +116,7 @@ export function CollectionGrid({
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
+        beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}
     {feedback}

@@ -124,7 +124,7 @@ class SqliteSpool(Spool):
             item_id, payload, server_errors = row
             try:
                 return SpoolItem(item_id, Snapshot.from_dict(json.loads(payload)), server_errors)
-            except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+            except (ValueError, LookupError, TypeError, AttributeError, OverflowError, RecursionError):
                 self._reject(item_id, "보관한 내용을 읽을 수 없습니다")
         return None
 
@@ -158,6 +158,8 @@ class SqliteSpool(Spool):
         try:
             try:
                 return self._transaction(work)
+            except UnicodeDecodeError:
+                pass  # 손상된 글자가 오류 문구에 섞이면 sqlite3 는 자기 예외를 만들지 못하고 이것을 낸다
             except sqlite3.DatabaseError as exc:
                 if type(exc) is not sqlite3.DatabaseError:  # 잠김·가득 참·권한은 하위 예외로 온다. 그때는 파일이 멀쩡하다
                     raise
@@ -202,5 +204,6 @@ class SqliteSpool(Spool):
                 FROM {table} WINDOW by_newest AS (ORDER BY {age} DESC, id DESC)
             ) WHERE rank > ? OR bytes > ?
         )""", (self._max, self._max_bytes)).rowcount
-        conn.execute("PRAGMA incremental_vacuum(64)").fetchall()  # 끝까지 읽어야 64쪽을 비운다
+        for _ in range(64):  # Python 3.11 은 결과가 없는 문장을 한 걸음만 실행해 incremental_vacuum(64) 로도 한 쪽만 비운다
+            conn.execute("PRAGMA incremental_vacuum(1)")
         return dropped

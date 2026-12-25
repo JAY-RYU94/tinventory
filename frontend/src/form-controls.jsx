@@ -1,5 +1,7 @@
-import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { formDrafts } from "./screen-state";
 import { ADMIN_ONLY, errMsg, isAdmin } from "./session";
+import { closeDialog } from "./workspace";
 
 export function FormField({ label, hint, error, children }) {
   const id = useId();
@@ -24,6 +26,15 @@ export function FormMessage({ message = {} }) {
     <span className={message.success ? "result-ok" : "muted"} role="status">{message.success || message.pending}</span>
     <span className="result-err" role="alert">{message.error}</span>
   </span>;
+}
+
+export function CopyButton({ text, label, ...button }) {
+  const [result, setResult] = useState("");
+  return <><button type="button" {...button} onClick={async () => {
+    // https 가 아닌 주소에서는 브라우저가 클립보드를 주지 않는다.
+    try { await navigator.clipboard.writeText(text); setResult("복사했습니다."); }
+    catch { setResult("복사하지 못했습니다. 직접 선택해 복사하세요."); }
+  }}>{label}</button><span className="muted" role="status">{result}</span></>;
 }
 
 // canClose 는 취소·Escape 로 닫기 전에만 묻는다. 처리를 마친 close(값)은 묻지 않고 닫는다.
@@ -55,23 +66,42 @@ export function useFeedback() {
   return [(text, role = "status") => setMessage(text ? { text, role } : null), feedback];
 }
 
+// 쓰던 값을 key 로 남기는 창에 넘기는 것. 다른 화면에 다녀와도 이어서 쓰고, 창을 닫거나 remember(null) 을 부르면 버린다. 비밀번호와 토큰은 넣지 않는다.
+export const draftProps = (key, empty) => ({
+  initial: formDrafts.get(key) || empty,
+  remember: (draft) => formDrafts.set(key, draft),
+  onClose: () => { formDrafts.delete(key); closeDialog(); },
+});
+export function useDraft(initial, remember) {
+  const [draft, setDraft] = useState(initial);
+  return [draft, (patch) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    remember(next);
+  }];
+}
+
+// submit 이 요소를 돌려주면 창을 닫지 않고 양식 자리에 보여 준다. 한 번만 볼 수 있는 값이나 이어서 할 일을 알릴 때 쓴다.
 export function ActionFormDialog({
-  title, opener, onClose, submit, label, children, danger, canSubmit = true, clearPasswordOnError,
+  title, opener, onClose, submit, label, children, danger, canSubmit = true,
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
+  const [result, setResult] = useState(null);
   return <EditorDialog title={title} opener={opener} onClose={onClose} busy={busy}>
-    {(close) => <form className="form" onSubmit={async (event) => {
+    {(close) => result ? <div className="form">
+      {result}
+      <div className="dialog-actions full"><button type="button" onClick={() => close("saved")}>닫기</button></div>
+    </div> : <form className="form" onSubmit={async (event) => {
       event.preventDefault();
       if (busy || !canSubmit) return;
-      const form = event.currentTarget;
+      const data = new FormData(event.currentTarget);
       setBusy(true);
       setMessage({});
       try {
-        await submit(new FormData(form));
-        close("saved");
+        const shown = await submit(data);
+        if (isValidElement(shown)) setResult(shown); else close("saved"); // API 의 응답을 그대로 돌려주는 submit 도 있다
       } catch (error) {
-        if (clearPasswordOnError) for (const input of form.querySelectorAll("input[type=password]")) input.value = "";
         setMessage({ error: errMsg(error) });
       } finally { setBusy(false); }
     }}>

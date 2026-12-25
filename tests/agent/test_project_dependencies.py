@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from swinventory.agent.collectors import project_dependencies
+from swinventory.agent.collectors import lockfiles, project_dependencies
 from swinventory.agent.collectors.project_dependencies import ProjectDependencyCollector, default_project_scan_roots
 from swinventory.agent.runtime.directory import DirectoryEntry, FileTooLargeError, LocalDirectoryScanner
 from tests.agent.test_lockfiles import VECTORS
@@ -266,6 +266,14 @@ def test_installed_packages_and_tool_folders_are_not_projects(folder):
 @pytest.mark.parametrize("folder", VECTORS["folders"]["scanned"])
 def test_ordinary_folder_names_are_scanned(folder):
     assert names(collect(FakeDirectoryScanner({f"/srv/{folder}/requirements.txt": pinned("django")}))) == ["django"]
+
+
+def test_shared_limits():
+    scan = project_dependencies
+    assert VECTORS["limits"] == {
+        "depth": scan._MAX_DEPTH, "folders": scan._MAX_DIRECTORIES, "folder_entries": scan._MAX_LISTING, "lockfiles": scan._MAX_LOCKFILES,
+        "file_bytes": scan._MAX_FILE_BYTES, "file_entries": lockfiles._MAX_ENTRIES, "packages": scan._MAX_PACKAGES, "seconds": scan._MAX_SECONDS,
+        "area_lockfiles": scan._AREA_LOCKFILES, "area_seconds": scan._AREA_SECONDS}
 
 
 def test_manifest_is_read_only_next_to_a_lockfile_and_never_required():

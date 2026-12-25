@@ -71,6 +71,23 @@ def open_and_stop_timers(page, base: str, route: str) -> None:
     page.clock.pause_at(datetime.now() + timedelta(minutes=1))
 
 
+def poll_once(page, path: str, interval: int) -> None:
+    """타이머를 멈춘 화면에서 되풀이해 묻는 주기(ms)를 흘려, 이제부터 보내는 요청의 답이 반영될 때까지 기다린다.
+    앞의 요청이 아직 오가는 중이면 다음 요청은 그 답이 온 뒤에 예약되므로 한 주기로는 모자랄 수 있다."""
+    asked = []
+    remember = lambda request: asked.append(request) if urlparse(request.url).path == path else None  # noqa: E731
+    page.on("request", remember)
+    for _ in range(100):
+        page.clock.run_for(interval)
+        page.wait_for_timeout(50)
+        if asked:
+            break
+    page.remove_listener("request", remember)
+    assert asked, f"{path} 를 다시 묻지 않는다"
+    asked[0].response()
+    page.wait_for_timeout(50)
+
+
 EXPAND_JS = """(loading) => new Promise((done, fail) => {
   const giveUp = performance.now() + 10000;
   setTimeout(function expand() {

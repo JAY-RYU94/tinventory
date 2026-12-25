@@ -6,9 +6,10 @@ import ipaddress
 import json
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
+from operator import itemgetter
 from typing import Any, Iterable, Iterator
 
-from sqlalchemy import Table, and_, bindparam, delete, func, insert, select, update
+from sqlalchemy import Table, and_, bindparam, delete, exists, func, insert, select, update
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord, Snapshot
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
@@ -16,6 +17,10 @@ from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, upsert
+
+
+# 꺼진 수집기는 값을 비워도 마지막 성공 시각이 남는다.
+_HAS_VALUE = and_(S.host_source_freshness.c.state != "disabled", S.host_source_freshness.c.last_success_at.is_not(None))
 
 
 class SqlIngestMethods(SqlMethods, IngestRepository):
@@ -90,6 +95,19 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         t = S.host_source_freshness
         with self._conn() as c:
             return [dict(r) for r in c.execute(select(t).where(t.c.host_id == host_id).order_by(t.c.source)).mappings()]
+
+    def hosts_without(self, collectors: str) -> set[str]:
+        h, t = S.hosts, S.host_source_freshness
+        with self._conn() as c:
+            return set(c.scalars(select(h.c.host_id).where(
+                ~exists().where(t.c.host_id == h.c.host_id, t.c.source.startswith(collectors, autoescape=True), _HAS_VALUE))))
+
+    def outdated_sources(self, before: str) -> list[dict[str, Any]]:
+        h, t = S.hosts, S.host_source_freshness
+        with self._conn() as c:
+            rows = as_dicts(c.execute(select(t.c.host_id, t.c.source, t.c.last_success_at).join_from(t, h, h.c.host_id == t.c.host_id)
+                                      .where(h.c.last_seen >= before, _HAS_VALUE, t.c.last_success_at < before)))
+        return sorted(rows, key=itemgetter("host_id", "source"))
 
     def synced_sources(self, host_id: str) -> set[str]:
         with self._conn() as c:

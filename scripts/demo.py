@@ -30,6 +30,7 @@ def demo_environment(directory: Path, read_token: str) -> dict[str, str]:
         "SWINV_DB_URL": f"sqlite:///{directory / 'inventory.db'}",
         "SWINV_SECRET_FILE": str(directory / "secret.key"),
         "SWINV_AGENT_DIR": str(AGENT_DIR),
+        "SWINV_PUBLIC_URL": "https://inventory.example.com",    # 설치 명령은 https 주소로만 만든다. 등록 화면을 보여 주기 위한 예시다
         "SWINV_READ_TOKENS": read_token,
         "SWINV_STALE_AFTER_HOURS": "12",
     }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Literal, Mapping
 
 SOFTWARE_PREFIX = "software."
 _PROJECT_COLLECTOR = "software.project_dependencies"
@@ -19,6 +19,13 @@ def software_sources(collector: str) -> tuple[str, ...]:
     if collector == _PROJECT_COLLECTOR:
         return _PROJECT_SOURCES
     return (collector.removeprefix(SOFTWARE_PREFIX),) if collector.startswith(SOFTWARE_PREFIX) else ()
+
+
+def host_status(host: Mapping[str, Any], stale_before: str) -> Literal["ok", "error", "stale"]:
+    """stale(수집이 끊김) > error(마지막 수집에 실패한 수집기가 있음) > ok."""
+    if host["last_seen"] < stale_before:
+        return "stale"
+    return "error" if host["last_errors"] else "ok"
 
 
 class EventType(str, Enum):

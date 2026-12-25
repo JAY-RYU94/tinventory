@@ -13,6 +13,7 @@ import argparse
 import random
 import secrets
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Mapping
 
 from sqlalchemy.engine import make_url
@@ -105,14 +106,15 @@ def containers_for(idx: int, round_no: int, xss: bool):
 def make_snapshot(rng, host_id, hostname, family, at, *, kernel_idx, newest_idx, errors=None, bump=False,
                   idx=0, round_no=0, xss=False):
     kernels = DEB_KERNELS if family == "debian" else RPM_KERNELS
-    source, names = ("dpkg", DEB_PKGS) if family == "debian" else ("rpm", RPM_PKGS)
+    source, arch, names = ("dpkg", "amd64", DEB_PKGS) if family == "debian" else ("rpm", "x86_64", RPM_PKGS)
+    package = partial(PackageRecord, source, arch=arch, package_type="os")  # 에이전트처럼 유형을 함께 보내야 승인 대상에서 빠진다
     pkg_rng = random.Random(host_id)  # 호스트마다 고정된 구성
-    pkgs = [PackageRecord(source, n, pick_version(pkg_rng, n), "amd64" if family == "debian" else "x86_64") for n in names]
+    pkgs = [package(n, pick_version(pkg_rng, n)) for n in names]
     if bump:  # 두 번째 회차: 일부 패키지 버전이 바뀌고 하나가 새로 설치된다
-        pkgs = [PackageRecord(p.source, p.name, "9.9.9" if p.name in ("openssl", "curl") else p.version, p.arch) for p in pkgs]
-        pkgs.append(PackageRecord(source, "htop", "3.2.2", pkgs[0].arch))
+        pkgs = [package(p.name, "9.9.9" if p.name in ("openssl", "curl") else p.version) for p in pkgs]
+        pkgs.append(package("htop", "3.2.2"))
     if family == "rhel":  # 다중 버전 공존: kernel-core 는 항상 설치된 커널 수만큼 있다
-        pkgs += [PackageRecord("rpm", "kernel-core", k.rsplit(".", 1)[0], "x86_64") for k in kernels[: newest_idx + 1]]
+        pkgs += [package("kernel-core", k.rsplit(".", 1)[0]) for k in kernels[: newest_idx + 1]]
     installed = tuple(kernels[: newest_idx + 1])
     running = kernels[kernel_idx]
     collected = ["os", "kernel", f"software.{source}", "network.interfaces", "network.ports"]
@@ -217,7 +219,7 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
         packages = items if index == 0 else items[:2]
         service.ingest(Snapshot(host_id=host_id, hostname=hostname, collected_at=normalize_ts(now), agent_version="0.3.0",
             os=OsInfo("windows", "Windows 11 Enterprise", "24H2"), kernel=KernelInfo(build, (build,), False),
-            packages=[PackageRecord(**item) for item in packages], collected=["os", "kernel", "software.win_registry"]))
+            packages=[PackageRecord(**item, package_type="application") for item in packages], collected=["os", "kernel", "software.win_registry"]))
         repo.set_tags(host_id, {"team": team, "env": "demo"})
         repo.create_asset({"asset_no": asset_no, "kind": "virtual", "host_id": host_id, "hostname": hostname,
                            "serial": "", "domain": "demo", "ip": "", "parent_asset_id": None,

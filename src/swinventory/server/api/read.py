@@ -15,6 +15,7 @@ from swinventory.server.api.params import DbInt, parse_time
 from swinventory.server.api.params import parse_tags as _parse_tags
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access, HostScope
+from swinventory.server.domain import host_status
 from swinventory.server.overview import Overview
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import DeadlockError, InventoryRepository, retry_once_on
@@ -47,9 +48,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         return normalize_ts(clock() - timedelta(hours=stale_after_hours))
 
     def with_status(host: dict[str, Any], cutoff: str) -> dict[str, Any]:
-        """status: stale(수집이 끊김) > error(마지막 수집에 실패한 수집기가 있음) > ok."""
-        host["stale"] = host["last_seen"] < cutoff
-        host["status"] = "stale" if host["stale"] else ("error" if host["last_errors"] else "ok")
+        host["status"] = host_status(host, cutoff)
+        host["stale"] = host["status"] == "stale"
         return host
 
     def with_compliance(row: dict[str, Any], policy: KernelPolicy) -> dict[str, Any]:

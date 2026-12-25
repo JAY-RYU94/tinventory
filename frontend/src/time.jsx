@@ -6,6 +6,7 @@ export function fmtTime(iso) {
   if (isNaN(d)) return String(iso);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+export const fmtClock = (value) => fmtTime(value).slice(-5); // 곧 지나갈 시각은 날짜 없이 'HH:mm' 만 적는다
 export function fmtFull(iso) {
   const d = new Date(iso);
   return isNaN(d) ? String(iso) : d.toLocaleString("ko-KR", { hour12: false, timeZoneName: "short" });
@@ -25,6 +26,9 @@ export function localMidnightUtc(ymd, days = 0) {
   return utcTime(date) || midnight;
 }
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
+// 서버가 유닉스 초로 주는 시각
+export const epochIso = (seconds) => new Date(seconds * 1000).toISOString();
+export const epochEl = (seconds) => timeEl(epochIso(seconds));
 export const deadlineEl = (iso) => iso ? timeEl(iso) : <span className="muted">미지정</span>;
 export const stamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
 export const duration = (seconds) => (seconds < 5400 ? `${Math.round(seconds / 60)}분`
@@ -36,3 +40,7 @@ export function ago(iso) {
   return s < 90 ? "방금 전" : `${duration(s)} 전`;
 }
 export const agoEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{ago(iso)}</time> : "-";
+export function remaining(iso) {
+  const days = Math.floor((Date.parse(iso) - Date.now()) / 86400000);
+  return days >= 1 ? `${days}일 남음` : days === 0 ? "하루 안에 끝남" : "끝남";
+}
