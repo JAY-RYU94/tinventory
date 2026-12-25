@@ -1,6 +1,7 @@
 import { ActionFormDialog, EditorDialog, FormField } from "./form-controls";
 import { hostOptions } from "./host-groups";
 import { PRODUCT_CATEGORIES, productLabel } from "./labels";
+import { Lazy } from "./lazy";
 import { timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
@@ -63,15 +64,19 @@ export function ClassificationHistory({ product, rows, opener, onClose }) {
   </EditorDialog>;
 }
 
-export function HostRequestChoices({ product, choices, opener, onClose }) {
-  const names = new Map(hostOptions(choices.map(({ host }) => host))); // 이름이 같은 호스트에는 ID 가 붙는다
+export function HostRequestChoices({ product, load, opener, onClose }) {
   return <EditorDialog title="호스트별 사용 승인 요청" className="host-request-chooser-dialog" opener={opener} onClose={onClose}>
     {(close) => <div className="host-request-chooser">
-      <p>{product.product_name || product.name}의 승인 요청은 호스트 한 대씩 제출합니다. 대상 호스트에서 설치 버전을 선택하세요.</p>
-      <ul className="host-request-choice-list">{choices.map(({ host, href, versions }) => <li key={host.host_id} className="host-request-choice">
-        <a className="host-request-choice-link" href={href}>{names.get(host.host_id)}</a>
-        <span className="muted"> · {host.asset_no || "자산 미등록"} · 설치 버전 {versions.join(", ")}</span>
-      </li>)}</ul>
+      <Lazy what="설치된 호스트를" load={load}>{(hosts) => {
+        if (!hosts.length) return <p>버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.</p>;
+        const names = new Map(hostOptions(hosts)); // 이름이 같은 호스트에는 ID 가 붙는다
+        return <>
+          <p>{product.product_name || product.name}의 승인 요청은 호스트 한 대씩 제출합니다. 대상 호스트에서 설치 버전을 선택하세요.</p>
+          <ul>{hosts.map(({ host_id, asset_no, href, versions }) => <li key={host_id}>
+            <a href={href}>{names.get(host_id)}</a><span className="muted"> · {asset_no || "자산 미등록"} · 설치 버전 {versions}</span>
+          </li>)}</ul>
+        </>;
+      }}</Lazy>
       <div className="dialog-actions"><button type="button" onClick={() => close()}>취소</button></div>
     </div>}
   </EditorDialog>;

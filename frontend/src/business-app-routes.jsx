@@ -49,7 +49,20 @@ const versionText = (row) => row.version || "버전 미기록";
 
 const allCategories = [["", "모든 분류"], ...Object.entries(PRODUCT_CATEGORIES)];
 
-async function viewProducts(q, alive) {
+// 이 제품이 설치된 호스트와 버전. 버전을 모르는 설치는 신청할 수 없어 뺀다.
+async function installedHosts(product) {
+  const { hosts } = await api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`);
+  const found = new Map();
+  for (const { host_id, hostname, asset_no, arch, version } of hosts) {
+    if (arch !== product.arch || !version?.trim()) continue;
+    if (!found.has(host_id)) found.set(host_id, { host_id, hostname, asset_no, href: requestHref(host_id, product.name), versions: [] });
+    found.get(host_id).versions.push(version);
+  }
+  return [...found.values()].sort((a, b) => collator.compare(a.hostname, b.hostname))
+    .map((host) => ({ ...host, versions: host.versions.sort(collator.compare).join(", ") }));
+}
+
+async function viewProducts(q) {
   const columns = [
     { title: "제품", cls: "long-name", icon: "software", serverSort: "name", render: (p) => <>
       <a className="record-link" href={softwareHref(p)}>{p.product_name || p.name}</a>{alias(p)}
@@ -69,37 +82,13 @@ async function viewProducts(q, alive) {
       <button type="button" onClick={(event) => showClassificationHistory(p, event.currentTarget, notify)}>분류 이력</button>
     </>}
     {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
-      onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
+      onClick={(event) => showDialog(<HostRequestChoices product={p} load={() => installedHosts(p)} opener={event.currentTarget} onClose={closeDialog} />)}>
+      사용 승인 요청</button>}
     {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
     {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
   </span> });
   const load = loader("/v1/software-products");
   const initial = { q: q.get("q") || "", category: optionFrom(q, "category", allCategories), ...sortFrom(q, columns), page: pageNumber(q) };
-  async function requestProduct(product, opener) {
-    if (!canSubmitSoftware()) return;
-    try {
-      const [detail, hostRows] = await Promise.all([
-        api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`), api("/v1/hosts"),
-      ]);
-      const installs = detail.hosts.filter((item) => item.arch === product.arch && String(item.version || "").trim());
-      const hostsById = new Map(hostRows.map((host) => [host.host_id, host]));
-      const grouped = new Map();
-      installs.forEach((item) => {
-        if (!grouped.has(item.host_id)) grouped.set(item.host_id, new Set());
-        grouped.get(item.host_id).add(item.version);
-      });
-      const choices = [...grouped].map(([hostId, versions]) => {
-        const host = hostsById.get(hostId) || { host_id: hostId, hostname: hostId, asset_no: "" };
-        return { host, href: requestHref(hostId, product.name), versions: [...versions].sort(collator.compare) };
-      });
-      if (!alive() || !opener.isConnected) return;
-      if (!choices.length) {
-        alert("버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.");
-        return;
-      }
-      showDialog(<HostRequestChoices product={product} choices={choices} opener={opener} onClose={closeDialog} />);
-    } catch (err) { if (alive()) alert(`요청 대상 호스트를 불러오지 못했습니다: ${errMsg(err)}`); }
-  }
   return <BusinessAppList tab={productTab} frame={{ title: "제품 목록", countUnit: "건",
     actions: canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a> }}
     before={<SubmitAccessNote />}

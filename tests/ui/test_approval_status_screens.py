@@ -5,6 +5,7 @@ import csv
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -70,6 +71,12 @@ def rewrite(page, path: str, **fields) -> None:
         route.fulfill(response=response, json={**found, "items": [{**item, **fields} for item in found["items"]]})
 
     page.route(f"**/v1/{path}?*", answer)
+
+
+def host_chooser(page):
+    """제품 목록에 하나만 남은 제품의 '사용 승인 요청'을 눌러 연, 신청할 호스트를 고르는 창"""
+    page.get_by_role("button", name="사용 승인 요청", exact=True).click()
+    return page.get_by_role("dialog", name="호스트별 사용 승인 요청")
 
 
 def expand(page, name: str, version: str = "1.0"):
@@ -196,10 +203,9 @@ def test_software_without_a_version_says_why_it_cannot_be_requested(tmp_path, ma
         hosts = expand(page, "Portable", "버전 미기록")
         expect(hosts.locator("td:last-child")).to_have_text("버전을 알아야 신청할 수 있습니다")
         open_route(page, base, "#/business-apps?q=Portable")
-        with page.expect_event("dialog") as told:
-            page.on("dialog", lambda dialog: dialog.accept())
-            page.get_by_role("button", name="사용 승인 요청", exact=True).click()
-        assert told.value.message == "버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다."
+        chooser = host_chooser(page)
+        expect(chooser).to_contain_text("버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.")
+        expect(chooser.get_by_role("listitem")).to_have_count(0)
 
 
 def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
@@ -375,13 +381,36 @@ def test_a_period_in_which_no_approval_ends_says_so(site, make_page):
     expect(page.locator(".empty")).to_have_text("이 기간에 끝나는 승인이 없습니다.")
 
 
-def test_hosts_with_the_same_name_are_told_apart_when_choosing_one(office, make_page):
-    hosts = [{**host, "hostname": "web01"} for host in office.get("alice", "/v1/hosts") if host["host_id"] != "app3"]
+def test_hosts_to_choose_from_come_by_name_and_those_with_the_same_name_are_told_apart(office, make_page):
+    def same_name(route):
+        response = route.fetch()
+        detail = response.json()
+        route.fulfill(response=response, json={**detail, "hosts": [{**row, "hostname": "web02" if row["host_id"] == "app1" else "web01"} for row in detail["hosts"]]})
+
     page = make_page(token(office, "alice"))
-    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    page.route("**/v1/software/CorpDesk?*", same_name)
     open_route(page, office.base, "#/business-apps?q=CorpDesk")
-    page.get_by_role("button", name="사용 승인 요청", exact=True).click()
-    expect(page.get_by_role("dialog", name="호스트별 사용 승인 요청").get_by_role("link")).to_have_text(["web01 (app1)", "web01 (app2)", "app3"])
+    expect(host_chooser(page).get_by_role("link")).to_have_text(["web01 (app2)", "web01 (app3)", "web02"])         # 받은 순서는 기계 ID 순이다
+
+
+def test_choosing_a_host_shows_progress_and_can_be_tried_again(office, make_page):
+    """많은 호스트에 설치된 제품은 답이 늦다. 아무 표시가 없으면 단추가 듣지 않는 줄 알고 다시 누른다."""
+    page, waiting, asked = make_page(token(office, "alice")), [], []
+    open_route(page, office.base, "#/business-apps?q=CorpDesk")
+    page.on("request", lambda request: asked.append(urlparse(request.url).path))
+    page.route("**/v1/software/CorpDesk?*", waiting.append)
+    chooser = host_chooser(page)
+    expect(chooser.get_by_role("status")).to_have_text("설치된 호스트를 불러오는 중…")
+    waiting.pop().fulfill(status=503, json={"detail": "잠시 뒤 다시 시도하세요."})
+    expect(chooser.get_by_role("alert")).to_contain_text("설치된 호스트를 불러오지 못했습니다: 잠시 뒤 다시 시도하세요.")
+    page.unroute("**/v1/software/CorpDesk?*")
+    chooser.get_by_role("button", name="다시 시도").click()
+    expect(chooser.get_by_role("listitem")).to_have_text(["app1.example · 자산 미등록 · 설치 버전 1.0", "app2.example · 자산 미등록 · 설치 버전 1.0",
+                                                          "app3.example · IT-0003 · 설치 버전 1.0"])
+    assert "/v1/hosts" not in asked                                          # 서버가 많으면 몇 MB 다
+    chooser.get_by_role("link", name="app3.example").click()
+    expect(page.get_by_role("heading", name="app3.example")).to_be_visible()
+    expect(page.get_by_role("checkbox", name="CorpDesk 1.0 선택", exact=True)).to_be_enabled()
 
 
 def test_blanks_are_not_taken_for_values(office, make_page):
