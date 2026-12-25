@@ -626,7 +626,8 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET, PUT | `/v1/software-products?q=&category=&page=` , `/v1/software-products/classification` | 분류 목록 / 분류 저장(관리자) |
+| GET | `/v1/software-products?q=&category=&page=` | 제품과 분류의 목록 |
+| GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(관리자) |
 | GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력 |
 | GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch,version}], purpose}` 로 신청. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
 | GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 요청자·관리자, 승인 결정은 로그인한 관리자만 |
