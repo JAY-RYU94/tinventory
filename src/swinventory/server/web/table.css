@@ -129,7 +129,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-heading-actions :is(button, a) { min-height: 26px; padding: 3px 8px; font-size: 12px; }
 .grid-heading-actions a:not(.button-link) { display: inline-flex; align-items: center; color: var(--muted); }
 .dataset-framed .grid-filters { background: var(--panel); }
-.dataset-framed > .notice { margin: 0; border-width: 0 0 1px; border-radius: 0; }
+.dataset-framed > :is(.notice, .batch-selection-toolbar) { margin: 0; border-width: 0 0 1px; border-radius: 0; }
 .dataset-framed > .error { margin: 8px 10px; }
 .grid-filters .spacer { flex: 1; }
 .grid-filters:empty { display: none; }

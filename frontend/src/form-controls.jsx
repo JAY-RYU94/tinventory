@@ -1,5 +1,7 @@
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { formDrafts } from "./screen-state";
 import { ADMIN_ONLY, errMsg, isAdmin } from "./session";
+import { closeDialog } from "./workspace";
 
 export function FormField({ label, hint, error, children }) {
   const id = useId();
@@ -62,6 +64,21 @@ export function useFeedback() {
     <button type="button" aria-label="알림 닫기" onClick={() => setMessage(null)}>닫기</button>
   </div>;
   return [(text, role = "status") => setMessage(text ? { text, role } : null), feedback];
+}
+
+// 쓰던 값을 key 로 남기는 창에 넘기는 것. 다른 화면에 다녀와도 이어서 쓰고, 창을 닫거나 remember(null) 을 부르면 버린다. 비밀번호와 토큰은 넣지 않는다.
+export const draftProps = (key, empty) => ({
+  initial: formDrafts.get(key) || empty,
+  remember: (draft) => formDrafts.set(key, draft),
+  onClose: () => { formDrafts.delete(key); closeDialog(); },
+});
+export function useDraft(initial, remember) {
+  const [draft, setDraft] = useState(initial);
+  return [draft, (patch) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    remember(next);
+  }];
 }
 
 // submit 이 요소를 돌려주면 창을 닫지 않고 양식 자리에 보여 준다. 한 번만 볼 수 있는 값이나 이어서 할 일을 알릴 때 쓴다.

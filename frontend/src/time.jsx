@@ -27,7 +27,8 @@ export function localMidnightUtc(ymd, days = 0) {
 }
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
 // 서버가 유닉스 초로 주는 시각
-export const epochEl = (seconds) => timeEl(new Date(seconds * 1000).toISOString());
+export const epochIso = (seconds) => new Date(seconds * 1000).toISOString();
+export const epochEl = (seconds) => timeEl(epochIso(seconds));
 export const deadlineEl = (iso) => iso ? timeEl(iso) : <span className="muted">미지정</span>;
 export const stamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : t; };
 export const duration = (seconds) => (seconds < 5400 ? `${Math.round(seconds / 60)}분`

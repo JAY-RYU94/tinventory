@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { useFeedback } from "./form-controls";
+import { draftProps, useFeedback } from "./form-controls";
 import { badge, roleLabel } from "./labels";
 import { enc, replaceQuery } from "./navigation";
-import { formDrafts } from "./screen-state";
 import { api, errMsg, isAdminSession, loginOnlyReason, session } from "./session";
 import { fmtClock } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
@@ -47,13 +46,9 @@ export function UserList({ initialRows, initial }) {
   function open(Dialog, opener, props) {
     showDialog(<Dialog opener={opener} onClose={closeDialog} {...props} />);
   }
-  function openForm(Dialog, opener, key, empty, props) {
-    open(Dialog, opener, { initial: formDrafts.get(key) || empty, remember: (draft) => formDrafts.set(key, draft),
-      onClose: () => { formDrafts.delete(key); closeDialog(); }, ...props });
-  }
   function create(opener) {
     let created;
-    openForm(NewUserDialog, opener, "new-user", { username: "", role: "read" }, { assignScope: () => assignScope(created, opener),
+    open(NewUserDialog, opener, { ...draftProps("new-user", { username: "", role: "read" }), assignScope: () => assignScope(created, opener),
       submit: async (values) => {
         created = await send("POST", "", values);
         await finish(`${created.username} 사용자를 생성했습니다.`);
@@ -61,7 +56,8 @@ export function UserList({ initialRows, initial }) {
       } });
   }
   function edit(user, opener) {
-    openForm(EditUserDialog, opener, `user:${user.id}`, { role: user.role, active: user.active }, { user, assignScope: () => assignScope(user, opener),
+    open(EditUserDialog, opener, { ...draftProps(`user:${user.id}`, { role: user.role, active: user.active }), user,
+      assignScope: () => assignScope(user, opener),
       submit: async (values) => {
         await send("PATCH", `/${enc(user.id)}`, values);
         await finish(`${user.username} 계정을 변경했습니다.`);

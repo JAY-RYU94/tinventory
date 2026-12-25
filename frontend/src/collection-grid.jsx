@@ -106,7 +106,7 @@ export function CollectionGrid({
       {download && <ExportButton run={() => download(criteria)} />}
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
-  const errorView = error ? <div className="error" role="alert">{error}</div> : null;
+  const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
     {before}
@@ -116,6 +116,7 @@ export function CollectionGrid({
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
+        beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}
     {feedback}

@@ -54,6 +54,9 @@ a.badge:hover { text-decoration: underline; }
 .error { border-left-color: var(--err); color: var(--err); }
 .notice { border-left-color: var(--muted); }
 .notice a { color: inherit; font-weight: 600; }
+.notice > p { margin: 0; }
+.notice > p + p { margin-top: 6px; }
+.notice > p + button { margin-top: 8px; }
 .notice > div + button { margin-top: 8px; }
 dl.kv + .toolbar { margin: 12px 0 0; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -190,11 +193,17 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .my-account > .panel { margin-bottom: 16px; }
 .my-account .form, .my-account .hint + button { margin-top: 12px; }
 .mfa-step > p, .mfa-step > .check { margin: 12px 0; }
-.mfa-step .check { display: flex; align-items: baseline; gap: 8px; }
+.check { display: flex; align-items: baseline; gap: 8px; }
 .qr-code { display: block; width: min(100%, 228px); }
 .recovery-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px 16px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--toolbar-bg); list-style: none; }
 .recovery-codes li { white-space: nowrap; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.cell-note { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.data-grid .token-name { min-width: 18em; overflow-wrap: anywhere; }
+.data-grid .token-owner { min-width: 14em; overflow-wrap: anywhere; }
+.data-grid .token-status { min-width: 9em; }
+.picked-tokens, .effects { margin: 0 0 12px; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.editor-dialog .check { margin-bottom: 12px; }
 .data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
 .data-grid .user-status { min-width: 170px; }
 .data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */
