@@ -566,6 +566,7 @@ CUSTOM = {"ca_file": "/etc/pki/corp.pem", "client_cert": "/etc/pki/agent.pem", "
 def test_an_upgrade_changes_only_the_agent(box):
     config = box.existing(interval="*-*-* 02:00:00", **CUSTOM)
     (box.conf / "dmi_serial").write_text("ABC-123\n")
+    (box.conf / "ca.pem").write_text("관리자가 설정에서 뺀 CA")
     r = box.run("--pyz", box.new)
     assert r.returncode == 0, r.stderr
     assert box.config() == config and box.token() == HOST_TOKEN + "\n" and box.agent.read_bytes() == box.new.read_bytes()
@@ -603,7 +604,7 @@ def test_a_broken_settings_file_is_reported_and_kept(box, text):
 @pytest.mark.parametrize("args,expected", [
     (["--server-url", "http://inventory.example.com"], "https://"), (["--server-url", "inventory.example.com"], "https://"),
     (["--client-cert", "/dev/null"], "--client-key"), (["--ca-file", "/nowhere/ca.pem"], "--ca-file"), (["--pyz", "/nowhere/agent.pyz"], "--pyz"),
-    (["--token-file", "/nowhere/token"], "--token-file"), (["--dmi-serial-file", "/nowhere/serial"], "--dmi-serial-file"),
+    (["--token-file", "/nowhere/token"], "--token-file"), (["--token-file", "/dev/null"], "비어 있습니다"), (["--dmi-serial-file", "/nowhere/serial"], "--dmi-serial-file"),
     (["--agent-url", "https://x.example.com/a", "--sha256", GOOD], "--pyz"), (["--purge"], "--uninstall"),
     (["--interval"], "--interval"), (["--sha256", ""], "--sha256"), (["--colour", "red"], "--colour"), (["--pyz", "/dev/null"], "/dev/null"),
 ])
@@ -812,6 +813,16 @@ def test_an_interval_that_never_runs_is_rejected_with_examples(box, interval):
     assert all(example in r.stderr for example in (interval, "hourly", "*:0/30", "*-*-* 02:00:00"))
 
 
+def test_a_server_whose_timer_never_ran_is_asked_for_an_interval(box):
+    """예전 설치 스크립트는 systemd 가 모르는 주기도 받아들였다. 갱신하는 사람은 주기를 적은 적이 없다."""
+    box.existing(interval="1h")
+    before = box.tree()
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 2 and box.tree() == before and "이 주기로는 수집이 돌지 않습니다: 1h. --interval 에" in r.stderr, r.stderr
+    assert box.run("--pyz", box.new, "--interval", "hourly").returncode == 0
+    assert "OnCalendar=hourly\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+
+
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze 가 필요하다")
 @pytest.mark.parametrize("interval,code", [("1h", 2), ("30min", 2), ("2020-01-01", 2), ("hourly", 0), ("*:0/30", 0), ("*-*-* 02:00:00", 0), ("Mon..Fri 09:00", 0)])
 def test_intervals_are_judged_by_systemd(box, interval, code):
@@ -963,6 +974,17 @@ def test_uninstall_stops_collection_and_keeps_settings_unless_purged(box):
     (box.path / "state-owner").write_text("swinventory\n")
     assert box.run("--uninstall", "--purge").returncode == 0
     assert not box.conf.exists() and not box.state.exists() and box.log("deleted") == ["swinventory"]
+
+
+def test_a_removal_that_stopped_halfway_says_so_and_can_be_repeated(box):
+    """수집 계정의 프로세스가 남아 있으면 userdel 이 거절한다."""
+    assert box.install().returncode == 0
+    userdel = (box.bin / "userdel").read_text(encoding="utf-8")
+    (box.bin / "userdel").write_text("#!/bin/sh\necho 'userdel: user swinventory is currently used by process 814' >&2\nexit 8\n", encoding="utf-8")
+    r = box.run("--uninstall", "--purge")
+    assert r.returncode == 1 and "process 814" in r.stderr and "마치지 못했습니다" in r.stderr and "바꾸지 않았습니다" not in r.stderr, r.stderr
+    (box.bin / "userdel").write_text(userdel, encoding="utf-8")
+    assert box.run("--uninstall", "--purge").returncode == 0 and not box.conf.exists() and not box.state.exists()
 
 
 def test_help_lists_the_options_and_exit_codes():
