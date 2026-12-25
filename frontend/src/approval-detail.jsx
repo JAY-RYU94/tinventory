@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
 import { hostLink, softwareLink } from "./cells";
-import { useFeedback } from "./form-controls";
+import { PersonalLoginNote, useFeedback } from "./form-controls";
 import {
   approvalLabel, approvalPeriodBadge, badge, impactBadge, impactLabel, REQUEST_ACTION, requestActionLabel, requestLabel,
 } from "./labels";
@@ -35,6 +35,9 @@ const permitted = (item, action) => item.allowed_actions.includes(action);
 const blocker = (item, action) => item.blocked_actions[action];
 const blockedReasons = (item) => Object.entries(item.blocked_actions).map(([action, reason]) =>
   <span key={action} className="hint approval-action-reason">{reason}</span>);
+// 더 처리할 것이 없는 신청. 승인한 것은 그 승인이 유효한 동안 취소할 수 있다.
+const closed = (item) => ["approved", "rejected", "withdrawn"].includes(item.status)
+  && !item.approvals.some((approval) => ["active", "scheduled"].includes(approval.effective_state));
 const visibleActions = (items) => Object.keys(REQUEST_ACTION).filter((action) =>
   items.some((item) => permitted(item, action) || blocker(item, action)));
 
@@ -195,6 +198,7 @@ export function BatchDetail({ initial, path, admins, back }) {
       <div className="batch-security-summary">요청한 소프트웨어의 보안 영향: <ImpactCounts counts={batch.security_impact_counts} /></div>
       <UnjudgedNotes rows={items} />
     </>}
+    {!items.every(closed) && <PersonalLoginNote work="승인 처리는" />}
     <SortableGrid frame={{ title: "소프트웨어별 요청 상태", icon: "sw-requests" }} columns={columns} rows={items}
       beforeRows={() => selectionTools} options={{ fixed: true, wrapClass: "batch-item-grid", rowKey: (row) => row.id,
         tableClass: visibleActions(items).length ? "batch-item-table batch-item-table-with-actions" : "batch-item-table",
@@ -249,6 +253,7 @@ export function RequestDetail({ initial, path, admins, back }) {
         className={danger(action) ? "danger" : ["assign", "approve", "resubmit"].includes(action) ? "primary" : undefined}
         disabled={!!blocker(item, action)} title={blocker(item, action)} onClick={open(action, [item.id])}>{requestActionLabel(action)}</button>)}
       {blockedReasons(item)}
+      {!closed(item) && <PersonalLoginNote work="승인 처리는" />}
     </div>
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">

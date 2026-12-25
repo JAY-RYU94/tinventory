@@ -122,6 +122,6 @@ export function ReportsList({ rows, columns, create }) {
     {busy && <p className="muted" role="status">생성 중… 수십 초에서 몇 분까지 걸릴 수 있습니다.</p>}
     {failure && <div className="error" role="alert">{errMsg(failure)}{failure.code === "ai_settings" && <> <a href="#/settings">AI 설정 열기</a></>}</div>}
     <SortableGrid frame={{ title: "생성 이력", icon: "reports", actions }} columns={columns} rows={rows}
-      emptyMessage="생성된 리포트가 없습니다. 위 버튼으로 첫 리포트를 만드세요." />
+      emptyMessage={`생성된 리포트가 없습니다.${disabledReason ? "" : " 위 버튼으로 첫 리포트를 만드세요."}`} />
   </div>;
 }

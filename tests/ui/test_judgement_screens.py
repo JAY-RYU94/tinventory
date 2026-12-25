@@ -486,7 +486,7 @@ def test_only_a_signed_in_administrator_is_offered_the_editor(site, opened, prod
         page = opened(token)
         expect(card(page, product.name)).to_contain_text("관리자 판정")
         expect(page.get_by_role("button", name=re.compile("판정 근거 편집|판정 추가|되돌리기"))).to_have_count(0)
-        expect(page.get_by_text("개인 관리자 계정으로 로그인하면 판정할 수 있습니다.")).to_have_count(int(hint))
+        expect(page.get_by_text("제품 영향 판정은 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")).to_have_count(int(hint))
         assert page.problems == []
 
 

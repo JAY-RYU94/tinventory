@@ -70,7 +70,7 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
   const main = useRef(null);
   const groups = menus.map(([group, links]) => [group, links.filter(([, , access]) => canOpen(access, role, authKind))])
     .filter(([, links]) => links.length);
-  const groupName = groups.find(([, links]) => links.some(([id]) => id === route))?.[0] || "현황";
+  const groupName = menus.find(([, links]) => links.some(([id]) => id === route))?.[0] || "현황";
   const term = query.trim().toLowerCase();
   const results = groups.flatMap(([group, links]) => links
     .filter(([id, label]) => `${group} ${label} ${id}`.toLowerCase().includes(term))
