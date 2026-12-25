@@ -242,7 +242,7 @@ def test_a_locked_account_is_shown_with_the_way_to_open_it(server, make_page):
     expect(page.locator(".notice")).to_contain_text("비밀번호를 초기화하면 바로 풀립니다.")
     assert_usable(page)
     edit(page, "forgetful")
-    expect(dialog(page)).to_contain_text(f"{until}까지 로그인이 막혀 있습니다.")
+    expect(dialog(page)).to_contain_text(f"{until}까지 로그인하거나 비밀번호를 바꾸지 못할 수 있습니다. 비밀번호를 초기화하면 바로 풀립니다.")
     save = dialog(page).get_by_role("button", name="변경 적용")
     expect(save).to_be_disabled()
     dialog(page).get_by_label("비밀번호 초기화").check()
@@ -254,6 +254,32 @@ def test_a_locked_account_is_shown_with_the_way_to_open_it(server, make_page):
     expect(page.locator("tbody tr")).to_have_count(0)
     expect(page.locator(".notice")).to_have_count(0)
     assert attempt(server.base, "forgetful", password)["pending"] == "password_change_required"
+
+
+def test_a_locked_account_that_can_still_log_in_is_not_said_to_be_shut_out(server, make_page):
+    """로그인한 사람이 현재 비밀번호를 여러 번 틀려도 잠김으로 보인다. 막힌 것은 비밀번호 변경이고 로그인은 된다."""
+    signed_in = sign_in(server.base, "guesser", "read")
+    for _ in range(5):
+        with pytest.raises(HTTPError, match="400"):
+            call(server.base, "/v1/auth/password", signed_in, "POST", {"current_password": "wrong battery staple horse", "new_password": "another battery staple horse"})
+    assert user_of(server.base, "guesser")["locked_until"] and attempt(server.base, "guesser", PASSWORD)["access_token"]
+    page = make_page()
+    open_route(page, server.base, "#/users?q=guesser")
+    expect(page.locator(".notice")).to_contain_text("로그인하거나 비밀번호를 바꾸지 못할 수 있습니다.")
+    expect(page.locator(".notice")).not_to_contain_text("로그인할 수 없습니다")
+
+
+def test_my_own_locked_account_does_not_offer_a_reset_that_is_not_there(server, make_page):
+    admin = sign_in(server.base, "locked-admin", "admin")
+    lock(server.base, "locked-admin")
+    page = make_page(token=admin)
+    open_route(page, server.base, "#/users?q=locked-admin")
+    expect(row_of(page, "locked-admin")).to_contain_text("잠김")
+    expect(page.locator(".notice")).to_contain_text("비밀번호나 인증 코드를 여러 번 틀려")
+    expect(page.locator(".notice")).not_to_contain_text("초기화")
+    edit(page, "locked-admin")
+    expect(dialog(page)).to_contain_text("까지 로그인하거나 비밀번호를 바꾸지 못할 수 있습니다.")
+    expect(dialog(page)).not_to_contain_text("초기화")
 
 
 # --- 권한과 요청 호스트 범위 ---

@@ -7,9 +7,9 @@ import pytest
 from tests.ui.browser import expect, fresh_url, log_in, open_route, settle
 from tests.ui.site import ADM, PASSWORD, call, sign_in
 
-NOT_ENDED = ("이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, "
-             "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.")
-NOT_REVOKED = "이 탭에서는 로그아웃했지만 토큰은 회수하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 회수해야 합니다."
+UNCONFIRMED = ("이 탭에서는 로그아웃했지만 서버의 로그인도 끝났는지는 확인하지 못했습니다. 끝나지 않았으면 만료될 때까지 남습니다. "
+               "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.")
+UNCONFIRMED_TOKEN = "이 탭에서는 로그아웃했지만 토큰이 회수됐는지는 확인하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 확인하고 회수해야 합니다."
 TOKEN_IN_TAB = "() => sessionStorage.getItem('swinv.token')"
 
 
@@ -40,13 +40,14 @@ def test_logging_in_opens_the_wanted_screen_and_logging_out_ends_it_on_the_serve
     (lambda route: route.abort(), 5_000),
     (lambda route: route.fulfill(status=503, json={"detail": "잠시 뒤 다시 시도하세요."}), 5_000),
     (lambda route: None, 15_000),
-], ids=["unreachable", "unavailable", "never-answers"])
+    (lambda route: route.fetch() and route.abort(), 5_000),       # 서버의 로그인은 끝났고 답만 잃었다
+], ids=["unreachable", "unavailable", "never-answers", "answer-lost"])
 def test_logging_out_always_clears_the_tab_and_says_what_is_left_on_the_server(site, make_page, personal, fail, wait):
-    page = make_page(token=personal)
+    page = make_page(token=call(site.base, "/v1/auth/login", method="POST", body={"username": "session-admin", "password": PASSWORD})["access_token"])
     open_route(page, site.base, "#/hosts")
     page.route("**/v1/auth/logout", fail)
     page.get_by_role("button", name="로그아웃").click()
-    expect(page.locator(".login > .error")).to_have_text(NOT_ENDED, timeout=wait)
+    expect(page.locator(".login > .error")).to_have_text(UNCONFIRMED, timeout=wait)
     assert page.evaluate(TOKEN_IN_TAB) is None
     expect(page.get_by_role("navigation", name="주 메뉴")).to_be_hidden()
 
@@ -57,7 +58,7 @@ def test_logging_out_before_the_login_could_be_read_still_says_what_is_left(site
     page.goto(fresh_url(site.base, "#/hosts"))
     expect(page.get_by_role("button", name="다시 시도")).to_be_visible()
     page.get_by_role("button", name="로그아웃").click()
-    expect(page.locator(".login > .error")).to_have_text(NOT_ENDED)
+    expect(page.locator(".login > .error")).to_have_text(UNCONFIRMED)
 
 
 @pytest.fixture
@@ -72,7 +73,7 @@ def test_an_issued_token_that_could_not_be_revoked_is_named_as_a_token(site, mak
     page.route("**/v1/auth/logout", lambda route: route.abort())
     page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="로그아웃").click()
-    expect(page.locator(".login > .error")).to_have_text(NOT_REVOKED)
+    expect(page.locator(".login > .error")).to_have_text(UNCONFIRMED_TOKEN)
 
 
 def test_logging_out_with_an_issued_token_asks_first_because_it_revokes_the_token(site, make_page, issued):

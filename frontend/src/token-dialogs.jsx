@@ -39,7 +39,8 @@ export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
   const enrolled = useEnrolled(installer?.id);
   const [together, setTogether] = useState(false);
   const live = tokens.filter((token) => token.status === VALID);
-  const hosts = new Set(live.map((token) => token.host_id).filter(Boolean)).size;
+  const perHost = live.filter((token) => token.host_id);
+  const hosts = new Set(perHost.filter((token) => token.last_used_at).map((token) => token.host_id)).size;
   const stopping = together || hosts > 0;
   return <ActionFormDialog title="토큰 회수" label="회수" danger {...dialog}
     submit={() => submit(together ? { enrolled_with: installer.id } : { ids: tokens.map((token) => token.id) })}>
@@ -55,6 +56,7 @@ export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
       <ul className="effects">
         {live.some(isEnrollment) && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.{!stopping && " 이미 등록한 서버는 계속 보고합니다."}</li>}
         {stopping && <ServersStop count={together ? enrolled : hosts} />}
+        {perHost.some((token) => !token.last_used_at) && <li>한 번도 쓰지 않은 수집 토큰은 아직 서버에 넣지 않았다면 회수해도 영향이 없습니다.</li>}
         {!scopedRequired && live.some(isEnrollment) && <SharersStop />}
         {live.some((token) => token.role !== "ingest") && <li>이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.</li>}
         {tokens.some((token) => token.alert === "key_changed") && <li>키가 바뀌어 쓸 수 없는 토큰입니다. 회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.</li>}
@@ -114,13 +116,13 @@ export function IssueTokenDialog({ users, scopedRequired, initial, remember, sub
   }}>
     <FormField label="토큰 이름" hint="무엇에 쓰는지 알아볼 수 있게 적으세요."><input type="text" required maxLength={100} value={draft.name}
       onChange={(event) => change({ name: event.target.value })} /></FormField>
-    <FormField label="발급 권한" hint={loginOnly && `조회·관리자 토큰은 ${loginOnly}`}><select value={role} onChange={(event) => change({ role: event.target.value })}>
+    <FormField label="발급 권한" hint={loginOnly && `조회·관리자 토큰을 발급하는 일은 ${loginOnly}`}><select value={role} onChange={(event) => change({ role: event.target.value })}>
       {["read", "ingest", "admin"].map((value) => <option key={value} value={value}
         disabled={value !== "ingest" && !!loginOnly || value === "admin" && !mayAdminister(draft.owner)}>{roleLabel(value)}</option>)}
     </select></FormField>
     {ingest ? <FormField label="호스트 ID" hint="비우면 여러 서버를 등록하는 등록 토큰이 됩니다. 한 서버에만 쓸 토큰이면 호스트 상세의 ID 를 적으세요. 새 서버는 Linux 의 machine-id, Windows 의 MachineGuid 입니다.">
       <input type="text" maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false} value={draft.hostId} onChange={(event) => change({ hostId: event.target.value })} />
-    </FormField> : <FormField label="토큰 사용자" hint="이 사용자의 권한 안에서 쓰입니다. 계정을 바꾸거나 비활성으로 만들면 토큰도 함께 끊깁니다.">
+    </FormField> : <FormField label="토큰 사용자" hint="이 사용자의 권한 안에서 쓰입니다. 이 사용자가 비밀번호를 바꾸거나 권한이 바뀌거나 계정이 비활성이 되면 토큰도 끊깁니다.">
       <select required value={draft.owner} onChange={(event) => change({ owner: event.target.value, role: role === "admin" && !mayAdminister(event.target.value) ? "read" : role })}>
         <option value="">사용자 선택</option>{owners.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
       </select></FormField>}

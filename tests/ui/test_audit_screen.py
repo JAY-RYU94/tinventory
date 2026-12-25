@@ -220,7 +220,7 @@ def test_common_records_fit_the_screen_in_two_lines(server, make_page, width):
 def test_a_row_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, make_page, width):
     """어디서 잘리는지는 글자의 폭과 열의 너비가 정한다. 잘린 칸이 있는 행에는 반드시 펼치는 단추가 있어야 한다."""
     letters = [letter * count for letter in "W가r" for count in (4, 10, 14, 18, 26, 34)]
-    words = letters + ["8" * count + "-" * rest for count in range(10, 37) for rest in range(4)]       # 폭이 2px 쯤씩 다르다
+    words = letters + ["w" + "8" * count + "-" * rest for count in range(10, 37) for rest in range(4)]       # 폭이 2px 쯤씩 다르다. 숫자만 길면 ID 로 보고 앞만 적는다
     who, tag = f"rows-{width}", {"team": "a"}
     server.write(*(AuditedChange("host.tags", "host", "h", {}, {"team": word}) for word in words), *(AuditedChange("host.tags", "host", "h", {}, {"TEAM" * 6: word}) for word in letters),
                  AuditedChange("host.tags", "host", "both", {}, {"note": "설명 " * 60, "n" * 64: "v" * 256}), actor=Actor("session", "u7", who))
