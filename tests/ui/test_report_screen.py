@@ -27,6 +27,29 @@ def test_markdown_becomes_headings_tables_lists_and_plain_link_text(site, make_p
     expect(body.locator("ol li")).to_have_text(["첫째", "둘째"])
 
 
+@pytest.mark.parametrize(("markdown", "code"), [
+    ("```\na\n```python\nb\n```", "a\n```python\nb"), ("~~~~ sh\n~~~\n```\n  ~~~~~  ", "~~~\n```"), ("```sh\na", "a\n\n## 끝")],
+    ids=["language", "tildes", "left-open"])
+def test_a_code_block_ends_where_the_server_thinks_it_does(site, make_page, markdown, code):
+    """서버는 AI 가 닫지 않은 코드 블록을 닫고 그 뒤에 판정하지 못한 부분을 적는다. 화면이 다른 곳에서 닫으면 그 부분이 코드로 보인다."""
+    body = open_report(make_page(), site, f"앞의 문장\n{markdown}\n\n## 끝")
+    expect(body.locator("p")).to_have_text("앞의 문장")
+    assert body.locator("pre").all_text_contents() == [code]
+    expect(body.get_by_role("heading", name="끝")).to_have_count(0 if "끝" in code else 1)
+
+
+def test_lists_keep_their_numbers_and_what_belongs_to_each_item(site, make_page):
+    """번호를 새로 세면 본문에서 '2번'이라고 부르는 항목과 화면의 번호가 다르다."""
+    body = open_report(make_page(), site, "\n".join([
+        "1. 커널", "   - 규모: 3대", "   - 대상", "     - `web01`", "   설명입니다.", "", "2. 재부팅", "- 규모: 1대", "3. 수집", "   10. 포트"]))
+    assert body.evaluate("""(md) => {
+        const read = (list) => [list.tagName, ...[...list.children].map((li) => [li.value || "", li.firstChild.textContent, ...[...li.querySelectorAll(":scope > ul, :scope > ol")].map(read)])];
+        return [...md.querySelectorAll(":scope > ul, :scope > ol")].map(read);
+    }""") == [
+        ["OL", [1, "커널", ["UL", ["", "규모: 3대"], ["", "대상", ["UL", ["", "web01"]]]]]],
+        ["OL", [2, "재부팅"]], ["UL", ["", "규모: 1대"]], ["OL", [3, "수집", ["OL", [10, "포트"]]]]]
+
+
 def test_the_header_decides_the_columns_of_a_table(site, make_page):
     body = open_report(make_page(), site, "| 호스트 | 조치 |\n|---|---|\n| web01 | 재부팅 | 업데이트 |\n| db01 |\n")
     expect(body.locator("th")).to_have_text(["호스트", "조치"])
