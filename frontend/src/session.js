@@ -4,7 +4,8 @@ import { reloadScreen } from "./navigation";
 const TOKEN_KEY = "swinv.token";
 // pending 은 로그인했지만 먼저 끝내야 하는 일의 이름이다. 끝낼 때까지 서버는 그 일의 요청만 받는다.
 const PENDING = ["password_change_required", "mfa_setup_required"];
-const signedOut = { token: "", role: "", authKind: "", userId: null, username: "", pending: null };
+// leaving 은 로그아웃을 누르고 답을 기다리는 동안 참이다.
+const signedOut = { token: "", role: "", authKind: "", userId: null, username: "", pending: null, leaving: false };
 
 // role(admin·request·read)·authKind·userId·username 은 서버에 물어 채우기 전까지 비어 있다.
 export const session = { ...signedOut, token: sessionStorage.getItem(TOKEN_KEY) || "" };
@@ -33,6 +34,7 @@ export function endSession(message) {
 }
 
 function onRefused({ status, code }) {
+  if (session.leaving) return; // 로그아웃이 처리되면 나가 있던 요청은 거절된다. 로그인 화면은 로그아웃이 연다
   if (status === 401) endSession("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요.");
   else if (PENDING.includes(code) && session.pending !== code) {
     session.pending = code;
@@ -91,11 +93,16 @@ export async function signInWithAccount(credentials) {
 
 // 비밀번호를 바꾸면 쓰던 로그인도 끝나고, 이어서 쓸 새 로그인이 온다.
 export async function changePassword(passwords) {
+  const { token } = session;
   const login = await api("/v1/auth/password", { method: "POST", body: JSON.stringify(passwords) }).catch((error) => {
     // 바뀌었는데 답만 잃었으면 쓰던 로그인은 이미 끝났다. 알리지 않으면 실패한 줄 알고 전의 비밀번호로 로그인하다 잠긴다.
     if (error.unanswered) error.message += " 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.";
     throw error;
   });
+  if (session.leaving || session.token !== token) { // 기다리는 동안 로그아웃했다. 새 로그인을 이 탭에도 서버에도 남기지 않는다
+    await send("/v1/auth/logout", { token: login.access_token, method: "POST" });
+    return;
+  }
   Object.assign(session, { token: login.access_token, pending: login.pending });
   sessionStorage.setItem(TOKEN_KEY, session.token);
 }

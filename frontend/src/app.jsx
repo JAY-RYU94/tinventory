@@ -1,6 +1,6 @@
 import { viewMyAccount, viewUsers } from "./account-routes";
 import { viewAudit } from "./audit-routes";
-import { ApiError, send } from "./api-client";
+import { ApiError } from "./api-client";
 import { viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
 import { viewBusinessSoftware } from "./business-app-routes";
@@ -14,7 +14,7 @@ import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
 import { claimDrafts, expandedServers, forgetDrafts, inventorySort, leaveScreens, unsavedAsset } from "./screen-state";
-import { canOpenScreen, endSession, loadIdentity, onSessionEnd, session } from "./session";
+import { api, canOpenScreen, endSession, loadIdentity, onSessionEnd, session } from "./session";
 import { viewSettings } from "./settings-routes";
 import { Login, unfinishedSignIn } from "./sign-in";
 import { viewSoftware } from "./software-routes";
@@ -35,7 +35,7 @@ let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한
 let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
 let groupPath = "";
 let loginViewId = 0;
-let door = ""; // 지금 보이는, 주소와 상관없는 화면. 로그인은 "login", 먼저 끝낼 일은 그 이름(session.pending)이다
+let door = ""; // 지금 보이는, 주소와 상관없는 화면. 로그인은 "login", 먼저 끝낼 일은 그 이름(session.pending)이고, 다른 화면이면 비어 있다
 const doorNow = () => (session.token ? session.pending : "login");
 
 const documentTitle = (name, sub) => (sub ? `${sub} · ${screenNames[name]} · swinventory` : `${screenNames[name]} · swinventory`);
@@ -91,6 +91,7 @@ async function render() {
   const mine = ++generation;
   pendingFocus = rememberFocus() || pendingFocus;
   const kept = session.pending && leaveScreens(); // 화면을 바꾸기 전에 남겨야 한다. 바꾸면 양식이 사라진다
+  door = "";
   updateWorkspace({ signedIn: !session.pending, route: name, role: session.role, authKind: session.authKind, retry: render, view: { loading: true } });
   try {
     if (!session.role && !(await loadIdentity())) return;
@@ -140,15 +141,14 @@ const LEAVE_WITH_TOKEN = "발급받은 API 토큰으로 접속했습니다. 로�
 async function logout() {
   if (unsavedAsset.current?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
   if (session.authKind === "api" && !confirm(LEAVE_WITH_TOKEN)) return;
-  const { token } = session;
+  session.leaving = true;
   let notice;
   try {
-    await send("/v1/auth/logout", { token, method: "POST", signal: AbortSignal.timeout(5000) });
+    await api("/v1/auth/logout", { method: "POST", signal: AbortSignal.timeout(5000) });
   } catch (err) {
     // 401 은 이미 끝난 로그인이고, 공용 토큰(legacy)은 로그아웃해도 서버에서 끝나는 것이 없다.
     if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED[session.authKind === "api" ? "api" : "session"];
   }
-  if (session.token !== token) return; // 다른 요청이 먼저 로그인이 끝난 것을 알았다. 다시 그리면 그 뒤에 입력하던 것이나 새 로그인이 사라진다
   forgetDrafts();
   endSession(notice);
 }
@@ -161,9 +161,9 @@ export function startApp() {
     renderLogin(kept ? `${message} 입력하던 자산 정보는 이 탭에 남아 있습니다. 같은 계정으로 로그인하면 이어서 편집할 수 있습니다.` : message);
   });
   updateWorkspace({ onLogout: logout });
-  window.addEventListener("hashchange", ({ isTrusted }) => {
-    // 뒤로 가기로 주소만 바뀌었다. 다시 그리면 입력하던 것과 한 번만 보이는 복구 코드가 사라진다.
-    if (isTrusted && door && door === doorNow()) return;
+  window.addEventListener("hashchange", () => {
+    // 이 화면은 주소와 상관없다. 뒤로 가기나 늦게 온 답 때문에 다시 그리면 입력하던 것과 한 번만 보이는 복구 코드가 사라진다.
+    if (door && door === doorNow()) return;
     render();
   });
   window.addEventListener("beforeunload", (event) => { if (unsavedAsset.current?.isDirty()) event.preventDefault(); });

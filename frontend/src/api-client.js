@@ -45,7 +45,7 @@ export function createApiClient({ getToken, onRefused }) {
     const token = getToken();
     try { return await send(path, { ...opts, token }); }
     catch (error) {
-      if (token === getToken()) onRefused(error); // 답을 기다리는 동안 로그아웃했거나 다시 로그인했으면 지금 로그인의 일이 아니다
+      if (token && token === getToken()) onRefused(error); // 로그아웃한 뒤에 나갔거나, 기다리는 동안 로그아웃·다시 로그인했으면 지금 로그인의 일이 아니다
       throw error.status === 401 ? new ApiError(401, "인증이 필요합니다.") : error;
     }
   }

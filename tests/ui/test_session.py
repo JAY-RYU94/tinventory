@@ -1,6 +1,7 @@
 """로그인과 로그아웃: 역할과 로그인 종류를 읽는 동안, 서버에 연결할 수 없을 때."""
 from __future__ import annotations
 
+import re
 from urllib.error import HTTPError
 
 import pytest
@@ -113,35 +114,86 @@ def test_logging_out_of_a_login_that_already_ended_is_not_an_error(site, make_pa
     expect(page.locator(".login > .error")).to_have_count(0)
 
 
-@pytest.mark.parametrize("answered_while", ["typing", "logged-in"])
-def test_a_late_answer_to_logging_out_does_not_disturb_the_next_login(site, make_page, answered_while):
-    """다른 요청이 먼저 로그인이 끝난 것을 알면 로그인 화면이 뜬다. 그 뒤에 온 로그아웃의 답이 입력하던 것과 새 로그인을 지웠다."""
-    def answer() -> None:
-        route = held.pop()
-        route.continue_()
-        route.request.response()
-        page.wait_for_timeout(200)
-
-    successor = f"successor-{answered_while}"
-    sign_in(site.base, successor, "read")
-    page = make_page(token=sign_in(site.base, f"leaver-{answered_while}", "read"))
+def test_a_request_refused_because_of_logging_out_is_not_an_error(site, make_page):
+    """서버가 로그아웃을 처리하면 그때 나가 있던 다른 요청은 거절된다. 그것이 먼저 오면 로그아웃한 사람에게 토큰이 틀렸다고 했다."""
+    page = make_page(token=sign_in(site.base, "quick-leaver", "read"))
     open_route(page, site.base, "#/hosts")
     held = []
     page.route("**/v1/auth/logout", held.append)
-    page.route("**/v1/kernels*", lambda route: route.fulfill(status=401, json={"detail": "invalid token"}), times=1)
     page.get_by_role("button", name="로그아웃").click()
-    page.get_by_role("link", name="커널", exact=True).click()
-    if answered_while == "typing":
-        username = page.get_by_label("ID", exact=True)
-        username.fill("success")
-        answer()
-        expect(username).to_have_value("success")
-    log_in(page, successor, PASSWORD)
-    expect(page.locator("#role")).to_have_text("조회 전용")
-    if answered_while == "logged-in":
-        answer()
-        expect(page.locator("#role")).to_have_text("조회 전용")
-    assert page.evaluate(TOKEN_IN_TAB)
+    page.route("**/v1/kernels*", lambda route: route.fulfill(status=401, json={"detail": "invalid token"}))
+    with page.expect_response("**/v1/kernels"):
+        page.get_by_role("link", name="커널", exact=True).click()
+    page.wait_for_timeout(200)
+    expect(page.locator(".login")).to_have_count(0)
+    held.pop().continue_()
+    expect(page.locator(".login")).to_be_visible()
+    expect(page.locator(".login > .error")).to_have_count(0)
+    page.unroute("**/v1/auth/logout")
+    log_in(page, "quick-leaver", PASSWORD)                          # 다시 로그인한 뒤의 거절은 로그인이 끝난 것이다
+    expect(page.locator(".login > .error")).to_have_text("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요.")
+
+
+@pytest.mark.parametrize("leave_first", [True, False])
+def test_a_password_changed_while_logging_out_leaves_no_login_behind(site, make_page, leave_first):
+    """비밀번호를 바꾼 답에는 새 로그인이 들어 있다. 로그아웃한 탭이 그것을 받아, 로그인 화면에서 뒤로 가면 다시 들어가졌다."""
+    def hold(route) -> None:
+        action = route.request.url.rsplit("/", 1)[1]
+        if action in held:
+            route.continue_()                                               # 새 로그인을 끝내는 요청
+        else:
+            held[action] = route
+
+    name = f"hasty-{leave_first}".lower()
+    page = make_page(token=sign_in(site.base, name, "read"))
+    open_route(page, site.base, "#/accounts")
+    held = {}
+    page.route(re.compile("/v1/auth/(password|logout)$"), hold)
+    page.get_by_label("현재 비밀번호").first.fill(PASSWORD)
+    page.get_by_label("새 비밀번호", exact=True).fill("another-long-secret-42!")
+    with page.expect_request("**/v1/auth/password"):
+        page.get_by_role("button", name="비밀번호 변경").click()
+    changed = held["password"].fetch()                                      # 서버는 바꿨고 답은 아직 오지 않았다
+    with page.expect_request("**/v1/auth/logout"):
+        page.locator("#logout").click()
+    username = page.get_by_label("ID", exact=True)
+    if leave_first:
+        held["logout"].continue_()
+        username.fill("typing-next")
+    with page.expect_response(lambda answer: answer.url.endswith("/logout") and answer.status == 200):     # 새 로그인도 끝낸다
+        held["password"].fulfill(response=changed)
+    if leave_first:
+        page.wait_for_timeout(200)
+        expect(username).to_have_value("typing-next")
+    else:
+        held["logout"].continue_()
+    expect(page.locator(".login")).to_be_visible()
+    expect(page.locator(".login .error")).to_have_count(0)
+    assert page.evaluate(TOKEN_IN_TAB) is None
+    login = call(site.base, "/v1/auth/login", method="POST", body={"username": name, "password": "another-long-secret-42!"})["access_token"]
+    assert len(call(site.base, "/v1/auth/sessions", login)) == 1
+
+
+def test_an_answer_that_arrives_after_logging_out_does_not_redraw_the_login(site, make_page):
+    """늦게 온 답 뒤에 화면을 다시 읽으면 토큰 없이 물어 거절된다. 그때마다 로그인 화면을 다시 그려 입력하던 것이 사라졌다."""
+    token = sign_in(site.base, "two-places", "read")
+    call(site.base, "/v1/auth/login", method="POST", body={"username": "two-places", "password": PASSWORD})
+    page = make_page(token=token)
+    open_route(page, site.base, "#/accounts")
+    held = []
+    page.route("**/v1/auth/sessions", lambda route: held.append((route, route.fetch())) if route.request.method == "DELETE" else route.fallback())
+    page.get_by_role("button", name="다른 로그인 모두 끝내기").click()
+    page.locator("#logout").click()
+    username = page.get_by_label("ID", exact=True)
+    username.fill("typing-next")
+    route, answer = held.pop()
+    with page.expect_response(lambda reply: reply.status == 401):           # 화면을 다시 읽으려 했다
+        route.fulfill(response=answer)
+    page.wait_for_timeout(200)
+    page.evaluate("() => window.dispatchEvent(new HashChangeEvent('hashchange'))")      # 저장한 뒤 화면을 다시 그리는 곳도 있다
+    page.wait_for_timeout(200)
+    expect(username).to_have_value("typing-next")
+    expect(page.locator(".login .error")).to_have_count(0)
 
 
 def test_a_screen_opened_while_the_login_is_being_read_still_knows_who_it_is(site, make_page, personal):
