@@ -58,7 +58,7 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 | 응답 대기 시간 180초 이상(AI 설정의 제한 시간보다 길게) | AI 리포트를 만드는 동안 504 가 난다 |
 | 요청 머리글을 받는 시간 제한(nginx `client_header_timeout`) | 머리글을 아주 천천히 보내는 연결이 쌓여도 서버가 끊지 못한다 |
 
-서버가 보는 프록시 주소는 배포 방식에 따라 다르다. 프록시가 같은 컴퓨터에서 Docker 의 게시 포트로 접속하면 보통 브리지의 게이트웨이(예: `172.18.0.1`)다. 감사 기록의 접속 주소로 확인할 수 있다. 모든 주소(`0.0.0.0/0`)는 지정할 수 없다.
+서버가 보는 프록시 주소는 배포 방식에 따라 다르다. 프록시가 같은 컴퓨터에서 Docker 의 게시 포트로 접속하면 보통 브리지의 게이트웨이(예: `172.18.0.1`)다. 감사 기록의 접속 주소로 확인할 수 있다. 모든 주소(`0.0.0.0/0`)는 지정할 수 없고, IPv4 주소는 앞의 `::ffff:` 없이 적는다. 사용자가 접속하는 대역은 넣지 않는다. 넣으면 그 대역의 사용자가 자기 접속 주소를 지어낼 수 있다.
 
 프록시 없이 직접 HTTPS 로 열려면 `python -m swinventory.server serve --ssl-certfile … --ssl-keyfile …` 를 쓴다.
 
@@ -438,7 +438,8 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **프로세스 이름은 수집하지 않는다.** root 가 아니면 다른 사용자의 프로세스를 볼 수 없고, 보이는 것만 보이면 값이 들쭉날쭉해 가짜 변경이 생긴다(에이전트는 root 없이 동작해야 한다는 원칙).
 - **노출 판정은 바인딩 주소 기준**이다: `any`(0.0.0.0·`::`), `specific`(특정 주소), `loopback`(이 호스트에서만). **방화벽 규칙은 알 수 없으므로** `any`/`specific` 은 "외부에서 접근 가능한 후보"일 뿐 실제 도달 가능성이 아니다.
 - **주의 포트**(`common/ports.py`): 평문·관리·데이터 서비스(telnet, ftp, rdp, smb, snmp, redis, memcached, mongodb, mysql, postgresql, mssql, docker api 등)가 **루프백이 아닌 주소**에 바인딩된 경우. 루프백 전용(예: `127.0.0.1:5432`)은 주의 포트가 아니다.
-- **IP 충돌**: 같은 IP 를 **서로 다른 호스트**가 쓰는 경우. 한 호스트의 여러 인터페이스가 같은 IP 를 갖는 것(가상 IP·본딩)은 충돌이 아니다.
+- **IP 충돌**: 같은 IP 를 **서로 다른 호스트**가 쓰는 경우. 한 호스트의 여러 인터페이스가 같은 IP 를 갖는 것(가상 IP·본딩)은 충돌이 아니다. `docker0`·`virbr0`·`nodelocaldns` 처럼 서버 안에서만 쓰는 장치의 주소도 서버마다 같은 것이 정상이라 세지 않는다.
+- **지역별 IP 대역**: 관리자가 네트워크 화면에서 대역마다 지역명을 정하면 IP 목록과 CSV 에 함께 나온다. IPv4·IPv6 모두 어떤 길이든 되고, 대역이 겹치면 가장 좁은 것의 이름을 쓴다.
 - **변경 이력**: `ip_added` / `ip_removed` / `mac_changed` / `port_opened` / `port_closed`. 접두사 길이만 바뀐 것(`/24`→`/16`)이나 IP 가 인터페이스 사이를 옮겨간 것은 이벤트가 아니다. MAC 은 양쪽에 값이 있을 때만 비교한다. 루프백→전체 바인딩 같은 노출 변화는 `port_closed`+`port_opened`(detail.exposure)로 남는다.
 - **기준선**: 인터페이스와 포트는 각각 처음 수집된 회차가 기준선이다. 이미 등록된 호스트의 에이전트를 올려 네트워크 데이터가 처음 도착해도 이벤트가 쏟아지지 않는다. 수집기가 실패한 회차는 이전 상태를 그대로 둔다.
 - **Windows** 는 .NET 의 관리형 API 로 같은 값을 모은다. UDP 동적 포트(49152 이상)는 뺀다. Hyper-V·WSL·VPN 의 가상 어댑터는 이 서버가 실제로 쓰는 주소를 가지므로 그대로 둔다. 64자를 넘는 어댑터 이름은 앞 55자와 해시로 줄여 보낸다.
@@ -500,7 +501,8 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 - `server_url` 과 `json_dir`, `token` 과 `token_file` 은 하나만 쓴다. 같은 곳에 둘 다 적으면 설정 오류이고, 명령 옵션이나 환경변수로 하나를 정하면 설정 파일의 다른 쪽은 무시한다.
 - 토큰 파일에는 토큰 한 줄만 둔다.
-- `server_url` 은 https 만 허용한다(실험실 전용 `allow_insecure_http`). 사설 CA(`ca_file`)와 mTLS 를 지원하고, 호스트명 검증은 항상 켜져 있다. `ca_file` 에는 루트 CA 까지 넣는다. 중간 CA 나 서버 인증서만 넣으면 Windows 와 Python 3.12 이하에서 거부한다.
+- `timeout` 은 서버의 응답을 기다리는 시간(초)이다. 3600 까지 되지만 100 안쪽을 권한다. systemd 는 5분이 지나면 에이전트를 끝내므로, 너무 길면 답하지 않는 서버를 기다리다가 스냅샷을 보관하지 못한다.
+- `server_url` 은 https 만 허용한다(실험실 전용 `allow_insecure_http`). 한글 도메인은 `xn--` 로 시작하는 이름으로 적는다. 사설 CA(`ca_file`)와 mTLS 를 지원하고, 호스트명 검증은 항상 켜져 있다. `ca_file` 에는 루트 CA 까지 넣는다. 중간 CA 나 서버 인증서만 넣으면 Windows 와 Python 3.12 이하에서 거부한다.
   ⚠️ Python 3.13 부터는 인증서를 엄격하게 검사해서 **basicConstraints·keyUsage 가 없는 사설 CA 를 거부**한다(3.9~3.12 는 통과). 올바른 확장을 넣어 CA 를 만든다.
 - `host_id` 는 `/etc/machine-id`(비었거나 없으면 `/var/lib/dbus/machine-id`)다. 둘 다 없으면 `systemd-machine-id-setup` 안내와 함께 실패한다(복제한 이미지나 컨테이너에서 생긴다).
 - **수집기 하나가 실패해도 나머지는 계속한다.** 실패는 `snapshot.errors[이름]` 에, 일부만 수집한 사유는 `snapshot.warnings[이름]` 에 적는다.
@@ -508,7 +510,8 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 **보내지 못한 스냅샷**은 스풀(`spool.db`, 0600)에 보관했다가 오래된 순서로 다시 보낸다.
 
 - 대기와 격리는 각각 기본 200건·128 MiB 까지다. 격리한 것은 14일 뒤에 지운다.
-- 서버가 내용을 거절하면(400·413·422) 다시 보내지 않고 격리한다. 413 이면 보낸 크기와 확인할 설정(`SWINV_MAX_BODY_BYTES`, 프록시의 본문 크기 제한)을 로그에 남긴다.
+- 서버가 내용을 거절하면(400·413·422) 보관했던 것은 격리하고, 방금 수집한 것은 보관하지 않고 4 로 끝난다. 413 이면 보낸 크기와 확인할 설정(`SWINV_MAX_BODY_BYTES`, 프록시의 본문 크기 제한)을 로그에 남긴다.
+- 이 서버의 답이 아니면 버리지 않고 다시 보낸다. 클라이언트 인증서가 만료됐을 때 nginx 가 주는 400, 로그인이나 차단 안내를 담은 200 이 그렇다.
 - 서버가 5xx 를 내는 스냅샷 하나가 뒤의 것을 막지 않는다. 세 번째 실행부터 뒤의 것도 보내 보고, 뒤의 것이 성공했을 때만 앞의 것을 격리한다. 서버 전체가 멈춘 동안에는 아무것도 버리지 않는다.
 - 한 번에 다시 보내는 시간은 2분까지다. 남은 것은 다음 실행에서 보낸다.
 - 스풀 파일이 손상되면 `spool.db.corrupt-<시각>` 으로 옮기고(마지막 하나만 남긴다) 새로 만든다. 디스크가 가득 차 스풀을 쓸 수 없으면 현재 스냅샷을 바로 보낸다.
@@ -604,11 +607,11 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/v1/whoami` | 이 토큰의 역할. 요청자 가능 |
-| GET | `/v1/overview` | 서버 수, 수집 상태, 재부팅 필요·하한선 미달 수, 커널 분포, 승인 현황, 최근 변경 |
+| GET | `/v1/overview` | 서버 수, 수집 상태, 재부팅 필요·하한선 미달·판정 못 한 수, 커널 분포, 승인 현황, 최근 변경 |
 | GET | `/v1/hosts?tag=&ip=&q=&status=&has=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `has`: warnings·clock_skew_seconds·identity_conflict 가 있는 서버만, `q`: 이름·ID·OS·자산번호·도메인·IP) / 상세. 요청자 가능 |
 | GET | `/v1/hosts/{id}/snapshots?limit=` | 이 서버의 수집을 언제 어느 토큰·주소로 받았는지. 관리자 |
 | PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제(신청·승인 이력은 남는다). 관리자 |
-| GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정 |
+| GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정. `compliant=unknown` 은 맞는 규칙이나 커널 정보가 없어 판정하지 못한 서버 |
 | GET | `/v1/events?host=&type=&since=&until=&sort=&direction=&page=&page_size=&format=csv` | 변경 이력(`until` 은 그 시각 전까지). 요청자 가능 |
 
 ### 소프트웨어
@@ -653,7 +656,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록 / 서로 다른 서버가 쓰는 같은 IP |
+| GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록(`internal` 은 서버 안에서만 쓰는 주소) / 서로 다른 서버가 쓰는 같은 IP |
 | GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 저장(관리자) |
 | GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` | 컨테이너 목록 |
