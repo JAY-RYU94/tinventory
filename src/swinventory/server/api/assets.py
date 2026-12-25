@@ -30,6 +30,7 @@ class AssetUpdateIn(AssetCreateIn):
 
 class AssetCsvImportIn(BaseModel):
     mode: Mode = "upsert"
+    dry_run: bool = Field(default=False, description="저장하지 않고 무엇이 바뀌는지만 알려 준다")
     rows: list[dict[str, str | int]] = Field(description=f"CSV 한 행의 열 이름과 글자. 한 번에 {MAX_ROWS:,}행까지. _line 은 오류 문구에 쓸 행 번호")
 
 
@@ -85,10 +86,12 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
 
     @router.post("/import", dependencies=admin)
     def import_csv(body: AssetCsvImportIn, record: Recorder = Depends(access.audited)) -> dict[str, Any]:
-        """내보낸 CSV 의 행을 받는다. 대장 열과 revision 만 읽고, 내보낸 값과 다른 칸만 저장한다. 한 행이라도 문제가 있으면 전부 취소한다."""
+        """내보낸 CSV 의 행을 받는다. 대장 열과 revision 만 읽고, 내보낸 값과 다른 칸만 저장한다. 한 행이라도 문제가 있으면 전부 취소한다.
+
+        rows[].changes 는 바뀐 열마다 대장에 있던 글자(before)와 새 글자(after)다."""
         rows = [{column: unguarded(cell) if isinstance(cell, str) else cell for column, cell in row.items()} for row in body.rows]
         with _ledger_errors():
-            return ledger.import_rows(rows, body.mode, record)
+            return ledger.preview_import(rows, body.mode) if body.dry_run else ledger.import_rows(rows, body.mode, record)
 
     @router.get("/{asset_id}", dependencies=read)
     def detail(asset_id: DbInt) -> dict:

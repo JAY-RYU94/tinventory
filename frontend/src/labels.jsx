@@ -14,6 +14,11 @@ const COLLECTOR_STATE = { ok: ["성공", "ok"], failed: ["실패", "err"], disab
 const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
 export const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
 export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
+// 자산 대장의 항목. 이름과 차례는 내보내는 CSV 의 열과 같다.
+export const ASSET_FIELDS = {
+  asset_no: "자산번호", kind: "구분", serial: "시리얼", hostname: "호스트명", domain: "도메인", ip: "IP", parent_asset_no: "상위 자산",
+  host_id: "수집 호스트", note: "비고", primary_owner: "담당자(정)", secondary_owner: "담당자(부)",
+};
 const FLAG_LABELS = { kind_mismatch: "구분", serial_mismatch: "시리얼", hostname_mismatch: "호스트명", ip_mismatch: "IP" };
 export const MATCH_LABELS = { explicit: "수동 지정", serial: "시리얼", hostname: "호스트명", ip: "IP" };
 export const PRODUCT_CATEGORIES = {
