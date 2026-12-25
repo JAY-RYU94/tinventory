@@ -56,7 +56,10 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
   position: absolute; inset-inline-start: 100%; width: var(--grid-cell-padding); overflow: hidden; font-size: 10px; text-align: center;
 }
 .sort:is(:hover, :focus-visible) .arrow:empty::before { content: "↕"; }
-.data-grid .version-value { max-width: 36ch; } /* 아주 긴 버전이 다른 열을 화면 밖으로 밀어내지 않게 한다 */
+/* 아주 긴 이름 하나가 다른 열을 화면 밖으로 밀어내지 않게 한다. 열마다 정한 너비가 이기도록 우선순위를 낮춘다. */
+:where(.data-grid) :is(td.mono, .long-name) { max-width: 48ch; }
+:where(.data-grid) a.long-name { display: inline-block; }
+.data-grid .version-value { max-width: 36ch; }
 .data-grid:not(.grid-fixed) time { white-space: nowrap; } /* 너비를 정해 둔 표에서는 날짜와 시각 사이에서 줄을 바꾼다 */
 .data-grid a:not(.badge) { text-decoration: none; }
 .data-grid a.record-link, .data-grid .grid-value:first-child > a:not(.badge) { color: var(--text); font-weight: 600; }

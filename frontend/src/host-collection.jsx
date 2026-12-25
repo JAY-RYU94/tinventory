@@ -75,7 +75,7 @@ export function CollectorTable({ rows, warnings }) {
 
 const received = [
   { title: "받은 시각", desc: true, sort: (row) => stamp(row.received_at), render: (row) => timeEl(row.received_at) },
-  { title: "보고한 이름", sort: (row) => row.hostname, render: (row) => row.hostname || "-" },
+  { title: "보고한 이름", cls: "long-name", sort: (row) => row.hostname, render: (row) => row.hostname || "-" },
   { title: "보낸 주소", mono: true, sort: (row) => row.address, render: (row) => row.address || "-" },
   { title: "토큰", sort: (row) => row.token_name, render: (row) => row.token_name ?? (row.token_id ? `삭제된 토큰 #${row.token_id}` : "공용 토큰") },
   { title: "보낸 서버의 시계", sort: (row) => stamp(row.collected_at), render: (row) => timeEl(row.collected_at) },
