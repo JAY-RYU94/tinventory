@@ -174,15 +174,17 @@ def test_everything_to_fix_is_listed_most_urgent_first(trouble, make_page):
     assert page.problems == []
 
 
-@pytest.mark.parametrize("label", ["수집 거절", "승인 없는 소프트웨어", "곧 끝나는 승인", "분류하지 않은 소프트웨어"])
-def test_the_number_opens_a_list_of_the_same_size(trouble, make_page, label):
+def test_every_number_opens_a_list_of_the_same_size(trouble, make_page):
+    """거르는 조건의 이름은 여는 화면이 정한다. 그쪽에서 바꾸면 여기서는 거르지 않은 목록이 열린다."""
     page = make_page(ADMIN)
     open_route(page, trouble.base, "#/overview")
-    (mark,) = [mark for name, mark, _ in listed(page) if name == label]
-    row(page, label).get_by_role("link", name=label, exact=True).click()
-    settle(page)
-    expect(page.locator("#app .grid-toolbar-count")).to_have_text(mark)
-    expect(page.locator("#app tbody tr")).to_have_count(int(mark[:-1]))
+    numbered = {label: (int(mark[:-1]), href) for label, mark, href in listed(page) if mark[:-1].isdigit()}
+    assert len(numbered) == 20
+    opened = {}
+    for label, (_, href) in numbered.items():
+        open_route(page, trouble.base, href)
+        opened[label] = page.locator("#app tbody tr").count()
+    assert opened == {label: count for label, (count, _) in numbered.items()} | {"IP 충돌": 2}  # 충돌한 IP 하나를 쓰는 서버마다 한 줄이다
 
 
 def test_the_malicious_package_is_the_first_vulnerability_it_opens(trouble, make_page):
@@ -329,6 +331,17 @@ def test_the_refused_list_says_who_was_refused_why_and_what_to_do(trouble, make_
     expect(big.get_by_role("link", name="big-1", exact=True)).to_have_count(0)  # 받은 적이 없는 서버에는 열 화면이 없다
     assert page.locator("#app img").count() == 0
     assert page.problems == []
+
+
+@pytest.mark.parametrize("name", ["rocky-old 토큰", HTML, LONG], ids=["plain", "html", "long"])
+def test_the_refused_token_opens_in_the_token_list(trouble, make_page, name):
+    page = make_page(ADMIN)
+    open_route(page, trouble.base, REFUSED)
+    page.get_by_role("link", name=name, exact=True).click()
+    settle(page)
+    expect(page.get_by_role("heading", name="API 토큰", exact=True)).to_be_visible()
+    expect(page.locator("#app tbody tr")).to_have_count(1)
+    expect(page.locator("#app tbody tr")).to_contain_text(name)
 
 
 def test_a_very_long_token_name_does_not_push_the_advice_off_the_screen(trouble, make_page):
