@@ -77,13 +77,16 @@ def test_cause_of_an_error_is_indented_below_its_record():
     ("postgresql+psycopg://swinv:p%40ss/word@db:5432/swinv", "postgresql+psycopg://swinv:***@db:5432/swinv"),
     ("connect failed: host=db user=swinv password=hunter2 sslmode=prefer", "connect failed: host=db user=swinv password=*** sslmode=prefer"),
     ("{'Password': 'hunter2', 'apiKey': 'k-1'}", "{'Password': '***', 'apiKey': '***'}"),
+    ("input_value={'new_password': 'correct horse, battery', 'code': '1'}", "input_value={'new_password': '***', 'code': '1'}"),
+    ('{"current_password": "say \\"it\\" aloud", "code": 1}', '{"current_password": "***", "code": 1}'),
+    ("SWINV_ADMIN_PASSWORD=hunter2 SWINV_SECRET_KEY: 'abc", "SWINV_ADMIN_PASSWORD=*** SWINV_SECRET_KEY: '***'"),
     ("bearer 토큰이 없습니다. basic auth 는 받지 않습니다. password 를 확인하세요", "bearer 토큰이 없습니다. basic auth 는 받지 않습니다. password 를 확인하세요"),
 ])
 def test_secrets_inside_error_text_are_masked(text, shown):
     assert LineFormatter().format(record("%s", text)).endswith(f"swinventory.x {shown}")
 
 
-@pytest.mark.parametrize("part", ["://a:", "eyJ-", "eyJa.", "a.b.", "bearer ", "basic", "password= ", "secret'", "api_key"])
+@pytest.mark.parametrize("part", ["://a:", "eyJ-", "eyJa.", "a.b.", "bearer ", "basic", "password= ", "secret'", "secret='", "password=\"\\", "api_key", "secret_"])
 def test_long_address_does_not_hold_up_the_server(part):
     """접근 로그는 이벤트 루프에서 쓴다. 토큰 없이 보낸 주소 하나가 오래 걸리면 그동안 모든 요청이 멈춘다."""
     longest = record("GET /%s 404", part * (64_000 // len(part)))

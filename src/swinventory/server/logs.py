@@ -22,7 +22,8 @@ _MASKS = (
     (re.compile(r"\b(bearer|basic)\s+[\w.~+/=-]{8,}", re.IGNORECASE | re.ASCII), r"\1 ***"),
     (re.compile(r"(?<![\w-])(?=[\w-]*eyJ)[\w-]+\.[\w-]+\.[\w-]*", re.ASCII), "***"),  # JWT
     (re.compile(r"(://[^\s/:@]*:)(?:(?!://)[^\s@])+@"), r"\1***@"),        # 주소 안의 비밀번호
-    (re.compile(r"\b(password|secret|api[_-]?key)(['\"]?\s*[=:]\s*['\"]?)[^\s'\"&;,]+", re.IGNORECASE), r"\1\2***"),
+    # 따옴표 안의 값은 닫는 따옴표까지 가린다. 비밀번호로 권하는 문장에는 공백과 쉼표가 있다
+    (re.compile(r"((?:password|secret|api[_-]?key)\w{0,20}['\"]?\s*[=:]\s*)(?:(['\"])(?:\\.|(?!\2)[^\\\n])*\2?|[^\s'\"&;,]+)", re.IGNORECASE), r"\1\2***\2"),
 )
 
 _requests = logging.getLogger("swinventory.access")
