@@ -76,11 +76,11 @@ def test_every_page_is_stored_and_reported(repo, clock, nvd, sync):
     assert status(repo)["records"] == 950
 
 
-@pytest.mark.parametrize("skew", [timedelta(0), timedelta(minutes=-5)])
+@pytest.mark.parametrize("skew", [timedelta(0), timedelta(minutes=-5), timedelta(days=-200)])
 def test_an_interrupted_download_continues_and_keeps_changes_made_meanwhile(repo, clock, nvd, sync, skew):
     """받다가 끊긴 뒤 이어받아도, 그 사이에 나오거나 바뀐 CVE 를 다음 구간이 메운다. NVD 의 시계가 우리보다 늦어도 같다."""
     nvd.skew = skew
-    numbers = fill(nvd, 900, modified=clock() - timedelta(days=5))
+    numbers = fill(nvd, 900, modified=clock() + skew - timedelta(days=5))
 
     def down(number):
         if number >= 3:
@@ -92,10 +92,14 @@ def test_an_interrupted_download_continues_and_keeps_changes_made_meanwhile(repo
     assert len(missing(repo, numbers)) == 300, "받은 쪽까지는 남아 있어야 한다"
 
     clock.advance(hours=3)
-    nvd.put("CVE-2026-9999", modified=clock())
-    nvd.put(numbers[0], modified=clock(), description="받은 뒤에 고친 설명")
+    nvd.put("CVE-2026-9999", modified=clock() + skew)
+    nvd.put(numbers[0], modified=clock() + skew, description="받은 뒤에 고친 설명")
     clock.advance(hours=3)
-    nvd.before_answer = lambda number: None
+
+    def bounded(number):
+        assert number < 20, "끝나지 않는다"
+
+    nvd.before_answer = bounded
     nvd.requests.clear()
     assert sync().state == "ok"
     assert nvd.requests[0]["startIndex"] == "600", "처음부터 다시 받지 않는다"

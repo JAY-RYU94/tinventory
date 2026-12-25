@@ -437,16 +437,19 @@ def asker(client, admin, install):
 
 
 def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, repo, asker, install, known, answers):
-    """다른 서버의 버전에 걸린 취약점은 '일치 없음'이라고만 해도 어딘가에 그 버전이 있다는 뜻이다."""
-    install("other", "Debian:12", dpkg("openssl", "2"))
+    """다른 서버의 버전에 걸린 취약점은 '일치 없음'이나 '평가하지 않음'이라고만 해도 어딘가에 그 버전이 있다는 뜻이다."""
+    install("mine", "Debian:12", dpkg("openssl", "3"), dpkg("curl", "7"))
+    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
     known("CVE-2026-1000", "CVE-2026-2000")
     repo.fill_vulnerabilities([{"cve_id": "MAL-2026-1", "description": "", "references": [], "malicious": True}])
     answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
-             ("Debian:12", "dpkg", "openssl", "2"): (dict.fromkeys(("CVE-2026-1000", "CVE-2026-2000", "MAL-2026-1"), "confirmed"), "no_observed_match")})
+             ("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed", "MAL-2026-1": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "curl", "7"): ({}, "not_assessed"), ("Debian:12", "dpkg", "curl", "8"): ({"CVE-2026-2000": "confirmed"}, "no_observed_match")})
     [row] = client.get("/v1/vulnerabilities", headers=asker, params={"host": "mine", "impact": "all"}).json()["items"]
     assert (row["cve_id"], row["impact_status"], row["host_count"], row["confirmed_host_count"]) == ("CVE-2026-1000", "confirmed", 1, 1)
     assert client.get("/v1/vulnerabilities", headers=asker, params={"host": "mine", "impact": "no_observed_match"}).json()["total"] == 0
-    assert set(listed(client, host="mine", impact="all")) == {"CVE-2026-1000", "CVE-2026-2000", "MAL-2026-1"}
+    assert {cve_id: row["impact_status"] for cve_id, row in listed(client, host="mine", impact="all").items()} == {
+        "CVE-2026-1000": "confirmed", "CVE-2026-2000": "not_assessed", "MAL-2026-1": "no_observed_match"}
 
     def detail(headers, cve_id):
         response = client.get(f"/v1/vulnerabilities/{cve_id}", headers=headers)
@@ -454,7 +457,7 @@ def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, re
                                       for match in response.json().get("matches", ())]
 
     assert detail(asker, "CVE-2026-1000") == (200, [(["3"], ["mine"])]) and detail(READ, "CVE-2026-1000") == (200, [(["2", "3"], ["mine", "other"])])
-    assert detail(asker, "CVE-2026-2000") == (200, []) and detail(READ, "CVE-2026-2000") == (200, [(["2"], ["mine", "other"])])
+    assert detail(asker, "CVE-2026-2000") == (200, []) and detail(READ, "CVE-2026-2000") == (200, [(["8"], ["mine", "other"])])
     assert detail(asker, "MAL-2026-1") == (404, []), "NVD 에 없는 번호는 어느 서버에서 걸려야 생긴다"
 
 
