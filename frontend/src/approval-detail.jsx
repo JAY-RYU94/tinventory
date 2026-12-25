@@ -7,7 +7,7 @@ import {
 } from "./labels";
 import { enc, hashOf } from "./navigation";
 import { api, errMsg, session } from "./session";
-import { deadlineEl, timeEl } from "./time";
+import { deadlineEl, timeEl, utcTime } from "./time";
 import { SortableGrid } from "./ui-table";
 import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
 import { impactNote, ProductImpact, UnjudgedNotes } from "./vulnerability-status";
@@ -55,6 +55,11 @@ function backLabel(back) {
   return path === "#/sw-requests" ? "승인 요청 목록" : "이전 화면";
 }
 
+// 이력 한 줄을 창에서 보낸 모양으로 바꾼다. 담당자는 이름으로, 시각은 초보다 자세히 적혀 있다.
+const asSent = ({ reason, detail }, admins) => ({ reason, purpose: detail.purpose,
+  assignee_id: admins.find((user) => user.username === detail.assignee)?.id,
+  due_at: utcTime(detail.due_at), approval_until: utcTime(detail.approval_until) });
+
 // 묶음(items 가 있다)과 요청 하나가 함께 쓰는 처리: 창에서 받은 것을 path 로 보내고, 답으로 온 새 상태로 그 자리를 다시 그린다.
 function useDecisions(initial, path, admins, onDecided) {
   const [subject, setSubject] = useState(initial);
@@ -90,10 +95,12 @@ function useDecisions(initial, path, admins, onDecided) {
       if (failure.status !== 409 && !failure.unanswered) throw failure;
       const latest = pick(await reread().catch(() => { throw failure; }), ids);
       if (latest.every((item, index) => item.revision === chosen[index].revision)) throw failure;
-      // 처리됐고 답만 잃었으면 이력에 내 것으로 남아 있다
-      if (!latest.every((item, index) => item.history.some((entry) =>
-        entry.revision === chosen[index].revision + 1 && entry.action === action && entry.actor_id === session.userId))) {
-        throw new Error("그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.");
+      // 처리됐고 답만 잃었으면 이력에 내 것으로 남아 있다. 내용이 다르면 답을 잃은 뒤 고쳤거나 다른 탭에서 한 처리다
+      const mine = latest.map((item, index) => item.history.find((entry) =>
+        entry.revision === chosen[index].revision + 1 && entry.action === action && entry.actor_id === session.userId));
+      if (!mine.every((entry) => entry && Object.entries(payload).every(([key, value]) => asSent(entry, admins)[key] === value))) {
+        throw new Error(`${mine.every(Boolean) ? "앞서 보낸 처리가 이미 저장돼 있어 이번에 적은 내용은 저장하지 않았습니다."
+          : "그사이 다른 곳에서 요청을 처리했습니다."} 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.`);
       }
     }
     leave();

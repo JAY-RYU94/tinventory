@@ -365,13 +365,19 @@ def test_a_decision_whose_answer_was_lost_is_finished_as_usual(desk, make_page, 
     assert desk.request(desk.single)["status"] == "rejected"
 
 
+def cut_off(page, request_id: int) -> re.Pattern:
+    """처리는 서버에 닿지만 그 답도, 지금 상태도 받지 못하게 한다. 돌려준 주소로 unroute 하면 다시 이어진다."""
+    address = re.compile(rf"/v1/software-requests/{request_id}(/actions)?$")
+    page.route(address, lambda route: (route.request.method == "POST" and route.fetch(), route.abort()))
+    return address
+
+
 @pytest.mark.parametrize("ending", ["다시 누름", "닫음"])
 def test_a_decision_is_found_once_the_connection_is_back(desk, make_page, ending):
     """끊긴 동안에는 지금 상태도 읽지 못한다. 다시 누르면 내가 한 처리를 남이 했다고 했고, 창을 닫으면 반려한 요청이 처리 전으로 보였다."""
     page = opened(desk, make_page, "alice", screen_of(desk, "request"))
     page.on("dialog", lambda question: question.accept())
-    address = re.compile(rf"/v1/software-requests/{desk.single}(/actions)?$")
-    page.route(address, lambda route: (route.request.method == "POST" and route.fetch(), route.abort()))
+    address = cut_off(page, desk.single)
     dialog = reject(page)
     expect(dialog.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
     page.unroute(address)
@@ -383,6 +389,55 @@ def test_a_decision_is_found_once_the_connection_is_back(desk, make_page, ending
     expect(dialog).to_have_count(0)
     expect(page.locator(".action-bar")).to_have_text("반려")                    # 상태만 남고 처리할 단추는 없다
     expect(page.get_by_role("heading", level=1)).to_be_focused()
+
+
+def unanswered(site, make_page, action: str):
+    """창을 채워 눌렀고 처리됐지만 답을 받지 못한 채 다시 이어졌다."""
+    who, request_id = ("kim", site.waiting) if action == "보완 후 재제출" else ("alice", site.single)
+    if action == "승인":
+        site.assign(request_id, "alice")
+    page = opened(site, make_page, who, f"#/sw-requests/{request_id}")
+    address = cut_off(page, request_id)
+    page.get_by_role("button", name=action, exact=True).click()
+    dialog = dialog_of(page)
+    if action == "담당 배정":
+        dialog.get_by_role("button", name="나에게 배정").click()
+        dialog.get_by_role("button", name="7일 후").click()
+    elif action == "승인":
+        dialog.get_by_label("승인 사유").fill("회의록 표준 도구입니다.")
+        dialog.get_by_role("button", name="30일 후").click()
+    else:
+        dialog.get_by_label("요청 사유").fill("구매팀이 계약서를 만드는 데 씁니다.")
+    dialog.get_by_role("button", name=action, exact=True).click()
+    expect(dialog.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(address)
+    return page, dialog
+
+
+@pytest.mark.parametrize("action, said", [("담당 배정", "담당자를 지정했습니다."), ("승인", "승인했습니다."), ("보완 후 재제출", "다시 제출했습니다.")])
+def test_pressing_again_finishes_what_was_already_saved(desk, make_page, action, said):
+    """이력에는 담당자가 이름으로, 시각이 더 자세히 적힌다. 글자 그대로 견주면 저장된 것을 저장하지 않았다고 한다."""
+    page, dialog = unanswered(desk, make_page, action)
+    dialog.get_by_role("button", name=action, exact=True).click()
+    expect(page.locator(".feedback")).to_contain_text(said)
+    expect(dialog).to_have_count(0)
+
+
+@pytest.mark.parametrize("action, change", [
+    pytest.param("담당 배정", lambda dialog: dialog.get_by_label("담당 관리자").select_option(label="bob"), id="담당자"),
+    pytest.param("담당 배정", lambda dialog: dialog.get_by_role("button", name="3일 후").click(), id="처리 기한"),
+    pytest.param("승인", lambda dialog: dialog.get_by_label("승인 사유").fill("올해까지만 씁니다."), id="승인 사유"),
+    pytest.param("승인", lambda dialog: dialog.get_by_role("button", name="90일 후").click(), id="승인 유효 기한"),
+    pytest.param("보완 후 재제출", lambda dialog: dialog.get_by_label("요청 사유").fill("총무팀이 계약서를 만드는 데 씁니다."), id="요청 사유"),
+])
+def test_what_was_changed_before_pressing_again_is_not_said_to_be_saved(desk, make_page, action, change):
+    """답을 잃은 뒤 고쳐서 다시 누르면 고친 것은 저장되지 않는다. 이력에 앞의 처리가 있다고 고친 것까지 저장했다고 했다."""
+    page, dialog = unanswered(desk, make_page, action)
+    change(dialog)
+    dialog.get_by_role("button", name=action, exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text("앞서 보낸 처리가 이미 저장돼 있어 이번에 적은 내용은 저장하지 않았습니다. "
+                                                     "뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.")
+    expect(page.locator(".feedback")).to_have_count(0)
 
 
 def test_the_screen_that_could_not_be_read_again_says_so(desk, make_page):
