@@ -64,21 +64,26 @@ export function useFeedback() {
   return [(text, role = "status") => setMessage(text ? { text, role } : null), feedback];
 }
 
+// submit 이 요소를 돌려주면 창을 닫지 않고 양식 자리에 보여 준다. 한 번만 볼 수 있는 값이나 이어서 할 일을 알릴 때 쓴다.
 export function ActionFormDialog({
   title, opener, onClose, submit, label, children, danger, canSubmit = true,
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
+  const [result, setResult] = useState(null);
   return <EditorDialog title={title} opener={opener} onClose={onClose} busy={busy}>
-    {(close) => <form className="form" onSubmit={async (event) => {
+    {(close) => result ? <div className="form">
+      {result}
+      <div className="dialog-actions full"><button type="button" onClick={() => close("saved")}>닫기</button></div>
+    </div> : <form className="form" onSubmit={async (event) => {
       event.preventDefault();
       if (busy || !canSubmit) return;
       const data = new FormData(event.currentTarget);
       setBusy(true);
       setMessage({});
       try {
-        await submit(data);
-        close("saved");
+        const shown = await submit(data);
+        if (shown) setResult(shown); else close("saved");
       } catch (error) {
         setMessage({ error: errMsg(error) });
       } finally { setBusy(false); }

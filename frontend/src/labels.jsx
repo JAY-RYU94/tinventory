@@ -58,7 +58,8 @@ export const exposureBadge = (exposure) => badge(...entryOf(EXPOSURE, exposure))
 export const exposureCell = (port) => <>{exposureBadge(port.exposure)}{port.notable && <span className="badge err" title={port.notable_reason}>주의</span>}</>;
 export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0];
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
-export const roleLabel = (r) => ({ read: "조회", request: "요청자", admin: "관리자", ingest: "수집 전용" })[r] || r;
+const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
+export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => value ? entryOf(REQUEST_STATUS, value)[0] : "요청 없음";
 export const approvalLabel = (value) => entryOf(APPROVAL_STATUS, value)[0];

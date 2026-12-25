@@ -17,6 +17,8 @@ export const isAdmin = () => session.role === "admin";
 export const adminOnlyReason = () => (isAdmin() ? undefined : ADMIN_ONLY); // 꺼진 컨트롤의 title 로 쓴다
 // 누가 했는지 남겨야 하는 업무(승인·사전 허용·피드 동기화)는 공용 토큰이 아니라 개인 로그인으로만 한다.
 export const isAdminSession = () => isAdmin() && session.authKind === "session";
+// 발급한 API 토큰으로는 계정을 바꾸거나 새 권한을 만들지 못한다. 꺼진 컨트롤에 이 이유를 적는다.
+export const loginOnlyReason = () => session.authKind === "api" ? "API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요." : undefined;
 export const canSubmitSoftware = () => isAdmin() || (session.role === "request" && session.authKind === "session");
 
 let showLogin = () => {};
