@@ -1,4 +1,4 @@
-import { eventColumns } from "./cells";
+import { assetCols, eventColumns } from "./cells";
 import { impactLabel, labelOptions, STATUS } from "./labels";
 import { enc } from "./navigation";
 import { Attention } from "./overview-attention";
@@ -136,6 +136,9 @@ function VulnerabilityDistribution({ summary }) {
   </section>;
 }
 
+// 이 표는 좁다. 자산 열을 두면 무엇이 바뀌었는지가 화면 밖으로 밀려난다. 자산은 전체 변경 이력에 있다.
+const changeColumns = eventColumns().filter((column) => !assetCols.includes(column));
+
 export function Overview({ overview }) {
   const cards = [
     ["전체 서버", overview.host_count, "", "#/hosts"],
@@ -157,7 +160,7 @@ export function Overview({ overview }) {
       </div>
       <section className="overview-events">
         <SortableGrid frame={{ title: "최근 변경", icon: "events", actions: <a href="#/events" className="button-link">전체 변경 이력</a> }}
-          columns={eventColumns()} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
+          columns={changeColumns} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
       </section>
     </div>
     <VulnerabilityDistribution summary={overview.vulnerability_summary} />

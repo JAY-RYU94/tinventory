@@ -26,6 +26,7 @@ from tests.ui.site import ING, call, serving
 ADMIN, READER = STATIC["admin"], STATIC["read"]
 REFUSED = "#/overview/refused"
 HTML, LONG = "<img src=x onerror=alert(1)>", "긴이름" * 33
+FQDN = "db01.internal-services.seoul.corp.example"
 TWO_HOURS = timedelta(hours=2)
 FEEDS = ("cisa_kev", "nvd", "osv", "nvd_cpe")
 
@@ -86,7 +87,7 @@ def trouble(tmp_path_factory):
     assert report(site, "app1", "app1.example", packages=[dpkg("CorpDesk", "1.0"), dpkg("CorpNotes", "2.0"), unclassified("Tool"), evil],
                   sources=("dpkg", "win_registry", "npm")) == 200
     assert report(site, "rocky-old", os=ROCKY, kernel="5.14.0-362.8.1.el9_3.x86_64", reboot=True, errors={"software.rpm": "잠김"}) == 200
-    for hostname in ("db01", "web03", "db01"):
+    for hostname in (FQDN, "web03", FQDN):
         assert report(site, "db-1", hostname, interfaces=[iface()], ports=[port("tcp", 3306)]) == 200
     assert report(site, "web-1", interfaces=[iface(mac="02:42:ac:11:00:03")], reboot=None, clock_off=TWO_HOURS) == 200
     assert site.client.put("/v1/settings/kernel-policy", headers=bearer(ADMIN), json={"rules": [{"os": "rhel", "min_kernel": "5.14.0-427"}]}).status_code == 200
@@ -345,6 +346,7 @@ def test_the_refused_list_says_who_was_refused_why_and_what_to_do(trouble, make_
     expect(big).to_contain_text("SWINV_MAX_BODY_BYTES")
     expect(big).to_contain_text("big-1")
     expect(big.get_by_role("link", name="big-1", exact=True)).to_have_count(0)  # 받은 적이 없는 서버에는 열 화면이 없다
+    expect(page.locator("#app")).not_to_contain_text("마지막에 거절한")  # 모두 보일 때는 잘렸다고 하지 않는다
     assert page.locator("#app img").count() == 0
     assert page.problems == []
 
@@ -511,6 +513,27 @@ def test_the_running_container_card_opens_a_list_of_the_same_size(site, make_pag
     card = page.locator(".stat-strip .card").filter(has_text="실행 중 컨테이너")
     expect(card).to_have_attribute("href", "#/containers/list?state=running")
     assert len(call(site.base, "/v1/containers?state=running")) == count > 0
+
+
+@pytest.mark.parametrize("width", [1360, 1280])
+def test_nothing_on_the_desktop_overview_hides_behind_an_inner_scrollbar(trouble, make_page, width):
+    """줄의 경계에서 잘린 목록은 다 본 것으로 읽힌다."""
+    page = make_page(ADMIN, width=width, height=720)
+    open_route(page, trouble.base, "#/overview")
+    expect(page.locator(".overview-events tbody")).to_contain_text(FQDN)
+    hidden = page.locator(".overview-analysis .table-wrap > .scroll").evaluate_all(
+        "tables => tables.map(table => [table.scrollWidth - table.clientWidth, table.scrollHeight - table.clientHeight])")
+    assert hidden == [[0, 0], [0, 0]]
+
+
+@pytest.mark.parametrize("width", [1360, 1280])
+def test_ordinary_host_names_are_not_cut_in_two(site, make_page, width):
+    page = make_page(width=width)
+    open_route(page, site.base, "#/overview")
+    broken = page.locator(".overview-events td a").evaluate_all("""links => links.filter(link => {
+        const range = document.createRange(); range.selectNodeContents(link);
+        return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1; }).map(link => link.textContent)""")
+    assert page.locator(".overview-events td a").count() == 8 and broken == []
 
 
 @pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])

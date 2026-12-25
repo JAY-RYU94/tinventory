@@ -102,6 +102,11 @@ input[type=search] { padding-inline: 12px; }
 .overview-status { grid-area: status; display: grid; gap: 14px; min-width: 0; }
 .attention-panel td { height: 40px; }
 .attention-panel strong { font-weight: 600; }
+.attention-panel .table-wrap > .scroll.tall { max-height: none; }
+.overview-events td { overflow-wrap: anywhere; }
+.overview-events td.event-host { min-width: 11em; }
+.overview-events td.event-subject { min-width: 7em; }
+.overview-events td.event-change { min-width: 10em; }
 .refusal-text { min-width: 13em; overflow-wrap: anywhere; }
 .collection-profile { padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--sidebar-bg); }
 .collection-profile .section-heading > span { font-size: 12px; }
