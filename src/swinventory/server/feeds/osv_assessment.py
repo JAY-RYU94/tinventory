@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -20,7 +20,8 @@ _LABELS = {"MODERATE": "MEDIUM", "IMPORTANT": "HIGH", "NEGLIGIBLE": "LOW"}
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _RPM = ("AlmaLinux:", "Rocky Linux:")
 _MODULE_BUILD = ".module"  # nodejs-20.20.2-1.module_el8.10.0+4165+3f200bda
-_STREAM = re.compile(r"(?:^|: )([\w.+-]+:[\w.+-]+)(?= |$)")  # "Important: nodejs:20 security update"
+_STREAM = re.compile(r"(?:^| )([\w.+-]+:[\w.+-]+)(?= |$)")  # "Moderate: virt:rhel and virt-devel:rhel security update"
+_DEFAULT = frozenset({""})  # 모듈이 아닌 기본 저장소의 스트림
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,8 +32,8 @@ class Advisory:
     malicious: bool
     score: float | None
     severity: str | None
-    stream: str | None = None  # rpm 모듈의 공지면 그 스트림(nodejs:20). 이름을 적지 않았으면 빈 문자열이고, 모듈의 공지가 아니면 None 이다
-    fixed: Mapping[str, Iterable[str]] = field(default_factory=dict)  # 모듈의 공지가 고친 패키지와 버전들
+    streams: Sequence[str] = ()  # 공지에 적힌 rpm 모듈의 스트림(nodejs:20)
+    fixed: Mapping[str, Sequence[str]] = field(default_factory=dict)  # 모듈의 공지가 고친 패키지와 버전들. 모듈의 공지가 아니면 비어 있다
 
     @classmethod
     def read(cls, row: Mapping[str, Any]) -> Advisory:
@@ -53,8 +54,7 @@ def module_of(advisory: Mapping[str, Any]) -> dict[str, Any]:
                 fixed[name].append(version.removeprefix("0:"))  # 에이전트는 0 인 epoch 을 적지 않는다
     if not any(_MODULE_BUILD in version for versions in fixed.values() for version in versions):
         return {}
-    named = _STREAM.search(clean_text(advisory.get("summary"), 4000))
-    return {"stream": named[1] if named else "", "fixed": fixed}
+    return {"streams": sorted(set(_STREAM.findall(clean_text(advisory.get("summary"), 4000)))), "fixed": fixed}
 
 
 def from_modules(listed: Mapping[Query, Iterable[str]], modular: Set[str]) -> Iterator[Query]:
@@ -81,7 +81,7 @@ class _Evidence(NamedTuple):
     """제품 버전 하나에 걸린 공지."""
 
     answers: tuple[tuple[str, ...], ...]   # 모든 답에 든 취약점은 확정하고, 일부에만 든 취약점은 사람이 확인해야 한다
-    others: tuple[str, ...] = ()           # 다른 스트림의 공지
+    others: tuple[str, ...] = ()           # 다른 스트림의 공지. 자기 스트림의 공지에 없는 취약점만 본다
     settled: frozenset[str] = frozenset()  # 자기 스트림에서 이미 고친 취약점
 
 
@@ -110,18 +110,38 @@ def _by_stream(asked: Question, hits: Set[str], issued: Mapping[str, Advisory]) 
 
     다른 스트림에서만 고친 취약점은 이 스트림에 해당하지 않는 것인지, 지원이 끝나 고치지 않은 것인지 공지만으로는 알 수 없다.
     """
-    installed = {(name, version) for _, name, version in asked.queries}
-    fixing = {advisory_id for advisory_id, advisory in issued.items() if any(version in advisory.fixed.get(name, ()) for name, version in installed)}
-    if any(_MODULE_BUILD in version for _, version in installed):
-        named = {advisory.stream for advisory in issued.values()} - {None, ""}
-        streams = {issued[advisory_id].stream for advisory_id in fixing} & named or (named if len(named) == 1 else set())
-    else:
-        streams = {None}
-    own = {advisory_id for advisory_id, advisory in issued.items() if advisory.stream in streams}
-    waiting = tuple(sorted((hits & own) - fixing))
-    settled = frozenset().union(*(issued[advisory_id].numbers for advisory_id in own.difference(waiting)))
-    # 같은 빌드를 여러 스트림이 함께 쓰면 어느 스트림인지 알 수 없어, 걸려도 확정하지 않는다.
-    return _Evidence((waiting,) if len(streams) == 1 else ((), waiting), tuple(sorted(hits - own)), settled)
+    names, versions = {name for _, name, _ in asked.queries}, {version for *_, version in asked.queries}
+    builds = {advisory_id: {version for name in names for version in advisory.fixed.get(name, ())} for advisory_id, advisory in issued.items()}
+    streams = {advisory_id: _streams(issued[advisory_id], built) for advisory_id, built in builds.items()}
+    fixing = {advisory_id for advisory_id, built in builds.items() if built & versions}  # 설치된 빌드를 고친 버전으로 적은 공지
+    hits = hits & (issued.keys() - fixing)
+    mine = _DEFAULT
+    if any(_MODULE_BUILD in version for version in versions):
+        mine = frozenset().union(*(streams[advisory_id] for advisory_id in fixing)) - _DEFAULT
+        if not mine and len(known := {found - _DEFAULT for found in streams.values()} - {frozenset()}) == 1:
+            mine = known.pop()
+    own = {advisory_id for advisory_id, found in streams.items() if found & mine}
+    waiting = hits & own
+    # 같은 빌드를 여러 스트림이 함께 쓰면 어느 스트림인지 모른다. 그 스트림을 모두 다룬 공지만 확정한다.
+    certain = {advisory_id for advisory_id in waiting if streams[advisory_id] >= mine}
+    others = {advisory_id for advisory_id in hits - own if not mine or _numbered(issued[advisory_id].streams, builds[advisory_id])}
+    settled = frozenset().union(*(issued[advisory_id].numbers for advisory_id in (own | fixing) - hits))
+    return _Evidence((tuple(sorted(certain)), tuple(sorted(waiting))), tuple(sorted(others)), settled)
+
+
+def _streams(advisory: Advisory, built: Set[str]) -> frozenset[str]:
+    """공지가 한 패키지를 고친 스트림들. 모듈의 공지에 기본 저장소의 빌드가 섞이기도 하고, 스트림의 이름이 없기도 하다."""
+    modular = {_MODULE_BUILD in version for version in built} or {False}
+    return frozenset(advisory.streams if True in modular else ()) | (_DEFAULT if False in modular else frozenset())
+
+
+def _numbered(streams: Sequence[str], built: Set[str]) -> bool:
+    """스트림의 번호가 이 패키지의 버전인가. 번호가 없는 스트림(container-tools:rhel8)은 알 수 없어 그렇다고 본다.
+
+    함께 빌드한 패키지(python27:2.7 의 python-attrs 17.4.0)는 모듈의 모든 공지에 실린다. 다른 스트림의 그런 공지는 이 패키지에 대해 알려 주는 것이 없다.
+    """
+    numbers = [stream.partition(":")[2] for stream in streams]
+    return not numbers or any(not number[0].isdigit() or re.match(rf"(?:[0-9]+:)?{re.escape(number)}\b", version) for number in numbers for version in built)
 
 
 def _otherwise(asked: Question, listed: Mapping[Query, tuple[str, ...]], advisories: Mapping[str, Advisory]) -> int:
@@ -133,22 +153,22 @@ def _otherwise(asked: Question, listed: Mapping[Query, tuple[str, ...]], advisor
 
 
 def _findings(evidence: _Evidence, advisories: Mapping[str, Advisory]) -> dict[str, Finding]:
+    answers = [_numbers(answer, advisories) for answer in evidence.answers]
+    certain = set.intersection(*map(set, answers))
+    others = {number: found for number, found in _numbers(evidence.others, advisories).items() if number not in evidence.settled}
     grounds: dict[str, set[str]] = defaultdict(set)
-    affected = []
-    for answer in evidence.answers:
-        numbers = set()
-        for advisory_id in answer:
-            if advisory := advisories.get(advisory_id):
-                numbers |= advisory.numbers
-                for number in advisory.numbers:
-                    grounds[number].add(advisory_id)
-        affected.append(numbers)
-    certain = set.intersection(*affected)
-    elsewhere: dict[str, set[str]] = defaultdict(set)
-    for advisory_id in evidence.others:
-        if advisory := advisories.get(advisory_id):
-            place = f"{advisory_id} ({advisory.stream or '스트림 미상'})" if advisory.stream is not None else advisory_id
-            for number in advisory.numbers - evidence.settled - grounds.keys():
-                elsewhere[number].add(place)
+    for answer in answers:
+        for number, found in answer.items():
+            grounds[number] |= found
     return {number: Finding(IMPACTS[CONFIRMED if number in certain else NEEDS_REVIEW], tuple(sorted(found)))
-            for number, found in (*grounds.items(), *elsewhere.items())}
+            for number, found in (others | grounds).items()}
+
+
+def _numbers(advisory_ids: Iterable[str], advisories: Mapping[str, Advisory]) -> dict[str, set[str]]:
+    """공지들이 다룬 취약점 → 근거로 보일 공지. 모듈의 공지에는 스트림을 함께 적는다."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for advisory_id in advisory_ids:
+        if advisory := advisories.get(advisory_id):
+            for number in advisory.numbers:
+                found[number].add(f"{advisory_id} ({', '.join(advisory.streams)} 스트림)" if advisory.streams else advisory_id)
+    return found
