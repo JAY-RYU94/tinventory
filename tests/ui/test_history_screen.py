@@ -198,6 +198,20 @@ def test_sorting_orders_every_page_not_only_the_one_on_screen(history, make_page
     assert cells(page, "대상")[0] == ("pkg001",)
 
 
+def test_the_page_shown_stays_with_the_rows_until_the_answer_comes(history, make_page):
+    """답이 늦으면 아직 앞의 행이 보이는데 1쪽의 1–50건이라고 하고, 화면을 읽어 주는 프로그램도 그렇게 읽었다."""
+    page, waiting = make_page(), []
+    open_route(page, history.base, "#/events?host=spree&page_size=50&page=2")
+    page.route("**/v1/events?*", waiting.append)
+    with page.expect_request("**/v1/events?*"):
+        choose_grid_option(page, "표 정렬 기준", "대상 ↑")
+    expect(shown_page(page)).to_have_text(f"전체 {SPREE - 1}건 · 51–100건 · 2페이지")
+    assert cells(page, "대상")[0] == ("pkg069",)
+    waiting.pop().continue_()
+    expect(shown_page(page)).to_contain_text("1–50건 · 1페이지")
+    assert cells(page, "대상")[0] == ("pkg001",)
+
+
 def test_only_columns_the_server_can_order_offer_sorting(history, make_page):
     page = make_page()
     open_route(page, history.base, "#/events")
