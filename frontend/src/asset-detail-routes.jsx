@@ -173,7 +173,7 @@ async function cvesTab(hostId, base, state) {
         options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]}
         onChange={(impact) => apply({ impact, page: 1 })} />
       <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
-      <span className="table-toolbar-result" role="status">전체 {number(result.total)}건</span>
+      {result.total !== null && <span className="table-toolbar-result" role="status">전체 {number(result.total)}건</span>}
     </>}
     before={(result) => <UnjudgedNotes rows={result.unjudged} />} after={<ImpactLegend />} />;
 }

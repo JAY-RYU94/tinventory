@@ -75,7 +75,7 @@ snapshots = Table(
     Column("address", String(64), nullable=False, default=""),
     Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
-    sqlite_autoincrement=True,  # 등록 화면이 번호를 커서로 쓴다. SQLite 도 지운 번호를 다시 쓰지 않게 한다
+    sqlite_autoincrement=True,  # SQLite 도 지운 번호를 다시 쓰지 않게 한다. 등록 화면이 번호를 커서로 쓴다
 )
 Index("ix_snapshots_received", snapshots.c.received_at)
 
@@ -149,6 +149,7 @@ reports = Table(
     Column("facts", Text, nullable=False),  # 리포트 작성 근거가 된 집계(JSON) — 나중에 검증할 수 있게 보관
     Column("prompt_tokens", Integer, nullable=True),
     Column("completion_tokens", Integer, nullable=True),
+    sqlite_autoincrement=True,  # 감사 기록이 번호로 대상을 가리킨다. 지운 번호를 다시 쓰면 지운 것의 기록이 새것의 일로 보인다
 )
 Index("ix_reports_created", reports.c.created_at)
 
@@ -217,6 +218,7 @@ assets = Table(
     Column("created_at", _TS, nullable=False),
     Column("updated_at", _TS, nullable=False),
     Column("revision", Integer, nullable=False, server_default="1"),
+    sqlite_autoincrement=True,  # 위의 reports 와 같은 까닭이다
 )
 Index("ix_assets_parent", assets.c.parent_asset_id)
 

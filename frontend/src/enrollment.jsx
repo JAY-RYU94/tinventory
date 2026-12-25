@@ -59,7 +59,8 @@ function Guide() {
     <details>
       <summary>이미 등록한 서버에 다시 설치하려면</summary>
       <ul>
-        <li><strong>에이전트를 새 버전으로 바꿀 때</strong> 같은 명령을 다시 실행합니다. 저장된 수집 토큰을 그대로 쓰므로 회수하지 않아도 됩니다.</li>
+        <li><strong>에이전트를 새 버전으로 바꿀 때</strong> 아래 명령을 새로 복사해 <code>--token-file /path/to/ingest-token</code>(Windows 는{" "}
+          <code>{"-TokenFile 'C:\\path\\to\\ingest-token'"}</code>)을 빼고 실행합니다. 저장된 수집 토큰을 그대로 쓰므로 등록 토큰이 필요 없습니다.</li>
         <li><strong>“이미 등록된 서버입니다”로 끝날 때</strong> 서버에 저장된 토큰을 잃은 경우입니다(예: 설정까지 지우고 다시 설치).
           관리자가 API 토큰 화면에서 이 서버의 수집 토큰을 회수한 뒤 다시 실행합니다. 회수하면 다시 등록할 때까지 이 서버의 수집이 멈춥니다.</li>
         <li><strong>복제한 VM 일 때</strong> 토큰을 회수하지 마세요. 원본과 식별자가 같아서 원본의 수집이 멈춥니다. 복제한 서버의 식별자를 먼저 새로 만듭니다.

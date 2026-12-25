@@ -459,9 +459,72 @@ def test_a_list_that_fails_while_refreshing_says_so_and_keeps_the_controls(offic
     page.route(path, lambda call: call.abort())
     page.get_by_role("searchbox", name=f"{title} 검색").fill("corp")
     expect(page.locator("#app").get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    expect(total(page)).to_have_count(0)                                        # 앞의 검색어로 센 수다
     page.unroute(path)
     page.get_by_role("searchbox", name=f"{title} 검색").fill("corpdesk")
     expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
+
+
+def test_asking_again_shows_that_it_is_being_asked(office, make_page):
+    """실패한 문구가 그대로 있으면 눌리지 않은 줄 알고 또 누른다. 누를 때마다 처음부터 다시 물어 늦은 답을 영영 받지 못한다."""
+    page, waiting, path = make_page(token(office, "alice")), [], "**/software-approvals/unapproved?*"
+    open_route(page, office.base, UNAPPROVED)
+    page.route(path, waiting.append)
+    page.route(path, lambda call: call.abort(), times=1)
+    page.get_by_role("searchbox", name="승인 없이 쓰는 소프트웨어 검색").fill("corpdesk")
+    alert = page.locator("#app").get_by_role("alert")
+    for answer in (lambda call: call.abort(), lambda call: call.continue_()):
+        expect(alert).to_contain_text("서버에 연결할 수 없습니다")
+        with page.expect_request(path):
+            alert.get_by_role("button", name="다시 시도").click()
+        expect(page.locator("#app").get_by_text("불러오는 중…", exact=True)).to_be_visible()
+        expect(alert).to_have_count(0)
+        answer(waiting.pop())
+    expect(unapproved(page)).to_have_count(1)
+    expect(total(page)).to_have_text("1개")
+
+
+@pytest.mark.parametrize(("address", "path", "change"), [
+    (f"{UNAPPROVED}?q=없는-이름", "software-approvals/unapproved",
+     lambda page: page.get_by_role("searchbox", name="승인 없이 쓰는 소프트웨어 검색").fill("")),
+    (f"{EXPIRING}?days=7&q=CorpDesk", "software-approvals/expiring", lambda page: choose_grid_option(page, "기간 필터", "30일 안")),
+], ids=["cleared", "widened"])
+def test_an_empty_answer_says_nothing_about_the_next_condition(office, make_page, address, path, change):
+    """검색을 지우거나 기간을 늘리면, 답이 오기 전까지 앞의 빈 결과를 두고 '승인 없이 쓰는 소프트웨어가 없습니다' 라고 했다."""
+    page, waiting = make_page(token(office, "alice")), []
+    open_route(page, office.base, address)
+    empty = page.locator("#app .empty")
+    expect(empty).to_contain_text("조건에 맞는")
+    page.route(f"**/v1/{path}?*", waiting.append)
+    with page.expect_request(f"**/v1/{path}?*"):
+        change(page)
+    expect(page.locator("#app").get_by_text("불러오는 중…", exact=True)).to_be_visible()
+    expect(empty).to_have_count(0)
+    expect(total(page)).to_have_count(0)
+    waiting.pop().continue_()
+    expect(page.locator("#app tbody tr").first).to_be_visible()
+    expect(total(page)).to_be_visible()
+
+
+def test_pages_of_an_unfolded_row_are_turned_without_waiting_for_each_answer(office, make_page):
+    """제자리에서 바뀌는 쪽이라 기다리는 동안 단추를 막으면, 키보드로 넘기던 사람의 초점이 사라진다."""
+    page, waiting = make_page(token(office, "read")), []
+    rewritten = lambda route, number: route.fulfill(json={"total": 150, "items": [  # noqa: E731
+        {"host_id": f"h{number}", "hostname": f"page{number}.example", "asset_id": None, "asset_no": None, "primary_owner": "", "secondary_owner": ""}]})
+    page.route("**/software-approvals/unapproved/hosts?*", lambda route: rewritten(route, 1))
+    open_route(page, office.base, f"{UNAPPROVED}?q=CorpDesk")
+    hosts, following = expand(page, "CorpDesk"), page.locator(".expanded-detail-row").get_by_role("button", name="다음", exact=True)
+    expect(hosts).to_contain_text("page1.example")
+    page.route("**/software-approvals/unapproved/hosts?*", waiting.append)
+    following.focus()
+    with page.expect_request("**/unapproved/hosts?page=2&*"):
+        page.keyboard.press("Enter")
+    expect(following).to_be_focused()
+    with page.expect_request("**/unapproved/hosts?page=3&*"):
+        page.keyboard.press("Enter")
+    expect(following).to_be_disabled()                                           # 마지막 쪽이다
+    rewritten(waiting.pop(), 3)
+    expect(hosts).to_contain_text("page3.example")
 
 
 def test_hosts_that_cannot_be_read_do_not_look_like_no_hosts(office, make_page):

@@ -9,7 +9,7 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle
+from tests.ui.browser import expect, fresh_url, hash_query, open_and_stop_timers, open_route, settle
 from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
@@ -491,6 +491,18 @@ def test_a_queue_that_could_not_be_read_can_be_asked_again(office, make_page):
     assert 0 < queue(page).count() < everything
     expect(failed).to_have_count(0)
     expect(page.get_by_role("searchbox", name="승인 요청 검색")).to_have_value("app1")
+
+
+def test_a_page_that_is_gone_is_not_called_the_first_page_while_a_search_is_typed(office, make_page):
+    """검색어를 치면 답을 받기 전까지, 앞의 쪽에서 받은 것을 두고 '1페이지' 라고 했다."""
+    page = make_page(token(office, "alice"))
+    open_and_stop_timers(page, office.base, "#/sw-requests?scope=all&page=2")
+    expect(page.locator(".empty")).to_have_text("이 페이지에는 표시할 항목이 없습니다. 이전 페이지로 이동하세요.")
+    page.get_by_role("searchbox", name="승인 요청 검색").fill("app1")
+    expect(page.locator(".table-toolbar-result")).to_have_text("불러오는 중…")
+    expect(page.get_by_role("group", name="페이지 이동")).to_have_count(0)
+    page.clock.run_for(300)
+    expect(queue(page).first).to_contain_text("app1.example")
 
 
 @pytest.mark.parametrize("who", ["kim", "admin"])

@@ -322,6 +322,50 @@ def test_the_list_never_shows_an_unknown_reboot_state_as_blank(fleet, make_page)
     assert cells["own-kernel"] == "확인하지 못함" and cells["healthy"] == "필요 없음"
 
 
+# --- 검색 ---
+
+SEARCHED = pytest.mark.parametrize("address, box, path", [
+    ("#/hosts", "호스트 검색", "hosts"), ("#/kernels", "호스트 검색", "kernels/hosts"), ("#/assets", "자산 검색", "assets")])
+
+
+@SEARCHED
+def test_typing_goes_on_when_a_search_fails_and_when_it_works_again(fleet, make_page, address, box, path):
+    """오류 문구가 나오고 사라질 때 검색칸까지 새로 그려, 이어서 치던 글자를 잃었다."""
+    page = make_page()
+    open_route(page, fleet.base, address)
+    page.route(f"**/v1/{path}?*", lambda route: route.abort(), times=1)
+    page.get_by_role("searchbox", name=box).focus()
+    page.keyboard.type("없")
+    alert = page.locator("#app").get_by_role("alert")
+    expect(alert).to_contain_text("서버에 연결할 수 없습니다")
+    page.keyboard.type("는 ")
+    expect(page.locator("#app .empty")).to_be_visible()
+    page.keyboard.type("이름")
+    expect(page.get_by_role("searchbox", name=box)).to_have_value("없는 이름")
+    expect(alert).to_have_count(0)
+
+
+@SEARCHED
+def test_a_search_that_is_not_answered_yet_does_not_show_the_last_answer_as_its_own(fleet, make_page, address, box, path):
+    """검색을 지우면 답이 올 때까지 '호스트 (0)'과 '조건에 맞는 호스트가 없습니다'가, 실패하면 앞의 검색어로 센 수가 남아 있었다."""
+    page, waiting = make_page(), []
+    open_route(page, fleet.base, f"{address}?q=없는-이름")
+    app, search = page.locator("#app"), page.get_by_role("searchbox", name=box)
+    heading, alert, loading = app.locator(".grid-heading"), app.get_by_role("alert"), app.get_by_text("불러오는 중…", exact=True)
+    expect(app.locator(".empty")).to_be_visible()
+    page.route(f"**/v1/{path}?*", waiting.append)
+    for word, answer in (("", lambda call: call.abort()), (None, lambda call: call.abort()), (None, lambda call: call.continue_())):
+        with page.expect_request(f"**/v1/{path}?*"):
+            search.fill(word) if word is not None else alert.get_by_role("button", name="다시 시도").click()
+        expect(loading).to_be_visible()
+        expect(app.locator(".empty, .error")).to_have_count(0)
+        expect(heading).not_to_contain_text("0")
+        answer(waiting.pop())
+        expect(loading).to_have_count(0)
+    expect(alert).to_have_count(0)
+    expect(heading).to_contain_text(re.compile(r"\d"))
+
+
 # --- 연결된 자산 ---
 
 def test_a_linked_asset_shows_the_same_collection_problems(fleet, make_page):
