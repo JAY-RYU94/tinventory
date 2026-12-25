@@ -26,6 +26,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
   새 수집기는 `_run`/`_parse` 만 구현. 소프트웨어 수집기 이름은 `software.<source>`(`source` ClassVar). 예외는 `collect()` 가 `CollectorResult` 로 바꾼다.
 - **플랫폼 조합은 `PlatformProfile`(추상 팩토리)** + `detect_profile`. 새 배포판은 `profiles/linux.py` + `collectors/os_info.py:_FAMILY_BY_ID`.
 - **저장소는 계약 뒤에서 접근.** `InventoryRepository`는 서버 조립에 쓰며, 승인과 소프트웨어 조회는 각각의 저장소 계약을 사용한다. SQL은 `server/repo/`에 두고 여러 쓰기를 묶을 때 기존 `transaction()`을 공유한다.
+- **DB 구조**: 표·열·색인을 더하거나 필수였던 열을 비울 수 있게 하는 변경은 `repo/schema.py` 만 고치면 서버가 시작할 때 기존 DB 에도 맞춰진다. 값을 옮기거나 열을 없애는 변경은 `repo/migrations/` 에 `Migration` 하나를 더한다(번호는 지금 가장 큰 것보다 크게. 적용한 번호는 `schema_migrations` 에 남아 한 번만 돈다). 다른 곳에 `ALTER` 를 적지 않는다. `tests/server/test_schema_manager.py` 가 첫 배포 때의 DB 를 올린 결과를 새 DB 와 견준다.
 - **diff 는 순수 함수**(`server/diff.py`, 저장소 비의존). 적재 규칙은 `server/services/ingest.py` 독스트링이 소유한다. 새 수집 대상은 `services/state.py` 의 `StateSection` 하나로 더한다(동기화·비우기·기준선이 함께 따라온다).
 - **계약**: `server/api/models.py:IngestSnapshot` 이 단일 소스. 바꾸면 `contracts/snapshot.v1.schema.json` 을 재생성하고 다른 언어 에이전트도 맞춘다.
   Python 과 C# 이 같은 결과를 내야 하는 규칙은 공유 벡터로 고정한다: `contracts/{hardware,interface,lockfile,windows-version}-vectors.json`(스캔 한도·훑지 않는 폴더·줄인 인터페이스 이름도 여기 있다). 한쪽만 바꾸면 다른 쪽 시험이 깨진다.
