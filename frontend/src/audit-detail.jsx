@@ -1,4 +1,4 @@
-import { AUDIT_FIELD, auditActorLabel, auditFieldLabel, impactLabel, judgedByLabel, kindLabel, productLabel, requestLabel, roleLabel } from "./labels";
+import { AUDIT_FIELD, auditActorLabel, auditFieldLabel, impactLabel, judgedByLabel, kindLabel, number, productLabel, requestLabel, roleLabel } from "./labels";
 import { epochIso, fmtTime } from "./time";
 import { expandCell } from "./ui-table";
 
@@ -26,14 +26,17 @@ function text(value) {
   return TIMESTAMP.test(value) ? fmtTime(value) : String(value);
 }
 
+const REST = /^외 (\d+)개$/; // 서버는 200개가 넘는 목록을 자르고 나머지의 수를 끝에 적는다
+const count = (values) => values.reduce((sum, value) => sum + Number(REST.exec(value)?.[1] || 1), 0);
+
 // 값마다 표 칸에 적을 한 줄(line)과 펼친 행에 적을 글자(full)를 만든다. 목록이 길면 한 줄에는 개수(counted)만 적는다.
 const single = (value) => ({ line: value, full: value });
 const listed = (groups) => ({ // groups: [앞에 붙일 말, 값들]
-  line: groups.map(([word, values]) => word + (values.length > ITEMS ? `${values.length}개` : values.join(", "))).join(" · ") || NONE,
+  line: groups.map(([word, values]) => word + (values.length > ITEMS ? `${number(count(values))}개` : values.join(", "))).join(" · ") || NONE,
   full: groups.flatMap(([word, values]) => values.map((value) => word + value)).join("\n") || NONE,
   counted: groups.some(([, values]) => values.length > ITEMS),
 });
-const missingFrom = (others, values) => { const seen = new Set(others); return values.filter((value) => !seen.has(value)); };
+const missingFrom = (others, values) => { const seen = new Set(others); return values.filter((value) => !seen.has(value) || REST.test(value)); };
 
 function described(before, after, format) {
   if (![before, after].some(Array.isArray)) return single([before, after].filter((value) => value !== undefined).map(format).join(" → "));

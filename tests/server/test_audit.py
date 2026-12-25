@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from swinventory.server.ai.llm import LlmClient, LlmResult
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.audit import Actor, AuditedChange, AuditTrail
 from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.services.approval import ActionName
 from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, listed_tokens, session
@@ -379,13 +380,29 @@ def test_records_survive_the_deletion_of_their_target(client, world):
 
 
 def test_long_values_are_cut_and_control_characters_removed(repo, clock):
-    from swinventory.server.audit import Actor, AuditedChange, AuditTrail
-
     trail = AuditTrail(repo, clock)
     trail.write(Actor("session", "u", "a" * 300, "b" * 90), AuditedChange("x.y", "host", "h" * 900, None, {"note": "가" * 5000 + "\x00", "ids": [str(i) for i in range(5000)], "line": "a\x1b\nb"}))
     total, (entry,) = repo.list_audit()
     assert total == 1 and len(entry["target_id"]) == 512 and len(entry["address"]) == 64
     assert len(json.dumps(entry["detail"])) < 20_000 and entry["detail"]["after"]["line"] == "a\nb"
+
+
+def test_a_change_in_a_long_list_keeps_what_changed(repo, clock):
+    """요청 범위는 1,000대까지다. 전후 목록을 앞에서부터 자르면 어느 서버를 넣고 뺐는지 남지 않는다."""
+    trail, person = AuditTrail(repo, clock), Actor("session", "u1", "kim")
+    hosts = [f"node-{number:04d}" for number in range(1_000)]
+
+    def recorded(old, new):
+        trail.write(person, AuditedChange("request_scope.update", "user", "u2", {"host_ids": old}, {"host_ids": new}))
+        [entry] = repo.list_audit(limit=1)[1]
+        return entry["detail"]["before"]["host_ids"], entry["detail"]["after"]["host_ids"]
+
+    assert recorded(hosts, [*hosts[1:], "node-new"]) == (["그대로 999개", "node-0000"], ["그대로 999개", "node-new"])
+    assert repo.list_audit(q="node-0000")[0] == 1, "뺀 서버의 ID 로 찾을 수 있다"
+    removed, added = recorded(hosts[:600], hosts[300:])
+    assert removed == ["그대로 300개", *hosts[:199], "외 101개"] and added == ["그대로 300개", *hosts[600:799], "외 201개"]
+    assert recorded(hosts[:300], hosts[300:]) == ([*hosts[:200], "외 100개"], [*hosts[300:500], "외 500개"])
+    assert recorded(hosts[:3], hosts[1:4]) == (hosts[:3], hosts[1:4]), "짧은 목록은 그대로 남긴다"
 
 
 def test_repository_offers_no_way_to_change_or_delete_records():

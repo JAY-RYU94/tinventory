@@ -147,12 +147,14 @@ def test_changed_values_read_like_the_screens_they_came_from(server, make_page, 
 
 
 def test_a_long_change_folds_until_asked(server, make_page):
-    evidence = "공지를 확인했습니다. " * 12
+    evidence, nodes = "공지를 확인했습니다. " * 12, [f"node-{number:03d}" for number in range(1_000)]
     server.write(AuditedChange("software.classify", "software", "dpkg/long/amd64", {}, {"category": "business_app", "product_name": "Long", "publisher": "ACME", "evidence": evidence}),
                  AuditedChange("report.create", "report", "9003", after={"model": "m" * 61}),
                  AuditedChange("token.create", "token", "t3", after={"name": "연동", "role": "read", "username": "kim", "host_id": None, "expires_at": 1797000000}),
                  AuditedChange("token.create", "token", "t4", after={"name": "agent", "role": "ingest", "username": None, "host_id": "web-01", "expires_at": None}),
-                 AuditedChange("request_scope.update", "user", "u-many", {"host_ids": ["web-01"]}, {"host_ids": [f"node-{number:03d}" for number in range(40)]}),
+                 AuditedChange("request_scope.update", "user", "u-many", {"host_ids": ["web-01"]}, {"host_ids": nodes}),
+                 AuditedChange("request_scope.update", "user", "u-swap", {"host_ids": nodes[:300]}, {"host_ids": nodes[300:600]}),
+                 AuditedChange("request_scope.update", "user", "u-one", {"host_ids": nodes}, {"host_ids": [node for node in nodes if node != "node-500"]}),
                  AuditedChange("cluster.rename", "cluster", "c-short", {"name": ""}, {"name": "운영"}))
     page = make_page(width=390, timezone_id="Asia/Seoul")
     detail = page.locator(".expanded-detail-row")
@@ -181,9 +183,12 @@ def test_a_long_change_folds_until_asked(server, make_page):
     expect(detail).to_contain_text("m" * 61)
 
     many = shown(page, server.base, "user", "u-many")
-    expect(many).to_contain_text("호스트 ID추가 40개 · 제외 web-01")
+    expect(many).to_contain_text("호스트 ID추가 1,000개 · 제외 web-01")
     unfold(many)
-    expect(detail).to_contain_text("추가 node-039")
+    expect(detail).to_contain_text("추가 node-199\n추가 외 800개\n제외 web-01", use_inner_text=True)
+    expect(shown(page, server.base, "user", "u-swap")).to_contain_text("호스트 ID추가 300개 · 제외 300개")
+    one = shown(page, server.base, "user", "u-one")
+    expect(one.locator(".audit-change")).to_have_text("호스트 ID제외 node-500")
     expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
 
 
