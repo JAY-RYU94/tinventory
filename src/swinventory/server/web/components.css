@@ -217,7 +217,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-row > span { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .scope-row input { margin-top: 3px; }
 .scope-history { margin-top: 12px; }
-.scope-history > summary, .raw-json > summary { padding: 8px 0; cursor: pointer; }
+.scope-history > summary, .raw-json > summary, .impact-legend > summary { padding: 8px 0; cursor: pointer; }
+.impact-legend .detail-list { grid-template-columns: max-content minmax(0, 1fr); font-size: 13px; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
 .feed-run { margin: 10px 0 8px; }
 .feed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
@@ -352,20 +353,22 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-action-dialog { width: min(620px, calc(100vw - 28px)); }
 .batch-history-details { margin-top: 8px; border-top: 1px solid var(--line); }
 .batch-history-details > summary { padding: 5px 0; }
-.vulnerability-table { min-width: 920px; }
-.vulnerability-table .vulnerability-id { width: 14%; }
-.vulnerability-table .vulnerability-severity { width: 10%; }
-.vulnerability-table .vulnerability-kev { width: 8%; }
-.vulnerability-table .vulnerability-confirmed { width: 10%; }
-.vulnerability-table .vulnerability-review { width: 10%; }
-.vulnerability-table .vulnerability-pending { width: 12%; }
-.vulnerability-table .vulnerability-not-affected { width: 12%; }
-.vulnerability-table .vulnerability-unmatched { width: 12%; }
+.vulnerability-table { min-width: 980px; }
+.vulnerability-table:has(.vulnerability-verdict) { min-width: 640px; } /* 호스트 한 대의 목록은 열이 적다 */
+.vulnerability-table .vulnerability-id { width: 15%; }
+.vulnerability-table .vulnerability-severity { width: 9%; }
+.vulnerability-table .vulnerability-kev { width: 10%; }
+.vulnerability-table .vulnerability-hosts { width: 8%; }
+.vulnerability-table .vulnerability-confirmed { width: 8%; }
+.vulnerability-table .vulnerability-needs_review { width: 8%; }
+.vulnerability-table .vulnerability-pending { width: 9%; }
+.vulnerability-table .vulnerability-settled { width: 21%; }
+.vulnerability-table .vulnerability-verdict { width: 14%; }
 .vulnerability-table .vulnerability-sync { width: 12%; }
+.vulnerability-counts { display: flex; flex-wrap: wrap; gap: 0 10px; }
 .vulnerability-drilldown { display: grid; min-width: 0; gap: 7px; }
 .vulnerability-drilldown-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
-.vulnerability-drilldown-heading p { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }
-.vulnerability-drilldown-heading strong { color: var(--err); }
+.vulnerability-drilldown-heading p { display: -webkit-box; flex: 1 1 320px; min-width: 0; max-width: 90ch; margin: 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .vulnerability-drilldown > .hint { margin: 0; }
 .vulnerability-drilldown > .list-dataset { min-width: 0; margin: 0; }
 .vulnerability-drilldown .vulnerability-host-grid { min-width: 720px; }

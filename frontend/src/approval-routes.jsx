@@ -1,7 +1,8 @@
 import { ApiError } from "./api-client";
 import { requestHostPredicate, SubmitAccessNote } from "./approval-actions";
 import { BatchDetail, RequestDetail } from "./approval-detail";
-import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
+import { ApprovalQueue } from "./approval-queue";
+import { HostPicker } from "./host-picker";
 import { currentReturn, enc, hashOf, pageNumber, returnHash } from "./navigation";
 import { api, canSubmitSoftware, errMsg, isAdminSession, session } from "./session";
 
@@ -26,9 +27,13 @@ async function viewRequestHosts() {
   const [hosts, scope] = await Promise.all([api("/v1/hosts"), api("/v1/software-request-scopes/me")]);
   const permitted = requestHostPredicate(scope);
   const scopedHosts = hosts.filter((host) => permitted(host.host_id));
-  return <RequestHostPicker hosts={scopedHosts}
-    emptyMessage={scope.all_hosts ? "등록된 호스트가 없습니다." : "신청 권한이 지정된 호스트가 없습니다. 관리자에게 호스트 범위를 요청하세요."}
-    href={(host) => hashOf(`#/hosts/${enc(host.host_id)}`, { section: "software", software_filter: "requestable" })} />;
+  return <div className="list-workspace">
+    <a href="#/sw-requests" className="back-link">← 호스트별 승인 요청</a>
+    <HostPicker title="신청할 호스트 선택" searchLabel="신청할 호스트 검색" hosts={scopedHosts}
+      emptyMessage={scope.all_hosts ? "등록된 호스트가 없습니다." : "신청 권한이 지정된 호스트가 없습니다. 관리자에게 호스트 범위를 요청하세요."}
+      href={(host) => hashOf(`#/hosts/${enc(host.host_id)}`, { section: "software", software_filter: "requestable" })} />
+    <p className="hint">사용할 호스트를 열고 신청할 소프트웨어를 선택하세요.</p>
+  </div>;
 }
 
 function viewSoftwareRequestBatches(q) {
