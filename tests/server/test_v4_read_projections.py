@@ -94,7 +94,7 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
         "host_id": None, "note": "", "primary_owner": "Mina", "secondary_owner": "Jin"}, at)
     detail = client.get("/v1/vulnerabilities/CVE-2026-7001", headers=RD).json()
     dpkg_match = next(row for row in detail["matches"] if row["source"] == "dpkg")
-    assert [row["version"] for row in dpkg_match["installations"]] == ["1.2.3", "1.2.3"]
+    assert [row["version"] for row in dpkg_match["observed_installations"] if row["impact_status"] == "confirmed"] == ["1.2.3", "1.2.3"]
     observed = next(row for row in dpkg_match["observed_installations"] if row["version"] == "1.2.4")
     assert observed["impact_status"] == "pending"
     assert observed["asset_no"] == "ASSET-A"
