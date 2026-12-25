@@ -127,7 +127,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         data-scope={scope} aria-current={scope === filters.scope ? "page" : undefined}
         href={hashOf(base, { ...query, scope, status: "", page: "" })}>{scopeLabels[scope]}</a>)}
     </nav>
-    <GridFrame title="요청 목록" icon="sw-requests" actions={actions} toolbar={<>
+    <GridFrame title="요청 목록" icon="sw-requests" actions={actions} waiting={loading} toolbar={<>
         <SortSelect columns={columns} value={sortedValue} onChange={changeSort} label="표 정렬 기준" />
         <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
           options={requestStatuses}

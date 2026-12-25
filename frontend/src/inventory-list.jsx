@@ -44,7 +44,7 @@ export function InventoryList({
     catch (error) { alert(`내보내기 실패: ${error.message}`); }
     finally { setExporting(false); }
   }
-  const frame = { icon, title: sectionTitle || <>{title}{!status && <> <span className="list-count">({number(rows.length)})</span></>}</>,
+  const frame = { icon, waiting: asking, title: sectionTitle || <>{title}{!status && <> <span className="list-count">({number(rows.length)})</span></>}</>,
     as: sectionTitle ? "h2" : "h1", count: sectionTitle && !status ? rows.length : null,
     actions: <><button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>{actions}</> };
   const toolbar = <><GridSearch label={searchLabel} placeholder={placeholder} value={query} onChange={search} />

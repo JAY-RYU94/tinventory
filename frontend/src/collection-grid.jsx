@@ -106,11 +106,11 @@ export function CollectionGrid({
   }, [criteria, load, replace, revision]);
 
   const { criteria: shown, revision: seen } = lastLoaded.current; // 지금 보이는 행을 받은 조회
-  const asking = shown !== criteria || seen !== revision;
+  const failed = failure?.criteria === criteria && failure.revision === revision;
+  const waiting = !failed && (shown !== criteria || seen !== revision);
   // 답을 기다리는 동안에는 앞의 행을 그대로 둔다. 둘 행이 없으면 기다린다고만 한다. 앞의 조건으로 받은 0건은 지금 조건의 결과가 아니다.
-  const status = failure?.criteria === criteria && failure.revision === revision
-    ? <div className="error" role="alert">{failure.message} <button type="button" onClick={refresh}>다시 시도</button></div>
-    : asking && (failure || !result.rows.length) ? <p className="muted" role="status">불러오는 중…</p> : null;
+  const status = failed ? <div className="error" role="alert">{failure.message} <button type="button" onClick={refresh}>다시 시도</button></div>
+    : waiting && (failure || !result.rows.length) ? <p className="muted" role="status">불러오는 중…</p> : null;
   const tools = <>
     {search && <GridSearch {...search} value={query} onChange={(value) => {
       setQuery(value);
@@ -119,7 +119,7 @@ export function CollectionGrid({
     {filters?.(criteria, go, apply, status ? { ...result, total: null } : result, resetSearch)}
   </>;
   const actions = typeof frame.actions === "function" ? frame.actions({ criteria, refresh, resetSearch, notify }) : frame.actions;
-  const heading = { count: status ? null : result.count ?? result.total ?? result.rows.length, ...frame,
+  const heading = { waiting, count: status ? null : result.count ?? result.total ?? result.rows.length, ...frame,
     as: frame.as || (title ? "h2" : "h1"), actions: <>
       {actions}
       {download && <ExportButton run={() => download(criteria)} />}
