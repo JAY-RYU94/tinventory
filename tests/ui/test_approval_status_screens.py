@@ -218,6 +218,7 @@ def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
     dialog.get_by_role("button", name="사전 허용 등록").click()
     expect(page.locator(".empty")).to_have_text("조건에 맞는 소프트웨어가 없습니다.")
     expect(page.locator(".feedback")).to_contain_text("CorpCalc 1.0을(를) 모든 호스트에 허용했습니다.")
+    expect(page.get_by_role("region", name="승인 없이 쓰는 소프트웨어 집계")).to_be_focused()    # 누른 단추는 행과 함께 사라졌다
     assert hash_query(page) == {"q": ["CorpCalc"]}
 
 
@@ -243,6 +244,7 @@ def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(office, 
     page.get_by_role("button", name=re.compile("^CorpDraft .* 사전 허용$")).click()
     lose("사전 허용 등록")
     expect(unapproved(page)).to_have_count(1)
+    expect(page.get_by_role("region", name="승인 없이 쓰는 소프트웨어 집계")).to_be_focused()
 
     open_route(page, office.base, "#/business-apps/allowlist?q=CorpLost")
     page.get_by_role("button", name="사전 허용 등록").click()
@@ -543,6 +545,8 @@ def test_asking_again_shows_that_it_is_being_asked(office, make_page):
         expect(page.locator("#app").get_by_text("불러오는 중…", exact=True)).to_be_visible()
         expect(alert).to_have_count(0)
         answer(waiting.pop())
+        # 기다리는 동안 누른 단추가 사라졌다. 그 자리에 온 것에서 이어서 쓴다
+        expect(alert.get_by_role("button").or_(page.get_by_role("region", name="승인 없이 쓰는 소프트웨어 집계"))).to_be_focused()
     expect(unapproved(page)).to_have_count(1)
     expect(total(page)).to_have_text("1개")
 

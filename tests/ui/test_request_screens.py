@@ -571,6 +571,7 @@ def test_a_queue_that_could_not_be_read_can_be_asked_again(office, make_page):
     page.unroute("**/v1/software-request-batches?*")
     failed.get_by_role("button", name="다시 시도").click()
     expect(queue(page).first).to_contain_text("app1.example")
+    expect(page.get_by_role("region", name="호스트별 승인 요청")).to_be_focused()       # 누른 단추는 사라졌다
     assert 0 < queue(page).count() < everything
     expect(failed).to_have_count(0)
     expect(page.get_by_role("searchbox", name="승인 요청 검색")).to_have_value("app1")

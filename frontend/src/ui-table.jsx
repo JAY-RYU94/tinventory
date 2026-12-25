@@ -84,8 +84,19 @@ function GridToolbar({ children }) {
   return <div className="grid-filters" role="group" aria-label="표 검색 및 정렬">{children}</div>;
 }
 
-export function GridFrame({ title, icon, count, countUnit = "개", actions, toolbar, children, as: Heading = "h2" }) {
-  return <section className="list-dataset dataset-framed" aria-label={typeof title === "string" ? title : undefined}>
+// waiting 은 제자리에서 다시 묻고 답을 기다린다는 뜻이다. 답이 오면 누른 단추가 없기도 하다(처리한 행, '다시 시도').
+// 초점이 문서의 처음으로 떨어지지 않게 그 자리에 온 것으로 옮긴다.
+export function GridFrame({ title, icon, count, countUnit = "개", actions, toolbar, children, waiting = false, as: Heading = "h2" }) {
+  const frame = useRef(null);
+  const answered = useRef(false);
+  useEffect(() => {
+    if (waiting) return;
+    if (answered.current && document.activeElement === document.body) {
+      frame.current.querySelector(".error button, [role=region], .server-group > summary")?.focus({ preventScroll: true });
+    }
+    answered.current = true;
+  }, [waiting]);
+  return <section ref={frame} className="list-dataset dataset-framed" aria-label={typeof title === "string" ? title : undefined}>
     <div className="grid-heading">
       <Heading className="grid-heading-title">{icon && <Icon name={icon} />}{title}</Heading>
       {count != null && <span className="grid-toolbar-count">{number(count)}{countUnit}</span>}
