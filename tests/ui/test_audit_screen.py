@@ -16,7 +16,7 @@ from swinventory.server.audit import SYSTEM, Actor, AuditedChange, AuditTrail
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.server.access import TEMPORARY
 from tests.ui.account_site import assert_usable, now
-from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, csv_query, cut_lines, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
 from tests.ui.test_ui_ux import ROW_METRICS_JS, rows_over_two_lines
 
@@ -187,11 +187,6 @@ def test_a_long_change_folds_until_asked(server, make_page):
     expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
 
 
-CUT_JS = """(rows) => rows.map((row) => ({
-  text: row.textContent, unfolds: !!row.querySelector('button'),
-  cut: [...row.querySelectorAll('*')].filter((line) => getComputedStyle(line).overflowX !== 'visible' && line.scrollWidth > line.clientWidth).map((line) => line.textContent) }))"""
-
-
 def test_common_records_fit_the_screen_in_two_lines(server, make_page):
     """흔한 사설 주소, 토큰이 한 일, 제품까지 적힌 대상. 표가 옆으로 넘치면 오른쪽의 '모두 보기'가 화면 밖에 있다."""
     judged = AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-31337 dpkg/openssl/amd64", {"status": "needs_review"}, {"status": "not_affected"})
@@ -202,7 +197,7 @@ def test_common_records_fit_the_screen_in_two_lines(server, make_page):
     expect(rows(page)).to_have_count(2)
     metrics = page.evaluate(ROW_METRICS_JS)
     assert metrics["fits"] and rows_over_two_lines(metrics) == []
-    assert [row["cut"] for row in rows(page).evaluate_all(CUT_JS)] == [[], []]
+    assert cut_lines(rows(page)) == [[], []]
 
 
 @pytest.mark.parametrize("width", [1360, 390])
@@ -221,13 +216,13 @@ def test_a_row_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, ma
     seen = []
     for number in (1, 2, 3):
         open_route(page, server.base, f"#/audit?actor={who}&page={number}")
-        seen += rows(page).evaluate_all(CUT_JS)
+        seen += zip(cut_lines(rows(page)), rows(page).evaluate_all("(rows) => rows.map((row) => !!row.querySelector('button'))"))
         metrics = page.evaluate(ROW_METRICS_JS)
         assert rows_over_two_lines(metrics) == []
         assert metrics["fits"] or width < 1360, "긴 이름이 열을 넓히지 않는다"
     assert len(seen) == 4 * len(words) + 6
-    assert [row["cut"] for row in seen if row["cut"] and not row["unfolds"]] == []
-    assert {(bool(row["cut"]), row["unfolds"]) for row in seen} >= {(True, True), (False, False)}, "두 경우가 모두 있어야 견줄 것이 있다"
+    assert [cut for cut, unfolds in seen if cut and not unfolds] == []
+    assert {(bool(cut), unfolds) for cut, unfolds in seen} >= {(True, True), (False, False)}, "두 경우가 모두 있어야 견줄 것이 있다"
 
 
 def test_a_cut_name_is_whole_in_the_unfolded_row(server, make_page):

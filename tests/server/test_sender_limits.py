@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 
-from swinventory.common.models import PackageRecord
+from swinventory.common.models import ListeningPort, PackageRecord
 from swinventory.server import sender_limits
 from swinventory.server.api import models
 from swinventory.server.app import ApiSettings, create_app
@@ -186,6 +186,28 @@ def test_history_beyond_a_day_of_changes_is_counted_not_stored(repo, clock, monk
 
     clock.advance(hours=23, minutes=57)
     assert report_versions("4") == 3 and history()[7:] == [(changed, "4")] * 3, "하루가 지난 것은 세지 않는다"
+
+
+@pytest.mark.parametrize(("changes", "theirs"), [
+    (12, lambda version: {"packages": [PackageRecord("npm", f"p{n}", version, "") for n in range(12)]}),
+    (24, lambda version: {"ports": [ListeningPort("tcp", int(version) * 1000 + n, "0.0.0.0") for n in range(12)]}),
+], ids=["lockfiles", "ports"])
+def test_changes_any_user_can_make_do_not_crowd_out_the_rest(repo, clock, monkeypatch, changes, theirs):
+    """한 사용자가 잠금 파일이나 포트를 회차마다 통째로 바꿔도 OS 패키지와 커널의 이력은 빠지지 않는다."""
+    monkeypatch.setattr(ingest_service, "_EVENTS_PER_DAY", 20)
+    service = IngestService(repo, clock)
+    for version in "1234":
+        sent = {"packages": [], **theirs(version)}
+        sent["packages"] = [*sent["packages"], dpkg("openssl", version)]
+        service.ingest(make_snapshot(at=clock(), kernel=version, sources=("dpkg", "project_dependencies"), **sent))
+        clock.advance(hours=1)
+
+    events = repo.list_events(host_id="h1")
+    rest = sorted((event["subject_key"], event["new_value"]) for event in events if event["subject_key"] in ("openssl", "running"))
+    omitted = [int(event["new_value"]) for event in events if event["event_type"] == "events_omitted"]
+    stored = len(events) - len(rest) - len(omitted)
+    assert rest == [(subject, version) for subject in ("openssl", "running") for version in "234"]
+    assert (stored, stored + sum(omitted)) == (8, 3 * changes), "절반에서 함께 온 두 건을 뺀 만큼 남기고 나머지는 몇 건인지 센다"
 
 
 def test_a_clock_set_back_does_not_open_a_new_day(repo, clock, monkeypatch):

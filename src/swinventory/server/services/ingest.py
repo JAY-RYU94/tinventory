@@ -43,6 +43,7 @@ class IngestService:
       그 source 를 이번에 다른 수집기가 모았으면 지우지 않고 비교한다.
     - 현재 상태보다 먼저 모은 스냅샷은 보관만 한다. 시각은 이 서버의 시계로 옮겨 비교하고 이벤트에도 그 시각을 적는다.
     - 하루의 상한을 넘은 이벤트는 저장하지 않고 몇 건인지만 남긴다. 현재 상태는 상한과 관계없이 저장한다.
+      일반 사용자도 일으킬 수 있는 변경(프로젝트 의존성, 포트)은 상한의 절반까지만 쓴다. 한 사용자가 OS 와 커널의 이력을 밀어내지 못한다.
     """
 
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
@@ -92,10 +93,12 @@ class IngestService:
         """받은 시각으로 센다. 보낸 쪽이 적은 시각으로 세면 날짜를 바꿔 가며 상한을 피할 수 있다."""
         if not events:
             return events
-        room = max(0, _EVENTS_PER_DAY - self._repo.events_received_since(host_id, normalize_ts(now - timedelta(days=1))))
-        if len(events) <= room:
+        used = self._repo.events_received_since(host_id, normalize_ts(now - timedelta(days=1)))
+        kept = [event for event in events if not event.open_to_any_user][:max(0, _EVENTS_PER_DAY - used)]
+        kept += [event for event in events if event.open_to_any_user][:max(0, _EVENTS_PER_DAY // 2 - used - len(kept))]
+        if len(kept) == len(events):
             return events
-        return [*events[:room], ChangeEvent(EventType.EVENTS_OMITTED, "host", "events", new_value=str(len(events) - room))]
+        return [*kept, ChangeEvent(EventType.EVENTS_OMITTED, "host", "events", new_value=str(len(events) - len(kept)))]
 
     def _sync(self, snap: Snapshot, host: HostRecord, truncated: Iterable[str], at: str) -> list[ChangeEvent]:
         repo, host_id, events = self._repo, snap.host_id, []
