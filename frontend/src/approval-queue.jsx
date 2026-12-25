@@ -56,7 +56,8 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
   const [filters, setFilters] = useState(initialFilters);
   const loadedSearch = useRef(filters.q);
   const searchRef = useRef(null);
-  const [result, setResult] = useState({ items: [], total: 0, error: "", loading: true });
+  const [result, setResult] = useState({ items: [], total: 0 });
+  const loading = result.filters !== filters; // 앞의 조건으로 받은 답은 지금 조건의 결과로 보이지 않게 한다
   const [hostInfo, setHostInfo] = useState(null);
   const [localSort, setLocalSort] = useState("");
   const query = queueQuery(filters);
@@ -65,13 +66,12 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
     let active = true;
     // 친 글자는 곧바로 주소에 남기고, 서버에는 입력이 멎은 뒤에 묻는다.
     const timer = setTimeout(() => {
-      setResult((previous) => ({ ...previous, loading: true, error: "" }));
       getQueue(filters).then((next) => {
         if (!active) return;
         loadedSearch.current = filters.q;
-        setResult({ ...next, loading: false, error: "" });
+        setResult({ ...next, filters });
       }).catch((error) => {
-        if (active) setResult({ items: [], total: 0, error: errMsg(error), loading: false });
+        if (active) setResult({ items: [], total: 0, error: errMsg(error), filters });
       });
     }, filters.q === loadedSearch.current ? 0 : 250);
     return () => { active = false; clearTimeout(timer); };
@@ -141,15 +141,15 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         {filters.host && <FilterChip text={`호스트: ${label}${assetNo ? ` · 자산 ${assetNo}` : ""}`} label="호스트"
           onRemove={() => { apply({ host: "" }); searchRef.current.focus(); }} />}
         <span className="table-toolbar-result" role="status" aria-live="polite">
-          {result.loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${number(result.total)}건`}
+          {loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${number(result.total)}건`}
         </span>
         <button type="button" className="link table-filter-reset" onClick={() => {
           apply({ q: "", status: "", security: "", assigned: false }); searchRef.current.focus();
         }}>초기화</button>
     </>}>
-      {result.error ? <div className="error" role="alert">{result.error}{" "}
-        <button type="button" onClick={() => setFilters({ ...filters })}>다시 시도</button></div> : result.loading
-        ? <p className="muted" role="status">승인 요청을 불러오는 중…</p>
+      {loading ? <p className="muted" role="status">승인 요청을 불러오는 중…</p>
+        : result.error ? <div className="error" role="alert">{result.error}{" "}
+          <button type="button" onClick={() => setFilters({ ...filters })}>다시 시도</button></div>
         : <GridBody columns={columns} rows={rows} sortIndex={sorted} direction={direction} toggle={toggle}
           options={{ fixed: true, wrapClass: "batch-queue-grid", tableClass: "batch-queue-table", ariaLabel: "호스트별 승인 요청" }}
           emptyMessage={emptyPageMessage(result.total, "조건에 맞는 승인 요청이 없습니다.")} footer={<>
