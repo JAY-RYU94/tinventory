@@ -16,10 +16,11 @@ from swinventory.server.timeutil import normalize_ts
 
 LEVELS = ("critical", "error", "warning", "info", "debug")
 
+# 글자의 수에 비례하는 시간에 끝나야 한다. 시작할 수 있는 자리마다 끝까지 훑는 식은 긴 주소 하나로 서버를 몇 초씩 멈춘다
 _MASKS = (
     (re.compile(r"\b(bearer|basic)\s+[\w.~+/=-]{8,}", re.IGNORECASE | re.ASCII), r"\1 ***"),
-    (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*", re.ASCII), "***"),         # JWT
-    (re.compile(r"(://[^\s/:@]*:)[^\s@]+@"), r"\1***@"),                    # 주소 안의 비밀번호
+    (re.compile(r"(?<![\w-])(?=[\w-]*eyJ)[\w-]+\.[\w-]+\.[\w-]*", re.ASCII), "***"),  # JWT
+    (re.compile(r"(://[^\s/:@]*:)(?:(?!://)[^\s@])+@"), r"\1***@"),        # 주소 안의 비밀번호
     (re.compile(r"\b(password|secret|api[_-]?key)(['\"]?\s*[=:]\s*['\"]?)[^\s'\"&;,]+", re.IGNORECASE), r"\1\2***"),
 )
 
