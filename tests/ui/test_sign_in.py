@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
 from tests.ui.account_site import heading, keep_recovery_codes, phone, register_app, running_accounts, turn_on_mfa
-from tests.ui.browser import expect, open_route, settle
+from tests.ui.browser import expect, open_route, settle, wait_until
 from tests.ui.browser import log_in as fill_and_send
 from tests.ui.checks import assert_usable
 from tests.ui.qr import read_qr
@@ -135,6 +135,29 @@ def test_a_lost_answer_to_the_new_password_says_which_one_to_use(relaxed, make_p
     change.click()
     log_in(page, "cut-off", PASSWORD)
     expect(page.locator("#role")).to_have_text("조회 전용")
+
+
+def test_a_new_password_answered_after_the_next_login_does_not_touch_that_screen(relaxed, make_page):
+    """답을 기다리지 않고 나간 사람의 답이 늦게 온다. 화면을 다시 읽으면 이어서 로그인한 사람이 입력하던 것이 사라진다."""
+    for username in ("left-early", "came-next"):
+        relaxed.invite(username)
+    page = make_page(token=None)
+    page.goto(relaxed.base + "/")
+    log_in(page, "left-early", TEMPORARY)
+    held = []
+    page.route("**/v1/auth/password", lambda route: held.append((route, route.fetch())))
+    page.get_by_label("현재 비밀번호").fill(TEMPORARY)
+    page.get_by_label("새 비밀번호", exact=True).fill(PASSWORD)
+    page.get_by_role("button", name="비밀번호 변경").click()
+    wait_until(page, lambda: held)                                              # 서버는 바꿨고 답은 아직 오지 않았다
+    page.get_by_role("button", name="로그아웃").click()
+    log_in(page, "came-next", TEMPORARY)
+    page.get_by_label("새 비밀번호", exact=True).fill("half typed")
+    route, changed = held.pop()
+    with page.expect_response("**/v1/auth/logout"):                             # 쓰지 않을 새 로그인은 서버에서도 끝낸다
+        route.fulfill(response=changed)
+    page.wait_for_timeout(200)
+    expect(page.get_by_label("새 비밀번호", exact=True)).to_have_value("half typed")
 
 
 # --- 다중 인증 ---

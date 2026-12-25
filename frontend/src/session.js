@@ -101,7 +101,7 @@ export async function changePassword(passwords) {
   });
   if (session.leaving || session.token !== token) { // 기다리는 동안 로그아웃했다. 새 로그인을 이 탭에도 서버에도 남기지 않는다
     await send("/v1/auth/logout", { token: login.access_token, method: "POST" });
-    return;
+    throw new ApiError(401, "로그아웃했습니다. 비밀번호는 바뀌었으니 새 비밀번호로 로그인하세요.");
   }
   Object.assign(session, { token: login.access_token, pending: login.pending });
   sessionStorage.setItem(TOKEN_KEY, session.token);

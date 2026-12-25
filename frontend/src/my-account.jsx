@@ -79,10 +79,11 @@ const TOKEN_LOGINS = {
   legacy: "서버에 설정된 공용 토큰으로 접속했습니다. 승인·사전 허용·취약점 판정처럼 누가 했는지 남겨야 하는 일은 할 수 없습니다.",
 };
 
-export function MyAccount({ initial }) {
+export function MyAccount({ initial, alive }) {
   const [account, setAccount] = useState(initial);
   const [notify, feedback] = useFeedback();
   async function refresh(notice, role) {
+    if (!alive()) return; // 답을 기다리지 않고 로그아웃한 뒤 다른 사람이 로그인했을 수도 있다
     notify(notice, role);
     try {
       const next = await loadMyAccount();

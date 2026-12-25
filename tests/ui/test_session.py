@@ -5,8 +5,8 @@ import re
 from urllib.error import HTTPError
 
 import pytest
-from tests.ui.browser import expect, fresh_url, log_in, open_route, settle
-from tests.ui.site import ADM, PASSWORD, call, sign_in
+from tests.ui.browser import expect, fresh_url, log_in, open_route, settle, wait_until
+from tests.ui.site import ADM, PASSWORD, TEMPORARY, call, sign_in
 
 UNCONFIRMED = ("이 탭에서는 로그아웃했지만 서버의 로그인도 끝났는지는 확인하지 못했습니다. 끝나지 않았으면 만료될 때까지 남습니다. "
                "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.")
@@ -176,28 +176,32 @@ def test_a_password_changed_while_logging_out_leaves_no_login_behind(site, make_
     assert len(call(site.base, "/v1/auth/sessions", login)) == 1
 
 
-def test_an_answer_that_arrives_after_logging_out_does_not_redraw_the_login(site, make_page):
-    """늦게 온 답 뒤에 화면을 다시 읽으면 토큰 없이 물어 거절된다. 그때마다 로그인 화면을 다시 그려 입력하던 것이 사라졌다."""
-    token = sign_in(site.base, "two-places", "read")
-    call(site.base, "/v1/auth/login", method="POST", body={"username": "two-places", "password": PASSWORD})
+@pytest.mark.parametrize("next_login", [False, True])
+def test_an_answer_that_arrives_after_logging_out_does_not_erase_what_is_being_typed(site, make_page, next_login):
+    """늦게 온 답 뒤에 화면을 다시 읽으면 로그인 화면이나, 이어서 로그인한 사람의 첫 비밀번호 화면을 다시 그렸다."""
+    name = f"two-places-{next_login}".lower()
+    token = sign_in(site.base, name, "read")
+    call(site.base, "/v1/auth/login", method="POST", body={"username": name, "password": PASSWORD})
     page = make_page(token=token)
     open_route(page, site.base, "#/accounts")
     held = []
-    page.route("**/v1/auth/sessions", lambda route: held.append(route) if route.request.method == "DELETE" else route.fallback())
-    end_others = page.get_by_role("button", name="다른 로그인 모두 끝내기")
-    with page.expect_request(lambda request: request.method == "DELETE"):
-        end_others.click()
-    expect(end_others).to_be_disabled()
-    ended = held[0].fetch()                                                 # 서버는 끝냈고 답은 아직 오지 않았다
+    page.route("**/v1/auth/sessions", lambda route: held.append((route, route.fetch())) if route.request.method == "DELETE" else route.fallback())
+    page.get_by_role("button", name="다른 로그인 모두 끝내기").click()
+    wait_until(page, lambda: held)
     page.locator("#logout").click()
-    username = page.get_by_label("ID", exact=True)
-    username.fill("typing-next")
-    with page.expect_response(lambda answer: answer.status == 401):         # 화면을 다시 읽으려 했다
-        held[0].fulfill(response=ended)
-    page.wait_for_timeout(200)
-    page.evaluate("() => window.dispatchEvent(new HashChangeEvent('hashchange'))")      # 저장한 뒤 화면을 다시 그리는 곳도 있다
-    page.wait_for_timeout(200)
-    expect(username).to_have_value("typing-next")
+    field = page.get_by_label("ID", exact=True)
+    if next_login:
+        call(site.base, "/v1/users", method="POST", body={"username": "first-timer", "password": TEMPORARY, "role": "read"})
+        log_in(page, "first-timer", TEMPORARY)
+        field = page.get_by_label("새 비밀번호", exact=True)
+    field.fill("typing-next")
+    route, answer = held.pop()
+    route.fulfill(response=answer)
+    page.wait_for_timeout(500)                                              # 다시 읽어 그린다면 요청 셋이 이어진다
+    if not next_login:
+        page.evaluate("() => window.dispatchEvent(new HashChangeEvent('hashchange'))")  # 저장한 뒤 화면을 다시 그리는 곳도 있다
+        page.wait_for_timeout(200)
+    expect(field).to_have_value("typing-next")
     expect(page.locator(".login .error")).to_have_count(0)
 
 
