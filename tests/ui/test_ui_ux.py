@@ -2024,10 +2024,10 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         open_route(page, site.base, "#/network", expand_inventory=False)
         page.get_by_role("button", name="IP 대역 설정", exact=True).click()
     try:
-        first.get_by_label("IPv4 CIDR", exact=True).fill("10.20.0.0/16")
+        first.get_by_label("IP 대역", exact=True).fill("10.20.0.0/16")
         expect(first.get_by_text("10.20.0.0 – 10.20.255.255", exact=True)).to_be_visible()
         first.get_by_label("지역명", exact=True).fill("연구망")
-        second.get_by_label("IPv4 CIDR", exact=True).fill("172.18.0.0/16")
+        second.get_by_label("IP 대역", exact=True).fill("172.18.0.0/16")
         second.get_by_label("지역명", exact=True).fill("다른 지점")
         with first.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as saved:
             first.get_by_role("button", name="대역 등록", exact=True).click()
