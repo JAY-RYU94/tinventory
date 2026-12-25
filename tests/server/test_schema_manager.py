@@ -170,9 +170,10 @@ def test_numbers_of_deleted_rows_are_not_reused_once_the_model_says_so(empty_eng
     """등록 화면의 커서와 감사 기록은 번호로 대상을 가리킨다. SQLite 는 따로 정하지 않으면 지운 번호를 다시 쓴다."""
     engine, _ = empty_engines
 
-    def model(once: bool) -> MetaData:
+    def model(once: bool, *, optional: bool = False) -> MetaData:
         metadata = _metadata(extra=True)
         metadata.tables["items"].dialect_options["sqlite"]["autoincrement"] = once
+        metadata.tables["items"].c.level.nullable = optional
         return metadata
 
     SchemaManager(engine, model(False), []).upgrade()
@@ -187,6 +188,11 @@ def test_numbers_of_deleted_rows_are_not_reused_once_the_model_says_so(empty_eng
         c.execute(text("INSERT INTO items (name, note, level) VALUES ('new', '', 1)"))
         assert c.execute(text("SELECT id, name, note, level FROM items ORDER BY id")).all() == [(1, "web", "메모", 5), (3, "new", "", 1)]
         assert c.execute(text("SELECT item_id FROM item_links")).all() == [(1,)]
+        c.execute(text("DELETE FROM items WHERE id = 3"))
+    SchemaManager(engine, model(True, optional=True), []).upgrade()    # 다른 까닭으로 표를 다시 만들어도 센 자리는 그대로다
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO items (name, note) VALUES ('later', '')"))
+        assert c.execute(text("SELECT id, name FROM items ORDER BY id")).all() == [(1, "web"), (4, "later")]
 
 
 def test_failed_migration_leaves_no_record_and_no_partial_change(tmp_path):
