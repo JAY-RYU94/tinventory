@@ -349,16 +349,19 @@ def test_version_spread_does_not_mix_packages_that_only_share_a_name(client, col
 
 
 def test_teams_are_ordered_by_what_they_have_to_do(client, collect, repo, clock):
-    collect("gone")
+    """열마다 수가 다르다. 두 열이 서로 바뀌어도 드러난다."""
+    collect("gone", reboot=None)
+    collect("lost")
     clock.advance(hours=50)
-    for host_id, snapshot in (("a", {"kernel": "4.4-1", "reboot": True}), ("b", {"reboot": None}), ("c", {"errors": {"hardware": "x"}}), ("d", {"collected": ["os"]})):
+    for host_id, snapshot in (("a", {"kernel": "4.4-1", "reboot": True}), ("b", {"kernel": "4.4-1"}), ("c", {"reboot": None, "errors": {"hardware": "x"}}),
+                              ("d", {"reboot": None}), ("e", {"collected": ["os"]})):
         collect(host_id, **snapshot)
-    for host_id, team in (("a", "infra"), ("b", "web"), ("c", "web"), ("gone", "web")):
+    for host_id, team in (("a", "infra"), ("b", "infra"), ("c", "web"), ("d", "web"), ("gone", "web"), ("lost", "web")):
         repo.set_tags(host_id, {"team": team})
     set_minimum(client, ("debian", "5.0"))
     numbers = ("host_count", "stale_count", "error_count", "noncompliant_count", "reboot_required_count", "reboot_unknown_count")
     assert [(row["team"], *(row[number] for number in numbers)) for row in facts_of(client)["teams"]["items"]] == [
-        ("infra", 1, 0, 0, 1, 1, 0), ("web", 3, 1, 1, 0, 0, 1), ("(태그 없음)", 1, 0, 0, 0, 0, 0)], "커널을 받지 못한 서버는 재부팅을 모르는 서버로 세지 않는다"
+        ("infra", 2, 0, 0, 2, 1, 0), ("web", 4, 2, 1, 0, 0, 3), ("(태그 없음)", 1, 0, 0, 0, 0, 0)], "커널을 받지 못한 서버는 재부팅을 모르는 서버로 세지 않는다"
 
 
 def test_events_are_those_of_the_last_week(client, collect, clock):
