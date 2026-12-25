@@ -37,16 +37,19 @@ export function UserList({ initialRows, initial }) {
     setCriteria(next);
     replaceQuery("#/users", { ...next, q: next.q.trim() });
   }
-  // 바꾼 것은 이미 저장됐다. 임시 비밀번호를 보여 주는 창은 이 답을 기다리지 않고, 목록을 읽지 못해도 저장의 실패로 보이지 않게 한다.
-  async function finish(notice) {
-    notify(notice);
+  async function reread(notice = "") {
     try { setRows(await loadUserList()); }
-    catch (failure) { notify(`${notice} 목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"); }
+    catch (failure) { notify(`${notice}목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"); }
+  }
+  // 바꾼 것은 이미 저장됐다. 임시 비밀번호를 보여 주는 창은 이 답을 기다리지 않고, 목록을 읽지 못해도 저장의 실패로 보이지 않게 한다.
+  function finish(notice) {
+    notify(notice);
+    return reread(`${notice} `);
   }
   const send = (method, path, body) => api(`/v1/users${path}`, { method, ...(body && { body: JSON.stringify(body) }) });
 
   function open(Dialog, opener, props) {
-    showDialog(<Dialog opener={opener} onClose={closeDialog} {...props} />);
+    showDialog(<Dialog opener={opener} onClose={closeDialog} reread={reread} {...props} />);
   }
   function create(opener) {
     let created;
