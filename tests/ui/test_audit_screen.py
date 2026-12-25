@@ -204,13 +204,15 @@ def test_a_summary_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server
 
 
 def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page):
-    """새 서버가 더한 동작·대상·항목과, 객체의 기본 속성과 이름이 같은 태그."""
+    """새 서버가 더한 동작·대상·항목·값과, 객체의 기본 속성과 이름이 같은 태그."""
     server.write(AuditedChange("backup.restore", "backup", "b-1", None, {"snapshot": "2026-12", "constructor": {"nested": True}}), actor=Actor("robot", None, "미래"))
-    server.write(AuditedChange("host.tags", "host", "proto-01", {"constructor": "a"}, {"toString": "b"}))
+    server.write(AuditedChange("host.tags", "host", "proto-01", {"constructor": "a"}, {"toString": "b"}),
+                 AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0003 dpkg/bash/amd64", {"match_source": "osv"}, {"match_source": "ghsa"}))
     page = make_page()
     row = shown(page, server.base, "backup", "b-1")
     for words in ("알 수 없음(backup.restore)", "알 수 없음(backup)", "알 수 없음(robot)", "알 수 없음(snapshot)2026-12", '{"nested":true}'):
         expect(row).to_contain_text(words)
+    expect(shown(page, server.base, "vulnerability", "CVE-2026-0003 dpkg/bash/amd64")).to_contain_text("판정한 쪽OSV → ghsa")
     tags = shown(page, server.base, "host", "proto-01")
     expect(tags).to_contain_text("constructora → 없음")
     expect(tags).to_contain_text("toString없음 → b")

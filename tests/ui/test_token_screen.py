@@ -125,7 +125,7 @@ def test_each_row_says_whose_token_it_is_and_whether_it_works(server, make_page)
     page = make_page()
     open_route(page, server.base, "#/tokens")
     enrolled = row_of(page, "web-01.example.com (자동 등록)")
-    for words in ("등록으로 받음", "만료 없음", "web-01.example.com", "방금 전", "유효"):
+    for words in ("등록으로 받음", "수집 전용", "만료 없음", "web-01.example.com", "방금 전", "유효"):
         expect(enrolled).to_contain_text(words)
     expect(enrolled.get_by_role("link", name="web-01.example.com", exact=True)).to_have_attribute("href", "#/hosts/web-01")
     installer = row_of(page, "10월 설치")
@@ -414,15 +414,15 @@ def test_a_token_someone_else_revoked_meanwhile_is_not_an_error(server, make_pag
     expect(dialog(page).get_by_role("checkbox")).to_have_count(0)                  # 등록한 서버가 없으면 함께 회수할지 묻지 않는다
     call(server.base, "/v1/tokens/revoke", method="POST", body={"ids": [token["id"]]})
     dialog(page).get_by_role("button", name="회수", exact=True).click()
-    expect(feedback(page)).to_contain_text("이미 회수된 토큰입니다.")
+    expect(feedback(page)).to_have_text(re.compile("^이미 회수된 토큰입니다."))          # '0개를 회수했습니다'라고 하지 않는다
     expect(row_of(page, "먼저 회수됨")).to_contain_text("회수됨")
 
 
-STOPS = {"programs": "이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.", "servers": "다시 등록할 때까지 수집 결과를 보내지 못합니다.",
+STOPS = {"installs": "더 이상 서버를 등록할 수 없습니다.", "programs": "이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.", "servers": "다시 등록할 때까지 수집 결과를 보내지 못합니다.",
          "nothing": "이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.", "for good": "회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다."}
 
 
-@pytest.mark.parametrize("name, expected", [("DB 서버", {"servers"}), ("옛 서버", {"nothing"}), ("키를 잃은 서버", {"nothing", "for good"}), ("개인 토큰", {"programs"})])
+@pytest.mark.parametrize("name, expected", [("DB 서버", {"servers"}), ("10월 설치", {"installs"}), ("옛 서버", {"nothing"}), ("키를 잃은 서버", {"nothing", "for good"}), ("개인 토큰", {"programs"})])
 def test_the_dialog_says_only_what_really_stops(server, make_page, name, expected):
     if name == "개인 토큰":
         server.issue(name, "read", user_id=call(server.base, "/v1/auth/me", sign_in(server.base, "tool-owner", "read"))["user_id"], expires_hours=1)
@@ -511,6 +511,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     expires = form.get_by_label("만료 기간")
     expect(expires.locator("option")).to_have_text(["1일", "7일", "30일", "직접 입력"])
     expect(expires).to_have_value("24")
+    expect(form).to_contain_text("에 만료됩니다.")
     assert_usable(page)
     form.get_by_role("button", name="토큰 발급").click()
     token = issued(page)
