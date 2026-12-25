@@ -58,7 +58,7 @@ export function UserList({ initialRows, initial }) {
       } });
   }
   function edit(user, opener) {
-    open(EditUserDialog, opener, { ...draftProps(`user:${user.id}`, { role: user.role, active: user.active }), user,
+    open(EditUserDialog, opener, { ...draftProps(`user:${user.id}`, {}), user,
       assignScope: (from) => assignScope(user, opener, from),
       submit: async (values) => {
         await send("PATCH", `/${enc(user.id)}`, values);
