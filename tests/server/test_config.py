@@ -105,12 +105,25 @@ def test_db_password_is_inserted_without_escaping_rules():
     assert "p@ss" not in repr(c), "설정 객체를 로그에 남겨도 비밀이 나오지 않는다"
 
 
-def test_db_url_that_would_put_part_of_the_password_in_the_host_name_is_refused():
-    """`@` 뒤의 비밀번호가 호스트 이름이 되고, 접속 오류가 그 이름을 로그에 적는다."""
+@pytest.mark.parametrize("password", ["first@second", "first@second/third", "first@second?third", "first@second:third", "first@[second]third"])
+def test_db_url_that_would_put_part_of_the_password_in_the_host_name_is_refused(password):
+    """`@` 뒤의 비밀번호가 호스트나 DB 의 이름이 되고, 접속 오류가 그 이름을 로그에 적는다."""
     with pytest.raises(ConfigError, match="SWINV_DB_PASSWORD") as caught:
-        ServerConfig.from_env({**BASE, "SWINV_DB_URL": "postgresql+psycopg://swinv:first@second@db:5432/swinv"})
-    assert "first" not in str(caught.value) and "second" not in str(caught.value)
-    ServerConfig.from_env({**BASE, "SWINV_DB_URL": "postgresql+psycopg://swinv:first%40second@db:5432/swinv"})
+        ServerConfig.from_env({**BASE, "SWINV_DB_URL": f"postgresql+psycopg://swinv:{password}@db:5432/swinv"})
+    assert not [part for part in ("first", "second", "third") if part in str(caught.value)]
+
+
+def test_db_url_with_an_at_sign_elsewhere_is_accepted():
+    for url in ("postgresql+psycopg://swinv:first%40second@db:5432/swinv", "postgresql+psycopg://swinv@corp:first@db:5432/swinv",
+                "sqlite:////srv/team@corp/v1@2026/swinv.db"):
+        assert ServerConfig.from_env({**BASE, "SWINV_DB_URL": url}).db_url == url
+
+
+def test_malformed_db_url_is_reported_without_its_password():
+    """호스트를 빠뜨리면 비밀번호가 포트의 자리에 온다."""
+    with pytest.raises(ConfigError, match="SWINV_DB_URL: SQLAlchemy 주소 형식이 아닙니다") as caught:
+        ServerConfig.from_env({**BASE, "SWINV_DB_URL": "postgresql+psycopg://swinv:first"})
+    assert "first" not in str(caught.value)
 
 
 def test_secrets_never_appear_in_repr():
