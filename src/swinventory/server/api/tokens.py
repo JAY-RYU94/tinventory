@@ -53,7 +53,8 @@ def _shown(row: dict[str, Any]) -> dict[str, Any]:
     return {**{key: row[key] for key in _SHOWN}, "notice": _REQUESTER_TOKEN if row["role"] == "request" else None}
 
 
-def build_router(accounts: Accounts, directory: TokenDirectory, access: Access) -> APIRouter:
+def build_router(accounts: Accounts, directory: TokenDirectory, access: Access, scoped_required: bool) -> APIRouter:
+    """scoped_required 이면 호스트에 고정한 토큰의 수집만 받는다. 아니면 등록 토큰을 회수할 때 그것으로 수집하던 서버도 멈춘다."""
     router = APIRouter(prefix="/v1")
     admin = [Depends(access.admin)]
 
@@ -68,7 +69,8 @@ def build_router(accounts: Accounts, directory: TokenDirectory, access: Access) 
         found = directory.find(q=q, role=role, status=status, alert=alert, host_id=host_id, enrolled_with=enrolled_with,
                                sort=sort, descending=direction == "desc")
         start = (page - 1) * page_size
-        return {"items": [_shown(row) for row in found[start:start + page_size]], "total": len(found), "page": page, "page_size": page_size}
+        return {"items": [_shown(row) for row in found[start:start + page_size]], "total": len(found), "page": page, "page_size": page_size,
+                "scoped_required": scoped_required}
 
     @router.post("/tokens", status_code=201)
     def new_token(body: NewToken, authorization: str | None = Header(None), caller: Caller = Depends(access.admin),

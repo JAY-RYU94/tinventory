@@ -53,8 +53,8 @@ const columns = ({ picked, pick, revoke }) => [
 const sorting = columns({});
 
 async function load(criteria) {
-  const { items, total, page } = await api(`/v1/tokens?${queryOf({ ...criteria, page_size: PAGE_SIZE })}`);
-  return { rows: items, total, page };
+  const { items, total, page, scoped_required: scopedRequired } = await api(`/v1/tokens?${queryOf({ ...criteria, page_size: PAGE_SIZE })}`);
+  return { rows: items, total, page, scopedRequired };
 }
 const replace = (criteria) => replaceQuery(base, { ...criteria, page: criteria.page > 1 && criteria.page });
 
@@ -82,6 +82,7 @@ const EnrolledTogether = ({ enrolledWith, revokeAll }) => <div className="notice
 </div>;
 
 function TokenList({ initial, initialResult }) {
+  const { scopedRequired } = initialResult;
   const [picked, setPicked] = useState(() => new Map());
   function pick(tokens, on) {
     const next = new Map(picked);
@@ -98,13 +99,14 @@ function TokenList({ initial, initialResult }) {
       : ![id, token.enrolled_with].includes(target.enrolled_with))));
     refresh();
   };
-  const revoke = (grid) => (tokens, opener) => showDialog(<RevokeDialog tokens={tokens} opener={opener} onClose={closeDialog} submit={revoking(grid)} />);
+  const revoke = (grid) => (tokens, opener) => showDialog(<RevokeDialog tokens={tokens} scopedRequired={scopedRequired} opener={opener}
+    onClose={closeDialog} submit={revoking(grid)} />);
   async function issue(opener, { refresh, notify }) {
     let users;
     try { users = await api("/v1/users"); }
     catch (failure) { notify(errMsg(failure, "사용자 목록을 불러오지 못했습니다"), "alert"); return; }
     if (!opener.isConnected) return;
-    showDialog(<IssueTokenDialog users={users} opener={opener} {...draftProps("new-token", NEW_TOKEN)} submit={async (values) => {
+    showDialog(<IssueTokenDialog users={users} scopedRequired={scopedRequired} opener={opener} {...draftProps("new-token", NEW_TOKEN)} submit={async (values) => {
       const issued = await api("/v1/tokens", { method: "POST", body: JSON.stringify(values) });
       refresh();
       return issued;
@@ -131,7 +133,8 @@ function TokenList({ initial, initialResult }) {
         rows.some((token) => token.previous_key) && PREVIOUS_KEY].filter(Boolean));
       return <>
         {criteria.enrolled_with && <EnrolledTogether enrolledWith={criteria.enrolled_with} revokeAll={(opener) =>
-          showDialog(<RevokeEnrolledDialog enrolledWith={criteria.enrolled_with} opener={opener} onClose={closeDialog} submit={revoking(grid)} />)} />}
+          showDialog(<RevokeEnrolledDialog enrolledWith={criteria.enrolled_with} scopedRequired={scopedRequired} opener={opener} onClose={closeDialog}
+            submit={revoking(grid)} />)} />}
         {advice.size > 0 && <div className="notice">{[...advice].map((text) => <p key={text}>{text}</p>)}</div>}
         <PickedTokens rows={rows} picked={picked} pick={pick} clear={() => setPicked(new Map())} revoke={revoke(grid)} />
       </>;
