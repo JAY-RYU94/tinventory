@@ -65,6 +65,13 @@ def test_only_addresses_that_reach_beyond_the_link_are_reported():
         ("br-ex", ("10.0.0.5/24", "fd00::2/64")), ("cilium_host", ()), ("usb0", ())]
 
 
+def test_an_address_that_is_not_ip_does_not_hide_the_other_devices():
+    """ip 는 IPv4 도 IPv6 도 아닌 주소(MCTP 를 쓰는 관리 버스 등)를 ??? 로 적는다."""
+    output = json.dumps([{"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",
+                          "addr_info": [{"local": local, "prefixlen": length, "scope": "global"}]} for name, local, length in (("mctpi2c1", "???", 0), ("eth0", "10.0.0.5", 24))])
+    assert ("eth0", ("10.0.0.5/24",)) in [(i.name, i.addresses) for i in ip_collector(output).collect().value]
+
+
 def test_tunnel_pseudo_devices_without_mac_or_address_are_dropped_and_non_mac_is_never_a_mac():
     value = ip_collector().collect().value
     assert {i.name for i in value} == {"docker0", "eth0", "eth1", "wg0"}      # gre0·ip6tnl0·gretap0 은 식별 정보가 없다
