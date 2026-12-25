@@ -5,10 +5,8 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.server.ai.facts import build_facts
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.netview import is_internal
-from swinventory.server.policy import KernelPolicy
 from tests.server.conftest import T0, iface, make_snapshot
 
 ING, RD, AD = ({"Authorization": f"Bearer {token}"} for token in ("ing", "rd", "adm"))
@@ -63,12 +61,11 @@ def docker_hosts(client):
     return client
 
 
-def test_only_addresses_seen_from_outside_can_conflict(docker_hosts, repo, clock):
+def test_only_addresses_seen_from_outside_can_conflict(docker_hosts):
     assert [(row["ip"], sorted(host["hostname"] for host in row["hosts"])) for row in get(docker_hosts, "/v1/network/ip-conflicts")] == [
         ("192.168.10.5", ["api", "web"])]
     assert get(docker_hosts, "/v1/overview")["ip_conflict_count"] == 1
-    network = build_facts(repo, KernelPolicy(), now=clock(), stale_after_hours=72)["network"]
-    assert network["ip_conflict_count"] == 1 and "172.17.0.1" not in str(network)
+    assert [row["ip"] for row in get(docker_hosts, "/v1/reports/facts")["ip_conflicts"]["items"]] == ["192.168.10.5"]
     assert {row["ip"] for row in get(docker_hosts, "/v1/network/ips?conflicts=true")} == {"192.168.10.5"}
 
 

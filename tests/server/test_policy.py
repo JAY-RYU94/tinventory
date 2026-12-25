@@ -227,8 +227,8 @@ def test_every_screen_and_export_gives_the_same_judgement(fleet):
 
     below = [host_id for host_id, judged in want.items() if judged[-1] is False]
     overview, facts = fleet.get("/v1/overview", headers=RD).json(), fleet.get("/v1/reports/facts", headers=RD).json()
-    assert overview["noncompliant_count"] == facts["kernel_policy"]["noncompliant_count"] == len(below)
-    assert sorted((h["hostname"], h["min_kernel"]) for h in facts["noncompliant_hosts"]) == sorted((host_id, want[host_id][1]) for host_id in below)
+    assert overview["noncompliant_count"] == facts["noncompliant_hosts"]["count"] == len(below)
+    assert sorted((h["hostname"], h["min_kernel"]) for h in facts["noncompliant_hosts"]["items"]) == sorted((host_id, want[host_id][1]) for host_id in below)
 
 
 @pytest.mark.parametrize("compliant, count, expected", [

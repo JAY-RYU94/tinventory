@@ -19,12 +19,12 @@ def build_router(repo: InventoryRepository, access: Access, service: ReportServi
 
     @router.get("/facts", dependencies=read)
     def facts() -> dict:
-        """AI 에 넘기는 집계 그대로. AI 설정 없이도 볼 수 있다(리포트 근거 확인용)."""
+        """리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다. AI 설정 없이도 볼 수 있다."""
         return service.facts()
 
     @router.post("", dependencies=admin)
     def generate(record: Recorder = Depends(access.audited)) -> dict:
-        """집계(facts)를 LLM 에 보내 종합 분석 리포트를 만들고 저장한다. 동기 호출(수십 초 걸릴 수 있음)."""
+        """조치할 항목을 AI 에 보내 리포트를 만들고 저장한다. 판정하지 못한 부분은 서버가 리포트 끝에 적는다. 동기 호출(수십 초 걸릴 수 있음)."""
         try:
             return service.generate(record)
         except AiNotConfigured as exc:

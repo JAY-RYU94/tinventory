@@ -78,8 +78,8 @@ class HostRepository(ABC):
                      since: str | None = None, *, until: str | None = None, host_ids: Collection[str] | None = None) -> int: ...
 
     @abstractmethod
-    def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:
-        """버전이 min_versions 개 이상으로 갈라진 패키지(파편화). 많이 갈라진 순."""
+    def package_version_spread(self, min_versions: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        """버전이 min_versions 개 이상으로 갈라진 패키지의 전체 수와, 많이 갈라진 순으로 limit 개(source, name, version_count, host_count)."""
 
     @abstractmethod
     def count_events_by_type(self, since: str) -> dict[str, int]: ...

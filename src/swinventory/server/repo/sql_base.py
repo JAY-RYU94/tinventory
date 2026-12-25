@@ -67,6 +67,15 @@ class SqlMethods(ABC):
             yield conn
 
     @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        with self._snapshot() as conn:
+            token = self._tx.set(conn)
+            try:
+                yield
+            finally:
+                self._tx.reset(token)
+
+    @contextmanager
     def without_time_limit(self) -> Iterator[None]:
         token = self._unlimited.set(True)
         try:

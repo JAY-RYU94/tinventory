@@ -55,6 +55,11 @@ def configure(client, **override):
     return r.json()
 
 
+def answer_of(report: dict) -> str:
+    """리포트에서 AI 가 쓴 부분. 판정하지 못한 부분은 서버가 그 뒤에 적는다."""
+    return report["markdown"].partition("\n\n## 판정하지 못했거나")[0]
+
+
 def completion(text="## 1. 핵심 요약\n\n- `web01` 의 수집 오류를 확인하세요.", **choice) -> dict:
     """완성된 답. choice 로 finish_reason 이나 message 를 바꾼다."""
     return {"model": "gpt-oss", "usage": {"prompt_tokens": 5, "completion_tokens": 7},

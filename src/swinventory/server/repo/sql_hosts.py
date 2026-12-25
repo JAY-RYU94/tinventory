@@ -282,14 +282,16 @@ class SqlHostMethods(SqlMethods, HostRepository):
         with self._conn() as c:
             return int(c.execute(stmt).scalar_one())
 
-    def package_version_spread(self, min_versions: int = 3, limit: int = 20) -> list[dict[str, Any]]:
+    def package_version_spread(self, min_versions: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         p = S.installed_packages
         version_count = func.count(distinct(p.c.version))
-        stmt = (select(p.c.source, p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"))
+        stmt = (select(p.c.source, p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"),
+                       func.count().over().label("total"))
                 .group_by(p.c.source, p.c.name).having(version_count >= min_versions)
                 .order_by(version_count.desc(), p.c.name, p.c.source).limit(limit))
         with self._conn() as c:
-            return [dict(r) for r in c.execute(stmt).mappings()]
+            rows = c.execute(stmt).all()
+        return rows[0].total if rows else 0, [dict(zip(("source", "name", "version_count", "host_count"), row)) for row in rows]
 
     def count_events_by_type(self, since: str) -> dict[str, int]:
         e = S.change_events
