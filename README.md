@@ -750,7 +750,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   | 알림으로 걸 만한 것 | 뜻 |
   |---|---|
   | `swinventory_hosts_stale > 0` | 수집이 끊긴 서버 |
-  | `swinventory_refused_agents > 0` | 토큰이 틀리거나 회수돼 거절당하는 에이전트 |
+  | `swinventory_refused_agents > 0` | 수집을 거절당하는 에이전트(틀리거나 회수된 토큰, 상한보다 큰 본문 등). 이유는 관리자가 개요의 **수집 거절**에서 본다 |
   | `swinventory_hosts_identity_conflict > 0` , `swinventory_hosts_clock_skewed > 0` | 같은 식별자로 서로의 값을 덮어쓰는 서버, 시계가 어긋난 서버 |
   | `swinventory_tokens_expiring + swinventory_tokens_expired > 0` | 7일 안에 만료되거나 이미 만료된 토큰 |
   | `swinventory_job_problem == 1` , `swinventory_feed_problem == 1` | 멈춘 예약 작업, 오래된 취약점 자료 |
