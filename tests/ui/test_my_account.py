@@ -74,6 +74,23 @@ def test_changing_my_password_keeps_this_browser_and_ends_the_rest(server, make_
     assert page.problems == []
 
 
+def test_the_screen_promises_only_this_tab(server, make_page):
+    """로그인은 탭마다 따로다. 같은 브라우저의 다른 탭도 끊긴다."""
+    page = make_page(token=sign_in(server.base, "two-tabs", "read"))
+    open_account(page, server)
+    expect(section(page, "다중 인증")).to_contain_text("켜면 이 탭을 뺀 다른 로그인은 모두 끝납니다.")
+    passwords = section(page, "내 비밀번호 변경")
+    expect(passwords).to_contain_text("이 탭에서는 이어서 쓸 수 있습니다.")
+    other = page.context.new_page()
+    open_route(other, server.base, "#/hosts")
+    passwords.get_by_label("현재 비밀번호").fill(PASSWORD)
+    passwords.get_by_label("새 비밀번호", exact=True).fill(NEW)
+    passwords.get_by_role("button", name="비밀번호 변경").click()
+    expect(notice(page)).to_contain_text("비밀번호를 바꿨습니다.")
+    other.get_by_role("link", name="커널", exact=True).click()
+    expect(other.get_by_role("button", name="로그인", exact=True)).to_be_visible()
+
+
 def test_the_password_rules_do_not_forbid_what_the_server_takes(server, make_page):
     """흔한 말도 나머지가 충분하면 받는다. 거절하는 것은 흔한 말이나 이어지는 숫자로만 된 것이다."""
     page = make_page(token=sign_in(server.base, "word-lover", "read"))
@@ -288,6 +305,26 @@ def test_a_lost_answer_does_not_leave_the_person_stuck(server, make_page):
     page.keyboard.press("Enter")
     expect(notice(page)).to_contain_text("다중 인증이 이미 켜져 있습니다.")
     expect(mfa).to_contain_text("켜져 있습니다. 로그인할 때")
+
+
+def test_a_lost_answer_to_turning_it_off_does_not_leave_it_shown_as_on(server, make_page):
+    """다른 탭에서 먼저 껐을 때도 같은 답이 온다. 켜져 있다고 남으면 비밀번호만으로 로그인되는 것을 모른다."""
+    page = make_page(token=sign_in(server.base, "unprotected", "read"))
+    open_account(page, server)
+    mfa = section(page, "다중 인증")
+    mfa.get_by_role("button", name="다중 인증 켜기").click()
+    _, codes = turn_on_mfa(page)
+    keep_recovery_codes(page)
+    mfa.get_by_role("button", name="다중 인증 끄기").click()
+    page.route("**/v1/auth/mfa/disable", lambda route: (route.fetch(), route.abort()))
+    mfa.get_by_label("현재 비밀번호").fill(PASSWORD)
+    mfa.get_by_label("인증 코드").fill(codes[0])
+    page.keyboard.press("Enter")
+    expect(mfa.get_by_role("alert")).to_have_text("서버에 연결할 수 없습니다(잠시 후 다시 시도).")
+    page.unroute("**/v1/auth/mfa/disable")
+    page.keyboard.press("Enter")
+    expect(notice(page)).to_contain_text("다중 인증이 켜져 있지 않습니다.")
+    expect(mfa).to_contain_text("꺼져 있습니다.")
 
 
 def test_a_change_that_was_made_is_not_shown_as_failed_when_the_screen_cannot_be_read_again(server, make_page):

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MfaOffForm, MfaSetup, PasswordForm } from "./account-security";
+import { MfaOffForm, MfaSetup, PasswordForm, whenStale } from "./account-security";
 import { useFeedback } from "./form-controls";
 import { badge, roleLabel } from "./labels";
 import { enc } from "./navigation";
@@ -25,10 +25,10 @@ function Mfa({ username, state, refresh }) {
     wasOpen.current = !!turning;
   }, [turning]);
   const finish = async (notice) => { await refresh(notice); close(); };
-  if (turning === "off") return <MfaOffForm className="form" onCancel={close} turnOff={async (answers) => {
+  if (turning === "off") return <MfaOffForm className="form" onCancel={close} turnOff={whenStale(async (answers) => {
     await api("/v1/auth/mfa/disable", { method: "POST", body: JSON.stringify(answers) });
     await finish("다중 인증을 껐습니다.");
-  }} />;
+  }, finish)} />;
   if (turning === "on") return <MfaSetup className="form" autoFocus username={username} onCancel={close}
     onDone={(notice) => finish(typeof notice === "string" ? notice : "다중 인증을 켰습니다.")} />;
   const left = state.recovery_codes_left;
@@ -41,7 +41,7 @@ function Mfa({ username, state, refresh }) {
         : "휴대전화를 바꾸거나 복구 코드를 새로 받으려면 껐다가 다시 켜세요."}</p>
     </> : <>
       <p>꺼져 있습니다. 켜면 비밀번호를 아는 사람도 내 휴대전화의 인증 앱 없이는 로그인할 수 없습니다.</p>
-      <p className="hint">켜면 이 브라우저를 뺀 다른 곳의 로그인은 끝납니다.</p>
+      <p className="hint">켜면 이 탭을 뺀 다른 로그인은 모두 끝납니다.</p>
     </>}
     <button type="button" ref={opener} onClick={() => setTurning(state.enabled ? "off" : "on")}>{state.enabled ? "다중 인증 끄기" : "다중 인증 켜기"}</button>
   </>;
@@ -99,7 +99,7 @@ export function MyAccount({ initial }) {
   return <div className="my-account">
     {heading}
     <section className="panel" aria-labelledby="my-password"><h2 id="my-password">내 비밀번호 변경</h2>
-      <p className="hint">바꾸면 다른 곳의 로그인과 이 계정으로 발급한 API 토큰을 더는 쓸 수 없습니다. 이 브라우저에서는 이어서 쓸 수 있습니다.</p>
+      <p className="hint">바꾸면 다른 곳의 로그인과 이 계정으로 발급한 API 토큰을 더는 쓸 수 없습니다. 이 탭에서는 이어서 쓸 수 있습니다.</p>
       <PasswordForm className="form" change={async (passwords) => {
         await changePassword(passwords);
         await refresh("비밀번호를 바꿨습니다. 다른 곳의 로그인은 모두 끝났습니다.");
