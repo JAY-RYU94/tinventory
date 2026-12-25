@@ -107,8 +107,8 @@ class _Agent:
         transport = self._server_transport() if self.cfg.server_url else JsonFileTransport(self.cfg.json_dir)
         snapshot = self._snapshot()
         delivered = transport.send(snapshot) is SendOutcome.SENT
-        log.info("스냅샷 %s (host=%s, packages=%d, errors=%d)", "전송 완료" if delivered else "스풀에 보관",
-                 snapshot.host_id, len(snapshot.packages), len(snapshot.errors))
+        result = "스풀에 보관" if not delivered else "전송 완료" if self.cfg.server_url else "파일로 저장"
+        log.info("스냅샷 %s (host=%s, packages=%d, errors=%d)", result, snapshot.host_id, len(snapshot.packages), len(snapshot.errors))
         return EXIT_OK if delivered or not require_delivery else EXIT_UNDELIVERED
 
     def flush(self) -> int:

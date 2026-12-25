@@ -179,6 +179,8 @@ public class CliTests : IDisposable
         Assert.Equal(0, _host.Run("collect", "--config", cfg, "--json-dir", target));
         Assert.Single(Directory.GetFiles(target));
         Assert.Empty(http.Requests);
+        Assert.Contains("스냅샷 파일로 저장", _host.Err);
+        Assert.DoesNotContain("전송", _host.Err);
         Assert.Equal(2, _host.Run("collect", "--json-dir", target, "--server-url", "https://inv.example.com"));
         Assert.Contains("명령줄에서 server_url 과 json_dir 를 함께 정할 수 없습니다", _host.Err);
         Assert.Equal(1, _host.Run("collect", "--json-dir", _host.Write("file", "")));   // 폴더를 만들 수 없는 위치
