@@ -172,7 +172,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
     } else if (event.key === "End") {
       event.preventDefault();
       setActiveIndex(enabled.length - 1);
-    } else if (event.key === "Enter" && activeOption) {
+    } else if (event.key === "Enter" && activeOption && !event.nativeEvent.isComposing) {
       event.preventDefault();
       choose(activeOption.option);
     } else if (event.key === "Escape") {
