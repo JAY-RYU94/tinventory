@@ -1,4 +1,5 @@
 import { hostLink } from "./cells";
+import { number } from "./labels";
 import { hashOf } from "./navigation";
 import { stamp, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
@@ -22,7 +23,7 @@ const columns = [
   { title: "이유", cls: "refusal-text", sort: (row) => row.reason, render: (row) => <>{row.reason}{row.token_name && <div className="cell-note">
     {row.token_id ? <a href={hashOf("#/tokens", { q: row.token_name })}>{row.token_name}</a> : row.token_name}</div>}</> },
   { title: "할 일", cls: "refusal-text", render: remedyOf },
-  { title: "횟수", align: "right", desc: true, sort: (row) => row.count, render: (row) => row.count.toLocaleString("ko-KR") },
+  { title: "횟수", align: "right", desc: true, sort: (row) => row.count, render: (row) => number(row.count) },
   { title: "처음", nowrap: true, desc: true, sort: (row) => stamp(row.first_at), render: (row) => timeEl(row.first_at) },
   { title: "마지막", nowrap: true, desc: true, sort: (row) => stamp(row.last_at), render: (row) => timeEl(row.last_at) },
 ];

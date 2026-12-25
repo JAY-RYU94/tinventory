@@ -82,6 +82,15 @@ def test_secrets_inside_error_text_are_masked(text, shown):
     assert LineFormatter().format(record("%s", text)).endswith(f"swinventory.x {shown}")
 
 
+@pytest.mark.parametrize("part", ["://a:", "eyJ-", "eyJa.", "a.b.", "bearer ", "basic", "password= ", "secret'", "api_key"])
+def test_long_address_does_not_hold_up_the_server(part):
+    """접근 로그는 이벤트 루프에서 쓴다. 토큰 없이 보낸 주소 하나가 오래 걸리면 그동안 모든 요청이 멈춘다."""
+    longest = record("GET /%s 404", part * (64_000 // len(part)))
+    started = time.process_time()
+    LineFormatter().format(longest)
+    assert time.process_time() - started < 0.5
+
+
 # --- 접근 로그 ------------------------------------------------------------------
 
 def without_time(line: str) -> str:

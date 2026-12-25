@@ -76,7 +76,7 @@ export function vulnerabilityColumns(detailHref, { expandable = false, oneHost =
 export const installationAsset = (row) => (row.asset_id ? assetLink(`#/assets/${row.asset_id}`, row.asset_no) : <span className="muted">미등록</span>);
 
 // 같은 값의 설치 행을 묶는다: fields 의 값, 그 행들(rows), 호스트 수(hosts)
-function grouped(rows, fields) {
+export function grouped(rows, fields) {
   const groups = new Map();
   for (const row of rows) {
     const key = JSON.stringify(fields.map((field) => row[field]));

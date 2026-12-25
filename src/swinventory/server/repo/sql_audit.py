@@ -2,14 +2,43 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from typing import Any, Sequence
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import ColumnElement, Connection, String, and_, cast, func, insert, or_, select
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import escape_like
+from swinventory.server.repo.sql_query import escape_like, one_of
+
+_PRODUCT, _BATCH = S.software_requests.c, S.software_request_batches.c
+# 번호만으로는 알아볼 수 없는 대상의 번호와 이름. 신청 묶음은 어느 서버에 대한 것인지로 알아본다.
+_NAMES: dict[str, tuple[ColumnElement[str], ColumnElement[str]]] = {
+    "user": (S.users.c.id, S.users.c.username),
+    "token": (S.access_tokens.c.id, S.access_tokens.c.name),
+    "host": (S.hosts.c.host_id, S.hosts.c.hostname),
+    "asset": (cast(S.assets.c.id, String), S.assets.c.asset_no),
+    "software_request": (cast(_PRODUCT.id, String), _PRODUCT.name + " " + _PRODUCT.version),
+    "software_request_batch": (cast(_BATCH.id, String), select(S.hosts.c.hostname).where(S.hosts.c.host_id == _BATCH.host_id).scalar_subquery()),
+}
+
+
+def _mentions(text: str) -> ColumnElement[bool]:
+    """대상의 번호나 지금 이름, 남겨 둔 값에 이 글자가 있는가(대소문자 무시)."""
+    t = S.audit_log.c
+    has = lambda column, q: func.lower(column).like(f"%{escape_like(q.lower())}%", escape="\\")  # noqa: E731
+    return or_(has(t.target_id, text), has(t.detail, json.dumps(text, ensure_ascii=False)[1:-1]),    # detail 은 JSON 이라 따옴표와 역슬래시의 표기가 다르다
+               *(and_(t.target_type == kind, t.target_id.in_(select(number).where(has(name, text)))) for kind, (number, name) in _NAMES.items()))
+
+
+def _target_names(conn: Connection, entries: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+    targets = defaultdict(set)
+    for entry in entries:
+        targets[entry["target_type"]].add(entry["target_id"])
+    return {(kind, target): name for kind, (number, shown) in _NAMES.items() if kind in targets
+            for target, name in conn.execute(select(number, shown).where(one_of(number, targets[kind])))}
 
 
 class SqlAuditMethods(SqlMethods, AuditRepository):
@@ -17,15 +46,17 @@ class SqlAuditMethods(SqlMethods, AuditRepository):
         with self._conn(write=True) as c:
             c.execute(insert(S.audit_log), entries)
 
-    def list_audit(self, *, actor: str | None = None, action: str | None = None, target_type: str | None = None,
+    def list_audit(self, *, q: str | None = None, actor: str | None = None, action: str | None = None, target_type: str | None = None,
                    target_id: str | None = None, since: str | None = None, until: str | None = None,
                    offset: int = 0, limit: int | None = 100) -> tuple[int, list[dict[str, Any]]]:
         t = S.audit_log
         where = []
+        if q:
+            where.append(_mentions(q))
         if actor:
             where.append(func.lower(t.c.actor_name).like(f"%{escape_like(actor.lower())}%", escape="\\"))
         if action:
-            where.append(t.c.action.like(f"{escape_like(action)}%", escape="\\"))
+            where.append(t.c.action.like(f"{escape_like(action)}%", escape="\\") if action.endswith(".") else t.c.action == action)
         if target_type:
             where.append(t.c.target_type == target_type)
         if target_id:
@@ -34,7 +65,8 @@ class SqlAuditMethods(SqlMethods, AuditRepository):
             where.append(t.c.occurred_at >= since)
         if until:
             where.append(t.c.occurred_at < until)
-        with self._conn() as c:
+        with self._snapshot() as c:
             total = c.execute(select(func.count()).select_from(t).where(*where)).scalar_one()
-            rows = c.execute(select(t).where(*where).order_by(t.c.id.desc()).offset(offset).limit(limit)).mappings()
-            return total, [{**row, "detail": json.loads(row["detail"])} for row in rows]
+            rows = c.execute(select(t).where(*where).order_by(t.c.id.desc()).offset(offset).limit(limit)).mappings().all()
+            names = _target_names(c, rows)
+        return total, [{**row, "detail": json.loads(row["detail"]), "target_name": names.get((row["target_type"], row["target_id"]))} for row in rows]

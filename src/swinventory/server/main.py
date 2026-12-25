@@ -39,7 +39,7 @@ def schedules(config: ServerConfig, repo: InventoryRepository, clock: Callable[[
     """운영자가 켠 예약 실행. 아무것도 적지 않으면 지우지도 내려받지도 않는다."""
     planned = []
     if keep := config.retention():
-        planned.append(Schedule(PruneJob(repo, clock, keep), timedelta(days=1)))
+        planned.append(Schedule(PruneJob(repo, clock, keep, unattended=True), timedelta(days=1)))
     if config.feed_sync_hours:
         planned.append(Schedule(feed_sync, timedelta(hours=config.feed_sync_hours)))
     return planned

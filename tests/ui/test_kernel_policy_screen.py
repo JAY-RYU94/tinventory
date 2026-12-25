@@ -92,6 +92,13 @@ def test_generations_of_one_family_get_their_own_minimum(fleet, settings):
     assert page.problems == []
 
 
+def test_large_counts_are_grouped_by_thousands(settings):
+    page = settings(("rhel", "5.14.0-427"))
+    page.route("**/v1/overview", lambda route: route.fulfill(json={**route.fetch().json(), "noncompliant_count": 12345, "kernel_unjudged_count": 6789}))
+    save(page)
+    expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_have_text("저장했습니다. 하한선 미달 12,345대, 판정하지 않은 호스트 6,789대")
+
+
 def test_saved_rules_are_shown_as_they_were_saved(fleet, settings):
     page = settings(("ubuntu:22.04", "5.15.0-100"), ("windows:2012r2", "6.3.9600.21972"), ("rocky", "5.14.0-427"), ("*", "4.18"))
     assert rows(page) == [("ubuntu", "22.04", "5.15.0-100"), ("windows", "2012r2", "6.3.9600.21972"), ("rocky", "", "5.14.0-427"), ("*", "", "4.18")]

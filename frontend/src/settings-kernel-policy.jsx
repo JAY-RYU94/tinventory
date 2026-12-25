@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { FormMessage } from "./form-controls";
+import { number } from "./labels";
 import { adminOnlyReason, errMsg } from "./session";
 
 const MAX_RULES = 100;
@@ -57,8 +58,8 @@ function RuleRow({ row, place, error, autoFocus, disabled, title, change, remove
 function Outcome({ rules, counts }) {
   if (!rules.length) return "저장했습니다. 하한선이 해제됐습니다.";
   if (!counts) return "저장했습니다.";
-  return <>저장했습니다. 하한선 <a href="#/kernels?compliant=false">미달 {counts.noncompliant}대</a>
-    {counts.unjudged > 0 && <>, <a href="#/kernels?compliant=unknown">판정하지 않은 호스트 {counts.unjudged}대</a></>}</>;
+  return <>저장했습니다. 하한선 <a href="#/kernels?compliant=false">미달 {number(counts.noncompliant)}대</a>
+    {counts.unjudged > 0 && <>, <a href="#/kernels?compliant=unknown">판정하지 않은 호스트 {number(counts.unjudged)}대</a></>}</>;
 }
 
 export function KernelPolicy({ initial, save }) {

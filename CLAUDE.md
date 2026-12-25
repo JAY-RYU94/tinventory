@@ -42,7 +42,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 5. **에이전트는 root/SYSTEM 없이 읽기 전용.** 스풀 기본 경로는 사용자 영역, 파일 0600. 레지스트리는 `KEY_READ`. `Win32_Product`(WMI) 사용 금지.
 6. **서버 토큰 비교는 `hmac.compare_digest`**, 모든 후보와 비교(조기 종료 금지). 토큰·Authorization 헤더를 에러·로그에 싣지 않는다.
    에이전트가 밖으로 내는 문자열은 자르기 **전에** 가리고(`agent/masking.py:TokenMask`), 로그는 `MaskingFormatter` 가 마지막에 한 번 더 가린다. 토큰은 어디서 오든 `config.parse_token` 하나로 검사한다.
-7. **전송 오류 분류**: 400/413/422 는 영구 거절(보관하지 않고, 스풀에 있던 것은 격리). 401/403 은 보관하고 종료 코드 6. 5xx 는 보관하고 항목마다 횟수를 센다. 404/408/409/429/3xx/네트워크는 보관하고 다시 보낸다. 리다이렉트는 따라가지 않는다(토큰 유출 방지).
+7. **전송 오류 분류**: 413/422 와 서버가 이유(JSON 의 `detail`)를 적은 400 은 영구 거절(보관하지 않고, 스풀에 있던 것은 격리). 그 밖의 400 은 앞의 프록시가 준 것이라(만료된 클라이언트 인증서에 nginx 가 준다) 보관하고 다시 보낸다. 200 이라도 `status` 가 없으면 전송된 것이 아니다(로그인·차단 안내). 401/403 은 보관하고 종료 코드 6. 5xx 는 보관하고 항목마다 횟수를 센다. 404/408/409/429/3xx/네트워크는 보관하고 다시 보낸다. 리다이렉트는 따라가지 않는다(토큰 유출 방지).
    5xx 를 받은 앞의 항목은 **뒤의 것이 실제로 성공했을 때만** 격리한다. 데이터가 원인인 서버 오류는 5xx 가 아니라 422 여야 그 항목만 바로 격리된다.
 8. **스풀 순서**: 스풀이 비워지지 않았으면 현재 스냅샷은 항상 맨 뒤. 재전송은 오래된 순. 예외는 스풀이 고장 났을 때뿐이다(순서보다 전달이 먼저다).
 9. `server_url` 은 https 만(개발용 `allow_insecure_http`). 토큰 또는 관리자 계정 없이 서버를 띄우지 않는다.
@@ -97,7 +97,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
   - 신형 모델은 `max_tokens` 를 거부하고 `max_completion_tokens` 를 요구하는 경우가 있어 400 응답 시 1회 자동 전환한다. temperature 등 샘플링 파라미터는 보내지 않는다.
   - 리다이렉트는 따르지 않는다(Authorization 으로 비밀값이 유출된다). 오류 메시지·로그에 API 키·추가 헤더 값을 싣지 않는다. 제공자가 준 문구는 모두 `OpenAICompatClient._safe` 를 거쳐 비밀값의 조각(여덟 글자 이상)까지 가린다.
 - **입력 경계(PostgreSQL 때문에 존재)**: PG 텍스트 컬럼은 NUL(`\x00`)을 저장하지 못해 SQLite 에서 안 보이던 500 이 난다.
-  수집 문자열은 **제거하고 받는다**(거부하면 패키지명 하나가 호스트 전체의 수집을 막는다 — 제거는 길이 검증보다 먼저), 관리자 입력(태그·AI 설정)은 422, URL 의 `%00` 은 400(`RejectNulMiddleware`). UTF-8 로 쓸 수 없는 글자(짝 없는 대체 문자)가 든 본문은 수집만 고쳐 받고 나머지는 `BodyGateMiddleware` 가 422 로 거절한다.
+  수집 문자열은 **제거하고 받는다**(거부하면 패키지명 하나가 호스트 전체의 수집을 막는다 — 제거는 길이 검증보다 먼저), 관리자 입력(태그·AI 설정)은 422, URL 의 `%00` 과 경로의 줄바꿈은 400(`RejectNulMiddleware`. 옛 Starlette 의 라우터는 끝의 줄바꿈을 빼고 견줘 `/v1/ingest%0a` 가 본문 관문의 한도를 비켜 갔다). UTF-8 로 쓸 수 없는 글자(짝 없는 대체 문자)가 든 본문은 수집만 고쳐 받고 나머지는 `BodyGateMiddleware` 가 422 로 거절한다.
 - **취약점 자료**(`server/feeds/`): 외부 자료는 `BaseFeed`(받기 → 해석 → 저장 → 상태 기록)로만 받는다. 통신은 `JsonFetcher` 뒤에 두고 테스트는 `tests/server/feed_fakes.py` 의 대역을 쓴다. 실패는 `FeedError` 로 바꾼다: 문구는 화면에, `detail` 은 로그에. 어디에도 키를 싣지 않는다. 화면과 `sync-feeds` 명령은 `FeedSyncJob` 하나를 함께 쓴다.
   - NVD: 처음에는 전체, 그 뒤에는 수정 구간. 쪽과 이어받기 위치(`vulnerability_feed_status.data_version` 의 JSON)를 같은 트랜잭션에 저장하고 길이를 자르지 않는다. `totalResults` 가 줄면 그만큼 되돌아가 받는다.
   - KEV 는 `kev_entries` 만 바꾼다. 설명·수정일·링크는 NVD 자료가 아직 없는 CVE 에만 채운다(`fill_vulnerabilities`). 온전하지 않은 목록은 전체를 거절하고 있던 것을 쓴다.
@@ -113,6 +113,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **동시 적재**: 같은 스냅샷/호스트가 동시에 오면 유니크 위반 → `ConflictError` → 롤백 후 1회 재시도로 `duplicate` 에 수렴. PostgreSQL 경합 테스트가 이를 강제한다(SQLite 인메모리는 경합이 없어 못 잡는다).
 - **잠그는 순서**: 한 서버의 것을 바꾸는 트랜잭션(적재·태그·삭제·신청 접수·승인·요청 범위)은 다른 행보다 먼저 `_lock_hosts` 로 `hosts` 행을 잠근다. 순서가 다르면 서로 기다리다 교착에 빠진다. 트랜잭션을 여는 함수에는 `@retry_once_on(DeadlockError)` 를 붙인다.
 - **값이 많은 `IN`**: 수가 호스트 수를 따라가는 조건은 `sql_query.one_of` 를 쓴다. `in_()` 은 값마다 변수를 써서 서버가 많아지면 DB 의 변수 수 한도에 걸린다.
+- **조회 라우트**: 정수 매개변수는 `api/params.py:DbInt` 나 `ge`·`le` 로 범위를 두고 날짜는 `parse_time` 으로 읽는다(범위가 없으면 PostgreSQL 에서 500. `test_input_bounds.py` 가 막는다). 서버 수만큼 커지는 목록은 `JSONResponse` 로 바로 돌려준다. 그대로 돌려주면 FastAPI 가 이벤트 루프에서 값마다 훑어 그동안 다른 요청이 멈춘다.
 - **여러 쿼리로 화면 하나를 읽을 때**는 `_snapshot()`(한 시점 읽기)을 쓰고, 파이썬에서 만든 표를 쿼리에 넘길 때는 `table_of()` 를 쓴다. 한 요청이 DB 연결을 둘 쥐지 않는다(몰리면 서로 기다리며 멈춘다. `conftest.py:_one_connection_each` 가 막는다).
 - **DB 오류의 값은 로그에 남지 않는다**: 엔진은 `hide_parameters=True` 로 만든다(비밀번호 해시와 암호문이 문장에 섞인다). 로그인·적재처럼 드문 오류를 500 으로 두지 말고 `db_errors.py` 에서 도메인 예외로 바꾼다.
 - **삭제 순서(FK)**: 호스트 삭제·prune 은 events(→snapshots) → 자식 → snapshots → hosts. prune 은 남는 이벤트의 `snapshot_id` 를 먼저 NULL 로 만든다. `repo.prune` 은 그동안 수집이 막히지 않게 나눠서 커밋하므로 트랜잭션 안에서 부르지 않는다.
@@ -147,7 +148,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **diff 규칙**: IP 는 인터페이스를 가로질러 비교(이동·접두사 변경은 이벤트 아님), MAC 은 양쪽에 값이 있을 때만, 포트는 `(proto, port, bind)` 단위(루프백→전체 바인딩 변화를 놓치지 않는다).
   인터페이스·포트는 **각각 기준선**이다(`host_sources` 에 `network.interfaces`/`network.ports`): 에이전트를 올려 데이터가 처음 도착할 때 이벤트가 쏟아지면 안 된다. 실패한 수집기는 이전 상태를 유지한다(`collected` 에 없으면 동기화 금지).
 - **노출 판정**(`common/net.py:bind_exposure`, `server/netview.py`)은 API 와 AI 리포트가 공유한다 — 따로 구현하지 않는다. 방화벽을 모르므로 "노출 확정"이라고 쓰지 않고 "후보"라고 쓴다.
-- **IP 충돌 = 서로 다른 호스트**가 같은 IP. 한 호스트의 두 인터페이스가 같은 IP 인 것은 충돌이 아니다(`len({host_id})` 로 센다).
+- **IP 충돌 = 서로 다른 호스트**가 같은 IP. 한 호스트의 두 인터페이스가 같은 IP 인 것은 충돌이 아니다(`len({host_id})` 로 센다). `docker0` 처럼 서버 안에서만 쓰는 장치의 주소는 충돌·자산 연결·IP 제안·지역명에서 뺀다. 장치 이름의 정본은 `server/netview.py:_INTERNAL` 이고, `br0`·`vmbr0` 처럼 서버의 주소를 옮겨 단 브리지와 VPN 장치는 넣지 않는다.
 - **정렬은 파이썬에서**: SQL `ORDER BY` 의 문자열 정렬은 DB 콜레이션마다 달라 PostgreSQL 과 SQLite 의 순서가 다르다(`"::"` vs `"0.0.0.0"`). 주소·포트는 IP 숫자값으로 정렬한다(`sql_query.py:ip_sort_key`·`bind_sort_key`).
 - **수신 검증은 관대하게**: 거절하는 것은 신원(`host_id`·`hostname`·`collected_at`)이 틀린 스냅샷뿐이다. 나머지는 틀린 항목만 고치거나 버리고 그 수를 경고로 남긴다(항목 하나가 호스트 전체의 수집을 막지 않게). 구버전 에이전트(네트워크 필드 없음)는 계속 받는다 — `contracts/golden/snapshot.debian.v1-legacy.json`.
   수신 항목은 `api/intake.py:Item` 을 상속하고 필드의 제약이 곧 받는 규칙이다. 설명 값에는 `Mend.CUT`, 잘리면 다른 것을 가리키는 값에는 `Mend.BLANK`, 모르는 종류에는 `Mend.DEFAULT` 를 붙인다. 표시가 없으면 그 항목을 버린다. 상한은 항목을 읽기 전에 적용한다. 상한을 넘은 회차는 저장하되 이벤트를 만들지 않고 다음 온전한 회차를 기준선으로 삼는다.
@@ -215,6 +216,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **클러스터 키는 CA 인증서 해시**다(API 주소 X — k3s 는 전부 127.0.0.1). 해시는 공개 정보다. 읽지 못하면 `cluster_id=""`(클러스터 미확인).
 - **컨테이너 수집 상태**는 런타임마다 따로 적는다(`crictl=ok docker=failed`). 실패한 런타임은 지난 결과를 남기고 부분 수집으로 알린다(빼고 보내면 서버가 그 컨테이너들을 제거된 것으로 본다). 모두 실패·갱신 중·오래된 파일은 오류다. 헬퍼 미설치와 런타임이 하나도 없는 서버(`none`)는 적용 대상 아님(`disabled`)이다. 명령도 없고 소켓을 연 프로세스도 없을 때만 제거된 런타임이다 — 데몬이 사라져도 소켓 파일은 재부팅까지 남는다. 런타임이 성공적으로 반환한 빈 목록만 현재 컨테이너가 0개라는 의미다. 에이전트는 헬퍼가 게시한 회차의 상태가 결과를 읽는 도중 바뀌었는지 확인한다.
 - **변경 이력은 이미지(저장소) 단위만**(`ImageDiffer`): 파드 이름·컨테이너 ID 는 재시작마다 바뀐다. 종료(exited)된 컨테이너는 실행 중 이미지가 아니다. 처음 성공한 회차는 기준선, 수집 실패 회차는 이전 값을 건드리지 않는다.
+- 컨테이너의 숫자와 그 숫자를 눌러 여는 목록은 `server/containerview.py:select` 하나로 고른다. 따로 세면 둘이 어긋난다.
 - 테스트 데이터는 **진짜 k3s·Docker 에서 헬퍼를 돌려 얻은 출력**이다(`tests/fixtures/containers/`). 최신 containerd 는 `image.image` 에 sha 를, 읽을 수 있는 이름은 `userSpecifiedImage` 에 둔다(옛 버전은 반대). 고정 데이터에 이미지 목록 파일이 있어서 `userSpecifiedImage` 를 안 읽어도 통과했다 — 목록이 없는 경우를 따로 시험한다.
 - 파드 수 ≠ 컨테이너 수(사이드카). 테스트 데이터가 파드당 1컨테이너이면 둘을 섞는 결함이 살아남는다.
 - 검증 환경: Docker 가상 디스크가 100% 가 되면 PostgreSQL 이 unhealthy 로 떠서 e2e 가 실패한다. 수상하면 `docker run --rm alpine df -h /` 부터 본다. 원격 설치 스크립트를 `curl | sh` 로 실행하는 검증은 하지 않는다(k3s 는 공식 이미지에서 바이너리만 꺼낸다).

@@ -29,6 +29,10 @@ class HostRepository(ABC):
         트랜잭션 안에서 부르지 않는다. 도중에 실패하면 그때까지 지운 것은 지워진 채다."""
 
     @abstractmethod
+    def received_between(self, since: str, until: str) -> bool:
+        """since 뒤, until 까지 받은 스냅샷이 있는가."""
+
+    @abstractmethod
     def latest_report(self) -> int:
         """지금까지 받은 마지막 스냅샷 번호. first_reported_after 의 커서로 쓴다."""
 

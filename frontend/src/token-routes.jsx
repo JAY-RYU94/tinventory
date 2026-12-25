@@ -6,7 +6,7 @@ import { badge, labelOptions, roleLabel, TOKEN_ALERT, TOKEN_STATUS, tokenStatusB
 import { FilterChip } from "./list-controls";
 import { enc, optionFrom, pageNumber, queryOf, replaceQuery } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
-import { ADMIN_ONLY, api, errMsg, isAdmin, loginOnlyReason } from "./session";
+import { ADMIN_ONLY, api, errMsg, isAdmin } from "./session";
 import { agoEl, epochEl, epochIso, remaining, timeEl } from "./time";
 import { CONFIGURED, isEnrollment, IssueTokenDialog, NEW_TOKEN, RevokeDialog, RevokeEnrolledDialog, tokenRole } from "./token-dialogs";
 import { GridSelect } from "./ui-table";
@@ -101,7 +101,7 @@ function TokenList({ initial, initialResult }) {
   const revoke = (grid) => (tokens, opener) => showDialog(<RevokeDialog tokens={tokens} opener={opener} onClose={closeDialog} submit={revoking(grid)} />);
   async function issue(opener, { refresh, notify }) {
     let users;
-    try { users = loginOnlyReason() ? [] : await api("/v1/users"); }
+    try { users = await api("/v1/users"); }
     catch (failure) { notify(errMsg(failure, "사용자 목록을 불러오지 못했습니다"), "alert"); return; }
     if (!opener.isConnected) return;
     showDialog(<IssueTokenDialog users={users} opener={opener} {...draftProps("new-token", NEW_TOKEN)} submit={async (values) => {

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tests.ui.site import ADM, RD, call, serving, sign_in  # 먼저 가져와야 uvicorn 이 없는 환경에서 모듈이 건너뛰어진다
-from swinventory.common.models import PackageRecord
+from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.feeds.osv import OsvFeed
 from swinventory.server.impact import Assessment, Finding
@@ -48,17 +48,21 @@ class SecuritySite:
         snapshot = make_snapshot(host_id=host_id, hostname=f"{host_id}.example", at=self.clock(), packages=packages, sources=sources)
         self._ingest.ingest(replace(snapshot, os=SYSTEMS[system]))
 
+    def windows(self, host_id: str, name: str, build: str) -> None:
+        snapshot = make_snapshot(host_id=host_id, hostname=f"{host_id}.example", at=self.clock(), kernel=build)
+        self._ingest.ingest(replace(snapshot, os=OsInfo("windows", name, "21H2")))
+
     def sync(self, *, exclude: tuple[str, ...] = ()) -> None:
         result = OsvFeed(self.repo, self.clock, self.web, FakeTimer(self.clock), exclude).sync(lambda done, total: None)
         assert result.state == "ok", result
 
-    def answered(self, answers: dict[tuple[str, str, str, str], dict[str, str]]) -> None:
-        """피드의 답을 그대로 정한다: (생태계, 출처, 이름, 버전) → {취약점: 판정}. 비어 있으면 묻고 일치하는 공지를 찾지 못한 것이다."""
+    def answered(self, answers: dict[tuple[str, str, str, str], dict[str, str] | None]) -> None:
+        """피드의 답을 그대로 정한다: (생태계, 출처, 이름, 버전) → {취약점: 판정}. 비어 있으면 일치하는 공지가 없는 것이고, None 이면 답을 얻지 못한 것이다."""
         at = normalize_ts(self.clock())
         self.repo.record_vulnerability_feed("osv", "ok", at, at)
         self.repo.replace_assessments("osv", [
-            Assessment([product], {cve_id: Finding(status, (f"DSA-{cve_id}",)) for cve_id, status in found.items()}, "no_observed_match")
-            for product, found in answers.items()], at)
+            Assessment([product], {cve_id: Finding(status, (f"DSA-{cve_id}",)) for cve_id, status in (found or {}).items()},
+                       "not_assessed" if found is None else "no_observed_match") for product, found in answers.items()], at)
 
     def published(self, cve_id: str, **fields) -> None:
         """공지에서 읽은 취약점 하나. NVD 자료는 없다."""
