@@ -56,9 +56,14 @@ def change_password(page, current: str = TEMPORARY, new: str = PASSWORD) -> None
 
 def test_a_first_login_asks_only_for_a_new_password_and_then_goes_on(relaxed, make_page):
     relaxed.invite("newcomer")
-    page = make_page(token=None, width=390)
+    page = make_page(token=None)
     page.goto(relaxed.base + "/#/kernels")
+    held = []
+    page.route("**/v1/auth/me", lambda route: route.continue_() if held else held.append(route))
     log_in(page, "newcomer", TEMPORARY)
+    expect(page.get_by_label("ID", exact=True)).to_have_count(0)
+    expect(menu(page)).to_be_hidden()                                # 무엇이 남았는지는 로그인의 답으로 이미 안다. 메뉴가 잠깐 비치지 않는다
+    held[0].continue_()
     expect(heading(page, "새 비밀번호 정하기")).to_be_visible()
     expect(menu(page)).to_be_hidden()
     expect(page.locator("#role")).to_be_hidden()
@@ -107,7 +112,8 @@ def test_a_refused_change_says_why_and_puts_the_cursor_on_the_field_to_fix(relax
     expect(problem(page)).to_contain_text(reason)
     expect(page.get_by_label(field, exact=True)).to_be_focused()
     expect(page.get_by_label("새 비밀번호", exact=True)).to_have_value(new)
-    change_password(page)
+    page.keyboard.insert_text(TEMPORARY if current == WRONG else PASSWORD)      # 틀린 값이 골라져 있어 지우지 않고 바로 고친다
+    page.keyboard.press("Enter")
     expect(page.locator("#role")).to_be_visible()
 
 
@@ -176,19 +182,40 @@ def test_recovery_codes_stay_until_the_person_says_they_are_kept(strict, make_pa
     assert not any(code in page.evaluate("() => JSON.stringify([{...sessionStorage}, {...localStorage}])") for code in codes)
 
 
-def test_changing_the_id_forgets_the_code_question(strict, make_page):
-    strict.invite("coded")
+def test_the_code_question_stays_until_the_id_changes(relaxed, make_page):
     page = make_page(token=None)
-    page.goto(strict.base + "/")
-    log_in(page, "coded", TEMPORARY)
-    change_password(page)
-    turn_on_mfa(page)
-    keep_recovery_codes(page)
-    page.locator("#logout").click()
-    log_in(page, "coded", PASSWORD)
-    expect(page.get_by_label("인증 코드")).to_be_visible()
-    page.get_by_label("ID", exact=True).fill("someone-else")
-    expect(page.get_by_label("인증 코드")).to_have_count(0)
+    page.goto(relaxed.base + "/")
+    answers = [{"status": 401, "json": {"detail": "인증 앱에 보이는 6자리 코드나 복구 코드를 입력하세요.", "code": "mfa_required"}},
+               {"status": 503, "json": {"detail": "지금은 확인할 수 없습니다. 잠시 뒤 다시 시도하세요."}}]
+    page.route("**/v1/auth/login", lambda route: route.fulfill(**answers.pop(0)))
+    fill_and_send(page, "somebody", PASSWORD)
+    username, code = page.get_by_label("ID", exact=True), page.get_by_label("인증 코드")
+    code.fill("123456")
+    page.keyboard.press("Enter")
+    expect(problem(page)).to_have_text("지금은 확인할 수 없습니다. 잠시 뒤 다시 시도하세요.")
+    expect(code).to_have_value("123456")
+    username.press("End")
+    username.press_sequentially("-else")
+    expect(username).to_have_value("somebody-else")
+    expect(code).to_have_count(0)
+
+
+def test_a_late_refusal_does_not_interrupt_the_step(relaxed, make_page):
+    """떠난 화면의 요청도 거절된다. 그 답이 늦게 와도 입력하던 칸에서 초점을 빼앗지 않는다."""
+    refused = {"status": 403, "json": {"detail": "이 서버에서는 다중 인증을 켜야 합니다. 인증 앱을 등록한 뒤 계속하세요.", "code": "mfa_setup_required"}}
+    page = make_page(token=sign_in(relaxed.base, "slow-refusal", "read"))
+    open_route(page, relaxed.base, "#/hosts")
+    held = []
+    page.route("**/v1/kernels*", held.append)
+    page.route("**/v1/events*", lambda route: route.fulfill(**refused))
+    page.get_by_role("link", name="커널", exact=True).click()
+    page.get_by_role("link", name="변경 이력", exact=True).click()
+    password = page.get_by_label("현재 비밀번호")
+    password.fill("half typed")
+    held.pop().fulfill(**refused)
+    page.wait_for_timeout(200)
+    expect(password).to_be_focused()
+    expect(password).to_have_value("half typed")
 
 
 def test_a_server_that_starts_requiring_mfa_shows_only_that_step_to_people_already_in(relaxed, make_page):

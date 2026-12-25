@@ -262,7 +262,7 @@ def test_a_failed_save_keeps_everything_that_was_typed(server, open_settings, mo
         raise failure
     with monkeypatch.context() as broken:
         if failure:
-            broken.setattr(server.repo, "set_setting", refuse)
+            broken.setattr(server.repo, "replace_setting", refuse)
         else:
             page.route(f"**{AI}", lambda route: route.abort())
         save(page)
@@ -274,6 +274,28 @@ def test_a_failed_save_keeps_everything_that_was_typed(server, open_settings, mo
     save(page)
     expect(succeeded(page)).to_be_visible()
     assert server.saved()["max_tokens"] == 16000 and server.saved()["has_api_key"]
+
+
+def test_a_connection_that_another_admin_changed_is_read_again_before_it_is_changed(server, open_settings):
+    """주소와 비밀값이 섞이면 엉뚱한 곳으로 키가 나간다. 그래서 합치지 않고 저장된 것에서 다시 고치게 한다."""
+    server.save(CORP, api_key="sk-first-key-value")
+    page = open_settings()
+    field(page, MODEL).fill("mine")
+    server.save(CORP, model="theirs", max_tokens=9000)
+    save(page)
+    expect(told(page, "다른 관리자가")).to_be_visible()
+    assert server.saved()["model"] == "theirs"
+    expect(field(page, MODEL)).to_have_value("mine")
+    reload = page.get_by_role("button", name="저장된 설정 불러오기", exact=True)
+    reload.click()
+    expect(field(page, MODEL)).to_have_value("theirs")
+    expect(field(page, LIMIT)).to_have_value("9000")
+    expect(reload).to_have_count(0)
+    expect(field(page, BASE_URL)).to_be_focused()
+    field(page, MODEL).fill("mine")
+    save(page)
+    expect(succeeded(page)).to_be_visible()
+    assert (server.saved()["model"], server.saved()["max_tokens"], server.saved()["has_api_key"]) == ("mine", 9000, True)
 
 
 # --------------------------------------------------------------------------- 연결 시험

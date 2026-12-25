@@ -428,6 +428,18 @@ def test_without_systemd_the_first_collection_runs_as_the_account(box):
     assert r.returncode == 0 and "cron" not in r.stderr
 
 
+@pytest.mark.parametrize("options", [[], ["--no-systemd"]])
+def test_without_a_timer_the_container_lookup_has_to_be_scheduled_too(box, options):
+    """에이전트는 세 시간 넘게 갱신되지 않은 조회 결과를 오류로 본다."""
+    if not options:
+        (box.root / "run/systemd/system").rmdir()
+    r = box.install("--containers", *options, FAKE_HELPER="1")
+    assert r.returncode == 0 and "WARN: 조회하지 못한 컨테이너 런타임" in r.stderr, r.stderr      # 런타임이 멈춰 있어도 설치는 끝난다
+    assert (box.helper / "collection_status.txt").exists()
+    assert f"/bin/sh {box.agent.parent}/containers-helper.sh {box.helper}" in r.stderr
+    assert "containers-helper.sh" not in box.run("--pyz", box.new, "--no-containers", *options).stderr
+
+
 # --- 토큰 ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("give", ["file", "stdin", "environment", "argument"])
@@ -554,6 +566,7 @@ CUSTOM = {"ca_file": "/etc/pki/corp.pem", "client_cert": "/etc/pki/agent.pem", "
 def test_an_upgrade_changes_only_the_agent(box):
     config = box.existing(interval="*-*-* 02:00:00", **CUSTOM)
     (box.conf / "dmi_serial").write_text("ABC-123\n")
+    (box.conf / "ca.pem").write_text("관리자가 설정에서 뺀 CA")
     r = box.run("--pyz", box.new)
     assert r.returncode == 0, r.stderr
     assert box.config() == config and box.token() == HOST_TOKEN + "\n" and box.agent.read_bytes() == box.new.read_bytes()
@@ -591,7 +604,7 @@ def test_a_broken_settings_file_is_reported_and_kept(box, text):
 @pytest.mark.parametrize("args,expected", [
     (["--server-url", "http://inventory.example.com"], "https://"), (["--server-url", "inventory.example.com"], "https://"),
     (["--client-cert", "/dev/null"], "--client-key"), (["--ca-file", "/nowhere/ca.pem"], "--ca-file"), (["--pyz", "/nowhere/agent.pyz"], "--pyz"),
-    (["--token-file", "/nowhere/token"], "--token-file"), (["--dmi-serial-file", "/nowhere/serial"], "--dmi-serial-file"),
+    (["--token-file", "/nowhere/token"], "--token-file"), (["--token-file", "/dev/null"], "비어 있습니다"), (["--dmi-serial-file", "/nowhere/serial"], "--dmi-serial-file"),
     (["--agent-url", "https://x.example.com/a", "--sha256", GOOD], "--pyz"), (["--purge"], "--uninstall"),
     (["--interval"], "--interval"), (["--sha256", ""], "--sha256"), (["--colour", "red"], "--colour"), (["--pyz", "/dev/null"], "/dev/null"),
 ])
@@ -703,6 +716,21 @@ def test_changing_the_account_hands_over_the_files(box):
     assert f"chown -hR collector:collector {box.state}" in box.log("owners") and f"chgrp -hR collector {box.conf}" in box.log("owners")
 
 
+def test_a_new_account_registers_with_the_stored_certificates(box):
+    """설정 폴더는 교체할 때까지 옛 계정에만 열려 있다. 새 계정으로 등록하는 동안에는 폴더를 숨겨 그 상태를 흉내 낸다."""
+    stored = {key: str(box.conf / name) for key, name in (("ca_file", "ca.pem"), ("client_cert", "client.pem"), ("client_key", "client.key"))}
+    box.existing(**stored)
+    for path in stored.values():
+        Path(path).write_text(f"{Path(path).name} 의 내용", encoding="utf-8")
+    runuser = (box.bin / "runuser").read_text(encoding="utf-8")
+    (box.bin / "runuser").write_text(runuser.replace('exec "$@"', f'mv {box.conf} {box.conf}.closed\n"$@"; status=$?\nmv {box.conf}.closed {box.conf}; exit $status'), encoding="utf-8")
+    r = box.run("--pyz", box.new, "--user", "collector")
+    assert r.returncode == 0, r.stderr
+    [enroll] = box.calls("enroll")
+    assert (enroll["ca"], enroll["key"]) == ("ca.pem 의 내용", "client.key 의 내용") and Path(enroll["config"]["client_cert"]).name == "client.pem"
+    assert {key: box.config()[key] for key in stored} == stored and Path(stored["client_key"]).read_text(encoding="utf-8") == "client.key 의 내용"
+
+
 @pytest.mark.parametrize("nth", range(1, 8))
 def test_a_full_disk_leaves_the_running_agent_alone(box, nth):
     """폴더나 파일을 놓는 명령이 몇 번째에서 실패해도 같다. 이 설치에서는 여섯 번 부른다."""
@@ -747,6 +775,33 @@ def test_an_interrupted_install_removes_its_temporary_copies(box, server):
     assert process.returncode == 1 and not list((box.root / "run").glob("swinventory.*")) and not box.agent.exists()
 
 
+def test_a_closed_output_does_not_leave_the_token_behind(box):
+    """`| head` 나 끊긴 SSH 처럼 출력을 받던 쪽이 먼저 사라졌다. dash 는 SIGPIPE 에 EXIT 트랩을 실행하지 않고 끝난다."""
+    box.existing()
+    box.run("--pyz", box.new, shell=("/bin/sh", "-c", '/bin/sh "$0" "$@" 2>&1 | head -n 1'))
+    assert box.log("runuser") and not list((box.root / "run").glob("swinventory.*"))
+
+
+def test_a_signal_during_the_replacement_does_not_leave_a_mixed_install(box):
+    box.existing()
+    (box.bin / "mv").write_text(f'#!/bin/sh\n/usr/bin/mv "$@"\n[ -e {box.path}/hung-up ] || {{ : > {box.path}/hung-up; kill -HUP $PPID; }}\n')
+    (box.bin / "mv").chmod(0o755)
+    r = box.run("--pyz", box.new, "--interval", "*:0/30", "--server-url", "https://other.example.com")
+    assert r.returncode == 0 and (box.path / "hung-up").exists(), r.stderr
+    assert box.agent.read_bytes() == box.new.read_bytes() and box.config()["server_url"] == "https://other.example.com"
+    assert "OnCalendar=*:0/30\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+
+
+def test_the_first_collection_can_be_interrupted(box):
+    """교체하는 동안만 신호를 미룬다. 그 뒤의 첫 수집은 몇 분 걸릴 수 있다."""
+    box.existing()
+    systemctl = (box.bin / "systemctl").read_text(encoding="utf-8")
+    (box.bin / "systemctl").write_text(systemctl.replace("  start)", "  start) kill -TERM $PPID ;;\n  started)"), encoding="utf-8")
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 1 and box.agent.read_bytes() == box.new.read_bytes()
+    assert "마치지 못했습니다" in r.stderr and "바꾸지 않았습니다" not in r.stderr, r.stderr
+
+
 # --- 정기 수집 -------------------------------------------------------------------
 
 @pytest.mark.parametrize("interval", ["1h", "30min", "2020-01-01", "hourly\nOnCalendar=daily"])
@@ -756,6 +811,16 @@ def test_an_interval_that_never_runs_is_rejected_with_examples(box, interval):
     r = box.install("--interval", interval)
     assert r.returncode == 2 and box.tree() == before and box.log("agent.log") == []
     assert all(example in r.stderr for example in (interval, "hourly", "*:0/30", "*-*-* 02:00:00"))
+
+
+def test_a_server_whose_timer_never_ran_is_asked_for_an_interval(box):
+    """예전 설치 스크립트는 systemd 가 모르는 주기도 받아들였다. 갱신하는 사람은 주기를 적은 적이 없다."""
+    box.existing(interval="1h")
+    before = box.tree()
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 2 and box.tree() == before and "이 주기로는 수집이 돌지 않습니다: 1h. --interval 에" in r.stderr, r.stderr
+    assert box.run("--pyz", box.new, "--interval", "hourly").returncode == 0
+    assert "OnCalendar=hourly\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze 가 필요하다")
@@ -838,17 +903,25 @@ def test_a_docker_client_without_a_local_daemon_is_not_a_container_host(box):
     assert box.run("--pyz", box.new).returncode == 0 and box.helper.exists()
 
 
-def test_declining_containers_is_remembered(box):
-    """업그레이드가 root 로 도는 헬퍼를 말없이 되살리면 안 된다."""
+def test_the_choice_about_containers_is_remembered(box):
+    """업그레이드가 root 로 도는 헬퍼를 말없이 되살리거나, 런타임이 잠시 멈춰 있었다고 수집을 끝내면 안 된다."""
     crictl(box)
     assert box.install().returncode == 0 and box.helper.exists()
     for args in (["--no-containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
         assert not box.helper.exists() and not list(box.units.glob("swinventory-containers.*")) and not (box.agent.parent / "containers-helper.sh").exists()
         assert box.units_in("timers") == {"swinventory.timer"} and "stop swinventory-containers.service" in box.log("systemctl")
+    (box.bin / "crictl").unlink()
     for args in (["--containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
         assert box.helper.exists() and len(list(box.units.glob("swinventory-containers.*"))) == 2 and len(box.units_in("timers")) == 2
+
+
+def test_a_runtime_that_starts_during_the_install_waits_for_the_next_run(box):
+    (box.bin / "runuser").write_text((box.bin / "runuser").read_text().replace("shift 3", 'printf "#!/bin/sh\\n" > "$BOX/bin/crictl"; chmod 755 "$BOX/bin/crictl"\nshift 3'))
+    r = box.install()
+    assert r.returncode == 0 and (box.bin / "crictl").exists() and not box.helper.exists(), r.stderr
+    assert box.run("--pyz", box.new).returncode == 0 and box.helper.exists()
 
 
 def test_the_serial_follows_the_firmware_unless_it_has_none(box):
@@ -901,6 +974,17 @@ def test_uninstall_stops_collection_and_keeps_settings_unless_purged(box):
     (box.path / "state-owner").write_text("swinventory\n")
     assert box.run("--uninstall", "--purge").returncode == 0
     assert not box.conf.exists() and not box.state.exists() and box.log("deleted") == ["swinventory"]
+
+
+def test_a_removal_that_stopped_halfway_says_so_and_can_be_repeated(box):
+    """수집 계정의 프로세스가 남아 있으면 userdel 이 거절한다."""
+    assert box.install().returncode == 0
+    userdel = (box.bin / "userdel").read_text(encoding="utf-8")
+    (box.bin / "userdel").write_text("#!/bin/sh\necho 'userdel: user swinventory is currently used by process 814' >&2\nexit 8\n", encoding="utf-8")
+    r = box.run("--uninstall", "--purge")
+    assert r.returncode == 1 and "process 814" in r.stderr and "마치지 못했습니다" in r.stderr and "바꾸지 않았습니다" not in r.stderr, r.stderr
+    (box.bin / "userdel").write_text(userdel, encoding="utf-8")
+    assert box.run("--uninstall", "--purge").returncode == 0 and not box.conf.exists() and not box.state.exists()
 
 
 def test_help_lists_the_options_and_exit_codes():

@@ -11,6 +11,7 @@ from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
 from swinventory.server.policy import KernelPolicy, KernelPolicyStore, PolicyError
 from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.setting_store import SettingUpdate
 
 
 class KernelRuleIn(BaseModel):
@@ -20,7 +21,7 @@ class KernelRuleIn(BaseModel):
                                                         "적은 규칙(5.15.0-1050-aws)으로만 판정한다")
 
 
-class PolicyIn(BaseModel):
+class PolicyIn(SettingUpdate):
     rules: list[KernelRuleIn] = Field(max_length=100)
 
 
@@ -41,7 +42,8 @@ def build_router(repo: InventoryRepository, access: Access, policy_store: Kernel
 
     @router.get("/kernel-policy", dependencies=[Depends(access.read)])
     def get_policy() -> dict:
-        return {"rules": policy_store.load().to_dicts()}
+        policy, revision = policy_store.read()
+        return {"rules": policy.to_dicts(), "revision": revision}
 
     @router.put("/kernel-policy", dependencies=admin)
     def put_policy(body: PolicyIn, record: Recorder = Depends(access.audited)) -> dict:
@@ -51,25 +53,25 @@ def build_router(repo: InventoryRepository, access: Access, policy_store: Kernel
         except PolicyError as exc:
             raise HTTPException(422, str(exc)) from None
         with repo.transaction():
-            before = policy_store.load()
-            policy_store.save(policy)
-            record("settings.kernel_policy", "setting", "kernel_policy", before={"rules": before.to_dicts()}, after={"rules": policy.to_dicts()})
-        return {"rules": policy.to_dicts()}
+            changed = policy_store.change(lambda _: policy, body.expected_revision)
+            record("settings.kernel_policy", "setting", "kernel_policy", before={"rules": changed.before.to_dicts()}, after={"rules": policy.to_dicts()})
+        return {"rules": policy.to_dicts(), "revision": changed.revision}
 
     @router.get("/ai", dependencies=admin)
     def get_ai() -> dict:
-        return ai_store.public()
+        saved, revision = ai_store.read()
+        return {**ai_store.public(saved), "revision": revision}
 
     @router.put("/ai", dependencies=admin)
     def put_ai(body: AiSettingsIn, record: Recorder = Depends(access.audited)) -> dict:
         try:
             with repo.transaction():
-                before = ai_store.public()
-                saved = ai_store.update(body)
-                record("settings.ai", "setting", "ai", before=before, after={**saved, **_secret_changes(body)})
-                return saved
+                changed = ai_store.update(body)
+                saved = ai_store.public(changed.after)
+                record("settings.ai", "setting", "ai", before=ai_store.public(changed.before), after={**saved, **_secret_changes(body)})
         except AiConfigError as exc:
             raise HTTPException(422, str(exc)) from None
+        return {**saved, "revision": changed.revision}
 
     @router.post("/ai/test", dependencies=admin)
     def test_ai() -> dict:

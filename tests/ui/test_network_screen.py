@@ -197,7 +197,7 @@ def test_what_was_typed_survives_another_administrators_change(fleet, make_page,
     dialog.get_by_label("지역명", exact=True).fill("판교 A동")
     label(fleet, **theirs)
     dialog.get_by_role("button", name="수정 저장").click()
-    expect(dialog.get_by_role("alert").filter(has_text="최신 목록을 불러온 뒤")).to_be_visible()
+    expect(dialog.get_by_role("alert").filter(has_text="다른 관리자가 IP 대역을 바꿨습니다")).to_be_visible()
     dialog.get_by_role("button", name="최신 목록 불러오기").click()
     expect(dialog.get_by_role("group", name="등록된 IP 대역")).to_contain_text("서울")
     expect(dialog.get_by_label("지역명", exact=True)).to_have_value("판교 A동")

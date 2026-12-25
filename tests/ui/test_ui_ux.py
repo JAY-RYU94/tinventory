@@ -1968,7 +1968,7 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         with second.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as conflict:
             second.get_by_role("button", name="대역 등록", exact=True).click()
         assert conflict.value.status == 409
-        expect(second.get_by_role("alert").filter(has_text="최신 목록")).to_be_visible()
+        expect(second.get_by_role("alert").filter(has_text="다른 관리자가")).to_be_visible()
         expect(second.get_by_label("지역명", exact=True)).to_have_value("다른 지점")
         second.get_by_role("button", name="최신 목록 불러오기", exact=True).click()
         expect(second.get_by_text("연구망", exact=True)).to_be_visible()

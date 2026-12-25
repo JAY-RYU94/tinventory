@@ -7,8 +7,8 @@ from typing import Any, ContextManager, Mapping
 
 class JobRepository(ABC):
     @abstractmethod
-    def claim_job(self, name: str, owner: str, actor_name: str, at: str, stale_before: str) -> bool:
-        """실행 권리를 얻는다. 다른 실행이 돌고 있으면 False. 신호가 stale_before 이전에 끊긴 실행은 넘겨받는다."""
+    def claim_job(self, name: str, owner: str, actor_name: str, at: str, stale_before: str, ahead_after: str | None = None) -> bool:
+        """실행 권리를 얻는다. 다른 실행이 돌고 있으면 False. 마지막 신호가 stale_before 보다 먼저이거나 ahead_after 보다 나중인 실행은 넘겨받는다."""
 
     @abstractmethod
     def touch_job(self, name: str, owner: str, at: str, detail: Mapping[str, Any] | None = None) -> bool:

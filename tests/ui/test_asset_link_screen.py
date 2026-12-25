@@ -11,6 +11,8 @@ from tests.ui.fleet import assert_usable, running_fleet
 from tests.ui.site import RD
 
 HOSTILE = "<img src=x onerror=alert(1)>\"'&" + "가나다" * 20
+WIDEST = {"asset_no": "P-" + "9" * 62, "serial": "S" * 128, "hostname": "h" * 255, "domain": "d" * 255, "ip": "2001:db8:1111:2222:3333:4444:5555:6666",
+          "note": "가" * 500, "primary_owner": "나" * 128, "secondary_owner": "w" * 128}    # 띄어쓰기 없이 한도까지 채운 값
 NOTE = "서울 3층\n랙 A3, 위에서 둘째"
 
 
@@ -27,6 +29,7 @@ def fleet(tmp_path_factory):
         server("h-v6", "six01", addresses=[("docker0", "172.17.0.1"), ("eth0", "2001:db8::7")])
         server("h-domain", "web01.b.example.com", "sn 0001", addresses=[("eth0", "10.0.0.11")])
         server("h-korean", "서버실-관리 PC", addresses=[("이더넷", "10.0.0.12")])
+        server("h-widest", WIDEST["hostname"], WIDEST["serial"], addresses=[("eth0", WIDEST["ip"])])
         for host_id in ("gone", "gone-too"):
             server(host_id, f"{host_id}01", addresses=[("eth0", "10.0.9.1")])
         assets = [
@@ -36,6 +39,7 @@ def fleet(tmp_path_factory):
             {"asset_no": "P-gone-too", "host_id": "gone-too"},
             {"asset_no": "P-domain", "serial": "SN-0001", "hostname": "WEB01", "domain": "a.example.com", "ip": "10.0.0.11"},
             {"asset_no": "P-app", "hostname": "app01"},
+            WIDEST,
         ]
         running.ids = {}
         for asset in assets:
@@ -256,7 +260,9 @@ def test_the_conflict_names_the_servers_and_assets_instead_of_their_keys(fleet, 
 @pytest.mark.parametrize("width", [390, 1360])
 def test_the_screens_stay_usable_with_hostile_names(fleet, make_page, width, token):
     page = make_page(token=token, width=width)
-    for route in ("#/assets", detail(fleet, "P-nat"), edit(fleet, "P-nat"), detail(fleet, "P-gone"), edit(fleet, "P-gone"), edit(fleet, "P-domain")):
+    tabs = [f"{detail(fleet, WIDEST['asset_no'])}?tab={tab}" for tab in ("overview", "software", "network", "cves", "history")]
+    for route in ("#/assets", detail(fleet, "P-nat"), edit(fleet, "P-nat"), detail(fleet, "P-gone"), edit(fleet, "P-gone"), edit(fleet, "P-domain"),
+                  *tabs, edit(fleet, WIDEST["asset_no"])):
         open_route(page, fleet.base, route)
         assert_usable(page)
         assert spilled_cells(page) == [], route

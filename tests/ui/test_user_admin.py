@@ -61,6 +61,18 @@ def edit(page, username: str) -> None:
     row_of(page, username).get_by_role("button", name="권한·계정 변경").click()
 
 
+def visit_elsewhere(page) -> None:
+    page.evaluate("() => { location.hash = '#/kernels'; }")
+    expect(heading(page, "커널 버전")).to_be_visible()
+    page.evaluate("() => { location.hash = '#/users'; }")
+    expect(heading(page, "사용자 관리")).to_be_visible()
+
+
+def enable_mfa(base: str, token: str) -> None:
+    secret = call(base, "/v1/auth/mfa/setup", token, "POST", {"password": PASSWORD})["secret"]
+    call(base, "/v1/auth/mfa/enable", token, "POST", {"code": phone(secret).code()})
+
+
 # --- 임시 비밀번호 ---
 
 @pytest.mark.parametrize("width, scheme", [(1360, "light"), (390, "dark")])
@@ -121,9 +133,7 @@ def test_an_unfinished_new_user_survives_a_visit_elsewhere_without_the_password(
     dialog(page).get_by_label("새 사용자 ID").fill("draft-user")
     dialog(page).get_by_label("초기 권한").select_option("admin")
     dialog(page).get_by_label("임시 비밀번호").fill("private-password-1234")
-    page.evaluate("() => { location.hash = '#/kernels'; }")
-    expect(heading(page, "커널 버전")).to_be_visible()
-    page.evaluate("() => { location.hash = '#/users'; }")
+    visit_elsewhere(page)
     create.click()
     expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value("draft-user")
     expect(dialog(page).get_by_label("초기 권한")).to_have_value("admin")
@@ -137,11 +147,39 @@ def test_an_unfinished_new_user_survives_a_visit_elsewhere_without_the_password(
     expect(dialog(page).get_by_label("초기 권한")).to_have_value("read")
 
 
+def test_a_finished_change_is_not_offered_again(server, make_page):
+    """임시 비밀번호를 보여 주는 창을 닫지 않고 다른 화면으로 간 경우."""
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("left-open")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
+    visit_elsewhere(page)
+    page.get_by_role("button", name="사용자 추가").click()
+    expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value("")
+    page.keyboard.press("Escape")
+
+    edit(page, "left-open")
+    dialog(page).get_by_label("사용자 권한").select_option("request")
+    dialog(page).get_by_label("비밀번호 초기화").check()
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
+    call(server.base, f"/v1/users/{user_of(server.base, 'left-open')['id']}", method="PATCH", body={"role": "read"})
+    visit_elsewhere(page)
+    edit(page, "left-open")
+    expect(dialog(page).get_by_label("사용자 권한")).to_have_value("read")
+    expect(dialog(page).get_by_role("button", name="변경 적용")).to_be_disabled()
+
+
 @pytest.mark.parametrize("refuse, words", [
     (lambda route: route.fulfill(status=409, json={"detail": "이미 사용 중인 ID입니다."}), "이미 사용 중인 ID입니다."),
+    (lambda route: route.fulfill(status=403, json={"detail": "admin token required"}), "관리자 권한으로 로그인해야 합니다"),
+    (lambda route: route.fulfill(status=403, json={"detail": "토큰으로는 할 수 없는 작업입니다. ID·비밀번호로 로그인한 뒤 다시 시도하세요.", "code": "personal_login_required"}),
+     "토큰으로는 할 수 없는 작업입니다. ID·비밀번호로 로그인한 뒤 다시 시도하세요."),
     (lambda route: route.fulfill(status=503, json={"detail": "지금은 저장할 수 없습니다. 잠시 뒤 다시 시도하세요."}), "잠시 뒤 다시 시도하세요."),
     (lambda route: route.abort(), NET_DOWN),
-], ids=["taken", "unavailable", "unreachable"])
+], ids=["taken", "role", "personal", "unavailable", "unreachable"])
 def test_a_refused_change_keeps_what_was_typed(server, make_page, request, refuse, words):
     username = f"again-{request.node.callspec.id}"
     page = make_page()
@@ -208,6 +246,7 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     page = make_page(token=admin, width=390)
     open_route(page, site.base, "#/users?q=future-requester")
     edit(page, "future-requester")
+    expect(dialog(page)).not_to_contain_text("호스트 범위도 비워집니다.")
     dialog(page).get_by_label("사용자 권한").select_option("request")
     dialog(page).get_by_role("button", name="변경 적용").click()
     expect(dialog(page)).to_contain_text("요청자는 지정한 호스트만 볼 수 있습니다.")
@@ -243,6 +282,42 @@ def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
     expect(dialog(page)).to_contain_text("개인 관리자 계정으로 로그인하면 범위를 지정할 수 있습니다.")
     expect(dialog(page).get_by_role("button", name="요청 호스트 범위 지정")).to_have_count(0)
     assert handed_over(page)
+    dialog(page).get_by_role("button", name="닫기").click()
+    expect(row_of(page, "scopeless")).to_contain_text("요청자")
+    expect(row_of(page, "scopeless").get_by_role("button", name="요청 호스트 범위")).to_have_count(0)
+
+
+def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes(server, make_page):
+    server.invite("many-hosts", "request")
+    hosts = [{"host_id": f"node-{number:04d}", "hostname": f"node-{number:04d}.example.com", "asset_no": None, "ips": ["10.0.0.1"]} for number in range(1_002)]
+    page = make_page(token=sign_in(server.base, "scope-setter", "admin"))
+    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    page.route("**/v1/software-request-scopes/*", lambda route: route.fulfill(json={"host_ids": [host["host_id"] for host in hosts[1:]]}))
+    open_route(page, server.base, "#/users?q=many-hosts")
+    row_of(page, "many-hosts").get_by_role("button", name="요청 호스트 범위").click()
+    save, found = dialog(page).get_by_role("button", name="범위 저장"), dialog(page).get_by_role("checkbox")
+    expect(dialog(page)).to_contain_text("선택 1,001대 · 1,000대까지 지정할 수 있습니다")
+    expect(dialog(page)).to_contain_text("1,002대 중 200대 표시")
+    expect(save).to_be_disabled()
+    expect(found.first).to_have_attribute("aria-label", "node-0001.example.com (node-0001)")
+    found.first.uncheck()
+    expect(save).to_be_enabled()
+
+
+def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_page):
+    server.invite("slow-scope", "request")
+    page = make_page(token=sign_in(server.base, "impatient", "admin"))
+    held = []
+    page.route("**/v1/software-request-scopes/*", held.append)
+    open_route(page, server.base, "#/users?q=slow-scope")
+    with page.expect_request("**/v1/software-request-scopes/*/history"):
+        row_of(page, "slow-scope").get_by_role("button", name="요청 호스트 범위").click()
+    page.evaluate("() => { location.hash = '#/kernels'; }")
+    expect(heading(page, "커널 버전")).to_be_visible()
+    with page.expect_response("**/v1/software-request-scopes/*"):
+        held.pop().continue_()
+    page.wait_for_timeout(200)
+    expect(dialog(page)).to_have_count(0)
 
 
 def test_cancelling_changes_nothing_and_the_search_stays(server, make_page):
@@ -263,6 +338,7 @@ def test_cancelling_changes_nothing_and_the_search_stays(server, make_page):
     save.click()
     expect(dialog(page)).to_have_count(0)
     expect(row_of(page, "stay-active")).to_contain_text("비활성")
+    expect(row_of(page, "stay-active").get_by_role("button", name="로그인 끝내기")).to_have_count(0)
     expect(page.locator(".feedback")).to_contain_text("stay-active 계정을 변경했습니다.")
     expect(page.get_by_label("사용자 검색")).to_have_value("STAY-active")
     choose_grid_option(page, "계정 상태", "비활성")
@@ -270,12 +346,17 @@ def test_cancelling_changes_nothing_and_the_search_stays(server, make_page):
     page.reload()
     expect(grid_trigger(page, "계정 상태", "비활성")).to_be_visible()
     expect(page.locator("tbody tr")).to_have_count(1)
+    open_route(page, server.base, "#/users?q=stay-active&state=constructor")
+    expect(grid_trigger(page, "계정 상태", "전체")).to_be_visible()
+    expect(page.locator("tbody tr")).to_have_count(1)
 
 
 # --- 본인 ---
 
 def test_my_own_row_leads_to_my_account(server, make_page):
-    page = make_page(token=sign_in(server.base, "self-admin", "admin"))
+    token = sign_in(server.base, "self-admin", "admin")
+    enable_mfa(server.base, token)
+    page = make_page(token=token)
     open_route(page, server.base, "#/users?q=self-admin")
     mine = row_of(page, "self-admin")
     expect(mine.get_by_role("button")).to_have_text(["권한·계정 변경"])
@@ -291,8 +372,7 @@ def test_my_own_row_leads_to_my_account(server, make_page):
 
 def test_an_admin_can_end_logins_and_reset_a_lost_device(server, make_page):
     token = sign_in(server.base, "lost-phone", "read")
-    secret = call(server.base, "/v1/auth/mfa/setup", token, "POST", {"password": PASSWORD})["secret"]
-    call(server.base, "/v1/auth/mfa/enable", token, "POST", {"code": phone(secret).code()})
+    enable_mfa(server.base, token)
     page = make_page(width=390)
     open_route(page, server.base, "#/users?q=lost-phone")
     row = row_of(page, "lost-phone")

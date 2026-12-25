@@ -51,7 +51,9 @@ public sealed class ServerApi(Uri baseUrl, IHttpClient http, TimeSpan timeout, F
             401 or 403 => new TokenRejectedException($"서버가 토큰을 거부했습니다 {answer}", status),
             413 => new PermanentTransportException(string.Create(CultureInfo.InvariantCulture,
                 $"본문이 크다고 거절했습니다. 보낸 크기는 {sentBytes:N0}바이트입니다. 서버(SWINV_MAX_BODY_BYTES)나 프록시(nginx 는 client_max_body_size)의 본문 크기 제한을 확인하세요 {answer}")),
-            400 or 422 => new PermanentTransportException($"서버가 내용을 거절했습니다 {answer}"),
+            422 => new PermanentTransportException($"서버가 내용을 거절했습니다 {answer}"),
+            400 when Explanation(response) is not null => new PermanentTransportException($"서버가 내용을 거절했습니다 {answer}"),
+            400 => new TransportException($"서버 앞의 프록시가 요청을 거절했습니다. 클라이언트 인증서를 쓰면 만료되지 않았는지 확인하세요 {answer}"),
             >= 500 => new ServerErrorException($"서버에서 오류가 났습니다 {answer}"),
             < 400 or 404 or 405 => new TransportException($"이 주소에서 swinventory 를 찾지 못했습니다. server_url 을 확인하세요 {answer}"),
             _ => new TransportException($"서버가 지금은 받지 않습니다 {answer}"),
@@ -72,17 +74,19 @@ public sealed class ServerApi(Uri baseUrl, IHttpClient http, TimeSpan timeout, F
         }
     }
 
-    public string Detail(HttpResult response)
+    /// <summary>오류에 옮겨 적을 글. 프록시의 HTML 오류 페이지처럼 서버의 설명이 아니면 본문을 그대로 줄인다.</summary>
+    public string Detail(HttpResult response) => redactor.Clean(Explanation(response) ?? Encoding.UTF8.GetString(response.Body), MaxDetail);
+
+    /// <summary>swinventory 서버가 적은 설명. 다른 곳이 준 응답이면 null.</summary>
+    private static string? Explanation(HttpResult response)
     {
-        var text = Encoding.UTF8.GetString(response.Body);
         try
         {
             using var document = JsonDocument.Parse(response.Body);
-            if (document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String)
-                text = detail.GetString()!;
+            return document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String
+                ? detail.GetString() : null;
         }
-        catch (JsonException) { /* 프록시의 HTML 오류 페이지 등은 그대로 보여 준다 */ }
-        return redactor.Clean(text, MaxDetail);
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }   // 짝 없는 대체 문자는 InvalidOperationException 이다
     }
 
     // .NET 은 원인을 안쪽 예외에만 적는 경우가 많다("see inner exception")
@@ -101,6 +105,8 @@ public sealed class HttpsTransport(ServerApi api, string token) : ITransport
     {
         var body = Encoding.UTF8.GetBytes(SnapshotJson.Serialize(snapshot));
         var response = api.Call(HttpMethod.Post, "/v1/ingest", token, body);
-        return response.Ok ? SendOutcome.Sent : throw api.Failure(response, body.Length);
+        if (!response.Ok) throw api.Failure(response, body.Length);
+        ServerApi.Read(response, root => root.GetProperty("status").GetString() ?? throw new FormatException());   // 받은 것으로 보면 보관해 둔 것까지 지운다
+        return SendOutcome.Sent;
     }
 }

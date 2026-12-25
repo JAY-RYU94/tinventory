@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { draftProps, useFeedback } from "./form-controls";
 import { badge, roleLabel } from "./labels";
-import { enc, replaceQuery } from "./navigation";
+import { enc, optionFrom, replaceQuery } from "./navigation";
 import { api, errMsg, isAdminSession, loginOnlyReason, session } from "./session";
 import { fmtClock } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
@@ -18,6 +18,8 @@ const STATES = {
   temporary: ["임시 비밀번호", (user) => user.must_change_password],
   no_mfa: ["다중 인증 꺼짐", (user) => !user.mfa_enabled],
 };
+const STATE_OPTIONS = Object.entries(STATES).map(([value, [label]]) => [value, label]);
+export const userCriteria = (q) => ({ q: q.get("q") || "", state: optionFrom(q, "state", STATE_OPTIONS) });
 
 const Status = ({ user }) => <span className="badges">
   {badge(user.active ? "활성" : "비활성", user.active ? "ok" : "neutral")}
@@ -99,7 +101,7 @@ export function UserList({ initialRows, initial }) {
       </span>;
     } },
   ];
-  const [, matches] = Object.hasOwn(STATES, criteria.state) ? STATES[criteria.state] : STATES[""];
+  const [, matches] = STATES[criteria.state];
   const term = criteria.q.trim().toLowerCase();
   const visible = rows.filter((user) => matches(user) && user.username.includes(term));
   return <div className="list-workspace">
@@ -109,8 +111,7 @@ export function UserList({ initialRows, initial }) {
         onClick={(event) => create(event.currentTarget)}>사용자 추가</button> }}
       toolbar={<>
         <GridSearch label="사용자 검색" placeholder="ID 검색" value={criteria.q} onChange={(q) => filter({ q })} />
-        <GridSelect label="상태" ariaLabel="계정 상태" value={criteria.state} onChange={(state) => filter({ state })}
-          options={Object.entries(STATES).map(([value, [label]]) => [value, label])} />
+        <GridSelect label="상태" ariaLabel="계정 상태" value={criteria.state} onChange={(state) => filter({ state })} options={STATE_OPTIONS} />
       </>}
       beforeRows={(shown) => shown.some((user) => user.locked_until) && <div className="notice">
         잠긴 계정은 비밀번호나 인증 코드를 여러 번 틀린 곳에서 적힌 시각까지 로그인할 수 없습니다. 급하면 '권한·계정 변경'에서 비밀번호를 초기화하면 바로 풀립니다.

@@ -4,8 +4,8 @@ import { session } from "./session";
 import { stamp, timeEl } from "./time";
 
 export const link = (text, hash, cls) => <a href={hash} className={cls}>{text}</a>;
-export const hostLink = (row, cls, params = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
-  : link(row.hostname || row.host_id, hashOf(`#/hosts/${enc(row.host_id)}`, params), cls));
+export const hostLink = (row, cls = "", params = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
+  : link(row.hostname || row.host_id, hashOf(`#/hosts/${enc(row.host_id)}`, params), `long-name ${cls}`.trim()));
 export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
@@ -71,6 +71,19 @@ export const interfaceName = (name, internal) => <>{name}
   {internal && <> <span className="badge" title="docker0 처럼 서버 안에서만 쓰는 장치입니다. 이 주소는 IP 충돌로 세지 않습니다">내부용</span></>}</>;
 export const interfaceState = (state) => (state === "up" || state === "down" ? badge(state, state === "up" ? "ok" : "")
   : badge("알 수 없음", ""));
+// 쿠버네티스 노드에는 주소가 수천 개인 장치가 있다. 다 적지 않고 찾고 나눠 볼 수 있는 IP 목록으로 잇는다.
+const interfaceAddresses = (hostId, { name, addresses }) => {
+  const shown = addresses.length > 4 ? addresses.slice(0, 3) : addresses;
+  const rest = addresses.length - shown.length;
+  return <>{shown.map((address) => <div key={address}>{address}</div>)}
+    {rest > 0 && <a href={hashOf("#/network", { host: hostId, q: name })}>외 {rest.toLocaleString("ko-KR")}개 보기</a>}</>;
+};
+export const interfaceColumns = (hostId) => [
+  { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
+  { title: "MAC", mono: true, sort: (row) => row.mac, render: (row) => row.mac || "-" },
+  { title: "상태", sort: (row) => row.state, render: (row) => interfaceState(row.state) },
+  { title: "주소", mono: true, render: (row) => (row.addresses.length ? interfaceAddresses(hostId, row) : <span className="muted">전역 주소 없음</span>) },
+];
 
 // 대상이 하나뿐인 변경은 서버의 열쇠(running, host_id …) 대신 이름을 적고, 값만으로 뜻을 알 수 없는 변경은 문장으로 적는다.
 const EVENT_SUBJECTS = {
@@ -85,7 +98,7 @@ const EVENT_CHANGES = {
 export function eventColumns(withHost = true) {
   return [
     { title: "시각", desc: true, serverSort: "occurred_at", sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-    ...(withHost ? [{ ...hostColumn, serverSort: "hostname" }, ...assetCols] : []),
+    ...(withHost ? [{ ...hostColumn, cls: "event-host", serverSort: "hostname" }, ...assetCols] : []),
     { title: "유형", serverSort: "event_type", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
     { title: "대상", mono: true, cls: "event-subject", serverSort: "subject_key", sort: (e) => e.subject_key, render: (e) => EVENT_SUBJECTS[e.event_type] ?? e.subject_key },
     { title: "변경", mono: true, cls: "event-change", render: (e) => EVENT_CHANGES[e.event_type]?.(e) ?? `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },

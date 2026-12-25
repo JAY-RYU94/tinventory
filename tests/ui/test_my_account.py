@@ -146,6 +146,7 @@ def test_mfa_can_be_turned_on_with_a_scanned_code_and_off_again(server, make_pag
     expect(mfa.get_by_label("현재 비밀번호")).to_be_focused()
     assert_usable(page)
     secret = register_app(page)
+    expect(page.get_by_text("1. 휴대전화의 인증 앱")).to_be_focused()             # 앞 단계의 단추가 사라져도 이어서 읽는다
     uri = page.get_by_role("link", name="이 기기의 인증 앱에서 여세요").get_attribute("href")
     assert uri.startswith(f"otpauth://totp/swinventory:{username}?secret={secret.replace(' ', '')}&")
     assert read_qr(page.get_by_role("img", name="인증 앱으로 찍을 QR 코드")) == uri
@@ -159,6 +160,7 @@ def test_mfa_can_be_turned_on_with_a_scanned_code_and_off_again(server, make_pag
     page.keyboard.press("Enter")
     codes = mfa.get_by_role("list", name="복구 코드").get_by_role("listitem")
     expect(codes).to_have_count(10)
+    expect(page.get_by_text("다중 인증을 켰습니다. 인증 앱을 쓸 수 없을 때는")).to_be_focused()
     spare = codes.first.inner_text()
     assert_usable(page)
     keep_recovery_codes(page)

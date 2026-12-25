@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { CopyButton, FormMessage } from "./form-controls";
 import { CloneRepairSteps } from "./host-collection";
+import { number } from "./labels";
 import { usePolling } from "./polling";
 import { adminOnlyReason, errMsg, isAdmin } from "./session";
 import { SortableGrid } from "./ui-table";
@@ -90,7 +91,7 @@ function RegistrationMonitor({ openedAt, newcomers, columns }) {
   }, POLL_MS);
   const { total, hosts } = found;
   return <>
-    <p className="sr-only" role="status">{total > 0 && `서버 ${total}대가 등록됐습니다.`}</p>
+    <p className="sr-only" role="status">{total > 0 && `서버 ${number(total)}대가 등록됐습니다.`}</p>
     {error && <div className="error" role="alert">등록된 서버를 확인하지 못했습니다. {error} {POLL_MS / 1000}초마다 다시 확인합니다.</div>}
     {total ? <SortableGrid frame={{ title: "방금 등록한 서버", icon: "hosts", count: total, countUnit: "대" }} columns={columns} rows={hosts}
       footer={total > hosts.length && <p className="table-note">최근 {hosts.length}대만 보여 줍니다. 나머지는 호스트 화면에서 확인하세요.</p>} />

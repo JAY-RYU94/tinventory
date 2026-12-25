@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Callable
 
 from swinventory.server.jobs import Job, JobResult, Progress
@@ -37,11 +38,14 @@ class PruneJob(Job):
 
     name, title = "prune", "보존 기간 정리"
 
-    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], keep: Retention):
-        self._repo, self._clock, self._keep = repo, clock, keep
+    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], keep: Retention, *, unattended: bool = False):
+        self._repo, self._clock, self._keep, self._unattended = repo, clock, keep, unattended
 
     def run(self, progress: Progress) -> JobResult:
         now, keep = self._clock(), self._keep
+        if keep.hosts is not None and self._unattended and not self._heard_daily(now):
+            log.info("최근 사흘 가운데 수집을 하나도 받지 못한 날이 있어, 수집이 없는 호스트를 이번에는 지우지 않습니다.")
+            keep = replace(keep, hosts=None)
         cutoffs = {name: None if days is None else normalize_ts(now - timedelta(days=days))
                    for name, days in (("snapshots_before", keep.snapshots), ("events_before", keep.events), ("hosts_before", keep.hosts))}
         removed = self._repo.prune(normalize_ts(now), **cutoffs)
@@ -49,3 +53,9 @@ class PruneJob(Job):
             removed["tokens"] = self._repo.delete_ended_tokens("api", now - timedelta(days=keep.tokens))
         log.info("%s: %s", self.title, ", ".join(f"{name} {count}" for name, count in removed.items()))
         return JobResult("ok", removed)
+
+    def _heard_daily(self, now: datetime) -> bool:
+        """이 서버가 꺼져 있었거나 에이전트가 닿지 못했으면 모든 호스트가 함께 조용하다. 다시 받기 시작하자마자 지우면
+        아직 보고하지 않은 호스트의 태그와 승인까지 잃는다."""
+        edges = [normalize_ts(now - timedelta(days=ago)) for ago in (3, 2, 1, 0)]
+        return all(self._repo.received_between(since, until) for since, until in pairwise(edges))

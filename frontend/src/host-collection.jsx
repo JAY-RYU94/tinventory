@@ -59,7 +59,7 @@ export function CollectionNotices({ host, freshness, showReceived }) {
 }
 
 const collectorOrder = { failed: 0, ok: 2, disabled: 3 };
-export function CollectorTable({ rows, warnings, emptyMessage }) {
+export function CollectorTable({ rows, warnings }) {
   const reason = (row) => row.last_error || warnings[row.source] || "";
   const columns = [
     { title: "수집기", mono: true, sort: (row) => row.source, render: (row) => row.source },
@@ -69,12 +69,13 @@ export function CollectorTable({ rows, warnings, emptyMessage }) {
     { title: "마지막 시도", sort: (row) => stamp(row.last_attempt_at), render: (row) => timeEl(row.last_attempt_at) },
     { title: "이유", render: reason },
   ];
-  return <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={columns} rows={rows} emptyMessage={emptyMessage} />;
+  return <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={columns} rows={rows}
+    emptyMessage="수집기별 기록이 아직 없습니다. 다음 수집 뒤에 보입니다." />;
 }
 
 const received = [
   { title: "받은 시각", desc: true, sort: (row) => stamp(row.received_at), render: (row) => timeEl(row.received_at) },
-  { title: "보고한 이름", sort: (row) => row.hostname, render: (row) => row.hostname || "-" },
+  { title: "보고한 이름", cls: "long-name", sort: (row) => row.hostname, render: (row) => row.hostname || "-" },
   { title: "보낸 주소", mono: true, sort: (row) => row.address, render: (row) => row.address || "-" },
   { title: "토큰", sort: (row) => row.token_name, render: (row) => row.token_name ?? (row.token_id ? `삭제된 토큰 #${row.token_id}` : "공용 토큰") },
   { title: "보낸 서버의 시계", sort: (row) => stamp(row.collected_at), render: (row) => timeEl(row.collected_at) },
