@@ -36,6 +36,7 @@ export function IpRangesManager({ refresh, notify }) {
       const latest = await api(rangesPath);
       setSettings(latest);
       setConflict(false);
+      if (conflict) refresh(); // 뒤의 목록에 붙은 지역명은 바뀌기 전의 것이다
       // 적던 것은 그대로 둔다. 고치던 대역을 다른 관리자가 지웠으면 새로 등록하는 것이 된다.
       setEditing((cidr) => (latest.rules.some((rule) => rule.cidr === cidr) ? cidr : null));
       cidrInput.current?.focus();
