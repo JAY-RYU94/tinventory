@@ -160,6 +160,33 @@ def hidden_details(page) -> list[list]:
     })""")
 
 
+FOCUS_IN_TABLE_JS = """() => {
+  const focused = document.activeElement, box = focused.getBoundingClientRect();
+  if (!focused.closest('table')) return null;
+  let seen = 0;
+  for (let x = box.left; x < box.right; x++) {
+    if ([.2, .4, .6, .8].some((part) => focused.contains(document.elementFromPoint(x, box.top + box.height * part)))) seen++;
+  }
+  return { label: focused.getAttribute('aria-label') || focused.innerText, seen, needed: Math.min(24, box.width) - 2 };
+}"""
+
+
+def hidden_focus(page, table) -> list[tuple[str, str, int]]:
+    """표를 Tab 으로 끝까지, Shift+Tab 으로 처음까지 지날 때 24px(더 작은 것은 전부)도 보이지 않은 초점: [글쇠, 이름, 보인 너비]"""
+    page.emulate_media(reduced_motion="reduce")     # 스크롤이 움직이지 않고 바로 끝난다
+    controls, hidden = table.locator("a, button:enabled, input:enabled"), []
+    for key, start in (("Tab", controls.first), ("Shift+Tab", controls.last)):
+        start.focus()
+        passed = 0
+        while focus := page.evaluate(FOCUS_IN_TABLE_JS):
+            passed += 1
+            if focus["seen"] < focus["needed"]:
+                hidden.append((key, focus["label"], focus["seen"]))
+            page.keyboard.press(key)
+        assert passed > 5, "초점이 표를 지나지 않았다"
+    return hidden
+
+
 CUT_LINES_JS = """(rows) => rows.map((row) => [...row.querySelectorAll('*')]
   .filter((line) => getComputedStyle(line).overflowX !== 'visible' && line.scrollWidth > line.clientWidth).map((line) => line.textContent))"""
 

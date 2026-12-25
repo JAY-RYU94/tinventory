@@ -7,7 +7,7 @@ import pytest
 
 from swinventory.server.timeutil import normalize_ts
 from tests.server.feed_fakes import kev_row
-from tests.ui.browser import choose_grid_option, expect, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, expect, hash_query, hidden_focus, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.test_vulnerability_list import STATUSES
@@ -91,6 +91,21 @@ def test_an_item_lists_the_urgent_vulnerabilities_and_leads_to_the_rest(site, pa
         settle(page)
         expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(number)
         assert (hash_query(page)["product_name"], hash_query(page)["host"]) == (["openssl"], ["mixed"])
+
+
+@pytest.mark.parametrize("width", [390, 700])
+def test_moving_through_the_items_by_keyboard_hides_neither_the_focus_nor_the_product(site, page, width):
+    """좁은 화면에서는 작업 칸이 오른쪽에 붙박여 있다. 초점이 그 밑에 놓이면 보이지 않고, 늘 보이는 작업 단추로 옮길 때마다 표가 밀리면 어느 제품의 단추인지 볼 수 없다."""
+    page.set_viewport_size({"width": width, "height": 900})
+    open_route(page, site.base, f"#/sw-requests/batches/{site.batch}")
+    table = page.get_by_role("region", name="소프트웨어 승인 요청 항목")
+    assert hidden_focus(page, table) == []
+    row, moved = item(page, "openssl"), "(table) => table.scrollLeft"
+    row.get_by_role("link", name=re.compile("^SW-")).focus()
+    assert table.evaluate(moved) == 0
+    for button in row.locator(".batch-item-actions button:enabled").all():
+        button.focus()
+        assert table.evaluate(moved) == 0, button.inner_text()
 
 
 def test_the_way_back_from_a_vulnerability_leads_to_the_request(site, page):
