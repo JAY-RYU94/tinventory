@@ -218,7 +218,7 @@ class OwnAccount(AccountPart):
     def set_up_mfa(self, token: str, password: str) -> dict[str, str]:
         with self._confirmed(token, password) as user:
             if user["mfa_enabled_at"] is not None:
-                raise HTTPException(409, "다중 인증이 이미 켜져 있습니다. 기기를 바꾸려면 먼저 끄세요.")
+                raise HTTPException(409, "다중 인증이 이미 켜져 있습니다. 기기를 바꾸거나 복구 코드를 적어 두지 못했으면 껐다가 다시 켜세요.")
             return self.mfa.register(user)
 
     def enable_mfa(self, token: str, code: str, record: Recorder) -> list[str]:
