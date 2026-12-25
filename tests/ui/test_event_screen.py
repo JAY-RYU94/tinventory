@@ -6,7 +6,7 @@ import re
 
 import pytest
 from playwright.sync_api import sync_playwright
-from tests.ui.browser import expect, hash_query, launch_chromium, open_route
+from tests.ui.browser import choose_grid_option, csv_query, expect, hash_query, launch_chromium, open_route, settle
 
 
 @pytest.fixture(scope="module", params=["ko", "en"])
@@ -19,9 +19,14 @@ def chrome(request):
 
 
 def type_date(page, day: str) -> None:
-    """사람처럼 첫 자리부터 숫자만 이어서 친다. 이미 들어와 있던 칸은 치던 자리를 기억하므로 나갔다가 들어온다."""
+    """이미 들어와 있던 칸은 치던 자리를 기억하므로 나갔다가 들어온다."""
     page.get_by_label("시작일").blur()
     page.get_by_label("시작일").focus()
+    type_digits(page, day)
+
+
+def type_digits(page, day: str) -> None:
+    """초점이 있는 칸에 사람처럼 첫 자리부터 숫자만 이어서 친다."""
     parts = dict(zip(("year", "month", "day"), day.split("-")))
     order = page.evaluate("() => new Intl.DateTimeFormat(navigator.language).formatToParts(0).map((part) => part.type).filter((type) => type !== 'literal')")
     page.keyboard.type("".join(parts[name] for name in order), delay=40)
@@ -40,6 +45,48 @@ def test_a_typed_date_is_applied_only_when_it_is_finished(site, make_page, befor
     expect(page).to_have_url(re.compile(f"since={day}"))
     expect(since).to_have_value(day)
     expect(since).to_be_focused()
+
+
+@pytest.mark.parametrize("address", ["#/events", "#/audit"])
+def test_a_second_date_typed_right_after_the_first_goes_to_its_own_box(site, make_page, address):
+    """앞 칸을 벗어나면 그 날짜를 적용한다. 그 답을 기다리는 동안에도 다음 칸에 이어서 칠 수 있어야 한다."""
+    page, late = make_page(), []
+    open_route(page, site.base, address)
+    page.route("**/v1/*since=*", late.append)
+    type_date(page, "2026-12-05")
+    page.keyboard.press("Tab")                                            # 달력 단추를 지나 다음 칸으로
+    page.keyboard.press("Tab")
+    expect(page.get_by_label("종료일")).to_be_focused()
+    page.wait_for_timeout(100)
+    type_digits(page, "2026-12-24")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(100)
+    for request in late:
+        request.continue_()
+    expect(page.get_by_label("종료일")).to_have_value("2026-12-24")
+    expect(page.get_by_label("시작일")).to_have_value("2026-12-05")
+    applied = hash_query(page)
+    assert (applied["since"], applied["until"]) == (["2026-12-05"], ["2026-12-24"])
+
+
+def test_going_back_returns_to_the_date_box_that_was_in_use(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/events")
+    choose_grid_option(page, "이벤트 유형", "설치")
+    expect(page).to_have_url(re.compile("type=package_installed"))
+    settle(page)
+    page.get_by_label("종료일").focus()
+    page.go_back()
+    expect(page).not_to_have_url(re.compile("type=package_installed"))
+    settle(page)
+    expect(page.get_by_label("종료일")).to_be_focused()                    # 시작일이 먼저 있어도 이름을 보고 찾는다
+
+
+def test_the_export_right_after_typing_a_date_has_that_date(site, make_page):
+    page = make_page(timezone_id="Asia/Seoul")
+    open_route(page, site.base, "#/events")
+    type_date(page, "2026-12-05")
+    assert csv_query(page) == {"since": ["2026-12-04T15:00:00Z"], "format": ["csv"]}
 
 
 def test_leaving_the_date_box_applies_the_typed_date(site, make_page):

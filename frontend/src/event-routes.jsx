@@ -3,7 +3,7 @@ import { eventColumns } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { hostOptions } from "./host-groups";
 import { EVENT_LABELS, labelOptions } from "./labels";
-import { DateFilter } from "./list-controls";
+import { DateFilter, nothingInPeriod } from "./list-controls";
 import { optionFrom, pageNumber, replaceQuery, setQuery, withFormat } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
 import { api, download } from "./session";
@@ -23,16 +23,17 @@ function EventHostFilter({ hosts, selected, apply }) {
   });
   const labels = new Map(options);
   const ids = new Map(options.map(([key, name]) => [name, key]));
-  const initial = labels.get(selected) || selected;
-  const [query, setQueryText] = useState(initial);
+  const applied = labels.get(selected) || selected;
+  const [query, setQueryText] = useState(applied);
   const [invalid, setInvalid] = useState(false);
   function commit(value) {
-    if (value === initial) return;
+    if (value === applied) return;
     const host = ids.get(value) || (labels.has(value) ? value : "");
     if (value && !host) {
       setInvalid(true);
       return;
     }
+    setQueryText(labels.get(host) || "");
     apply({ host });
   }
   return <>
@@ -65,20 +66,20 @@ export async function viewEvents(_, q) {
     ...sortFrom(q, columns), page: pageNumber(q), page_size: sizes.includes(size) ? size : "200",
   };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts").catch(() => [])]);
-  const reversed = initial.since && initial.until && initial.until < initial.since;
   return <CollectionGrid frame={{ title: "변경 이력", icon: "events", countUnit: "건" }}
     initial={initial} initialResult={initialResult} load={load} replace={replace} navigate={(criteria) => setQuery(base, criteria)}
     columns={columns} sortControl={serverSortControl(columns)} pageSize={Number(initial.page_size)}
-    emptyMessage={reversed ? "종료일이 시작일보다 빠릅니다. 날짜를 확인하세요." : "조건에 맞는 변경 이력이 없습니다."}
+    emptyMessage={nothingInPeriod("조건에 맞는 변경 이력이 없습니다.")}
     download={(criteria) => download(`/v1/events?${withFormat(conditions(criteria))}`, "events.csv")}
-    filters={(criteria, go) => {
-      const apply = (patch) => go({ ...patch, page: 1 });
+    filters={(criteria, go, apply) => {
+      const choose = (patch) => go({ ...patch, page: 1 });
+      const typed = (patch) => apply({ ...patch, page: 1 });
       return <>
-        <GridSelect label="유형" ariaLabel="이벤트 유형" value={criteria.type} onChange={(type) => apply({ type })} options={types} />
-        <EventHostFilter hosts={hosts} selected={criteria.host} apply={apply} />
-        <DateFilter label="시작일" value={criteria.since} onChange={(since) => apply({ since })} />
-        <DateFilter label="종료일" value={criteria.until} onChange={(until) => apply({ until })} />
-        <GridSelect label="페이지 크기" value={criteria.page_size} onChange={(page_size) => apply({ page_size })}
+        <GridSelect label="유형" ariaLabel="이벤트 유형" value={criteria.type} onChange={(type) => choose({ type })} options={types} />
+        <EventHostFilter hosts={hosts} selected={criteria.host} apply={typed} />
+        <DateFilter label="시작일" value={criteria.since} onChange={(since) => typed({ since })} />
+        <DateFilter label="종료일" value={criteria.until} onChange={(until) => typed({ until })} />
+        <GridSelect label="페이지 크기" value={criteria.page_size} onChange={(page_size) => choose({ page_size })}
           options={sizes.map((size) => [size, `${size}건`])} />
       </>;
     }} />;

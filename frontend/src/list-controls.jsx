@@ -57,6 +57,10 @@ export function DateFilter({ label, value, onChange }) {
   </>;
 }
 
+// 기간으로 거르는 목록이 비었을 때의 말
+export const nothingInPeriod = (otherwise) => ({ since, until }) =>
+  since && until && until < since ? "종료일이 시작일보다 빠릅니다. 날짜를 확인하세요." : otherwise;
+
 export function ServerFilter({ hosts, value, onChange }) {
   return <GridSelect label="서버" ariaLabel="서버 필터" value={value}
     options={hostOptions(hosts, value)} onChange={onChange} />;

@@ -73,6 +73,7 @@ export function CollectionGrid({
     setCriteria(next);
     replace?.(next);
   }
+  // 치는 칸은 apply 로 제자리에서 바꾼다. go 로 화면을 새로 그리면 다음 칸에 이어서 치던 글자를 잃는다.
   const go = (patch) => navigate ? navigate({ ...criteria, ...patch }) : apply(patch);
   const refresh = () => setRevision((value) => value + 1);
   const searchFor = (q, patch) => apply({ q, ...(pageSize ? { page: 1 } : {}), ...patch });
@@ -117,6 +118,7 @@ export function CollectionGrid({
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
   const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
+  const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria) : emptyMessage;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
     {before}
@@ -124,12 +126,12 @@ export function CollectionGrid({
     {tabs}
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
-      notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
+      notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={nothing} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
         options={typeof options === "function" ? options(criteria) : options}
         beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
-        emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}
+        emptyMessage={emptyPageMessage(result.total, nothing)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}
     {feedback}
     {typeof after === "function" ? after(result) : after}
   </div>;
