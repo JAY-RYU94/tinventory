@@ -53,7 +53,7 @@ export function ApprovalRequestDialog({
   return <EditorDialog title={receipts ? `SW별 신청 ${receipts.length}건 접수` : `소프트웨어 승인 요청 · ${items.length}개`}
     className="batch-request-dialog" opener={opener} busy={busy}
     onClose={() => {
-      onClose();
+      onClose(error);
       if (receipts && opener.isConnected) location.hash = queueLink;
     }}>
     {(close) => receipts ? <div ref={receipt}>

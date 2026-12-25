@@ -36,10 +36,10 @@ export async function softwareAccess(hostId, summary) {
   return { requester, allowed, scopeMessage, scopeUnread };
 }
 
-export function openHostRequest(hostId, hostname, assetNo, items, opener, onClear) {
+export function openHostRequest(hostId, hostname, assetNo, items, opener, { onClear, reread }) {
   const queueLink = hashOf("#/sw-requests", { host: hostId, scope: "all" });
   showDialog(<ApprovalRequestDialog items={items} opener={opener} hostName={hostname || hostId} assetNo={assetNo}
-    onClose={closeDialog} queueLink={queueLink}
+    onClose={(failed) => { closeDialog(); if (failed) reread(); }} queueLink={queueLink}
     receiptLink={(item) => hashOf(`#/sw-requests/batches/${item.id}`, { return: queueLink })}
     submit={async (payload) => {
       if (!opener.isConnected || items.some((row) => !requestableSoftware(row))) {

@@ -90,13 +90,14 @@ export function HostSoftware({
     setSelected(new Map());
     setLimitMessage("");
   }
-  // 사전 허용이 바꾸는 것은 이 목록뿐이다. 화면을 다시 그리면 고른 항목과 정렬, 다른 칸에 쓰던 글이 사라진다.
-  // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 등록하지 못한 창을 닫을 때는 그대로 둔다.
-  async function refresh(name, table, onFail) {
+  // 사전 허용과 신청이 바꾸는 것은 이 목록뿐이다. 화면을 다시 그리면 고른 항목과 정렬, 다른 칸에 쓰던 글이 사라진다.
+  // back: 초점이 돌아갈 곳. 누른 단추와 그 행은 그사이 꺼지거나 사라질 수 있어 마지막에는 표를 적는다.
+  // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 저장하지 못한 창을 닫을 때는 그대로 둔다.
+  async function refresh(back, onFail) {
     let items;
     try { ({ items } = await api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
     catch {
-      if (table.isConnected) onFail();
+      if (back.at(-1).isConnected) onFail();
       return;
     }
     const requestable = new Map(items.filter(requestableSoftware).map((row) => [tupleKey(row), row]));
@@ -104,13 +105,19 @@ export function HostSoftware({
       setSummary(items);
       setSelected((previous) => new Map([...previous.keys()].filter((key) => requestable.has(key)).map((key) => [key, requestable.get(key)])));
     });
-    // 누른 단추는 사라졌고, 거른 목록에서는 그 행도 사라졌을 수 있다.
-    if (document.activeElement === document.body) (name.isConnected ? name : table).focus({ preventScroll: true });
+    const { activeElement } = document;
+    if (activeElement === document.body || activeElement.disabled) {
+      back.find((place) => place.isConnected && !place.disabled)?.focus({ preventScroll: true });
+    }
   }
   function preapprove(opener, row) {
-    // 앞의 답이 늦게 오면 창이 열린 사이에도 단추가 사라진다. 초점이 돌아갈 곳은 누를 때 찾아 둔다.
-    const name = opener.closest("tr").querySelector("a"), table = opener.closest("[role=region]");
-    registerPreapproval(opener, { onSaved: () => refresh(name, table, reload), reread: () => refresh(name, table, () => {}) }, row);
+    // 앞의 답이 늦게 오면 창이 열린 사이에도 단추가 사라진다. 돌아갈 곳은 누를 때 찾아 둔다.
+    const back = [opener.closest("tr").querySelector("a"), opener.closest("[role=region]")];
+    registerPreapproval(opener, { onSaved: () => refresh(back, reload), reread: () => refresh(back, () => {}) }, row);
+  }
+  function requestSelected(opener) {
+    const back = [opener, opener.closest("section").querySelector("[role=region]")];
+    openHostRequest(hostId, host, assetNo, [...selected.values()], opener, { onClear: clearSelection, reread: () => refresh(back, () => {}) });
   }
   function toggle(row, checked) {
     setSelected((previous) => {
@@ -171,7 +178,7 @@ export function HostSoftware({
         }}>현재 화면에 보이는 항목 선택</button>
         <button type="button" data-batch-clear="" disabled={!allowed || !selected.size} onClick={clearSelection}>선택 해제</button>
         <button type="button" className="primary" data-batch-open-request="" disabled={!allowed || !selected.size}
-          onClick={(event) => openHostRequest(hostId, host, assetNo, [...selected.values()], event.currentTarget, clearSelection)}>선택 항목 승인 요청</button>
+          onClick={(event) => requestSelected(event.currentTarget)}>선택 항목 승인 요청</button>
       </div>
       <span className="batch-selection-limit" role="alert">{limitMessage}</span>
       <p className="batch-selection-note">여러 앱을 선택해 묶어서 또는 SW별로 신청할 수 있습니다. 중앙 사전 허용 항목은 자동으로 허용 목록에 표시됩니다. 승인은 만료 {RENEWAL_DAYS}일 전부터 갱신을 신청할 수 있습니다.</p>
