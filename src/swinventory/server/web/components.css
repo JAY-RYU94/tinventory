@@ -442,6 +442,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
     width: 120px;
     border-inline-start: 1px solid var(--line);
   }
+  /* 작업 칸은 늘 보인다. 그 너비는 초점이 다른 칸에 있을 때만 비운다. 언제나 비우면 작업 단추로 갈 때마다 표가 밀려 제품 이름이 사라진다. */
+  .batch-item-grid > .scroll:has(.batch-item-table-with-actions .grid-cell:not(.batch-item-actions) :focus) { --pinned-end-width: 120px; }
   .batch-item-table-with-actions .batch-item-actions.grid-column { z-index: 3; }
   .batch-item-table-with-actions .batch-item-actions.grid-value { z-index: 2; background: var(--panel); }
   .batch-item-table-with-actions tbody tr:hover > .batch-item-actions.grid-value { background: var(--hover); }
