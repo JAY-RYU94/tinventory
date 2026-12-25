@@ -138,6 +138,8 @@ class SchemaManager:
         conn.exec_driver_sql(ddl.replace(f"CREATE TABLE {name}", f"CREATE TABLE {temporary}", 1))
         for column in removed:
             conn.exec_driver_sql(f"ALTER TABLE {temporary} ADD COLUMN {column['name']} {column['type'].compile(dialect=conn.dialect)}")
+        if table.dialect_options["sqlite"]["autoincrement"]:  # 지운 번호까지 센 자리를 잇는다. 그대로 두면 남은 행부터 다시 센다
+            conn.exec_driver_sql(f"INSERT INTO sqlite_sequence SELECT '{temporary}', seq FROM sqlite_sequence WHERE name = '{name}'")
         columns = ", ".join([*table.columns.keys(), *(column["name"] for column in removed)])
         conn.exec_driver_sql(f"INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {name}")
         conn.exec_driver_sql(f"DROP TABLE {name}")

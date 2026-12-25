@@ -170,3 +170,7 @@ def test_a_scope_changed_since_it_was_read_is_not_overwritten(client):
     assert save(["host-b"], expected_host_ids=opened).status_code == 200    # 저장하고 답만 잃어 다시 보냈다
     assert save(["host-a", "host-b"], expected_host_ids=now()).status_code == 200
     assert now() == ["host-a", "host-b"]
+    assert save(["host-a"], expected_host_ids=["host-b", "host-a"]).status_code == 200    # 적은 순서는 뜻이 없고, DB 마다 다르게 준다
+    for wrong in ("host-a", 0, False, {}, [None], [["host-a"]]):    # 잘못 적은 것을 다른 관리자의 변경으로 알리지 않는다
+        assert save(["host-b"], expected_host_ids=wrong).status_code == 422, wrong
+    assert now() == ["host-a"]

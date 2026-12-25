@@ -416,6 +416,8 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             raise HTTPException(422, "host_ids 배열을 입력하세요.")
         if any(not isinstance(h, str) or not h or len(h) > 128 or has_control(h) for h in host_ids) or len(set(host_ids)) != len(host_ids):
             raise HTTPException(422, "대상 호스트를 확인하세요.")
+        if expected is not None and not (isinstance(expected, list) and all(isinstance(h, str) for h in expected)):
+            raise HTTPException(422, "expected_host_ids 에는 앞서 읽은 host_ids 배열을 그대로 보내세요.")
         for host_id in host_ids:
             if repo.get_host(host_id) is None:
                 raise HTTPException(422, f"등록된 호스트가 아닙니다: {host_id}")
@@ -425,7 +427,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
             if not user or user["role"] != "request":
                 raise HTTPException(404, "요청 권한이 있는 사용자를 찾을 수 없습니다.")
             previous = repo.get_software_request_scope(user_id)
-            if expected is not None and previous != expected and set(previous) != set(host_ids):    # 이미 같으면 답만 잃고 다시 보낸 것이다
+            if expected is not None and set(previous) not in (set(expected), set(host_ids)):    # 이미 host_ids 와 같으면 답만 잃고 다시 보낸 것이다
                 raise HTTPException(409, "저장하지 않았습니다. 그사이 다른 관리자가 이 사용자의 호스트 범위를 바꿨습니다. 지금 범위를 확인하고 다시 저장하세요.")
             repo.replace_software_request_scope(user_id, host_ids, actor["user_id"], normalize_ts(clock()))
             record("request_scope.update", "user", user_id, before={"host_ids": sorted(previous)}, after={"host_ids": sorted(host_ids)})
