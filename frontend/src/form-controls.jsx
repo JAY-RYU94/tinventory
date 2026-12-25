@@ -51,7 +51,8 @@ export function EditorDialog({ title, opener, onClose, busy, canClose = () => tr
     return () => { if (opener?.isConnected) opener.focus(); };
   }, [opener]);
   // Chromium 은 Escape 를 이어서 누르면 cancel 을 막아도 창을 닫는다. 그래서 글쇠를 먼저 받는다. 누른 단추가 꺼지면 초점이 창 밖에 있으므로 문서에서 듣는다.
-  useEffect(() => {
+  // 처리가 끝난 것이 보이는 순간부터 닫을 수 있어야 하므로 화면과 함께 바꾼다.
+  useLayoutEffect(() => {
     function keydown(event) {
       const clearsSearch = event.target.type === "search" && event.target.value;
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || clearsSearch) return;
