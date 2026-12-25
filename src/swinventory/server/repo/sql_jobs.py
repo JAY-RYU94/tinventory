@@ -13,15 +13,16 @@ from swinventory.server.repo.sql_query import upsert
 
 
 class SqlJobMethods(SqlMethods, JobRepository):
-    def claim_job(self, name: str, owner: str, actor_name: str, at: str, stale_before: str) -> bool:
+    def claim_job(self, name: str, owner: str, actor_name: str, at: str, stale_before: str, ahead_after: str | None = None) -> bool:
         t = S.job_runs
         started = dict(state="running", owner=owner, actor_name=actor_name[:200], started_at=at, heartbeat_at=at,
                        finished_at=None, detail="{}", error="")
+        free = [t.c.state != "running", t.c.heartbeat_at < stale_before, *([t.c.heartbeat_at > ahead_after] if ahead_after else [])]
         with self._conn(write=True) as c:  # 문장 하나로 확인하고 차지한다. 확인과 갱신을 나누면 둘이 함께 시작한다
             failures = case((t.c.state == "running", t.c.failures + 1), else_=t.c.failures)  # 넘겨받는 실행은 끝내지 못한 것이다
             claimed = c.execute(upsert(c, t).values(name=name, **started).on_conflict_do_update(
                 index_elements=["name"], set_={**started, "failures": failures},
-                where=or_(t.c.state != "running", t.c.heartbeat_at < stale_before)).returning(t.c.name))
+                where=or_(*free)).returning(t.c.name))
             return claimed.first() is not None
 
     def _write(self, name: str, owner: str, **values: Any) -> bool:

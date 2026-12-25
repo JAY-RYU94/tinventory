@@ -132,6 +132,23 @@ def test_run_whose_process_died_is_taken_over_and_can_no_longer_write(repo, cloc
     assert (row["state"], row["actor_name"], row["detail"]) == ("ok", "b", {"by": "b"}), "늦게 끝난 실행이 새 결과를 덮지 않는다"
 
 
+def test_run_left_by_a_clock_that_was_ahead_does_not_block_the_next(repo, clock):
+    """시계가 앞선 채 켜진 서버가 작업 도중에 죽었다. 남은 신호의 시각이 될 때까지 기다리면 그동안 아무도 작업을 시작하지 못한다."""
+    dies, runner = JobRunner(repo, clock, spawn=lambda work: None), JobRunner(repo, clock)
+    clock.advance(hours=9)
+    assert dies.start(_Job(), "a")
+    clock.advance(hours=-9)
+    assert _only(runner)["state"] == "interrupted" and runner.run(_Job(), "b").state == "ok"
+
+
+def test_clocks_of_two_servers_may_differ_a_little(repo, clock):
+    runner = JobRunner(repo, clock, lease=timedelta(minutes=5), spawn=lambda work: None)
+    clock.advance(minutes=4)
+    assert runner.start(_Job(), "a")
+    clock.advance(minutes=-4)
+    assert _only(runner)["state"] == "running" and not runner.start(_Job(), "b")
+
+
 def test_replaced_run_cannot_write_while_the_new_one_is_running(repo):
     at = [f"2026-11-05T0{hour}:00:00.000000Z" for hour in range(4)]
     assert repo.claim_job("sample", "old", "a", at[0], at[0]) and repo.claim_job("sample", "new", "b", at[2], at[1])
