@@ -52,6 +52,19 @@ def test_linux_interfaces_exclude_loopback_veth_and_non_global_addresses():
     ]
 
 
+def test_only_addresses_that_reach_beyond_the_link_are_reported():
+    """범위를 적지 않고 붙인 주소는 모두 global 로 나온다. 관리 컨트롤러의 USB 장치나 OpenShift 의 br-ex 에는 서버마다 같은 링크 로컬 주소가 이렇게 붙는다."""
+    def device(name, *addresses):
+        return {"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",
+                "addr_info": [{"local": local, "prefixlen": length, "scope": scope} for local, length, scope in addresses]}
+
+    output = json.dumps([device("usb0", ("169.254.95.118", 16, "global")),
+                         device("br-ex", ("10.0.0.5", 24, "global"), ("169.254.169.2", 29, "global"), ("fe80::2", 64, "global"), ("fd00::2", 64, "global")),
+                         device("cilium_host", ("10.0.1.23", 32, "link"), ("10.0.1.24", 32, "host"))])
+    assert [(i.name, i.addresses) for i in ip_collector(output).collect().value] == [
+        ("br-ex", ("10.0.0.5/24", "fd00::2/64")), ("cilium_host", ()), ("usb0", ())]
+
+
 def test_tunnel_pseudo_devices_without_mac_or_address_are_dropped_and_non_mac_is_never_a_mac():
     value = ip_collector().collect().value
     assert {i.name for i in value} == {"docker0", "eth0", "eth1", "wg0"}      # gre0·ip6tnl0·gretap0 은 식별 정보가 없다
