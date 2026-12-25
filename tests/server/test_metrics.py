@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -121,6 +123,27 @@ def test_every_count_goes_out_under_its_own_name(client, clock):
     numbered = overview | {key: n for n, key in enumerate(COUNTS.values(), 1)}
     seen = parsed("\n".join(FleetMetrics(SimpleNamespace(build=lambda: numbered), clock).render()))
     assert {name: seen[f"swinventory_{name}"] for name in COUNTS} == {name: numbered[key] for name, key in COUNTS.items()}
+
+
+def test_readers_that_arrive_together_share_one_count(client, clock):
+    """서버가 많으면 세는 데 몇 초가 걸린다. 그동안 온 것마다 따로 세면 DB 연결과 스레드가 바닥난다."""
+    overview, counting, go_on, counted = client.get("/v1/overview", headers=READ).json(), threading.Event(), threading.Event(), []
+
+    def build():
+        counted.append(True)
+        counting.set()
+        go_on.wait(10)
+        return overview
+
+    metrics, texts = FleetMetrics(SimpleNamespace(build=build), clock), []
+    first, *others = [threading.Thread(target=lambda: texts.append("\n".join(metrics.render()))) for _ in range(4)]
+    first.start()
+    assert counting.wait(10)
+    [reader.start() for reader in others]
+    time.sleep(0.2)  # 기다리지 않는 코드라면 그 사이에 저마다 세기 시작한다
+    go_on.set()
+    [reader.join(10) for reader in (first, *others)]
+    assert len(counted) == 1 and len(texts) == 4 and len(set(texts)) == 1
 
 
 def requests_of(seen: dict[str, float]) -> dict[str, float]:
