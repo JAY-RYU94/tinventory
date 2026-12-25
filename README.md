@@ -71,7 +71,7 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 3. 화면의 명령을 관리자 권한으로 실행한다. 첫 수집이 도착하면 "방금 등록한 서버"에 나타난다. 끝나면 등록 토큰 파일을 지운다.
 
 **등록 토큰은 대상에 남지 않는다.** 설치 스크립트가 이 토큰을 그 서버의 수집에만 쓸 수 있는 토큰으로 바꿔 저장한다(만료 없음). 한 서버에서 토큰이 새도 다른 서버의 상태는 바꿀 수 없다. 이미 수집을 보낸 적이 있는 서버는 다시 등록할 수 없고, 관리자가 **API 토큰** 화면에서 그 서버의 토큰을 회수한 뒤에 할 수 있다.
-같은 명령을 다시 실행하는 것은 괜찮다. 저장된 토큰이 유효하면 그대로 쓴다.
+같은 명령을 다시 실행해도 저장된 토큰이 유효하면 그대로 쓴다. 토큰 파일을 지운 뒤 에이전트만 새 버전으로 바꿀 때는 화면에서 새로 복사한 명령에서 `--token-file …`(Windows 는 `-TokenFile …`)을 빼고 실행한다.
 
 - **복제한 서버**: 서버는 Linux `/etc/machine-id`, Windows `MachineGuid` 로 구분한다. 템플릿을 복제한 뒤 이 값을 새로 만들고 나서 설치한다. 에이전트까지 든 템플릿은 만들지 않는다.
 - **무결성**: 명령은 설치 스크립트와 에이전트의 SHA-256 을 각각 확인한다. 서버의 배포 파일이 바뀌면 명령을 새로 만든다. 해시도 같은 서버가 알려 주는 값이므로, 배포 서버를 따로 검증해야 하면 아래 Ansible 의 서명된 목록이나 Windows 의 `-SignerThumbprint`(Authenticode 서명자 지문)를 쓴다.
@@ -378,10 +378,10 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 항목 | 내용 |
 |---|---|
 | 읽는 파일 | npm `package-lock.json`·`npm-shrinkwrap.json`, Python `Pipfile.lock`·`poetry.lock`·`requirements*.txt`, `Cargo.lock`, `composer.lock`, NuGet `packages.lock.json`, `Gemfile.lock`, `gradle.lockfile`. yarn·pnpm·uv 의 잠금 파일은 읽지 않는다 |
-| 찾는 곳 | Linux `/home` `/srv` `/opt` `/var/www` `/workspace` `/workspaces` `/app`, Windows 사용자 프로필·`C:\src`·`C:\workspace`·`C:\workspaces`·`C:\inetpub\wwwroot` |
+| 찾는 곳 | Linux `/home` `/srv` `/opt` `/var/www` `/workspace` `/workspaces` `/app`, Windows `C:\src`·`C:\workspace`·`C:\workspaces`·`C:\inetpub\wwwroot` 와 에이전트를 실행하는 계정의 프로필(예약 작업은 `LOCAL SERVICE` 라 `C:\Users` 의 사용자 폴더는 보지 않는다) |
 | 찾는 곳 바꾸기 | 에이전트 설정 `{"project_scan_roots": ["/srv/apps"]}` 또는 환경변수 `SWINV_PROJECT_SCAN_ROOTS`(경로 구분자 목록이나 JSON 배열). 빈 배열이나 빈 값이면 끄고, 서버에 있던 그 서버의 의존성 목록도 비운다 |
 | 한도 | 깊이 20, 폴더 50,000개, 잠금 파일 2,000개, 의존성 50,000개, 파일 하나 8 MiB, 60초. 넘으면 거기까지 보내고 **일부만 수집**으로 알린다. 시간 한도에 걸린 회차는 훑은 범위가 매번 달라 변경 이력을 남기지 않고, 다음 온전한 회차를 새 기준선으로 삼는다. 찾는 곳 바로 아래의 폴더 하나에 10초 넘게 쓰면 나머지를 먼저 훑는데, 그 폴더를 다 훑기 전에 폴더나 잠금 파일 수의 한도에 걸린 회차도 마찬가지다(사유에 `폴더 하나의 시간 한도`가 보인다). 늘 걸리는 서버는 이력이 남지 않으므로 찾는 곳을 줄인다. 에이전트의 메모리는 1 GiB 까지이고, 모자라면 이 수집만 실패한다 |
-| 건너뛰는 폴더 | 심볼릭 링크와 Windows 정션(그 안도 보려면 실제 경로를 찾는 곳에 적는다), 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `vendor`, `bin`·`obj`·`target`·`dist`·`build` |
+| 건너뛰는 폴더 | 심볼릭 링크와 Windows 정션(그 안도 보려면 실제 경로를 찾는 곳에 적는다), 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `vendor`, `bin`·`obj`·`target`·`dist`·`build`, `containerd`, Windows 의 `Windows`·`Program Files`·`AppData` |
 | 보내는 것 | 이름·버전·범위(실행/개발/알 수 없음). 프로젝트 경로와 파일 내용은 보내지 않는다 |
 
 - 버전이 고정된 항목만 보낸다. `requirements.txt` 에서 `; python_version …` 같은 조건이 붙은 줄은 실제로 설치되는지 알 수 없어 범위를 `unknown` 으로 둔다.
@@ -703,7 +703,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패와 409 설정 없음에는 `code: "ai_settings"`, 429 생성 중) / 삭제(관리자) |
 | GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
-| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 번호·이름과 바뀐 내용에서 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
+| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 이름과 바뀐 내용의 일부나 번호의 앞부분으로 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
 커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다.
 
@@ -716,7 +716,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   - `--token-days 90` 은 만료되거나 회수된 지 그만큼 지난 토큰의 행을 지운다. 감사 기록은 지우지 않는다.
 - **서버의 토큰 교체**: **API 토큰** 화면에서 그 서버의 수집 토큰을 회수하고, 대상 서버에서 설치 명령을 새 등록 토큰으로 다시 실행한다(Ansible 은 `-e swinv_force=true --limit 서버`). 회수한 동안의 스냅샷은 보관됐다가 다시 등록하면 전송된다.
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
-- **업그레이드**: 서버를 먼저 올리고(새 소스에서 `docker compose up -d --build`) 에이전트는 그 뒤에 올린다. 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+- **업그레이드**: 서버를 먼저 올리고(새 소스에서 `docker compose up -d --build`) 에이전트는 그 뒤에 올린다(방법은 [서버 등록](#서버-등록--linuxwindows-를-한-줄로)). 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
   서버 여러 대가 토큰 하나로 수집을 보내고 있었다면 올린 뒤에는 403 으로 거절된다. 에이전트가 보관해 두므로, 대상 서버에서 설치 명령을 다시 실행해 등록하면 그동안의 것까지 전송된다. 한꺼번에 등록할 수 없으면 끝날 때까지 `SWINV_REQUIRE_SCOPED_INGEST=false` 로 둔다.
   예전 `.env.example` 은 값과 같은 줄에 설명이 있었다. 관리자 비밀번호 칸을 비운 채 띄운 적이 있으면 그 설명 문장이 비밀번호가 됐으므로, **사용자 관리**에서 바꾼다(`.env` 를 고쳐도 이미 만든 계정은 그대로다).
 
@@ -768,7 +768,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
    docker compose up -d
    docker compose exec -T server python -m swinventory.server rotate-secrets     # {"reencrypted": 3, "unreadable": 0, "previous_key_tokens": 120}
    ```
-3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** 그 서버들을 다시 등록하거나 쓰던 키를 계속 둔다.
+3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** **API 토큰** 화면에 "이전 키"로 표시된 것을 회수하고 그 서버를 다시 등록하거나, 쓰던 키를 계속 둔다.
 4. 0 이 되면 `SWINV_SECRET_KEY_PREVIOUS` 를 지운다. 예전 DB 백업을 되돌릴 때는 그때의 키가 필요하므로 백업을 두는 동안 함께 보관한다.
 
 `SWINV_JWT_SECRET` 도 같은 방법으로 `SWINV_JWT_SECRET_PREVIOUS` 를 쓴다. 이 값을 처음 추가할 때는 지금까지 암호화 키로 서명했으므로 `SWINV_SECRET_KEY_PREVIOUS` 에 지금의 암호화 키를 적는다.
