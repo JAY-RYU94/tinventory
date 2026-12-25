@@ -117,7 +117,7 @@ def test_a_host_with_every_answer_has_nothing_to_explain(site, make_page):
 def test_the_verdict_opens_the_vulnerabilities_behind_it(site, make_page, who):
     page = make_page(getattr(site, who, who))
     open_route(page, site.base, "#/hosts/mixed?section=software")
-    row(page, "openssl").get_by_role("link", name="영향 확인, 연결된 CVE 2건").click()
+    row(page, "openssl").get_by_role("link", name="영향 확인 CVE 2건").click()
     settle(page)
     expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(2)
     assert hash_query(page) == {"impact": ["confirmed"], "host": ["mixed"], "product_source": ["dpkg"], "product_name": ["openssl"],

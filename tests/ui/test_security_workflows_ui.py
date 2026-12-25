@@ -283,7 +283,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
 
         # 정확한 제품/버전 필터 → CVE 호스트 집계 → 설치행 근거 → 범위 보존 복귀.
         choose_grid_option(page, "취약점 영향 필터", "영향 확인")
-        impact_link = page.get_by_role("link", name="영향 확인, 연결된 CVE 1건")
+        impact_link = page.get_by_role("link", name="영향 확인 CVE 1건")
         expect(impact_link).to_be_visible()
         impact_link.click()
         expect(page.get_by_role("heading", name="취약점 영향 조회")).to_be_visible()

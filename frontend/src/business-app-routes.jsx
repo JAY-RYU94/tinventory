@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import {
-  editClassification, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestHostPredicate, requestHref, showClassificationHistory, SubmitAccessNote,
+  editClassification, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestHref, showClassificationHistory, SubmitAccessNote,
 } from "./approval-actions";
 import { HostRequestChoices } from "./business-dialogs";
 import { assetCols, hostLink, ownerLines, softwareHref } from "./cells";
@@ -77,12 +77,10 @@ async function viewProducts(q, alive) {
   async function requestProduct(product, opener) {
     if (!canSubmitSoftware()) return;
     try {
-      const [detail, hostRows, scope] = await Promise.all([
-        api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`),
-        api("/v1/hosts"), api("/v1/software-request-scopes/me"),
+      const [detail, hostRows] = await Promise.all([
+        api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`), api("/v1/hosts"),
       ]);
-      const permitted = requestHostPredicate(scope);
-      const installs = detail.hosts.filter((item) => item.arch === product.arch && permitted(item.host_id) && String(item.version || "").trim());
+      const installs = detail.hosts.filter((item) => item.arch === product.arch && String(item.version || "").trim());
       const hostsById = new Map(hostRows.map((host) => [host.host_id, host]));
       const grouped = new Map();
       installs.forEach((item) => {
@@ -95,7 +93,7 @@ async function viewProducts(q, alive) {
       });
       if (!alive() || !opener.isConnected) return;
       if (!choices.length) {
-        alert("요청 범위에 이 제품이 설치된 호스트가 없습니다. 관리자가 호스트 범위를 지정했는지 확인하세요.");
+        alert("버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.");
         return;
       }
       showDialog(<HostRequestChoices product={product} choices={choices} opener={opener} onClose={closeDialog} />);
@@ -141,7 +139,8 @@ async function viewUnapproved(q) {
   const [hosts, initialResult] = await Promise.all([api("/v1/hosts"), load(initial)]);
   return <BusinessAppList documentTitle="승인 없이 쓰는 소프트웨어" tab={unapprovedTab}
     summary={<>
-      <p className="hint">승인이나 중앙 허용 없이 설치된 업무용 앱과 아직 분류하지 않은 앱입니다. 행을 펼치면 설치된 호스트가 나오고, 거기서 승인을 신청할 수 있습니다.</p>
+      <p className="hint">승인이나 중앙 허용 없이 설치된 업무용 앱과 아직 분류하지 않은 앱입니다. 행을 펼치면 설치된 호스트가 {
+        canSubmitSoftware() ? "나오고, 거기서 승인을 신청할 수 있습니다." : "나옵니다."}</p>
       {session.role === "admin" && !isAdminSession() && <p className="hint">사전 허용과 분류는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.</p>}
     </>}
     frame={{ title: "승인 없이 쓰는 소프트웨어", actions: ({ criteria: { q: term, category, host } }) => <ExportButton label="호스트별 CSV"
@@ -173,8 +172,9 @@ function UnapprovedHosts({ software, host }) {
     { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, "record-link") },
     { ...assetCols[0], sort: undefined },
     { title: "담당자(정/부)", icon: "accounts", render: ownerLines },
-    ...(canSubmitSoftware() ? [{ title: "작업", render: (row) => <a href={requestHref(row.host_id, name)}
-      aria-label={`${row.hostname}에서 ${name} ${versionText(row)} 승인 신청`}>승인 신청</a> }] : []),
+    ...(canSubmitSoftware() ? [{ title: "작업", render: (row) => version
+      ? <a href={requestHref(row.host_id, name)} aria-label={`${row.hostname}에서 ${name} ${version} 승인 신청`}>승인 신청</a>
+      : <span className="muted nobreak">버전을 알아야 신청할 수 있습니다</span> }] : []),
   ];
   const title = `${name} ${versionText(software)} 설치 호스트`;
   return <LazyCollectionGrid what="호스트 목록을" frame={{ title, icon: "hosts", countUnit: "대" }} initial={initial} load={load} pageSize={pageSize}

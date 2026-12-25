@@ -72,6 +72,7 @@ def test_a_reader_finds_every_host_that_uses_software_without_an_approval(office
     page = make_page(token(office, "read"))
     open_route(page, office.base, f"{UNAPPROVED}?category=business_app")
     expect(unapproved(page).locator("td:first-child")).to_have_text(["CorpCalc", "CorpDesk", "CorpNotes"])       # 사전 허용한 CorpDraw 는 없다
+    expect(page.locator(".hint").first).to_have_text(re.compile("행을 펼치면 설치된 호스트가 나옵니다.$"))              # 조회 역할은 신청할 수 없다
     expect(unapproved(page).nth(1).locator("td")).to_have_text(["CorpDesk", "1.0", "dpkg · amd64", "Example", "업무용 앱", "1"])
     hosts = expand(page, "CorpDesk")
     expect(hosts.locator("td")).to_have_text(["app3.example", "IT-0003", "정홍길동부김부관"])
@@ -161,6 +162,7 @@ def test_sorting_the_allowed_software_covers_every_page(tmp_path, make_page):
 def test_an_administrator_goes_on_to_request_the_software_on_that_host(office, make_page):
     page = make_page(token(office, "alice"))
     open_route(page, office.base, UNAPPROVED)
+    expect(page.locator(".hint").first).to_contain_text("거기서 승인을 신청할 수 있습니다.")
     expand(page, "CorpNotes", "2.0").get_by_role("link", name="app3.example에서 CorpNotes 2.0 승인 신청").click()
     expect(page.get_by_role("heading", name="app3.example")).to_be_visible()
     shown = page.locator(".software-table tbody tr")
@@ -172,6 +174,22 @@ def test_an_administrator_goes_on_to_request_the_software_on_that_host(office, m
     dialog.get_by_role("button", name="승인 요청 제출").click()
     expect(page.locator(".batch-item-table")).to_contain_text("CorpNotes")
     assert page.problems == []
+
+
+def test_software_without_a_version_says_why_it_cannot_be_requested(tmp_path, make_page):
+    """신청에는 버전이 있어야 한다. 신청으로 보내면 고를 수 없는 목록에 닿고, 설치된 호스트가 없다고 하면 엉뚱한 곳을 살핀다."""
+    site = past_office(tmp_path, days_ago=1)
+    site.install("win1", unclassified("Portable", ""), sources=("win_registry",))
+    with serving(site.client.app) as base:
+        page = make_page(token(site, "alice"))
+        open_route(page, base, f"{UNAPPROVED}?q=Portable")
+        hosts = expand(page, "Portable", "버전 미기록")
+        expect(hosts.locator("td:last-child")).to_have_text("버전을 알아야 신청할 수 있습니다")
+        open_route(page, base, "#/business-apps?q=Portable")
+        with page.expect_event("dialog") as told:
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="사용 승인 요청", exact=True).click()
+        assert told.value.message == "버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다."
 
 
 def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
