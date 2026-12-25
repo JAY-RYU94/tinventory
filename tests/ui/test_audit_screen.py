@@ -135,7 +135,9 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
      ["영향받는 버전제외 5.2, 5.1"]),
     (AuditedChange("preapproval.create", "preapproval", "9002", after={"source": "windows", "name": "LibreOffice", "arch": "x86_64", "version": "24.8.1"}),
      ["이름LibreOffice", "버전24.8.1"]),
-], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "judgement-evidence", "emptied-list", "preapproval"])
+    (AuditedChange("settings.ai", "setting", "ai", {"trust_zone": "internal", "api_key_source": None}, {"trust_zone": "external", "api_key_source": "settings"}),
+     ["AI 연결", "신뢰 영역사내 → 외부", "API 키를 읽는 곳없음 → 이 설정"]),
+], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "judgement-evidence", "emptied-list", "preapproval", "ai-settings"])
 def test_changed_values_read_like_the_screens_they_came_from(server, make_page, change, words):
     server.write(change)
     page = make_page(timezone_id="Asia/Seoul")
@@ -151,7 +153,8 @@ def test_a_long_change_folds_until_asked(server, make_page):
     server.write(AuditedChange("software.classify", "software", "dpkg/long/amd64", {}, {"category": "business_app", "product_name": "Long", "publisher": "ACME", "evidence": evidence}),
                  AuditedChange("report.create", "report", "9003", after={"model": "m" * 61}),
                  AuditedChange("token.create", "token", "t3", after={"name": "연동", "role": "read", "username": "kim", "host_id": None, "expires_at": 1797000000}),
-                 AuditedChange("token.create", "token", "t4", after={"name": "agent", "role": "ingest", "username": None, "host_id": "web-01", "expires_at": None}),
+                 *(AuditedChange("token.create", "token", number, after={"name": "agent", "role": "ingest", "host_id": "web-01", "expires_at": None, "enrolled_with": enrolled_with})
+                   for number, enrolled_with in (("t4", "env"), ("t5", "c0de" * 8))),
                  AuditedChange("request_scope.update", "user", "u-many", {"host_ids": ["web-01"]}, {"host_ids": nodes}),
                  AuditedChange("request_scope.update", "user", "u-swap", {"host_ids": nodes[:300]}, {"host_ids": nodes[300:600]}),
                  AuditedChange("request_scope.update", "user", "u-one", {"host_ids": nodes}, {"host_ids": [node for node in nodes if node != "node-500"]}),
@@ -180,7 +183,9 @@ def test_a_long_change_folds_until_asked(server, make_page):
     unfold(shown(page, server.base, "token", "t3"))
     expect(detail).to_contain_text("만료2026-12-11 23:40")
     unfold(shown(page, server.base, "token", "t4"))
-    expect(detail).to_contain_text("호스트 IDweb-01만료만료 없음")
+    expect(detail).to_contain_text("호스트 IDweb-01만료만료 없음등록에 쓴 토큰설정에 적은 등록 토큰")
+    unfold(shown(page, server.base, "token", "t5"))
+    expect(detail).to_contain_text("등록에 쓴 토큰" + "c0de" * 8)
     unfold(shown(page, server.base, "report", "9003"))
     expect(detail).to_contain_text("m" * 61)
 
