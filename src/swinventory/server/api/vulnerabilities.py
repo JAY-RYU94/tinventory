@@ -170,7 +170,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
         뜻이 아니다. 좁히지 않으면 null 이다.
         """
         if scope.host_ids is not None and (host is None or not scope.allows(host)):
-            raise HTTPException(403, "요청 권한 범위에 포함된 호스트를 host 로 지정하세요.")
+            raise HTTPException(403, "본인에게 지정된 호스트의 취약점만 볼 수 있습니다. 호스트(host)를 확인하세요.")
         installed = {"host_id": host, "product_source": product_source, "product_name": product_name, "product_arch": product_arch,
                      "product_version": product_version}
         with repo.snapshot():

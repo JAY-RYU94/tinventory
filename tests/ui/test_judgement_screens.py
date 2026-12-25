@@ -385,6 +385,14 @@ def test_a_judgement_that_was_not_saved_says_why_and_keeps_the_input(opened, pro
     expect(dialog.get_by_role("button", name="판정 저장")).to_be_enabled()
 
 
+@pytest.mark.parametrize("evidence", [" " * 8, "   짧은 근거   "], ids=["blank", "padded"])
+def test_spaces_do_not_count_as_evidence(opened, product, evidence):
+    """브라우저는 빈칸까지 세어 통과시키고 서버는 빼고 세어 거절한다."""
+    dialog = edit(opened(), product.name)
+    save(dialog, evidence)
+    expect(dialog.get_by_role("alert").filter(has_text="근거를 8자 이상 적으세요.")).to_be_visible()
+
+
 # --------------------------------------------------------------------------- 설치가 없는 제품, Windows
 
 def test_a_judgement_without_an_installation_can_only_be_undone(site, opened, product):

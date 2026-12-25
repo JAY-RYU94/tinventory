@@ -322,7 +322,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 프로젝트 의존성(npm·PyPI·crates.io·Maven·Packagist·NuGet·RubyGems) | OSV |
 | Windows 7 이상과 Windows Server 의 OS | NVD 에 적힌 빌드 범위 |
 
-**RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 센다.
+**RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 세고, 그 서버의 소프트웨어 탭과 취약점 목록에는 판정하지 못한 수와 까닭을 적는다.
 
 배포판마다 공지를 읽는 법이 다르다.
 
@@ -343,7 +343,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 미평가 | 위의 대상이 아니거나, 조회를 껐거나, 아직 동기화하지 않았다 |
 
 - 한 서버에 여러 판정이 걸리면 위에 있는 것 하나로 한 번만 센다. 목록은 할 일이 남은 위의 셋을 먼저 보여 준다.
-- **미평가에는 까닭이 함께 보인다**(API 의 `unassessed_reason`): 자동 판정의 대상이 아님(`unsupported`), OSV 조회를 끔(`feed_off`), 아직 끝까지 동기화하지 않음(`not_synced`), 마지막 동기화 뒤에 설치됨(`not_asked`), 답을 얻지 못함(`no_answer`: 제외한 이름, 지원이 끝난 배포판, 소스를 모르는 패키지).
+- **"미평가"에는 까닭이 함께 보인다**(API 의 `unassessed_reason`): 자동 판정의 대상이 아님(`unsupported`), OSV 조회를 끔(`feed_off`), 아직 끝까지 동기화하지 않음(`not_synced`), 마지막 동기화 뒤에 설치됨(`not_asked`), 답을 얻지 못함(`no_answer`: 제외한 이름, 지원이 끝난 배포판, 소스를 모르는 패키지).
 - **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. "영향 확인"은 고른 버전에만 적용되고 나머지 버전은 자동 판정을 따른다. "확인 필요"와 "영향 없음 판정"은 앞으로 설치되는 버전까지 적용된다. 근거 문구만 고치면 판정은 계속 자동으로 바뀐다.
 - **요청자**는 지정된 서버에서 걸렸거나 관리자가 판정한 취약점만 본다.
 - Rocky Linux 의 공지에는 같은 버전의 AlmaLinux 보다 CVE 가 적게 적혀 있다(실시간 커널 `kernel-rt` 는 425건과 1,576건). 두 배포판의 수를 견주지 않는다.

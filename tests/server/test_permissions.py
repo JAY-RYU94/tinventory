@@ -181,7 +181,8 @@ def test_requester_vulnerability_views_are_limited_to_assigned_hosts(client, rep
     _match(repo, "CVE-2026-0001", "dpkg", "bash", "amd64", "affected_confirmed", repo.get_user("admin-a", by_name=True)["id"],
            "2026-11-05T00:00:00.000000Z", ["5.2"])
     assert client.get("/v1/vulnerabilities", headers=requester).status_code == 403
-    assert client.get("/v1/vulnerabilities?host=h2", headers=requester).status_code == 403
+    refused = client.get("/v1/vulnerabilities?host=h2", headers=requester)
+    assert refused.status_code == 403 and "본인에게 지정된 호스트" in refused.json()["detail"], "보는 동안 지정이 풀린 요청자가 화면에서 읽는다"
     listed = client.get("/v1/vulnerabilities?host=h1", headers=requester)
     assert listed.status_code == 200 and [i["cve_id"] for i in listed.json()["items"]] == ["CVE-2026-0001"]
     detail = client.get("/v1/vulnerabilities/CVE-2026-0001", headers=requester)
