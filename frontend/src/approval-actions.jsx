@@ -23,16 +23,17 @@ export const requestHref = (hostId, name) => hashOf(`#/hosts/${enc(hostId)}`, { 
 
 export async function softwareAccess(hostId, summary) {
   const requester = canSubmitSoftware();
-  let allowed = false, scopeMessage = "";
+  let allowed = false, scopeMessage = "", scopeUnread = false;
   if (summary && requester) {
     try {
       allowed = requestHostPredicate(await api("/v1/software-request-scopes/me"))(hostId);
       if (!allowed) scopeMessage = "이 호스트는 요청 권한 범위에 없습니다. 관리자에게 호스트 범위를 요청하세요.";
     } catch (err) {
       scopeMessage = `요청 권한 범위를 확인하지 못했습니다: ${errMsg(err)}`;
+      scopeUnread = true;
     }
   }
-  return { requester, allowed, scopeMessage };
+  return { requester, allowed, scopeMessage, scopeUnread };
 }
 
 export function openHostRequest(hostId, hostname, assetNo, items, opener, onClear) {
