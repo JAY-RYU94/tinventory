@@ -1,4 +1,5 @@
 import { ActionFormDialog, EditorDialog, FormField } from "./form-controls";
+import { hostOptions } from "./host-groups";
 import { PRODUCT_CATEGORIES, productLabel } from "./labels";
 import { timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
@@ -10,7 +11,12 @@ const preapprovalFields = [
 
 export function PreapprovalDialog({ item, opener, onClose, submit }) {
   return <ActionFormDialog title="중앙 사전 허용 등록" opener={opener} onClose={onClose} label="사전 허용 등록"
-    submit={(data) => submit(Object.fromEntries([...data].map(([key, value]) => [key, value.trim()])) )}>
+    submit={(data) => {
+      const rule = Object.fromEntries([...data].map(([key, value]) => [key, value.trim()]));
+      const blank = preapprovalFields.filter(([key]) => key !== "arch" && !rule[key]).map(([, label]) => label);
+      if (blank.length) throw new Error(`빈칸만 적은 칸이 있습니다: ${blank.join(", ")}`);
+      return submit(rule);
+    }}>
     <p className="full">네 값이 모두 일치하는 설치 항목을 모든 호스트에서 허용합니다. 이후 수집되는 호스트에도 적용됩니다.</p>
     {preapprovalFields.map(([key, label, max, placeholder]) => <FormField key={key} label={label}>
       <input type="text" name={key} required={key !== "arch"} maxLength={max} defaultValue={item[key] || ""} placeholder={placeholder} />
@@ -58,11 +64,12 @@ export function ClassificationHistory({ product, rows, opener, onClose }) {
 }
 
 export function HostRequestChoices({ product, choices, opener, onClose }) {
+  const names = new Map(hostOptions(choices.map(({ host }) => host))); // 이름이 같은 호스트에는 ID 가 붙는다
   return <EditorDialog title="호스트별 사용 승인 요청" className="host-request-chooser-dialog" opener={opener} onClose={onClose}>
     {(close) => <div className="host-request-chooser">
       <p>{product.product_name || product.name}의 승인 요청은 호스트 한 대씩 제출합니다. 대상 호스트에서 설치 버전을 선택하세요.</p>
       <ul className="host-request-choice-list">{choices.map(({ host, href, versions }) => <li key={host.host_id} className="host-request-choice">
-        <a className="host-request-choice-link" href={href}>{host.hostname || host.host_id}</a>
+        <a className="host-request-choice-link" href={href}>{names.get(host.host_id)}</a>
         <span className="muted"> · {host.asset_no || "자산 미등록"} · 설치 버전 {versions.join(", ")}</span>
       </li>)}</ul>
       <div className="dialog-actions"><button type="button" onClick={() => close()}>취소</button></div>

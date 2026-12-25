@@ -277,6 +277,12 @@ def test_generate_report_end_to_end(client, llm):
     assert client.get(f"/v1/reports/{rep['id']}", headers=RD).status_code == 404
 
 
+def test_every_report_is_listed_with_the_newest_first(client, repo):
+    """AI 에 무엇을 보냈는지 나중에 찾아보는 기록이다. 앞의 몇 건만 주면 나머지는 지워진 것으로 보인다."""
+    made = [repo.add_report(f"2026-12-25T00:00:{second:02d}Z", "gpt-oss", "본문", {}, None, None) for second in range(60)]
+    assert [report["id"] for report in client.get("/v1/reports", headers=RD).json()] == made[::-1]
+
+
 def test_generate_requires_admin_and_configuration(client, llm):
     assert client.post("/v1/reports", headers=RD).status_code == 403
     r = client.post("/v1/reports", headers=AD)

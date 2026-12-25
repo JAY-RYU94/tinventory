@@ -24,7 +24,8 @@ class SettingRepository(ABC):
     def delete_report(self, report_id: int) -> bool: ...
 
     @abstractmethod
-    def list_reports(self, limit: int = 50) -> list[dict[str, Any]]: ...
+    def list_reports(self) -> list[dict[str, Any]]:
+        """모든 리포트를 새것부터. 본문과 근거는 get_report 로 받는다."""
 
     @abstractmethod
     def get_report(self, report_id: int) -> dict[str, Any] | None: ...

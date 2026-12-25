@@ -76,7 +76,7 @@ function versionList(name, { base, back, ...collection }) {
         ? <BelowForm open={(below) => setQuery(base, { source: criteria.source || sources[0], below, host: criteria.host, return: location.hash })} />
         : <span className="hint">출처를 고르면 특정 버전 미만이 설치된 호스트를 찾을 수 있습니다.</span>}
     </>}
-    emptyMessage="설치 버전 정보가 없습니다." />;
+    emptyMessage={({ source, host }) => source || host ? "조건에 맞는 설치 버전이 없습니다." : "설치 버전 정보가 없습니다."} />;
 }
 
 function BelowForm({ open }) {

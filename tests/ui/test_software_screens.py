@@ -245,6 +245,9 @@ def test_a_name_that_is_gone_says_so(software, make_page):
     page = make_page(token=RD)
     open_route(page, software, "#/software/no-such-tool")
     expect(page.locator(".empty")).to_have_text("설치 버전 정보가 없습니다.")
+    for narrowed in (f"host={RHEL_OLD}", "source=rpm"):
+        page.goto(fresh_url(software, f"#/software/redis?{narrowed}"))
+        expect(page.locator(".empty")).to_have_text("조건에 맞는 설치 버전이 없습니다.")
     page.goto(fresh_url(software, "#/software/no-such-tool?below=1.0"))
     expect(page.get_by_role("alert")).to_contain_text("이 이름으로 설치된 소프트웨어를 찾을 수 없습니다. 목록에서 다시 고르세요.")
 

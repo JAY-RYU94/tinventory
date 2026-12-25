@@ -62,6 +62,8 @@ def test_enter_that_only_finishes_a_korean_word_does_not_choose(site, make_page)
     ("#/hosts/{host}?section=software", "설치된 소프트웨어 검색", "조건에 맞는 소프트웨어가 없습니다."),
     ("#/assets/{asset}?tab=cves", "자산 CVE 검색", "조건에 맞는 CVE가 없습니다."),
     ("#/containers/images", "이미지 검색", "조건에 맞는 이미지가 없습니다."),
+    ("#/sw-requests", "승인 요청 검색", "조건에 맞는 승인 요청이 없습니다."),
+    ("#/business-apps/expiring", "곧 끝나는 승인 검색", "조건에 맞는 승인이 없습니다."),
 ])
 def test_a_search_that_finds_nothing_does_not_say_there_is_nothing(site, make_page, address, box, said):
     """검색으로 좁혔을 뿐인데 'CVE가 없습니다' 라고 하면 취약점이 없는 서버로 읽는다."""
