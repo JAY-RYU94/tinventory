@@ -248,14 +248,12 @@ def test_what_was_typed_survives_another_administrators_change(fleet, make_page,
 
 
 def test_the_list_behind_the_window_follows_the_latest_ranges(fleet, make_page):
-    """저장은 됐는데 답만 잃었다. 창에는 등록된 대역인데 뒤의 목록이 '미지정'이면 등록되지 않은 줄 안다."""
+    """다른 관리자가 그 대역을 먼저 등록했다. 창에는 등록된 대역인데 뒤의 목록이 '미지정'이면 등록되지 않은 줄 안다."""
     page = make_page()
     dialog = open_ranges(page, fleet)
     dialog.get_by_label("IP 대역", exact=True).fill("10.20.4.0/22")
     dialog.get_by_label("지역명", exact=True).fill("판교")
-    page.route(f"**{RANGES}", lambda route: (route.fetch(), route.abort()), times=1)
-    dialog.get_by_role("button", name="대역 등록").click()
-    expect(dialog.get_by_role("alert").filter(has_text="서버에 연결")).to_be_visible()
+    label(fleet, 판교="10.20.4.0/22", 서울="10.30.0.0/16")
     dialog.get_by_role("button", name="대역 등록").click()
     dialog.get_by_role("button", name="최신 목록 불러오기").click()
     expect(dialog.get_by_role("group", name="등록된 IP 대역")).to_contain_text("판교")
@@ -264,16 +262,19 @@ def test_the_list_behind_the_window_follows_the_latest_ranges(fleet, make_page):
     expect(page.get_by_role("row").filter(has_text="10.20.5.7")).to_contain_text("판교")
 
 
-def test_a_refused_or_lost_save_is_explained_and_can_be_repeated(fleet, make_page):
+@pytest.mark.parametrize("lost", ["요청", "답"])
+def test_a_refused_or_lost_save_is_explained_and_can_be_repeated(fleet, make_page, lost):
+    """저장하고 답만 잃었을 때 다시 누른 것을 다른 관리자가 바꾼 것으로 알리지 않는다."""
     page = make_page()
     dialog = open_ranges(page, fleet)
     dialog.get_by_label("IP 대역", exact=True).fill("10.20.4.0/22")
     dialog.get_by_label("지역명", exact=True).fill("<img src=x onerror=alert(1)>")
-    page.route(f"**{RANGES}", lambda route: route.abort() if route.request.method == "PUT" else route.continue_())
+    page.route(f"**{RANGES}", lambda route: (lost == "답" and route.fetch(), route.abort()), times=1)
     dialog.get_by_role("button", name="대역 등록").click()
     expect(dialog.get_by_role("alert").filter(has_text="서버에 연결")).to_be_visible()
-    page.unroute(f"**{RANGES}")
+    assert len(fleet.call(RANGES)["rules"]) == (lost == "답")
     dialog.get_by_role("button", name="대역 등록").click()
+    expect(dialog.get_by_role("status").filter(has_text="등록했습니다")).to_be_visible()
     expect(dialog.locator(".ip-range-row strong")).to_have_text("<img src=x onerror=alert(1)>")
     assert page.locator("img[src=x]").count() == 0
 

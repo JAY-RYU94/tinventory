@@ -705,7 +705,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
 | GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 이름과 바뀐 내용의 일부나 번호의 앞부분으로 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
-커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다.
+커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다. 이미 같은 내용이면 답만 잃고 다시 보낸 것으로 보고 받는다.
 호스트 태그와 요청 서버는 읽은 값을 그대로 함께 보내면 같은 방법으로 막는다(`{"tags": {…}, "expected_tags": {…}}`, `{"host_ids": […], "expected_host_ids": […]}`).
 
 로그인·계정·토큰의 API 는 [위](#로그인계정토큰)에 있다.

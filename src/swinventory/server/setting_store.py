@@ -58,14 +58,21 @@ class SettingStore(ABC, Generic[T]):
     def change(self, make: Callable[[T], T], expected_revision: str | None = None) -> Changed[T]:
         """지금 값으로 새 값을 만들어 저장한다. 읽은 뒤에 다른 관리자가 바꿨으면 저장하지 않고 거절한다."""
         raw = self._repo.get_setting(self.key)
-        if expected_revision not in (None, _revision(raw)):
-            raise self._refusal()
         before = self._parse(raw)
+        if expected_revision not in (None, _revision(raw)) and not self._already_saved(make, before, raw):
+            raise self._refusal()
         after = make(before)
         saved = self._dump(after)
         if not self._repo.replace_setting(self.key, raw, saved, normalize_ts(self._clock())):
             raise self._refusal()
         return Changed(before, after, _revision(saved))
+
+    def _already_saved(self, make: Callable[[T], T], before: T, raw: str | None) -> bool:
+        """앞서 저장하고 답만 잃어 다시 보낸 것인가. 비밀값을 새로 적었으면 암호문이 매번 달라 알 수 없다."""
+        try:
+            return self._dump(make(before)) == raw
+        except ValueError:  # 바뀐 설정에는 맞지 않는 값이다. 그 까닭보다 설정이 바뀐 것을 먼저 알린다
+            return False
 
     def _refusal(self) -> CodedError:
         return CodedError(409, "setting_changed", f"저장하지 않았습니다. 그사이 다른 관리자가 {self.title}을 바꿨습니다. 최신 내용을 확인하고 다시 저장하세요.")

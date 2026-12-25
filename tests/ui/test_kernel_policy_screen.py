@@ -191,9 +191,19 @@ def test_saving_again_after_a_lost_answer_does_not_blame_another_administrator(f
     save(page)
     expect(page.get_by_role("alert").filter(has_text="서버에 연결할 수 없습니다")).to_be_visible()
     save(page)
-    expect(page.get_by_role("status").filter(has_text="이미 저장돼 있습니다")).to_be_visible()
+    expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
     expect(page.get_by_role("alert").filter(has_text="다른 관리자")).to_have_count(0)
     assert rows(page) == [("rhel", "9", "5.14.0-427")] and saved(fleet) == [("rhel:9", "5.14.0-427")]
+
+
+def test_a_rule_that_another_admin_already_added_is_not_called_unsaved(fleet, settings):
+    page = settings()
+    add(page)
+    fill(page, 1, "rhel", "9", "5.14.0-427")
+    put(fleet, ("rhel:9", "5.14.0-427"), ("debian", "6.1"))
+    save(page)
+    expect(page.get_by_role("status").filter(has_text="이미 저장돼 있습니다")).to_be_visible()
+    assert len(rows(page)) == 2 and saved(fleet) == [("rhel:9", "5.14.0-427"), ("debian", "6.1")]
 
 
 def test_what_two_admins_changed_at_once_is_shown_together_before_it_is_saved(fleet, settings):
