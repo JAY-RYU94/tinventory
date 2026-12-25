@@ -1,4 +1,5 @@
 import { actorNote, changeCell, targetName, wholeEntry } from "./audit-detail";
+import { link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { AUDIT_ACTION, AUDIT_TARGET, auditActionLabel, auditTargetLabel, labelOptions } from "./labels";
 import { DateFilter, FilterChip } from "./list-controls";
@@ -22,7 +23,7 @@ const SCREEN = {
 function targetCell(entry) {
   const { target_type: type, target_id: id, target_name: name } = entry;
   const { line } = targetName(entry), href = name && SCREEN[type]?.(id, name);
-  return <><div className="one-line">{href ? <a href={href}>{line}</a> : line}</div>
+  return <><div className="one-line">{href ? link(line, href) : line}</div>
     <div className="cell-note">{auditTargetLabel(type)} · <a href={hashOf(base, { target_type: type, target_id: id })}>이 대상의 기록</a></div></>;
 }
 const actorCell = (entry) => <><div className="one-line">{entry.actor_name}</div><div className="one-line cell-note">{actorNote(entry)}</div></>;
