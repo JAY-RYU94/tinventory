@@ -159,6 +159,25 @@ def test_a_period_that_ends_before_it_starts_is_explained(history, make_page):
     expect(page.locator(".empty")).to_have_text("종료일이 시작일보다 빠릅니다. 날짜를 확인하세요.")
 
 
+def test_a_missing_host_list_is_not_blamed_on_the_name(history, make_page):
+    """호스트 목록을 받지 못하면 맞는 이름도 찾을 수 없다. 이름이 틀렸다고 하면 안 된다."""
+    page = make_page()
+    page.route("**/v1/hosts", lambda route: route.abort())
+    open_route(page, history.base, "#/events")
+    expect(page.locator("#app tbody tr").first).to_be_visible()          # 이력은 그대로 보인다
+    name = page.get_by_label("호스트 (이름으로 선택)")
+    name.fill("db01")
+    name.press("Enter")
+    expect(name).to_have_accessible_description("호스트 목록을 받지 못해 이름으로 찾을 수 없습니다. 화면을 새로 고치세요.")
+    expect(page.locator("#app")).not_to_contain_text("목록에 없는 호스트")
+    page.unroute("**/v1/hosts")
+    page.reload()
+    settle(page)
+    name.fill("없는-서버")
+    name.press("Enter")
+    expect(name).to_have_accessible_description("목록에 없는 호스트입니다. 이름을 목록에서 고르세요.")
+
+
 # --- 전체 정렬 ---
 
 def test_sorting_orders_every_page_not_only_the_one_on_screen(history, make_page):
