@@ -149,7 +149,7 @@ async function imagesView(q) {
     search={{ label: "이미지 검색", placeholder: "이미지 검색 (예: nginx)" }}
     filters={(criteria, go) => <GridToggle label="종료된 컨테이너 포함" checked={!!criteria.all}
       onChange={(all) => go({ all: all ? "1" : "" })} />}
-    emptyMessage="이미지가 없습니다."
+    emptyMessage="조건에 맞는 이미지가 없습니다."
     after={<p className="hint">태그가 호스트마다 다르면 ‘버전 혼재’로 표시합니다. 태그를 선택하면 해당 컨테이너 목록을 볼 수 있습니다.</p>} />;
 }
 
