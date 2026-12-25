@@ -59,10 +59,10 @@ def test_only_addresses_that_reach_beyond_the_link_are_reported():
                 "addr_info": [{"local": local, "prefixlen": length, "scope": scope} for local, length, scope in addresses]}
 
     output = json.dumps([device("usb0", ("169.254.95.118", 16, "global")),
-                         device("br-ex", ("10.0.0.5", 24, "global"), ("169.254.169.2", 29, "global"), ("fe80::2", 64, "global"), ("fd00::2", 64, "global")),
+                         device("br-ex", ("169.45.0.5", 24, "global"), ("169.254.169.2", 29, "global"), ("fe80::2", 64, "global"), ("fd00::2", 64, "global")),
                          device("cilium_host", ("10.0.1.23", 32, "link"), ("10.0.1.24", 32, "host"))])
     assert [(i.name, i.addresses) for i in ip_collector(output).collect().value] == [
-        ("br-ex", ("10.0.0.5/24", "fd00::2/64")), ("cilium_host", ()), ("usb0", ())]
+        ("br-ex", ("169.45.0.5/24", "fd00::2/64")), ("cilium_host", ()), ("usb0", ())]
 
 
 def test_an_address_that_is_not_ip_does_not_hide_the_other_devices():
