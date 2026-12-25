@@ -130,7 +130,8 @@ def test_ports_past_the_limit_do_not_look_closed(report):
 
     service, sockets = 60_000, range(1024, 1024 + MAX_PORTS)
     assert listen(service) == ([service], {}, [])
-    assert listen(*sockets, service) == ([*sockets], {"network.ports": f"열린 포트 {MAX_PORTS + 1}개 가운데 {MAX_PORTS}개만 보냄"}, [])
+    reason = f"열린 포트 {MAX_PORTS + 1}개 가운데 {MAX_PORTS}개만 보냄; 이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다."
+    assert listen(*sockets, service) == ([*sockets], {"network.ports": reason}, [])
     assert listen(service) == ([service], {}, [])
     assert listen() == ([], {}, [("port_closed", f"tcp/{service}", "127.0.0.1", None)])
 

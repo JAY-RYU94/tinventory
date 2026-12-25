@@ -175,6 +175,9 @@ def test_a_node_with_hundreds_of_interfaces_and_addresses_is_stored_whole(client
     assert len(shown) == 301 and len(shown["kube-ipvs0"]["addresses"]) == 1000 and warnings(client) == {}
 
 
+NOT_COMPARED = "이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다."
+
+
 def images(names):
     return [ContainerRecord("containerd", f"{i:012x}", name, f"{name}:1", state="running").to_dict() for i, name in enumerate(names)]
 
@@ -189,7 +192,7 @@ def test_a_cut_list_is_stored_with_a_warning_and_never_becomes_a_change(client, 
     accepted(client, whole)
     assert accepted(client, cut)["event_count"] == 0
     assert len(detail(client)["containers"]) == 5000
-    assert warnings(client) == {"containers": "한 번에 받는 상한을 넘은 100건을 버렸습니다."}
+    assert warnings(client) == {"containers": f"한 번에 받는 상한을 넘은 100건을 버렸습니다. {NOT_COMPARED}"}
     assert accepted(client, after)["event_count"] == 0 and warnings(client) == {}
     assert accepted(client, last)["event_count"] == 1
     assert [e["subject_key"] for e in repo.list_events()] == ["app48"]
@@ -216,9 +219,12 @@ def test_a_list_the_agent_could_not_finish_is_not_compared_either(client, repo):
     counts = [accepted(client, libraries(hour, *names, truncated=cut))["event_count"] for hour, names, cut in (
         (1, "a", ["software.project_dependencies"]), (2, "ab", ["software.project_dependencies"]), (3, "abc", []))]
     assert counts == [1, 1, 1] and {e["subject_key"] for e in repo.list_events()} == {"bash"}
+    assert warnings(client) == {}
     assert {p["name"] for p in detail(client)["packages"]} == {"bash", "a", "b", "c"}
     assert accepted(client, libraries(4, "a", "b"))["event_count"] == 2
     assert [e["subject_key"] for e in repo.list_events() if e["event_type"] == "package_removed"] == ["c"]
+    accepted(client, libraries(5, "a", truncated=["software.project_dependencies"], warnings={"software.project_dependencies": "시간 한도(60초)에서 멈춤"}))
+    assert warnings(client) == {"software.project_dependencies": f"시간 한도(60초)에서 멈춤; {NOT_COMPARED}"}
 
 
 @pytest.mark.parametrize("report", [
@@ -242,14 +248,14 @@ def test_only_what_was_collected_can_be_reported_as_cut(client, repo, report):
 def test_network_lists_are_cut_at_their_limit(client, field, collector, make, limit):
     accepted(client, {**body_of(interfaces=[], ports=[]), field: [make(i) for i in range(limit + 7)]})
     assert len(detail(client)[field]) == limit
-    assert warnings(client) == {collector: "한 번에 받는 상한을 넘은 7건을 버렸습니다."}
+    assert warnings(client) == {collector: f"한 번에 받는 상한을 넘은 7건을 버렸습니다. {NOT_COMPARED}"}
 
 
 def test_addresses_are_limited_per_host_not_per_interface(client):
     interfaces = [{"name": f"eth{n}", "addresses": [f"10.{n}.{i // 250}.{i % 250 + 1}/32" for i in range(6000)]} for n in range(2)]
     accepted(client, {**body_of(interfaces=[]), "interfaces": interfaces})
     assert sum(len(i["addresses"]) for i in detail(client)["interfaces"]) == 10_000
-    assert warnings(client) == {"network.interfaces": "한 번에 받는 상한을 넘은 2,000건을 버렸습니다."}
+    assert warnings(client) == {"network.interfaces": f"한 번에 받는 상한을 넘은 2,000건을 버렸습니다. {NOT_COMPARED}"}
 
 
 def test_addresses_past_the_limit_do_not_look_removed(client, repo):
@@ -266,7 +272,7 @@ def test_values_past_a_limit_are_not_even_read(client):
     interfaces = [{"name": f"eth{n}", "addresses": ["x"] * 6000} for n in range(2)]
     accepted(client, {**body_of(interfaces=[]), "interfaces": interfaces, "collected": ["network.interfaces", *[""] * 63, "os"],
                       "errors": {**{f"{'n' * 65}{i}": "x" for i in range(64)}, "kernel": "x"}})
-    assert warnings(client) == {"network.interfaces": "길이나 형식이 맞지 않는 항목 10,000건을 버렸습니다. 한 번에 받는 상한을 넘은 2,000건을 버렸습니다."}
+    assert warnings(client) == {"network.interfaces": f"길이나 형식이 맞지 않는 항목 10,000건을 버렸습니다. 한 번에 받는 상한을 넘은 2,000건을 버렸습니다. {NOT_COMPARED}"}
     assert [row["source"] for row in detail(client)["source_freshness"]] == ["network.interfaces"]
 
 

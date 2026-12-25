@@ -77,6 +77,7 @@ class PackageIn(Item):
 
 _PACKAGES = TypeAdapter(list[PackageIn])
 _UNKNOWN_SOFTWARE = "software"  # source 를 읽을 수 없어 어느 수집기 것인지 모르는 항목
+_NOT_COMPARED = "이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다."
 
 
 def _package_collector(entry: Any) -> str:
@@ -276,13 +277,14 @@ class IngestSnapshot(BaseModel):
             if tally.lost and name not in intake.stored and name not in errors:
                 errors[name] = f"받은 값을 하나도 저장하지 못해 이전 상태를 유지합니다. {tally.notice()}"
         collected = [name for name in names if name not in errors]
+        snapshot.truncated = [name for name in collector_names(self.truncated) if name in collected]
+        not_compared = intake.truncated().union(snapshot.truncated).intersection(collected)
         warnings = {name: reason for name, reason in collector_reasons(self.warnings).items() if name in collected}
         for name in (*collected, _UNKNOWN_SOFTWARE):
-            if notice := intake.tallies[name].notice():
+            if notice := " ".join(filter(None, (intake.tallies[name].notice(), _NOT_COMPARED if name in not_compared else ""))):
                 reported = warnings.get(name, "")[:MAX_REASON - len(notice) - 2]
                 warnings[name] = f"{reported}; {notice}" if reported else notice
         snapshot.collected, snapshot.errors, snapshot.warnings = collected, errors, warnings
-        snapshot.truncated = [name for name in collector_names(self.truncated) if name in collected]
         snapshot.disabled = [name for name in collector_names(self.disabled) if name not in errors and name not in collected]
 
 
