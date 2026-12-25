@@ -10,6 +10,7 @@ from typing import Iterator
 
 import pytest
 
+from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.audit import SYSTEM, Actor, AuditedChange, AuditTrail
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -44,7 +45,7 @@ def running_audit(root: Path) -> Iterator[AuditSite]:
     app = create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,), require_scoped_ingest=False), env={}, agent_dir=root / "agents")
     with serving(app) as base:
         for number in (1, 2):
-            call(base, "/v1/ingest", ING, "POST", host_snapshot(f"web-0{number}", f"web-0{number}.example.com", now()).to_dict())
+            call(base, "/v1/ingest", ING, "POST", host_snapshot(f"web-0{number}", f"web-0{number}.example.com", now(), [PackageRecord("dpkg", "corp-app", "1.0", "amd64")]).to_dict())
         yield AuditSite(base, repo)
 
 
@@ -97,12 +98,14 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
     expect(issued).to_contain_text("choi.audit (배포 자동화)")
     expect(issued).to_contain_text("API 토큰")
     expect(issued).to_contain_text("team없음 → infra")
-    expect(shared).to_contain_text("환경변수 토큰")
+    expect(shared.locator(".audit-actor")).to_have_text("환경변수 토큰")
     expect(shared).to_contain_text("teaminfra → db")
     expect(shared).to_contain_text("role없음 → admin")           # 태그의 이름과 값은 관리자가 지은 그대로 보여 준다
     expect(shared.get_by_role("link", name="web-01.example.com")).to_have_attribute("href", "#/hosts/web-01")
     system = shown(page, server.base, "setting", "encryption_key")
-    for words in ("서버 명령", "암호화 키 교체", "다시 암호화한 값2"):
+    expect(system.locator(".audit-actor")).to_have_text("서버 명령서버 안에서 실행")
+    expect(system.locator(".audit-target")).to_contain_text("암호화 키설정")
+    for words in ("암호화 키 교체", "다시 암호화한 값2"):
         expect(system).to_contain_text(words)
 
 
@@ -115,6 +118,8 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
      ["호스트 ID추가 web-03, web-04 · 제외 web-01"]),
     (AuditedChange("settings.kernel_policy", "setting", "p1", {"rules": [{"os": "rhel:8", "min_kernel": "4.18.0-500"}]}, {"rules": [{"os": "rhel:8", "min_kernel": "4.18.0-553"}]}),
      ["규칙추가 rhel:8 4.18.0-553 · 제외 rhel:8 4.18.0-500"]),
+    (AuditedChange("settings.kernel_policy", "setting", "p3", {"rules": [{"os": "rhel:8", "min_kernel": "4.18.0"}, {"os": "ubuntu", "min_kernel": "5.15.0"}]},
+                   {"rules": [{"os": "ubuntu", "min_kernel": "5.15.0"}, {"os": "rhel:8", "min_kernel": "4.18.0"}]}), ["규칙순서만 바뀜"]),
     (AuditedChange("settings.ip_ranges", "setting", "p2", {"rules": [], "revision": 3}, {"rules": [{"cidr": "10.20.0.0/16", "label": "연구망"}], "revision": 4}),
      ["규칙추가 10.20.0.0/16 연구망"]),
     (AuditedChange("host.delete", "host", "gone-01", {"hostname": "old.example.com", "os_name": "Rocky Linux 8", "first_seen": "2026-01-02T03:04:05.000000Z", "last_seen": None}),
@@ -129,7 +134,7 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
      ["영향받는 버전제외 5.2, 5.1"]),
     (AuditedChange("preapproval.create", "preapproval", "9002", after={"source": "windows", "name": "LibreOffice", "arch": "x86_64", "version": "24.8.1"}),
      ["이름LibreOffice", "버전24.8.1"]),
-], ids=["no-owner", "owner", "scope", "kernel-policy", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "emptied-list", "preapproval"])
+], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "emptied-list", "preapproval"])
 def test_changed_values_read_like_the_screens_they_came_from(server, make_page, change, words):
     server.write(change)
     page = make_page(timezone_id="Asia/Seoul")
@@ -233,6 +238,11 @@ def test_person_action_and_target_narrow_the_list_and_the_csv(server, make_page)
     person.press("Enter")
     expect(rows(page)).to_have_count(3)
     expect(person).to_be_focused()
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if "/v1/audit" in request.url else None)
+    person.press("Tab")
+    page.wait_for_timeout(200)
+    assert asked == [], "바뀌지 않은 칸을 벗어났다고 다시 묻지 않는다"
     choose_grid_option(page, "대상 종류", "취약점 판정")
     expect(rows(page)).to_have_count(2)
     choose_grid_option(page, "동작", "취약점 판정 변경")
@@ -281,6 +291,40 @@ def test_a_target_leads_to_everything_that_happened_to_it(server, make_page):
     assert hash_query(page) == {"target_type": ["host"]}
     page.go_back()
     expect(page.locator(".chip")).to_contain_text("web-02")
+
+
+def test_another_kind_of_target_drops_the_chosen_target(server, make_page):
+    server.write(AuditedChange("host.tags", "host", "drop-01", {}, {"n": "1"}), AuditedChange("cluster.rename", "cluster", "drop-02", {"name": ""}, {"name": "운영"}),
+                 actor=Actor("session", "u6", "drop.tester", ""))
+    page = make_page()
+    open_route(page, server.base, "#/audit?actor=drop.tester&target_type=host&target_id=drop-01")
+    expect(rows(page)).to_have_count(1)
+    choose_grid_option(page, "대상 종류", "클러스터")
+    expect(rows(page)).to_contain_text(["drop-02"])
+    assert hash_query(page) == {"actor": ["drop.tester"], "target_type": ["cluster"]}
+
+
+def test_the_name_of_a_target_opens_its_screen(server, make_page):
+    """이름을 받은 대상은 지금도 있다. 그 화면이 열려야 한다."""
+    asset = call(server.base, "/v1/assets", method="POST", body={"asset_no": "A-100", "kind": "physical"})["id"]
+    token = call(server.base, "/v1/tokens", method="POST", body={"name": "나스 백업", "role": "ingest", "host_id": "web-02"})["id"]
+    admin, app = sign_in(server.base, "links.audit", "admin"), {"source": "dpkg", "name": "corp-app", "arch": "amd64"}
+    call(server.base, "/v1/software-products/classification", admin, "PUT", {
+        **app, "category": "business_app", "product_name": "corp-app", "publisher": "Example", "evidence": "업무에 쓰는 앱입니다"})
+    batch = call(server.base, "/v1/software-request-batches", admin, "POST", {
+        "host_id": "web-02", "purpose": "업무에 필요합니다", "items": [{**app, "version": "1.0"}]})
+    request = batch["items"][0]
+    call(server.base, f"/v1/software-requests/{request['id']}/actions", sign_in(server.base, "links.owner", "admin"), "POST",
+         {"action": "request_changes", "reason": "용도를 자세히 적어 주세요", "expected_revision": request["revision"]})
+    page = make_page()
+    for kind, number, name, words in (("asset", asset, "A-100", "A-100"), ("token", token, "나스 백업", "나스 백업"),
+                                      ("software_request", request["id"], "corp-app 1.0", request["request_no"]), ("software_request_batch", batch["id"], "web-02.example.com", batch["batch_no"])):
+        shown(page, server.base, kind, number).get_by_role("link", name=name, exact=True).click()
+        expect(page.get_by_role("heading", name="감사 기록", exact=True)).to_have_count(0)
+        settle(page)
+        expect(page.locator("#app")).to_contain_text(words)
+        expect(page.locator("#app .error")).to_have_count(0)
+    assert page.problems == []
 
 
 def test_the_history_is_read_page_by_page(server, make_page):

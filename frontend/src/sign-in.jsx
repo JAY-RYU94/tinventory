@@ -101,7 +101,7 @@ const UNKNOWN_STEP = { title: "로그인 마치기", reason: "이 화면이 모�
 // 로그인했지만 먼저 끝내야 할 일이 남았을 때. 서버가 그 일 말고는 모두 거절하므로 메뉴 없이 이것만 보여 준다.
 export function unfinishedSignIn(pending, keptAsset, onLogout) {
   const { title, reason, form } = Object.hasOwn(STEPS, pending) ? STEPS[pending] : UNKNOWN_STEP;
-  return { title, element: <div className="login panel" key={pending}>
+  return { title, element: <div className="login panel">
     <Logo />
     <h1>{title}</h1>
     <p className="muted">{reason}{keptAsset && " 입력하던 자산 정보는 남아 있습니다. 마치면 이어서 편집할 수 있습니다."}</p>
