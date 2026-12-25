@@ -63,7 +63,8 @@ def _tool_registry(document: dict) -> dict[str, tuple[str, Tool]]:
         operation = document['paths'][path]['get']
         props, required = {}, []
         for param in operation.get('parameters', []):
-            if param['in'] != 'query' or param['name'] == 'format':
+            # REST 의 page 로 넘긴 쪽은 여기의 page_size 를 따르지 않아 중간을 건너뛴다. 쪽은 offset 으로만 넘긴다
+            if param['in'] != 'query' or param['name'] in ('format', 'page'):
                 continue
             props[param['name']] = _resolve(deepcopy(param['schema']), document)
             if param.get('required'):

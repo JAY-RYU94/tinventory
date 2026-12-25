@@ -82,7 +82,7 @@ def test_mcp_initialize_discovery_and_shared_filters(client):
 
 @pytest.mark.parametrize('name,args', [('inventory_ports',{'port':0}), ('inventory_hosts',{'page_size':501}),
     ('inventory_hosts',{'url':'https://example.com'}), ('inventory_hosts',{'q':'\x00'}), ('delete_host',{'host':'a'}),
-    ('inventory_hosts',{'format':'csv'}), ('inventory_hosts',{'offset':-1})])
+    ('inventory_hosts',{'format':'csv'}), ('inventory_hosts',{'offset':-1}), ('inventory_events',{'page':2,'page_size':1})])
 def test_mcp_rejects_invalid_or_unlisted_access(client, name, args):
     r = call(client, name, args)
     assert r['isError'] is True
