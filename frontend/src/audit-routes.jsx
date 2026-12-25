@@ -65,7 +65,7 @@ export async function viewAudit(_, q) {
     initial={initial} initialResult={initialResult} load={load} replace={replace} navigate={(criteria) => setQuery(base, inAddress(criteria))}
     columns={columns} pageSize={PAGE_SIZE}
     options={{ ariaLabel: "감사 기록 목록", wrapClass: "audit-table", renderExpanded: wholeEntry }}
-    search={{ label: "대상·내용 검색", placeholder: "대상 이름·ID, 바뀐 내용", maxLength: 200 }}
+    search={{ label: "대상·내용 검색", placeholder: "대상 이름·ID, 바뀐 내용" }}
     emptyMessage={nothingInPeriod("조건에 맞는 감사 기록이 없습니다.")}
     download={(criteria) => download(`/v1/audit?${withFormat(queryOf(conditions(criteria)))}`, "audit.csv")}
     filters={(criteria, go, apply, { rows }) => {

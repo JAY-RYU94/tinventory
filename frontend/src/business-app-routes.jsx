@@ -148,7 +148,7 @@ async function viewUnapproved(q) {
     initial={initial} initialResult={initialResult} load={load} sortControl={serverSortControl(columns)}
     columns={(refresh, notify) => isAdminSession() ? [...columns, actionColumn(refresh, notify)] : columns}
     download={exporter(unapprovedPath, "unapproved-software.csv")}
-    search={{ label: "승인 없이 쓰는 소프트웨어 검색", placeholder: "이름·제품명·게시자 검색", maxLength: 200 }}
+    search={{ label: "승인 없이 쓰는 소프트웨어 검색", placeholder: "이름·제품명·게시자 검색" }}
     filters={(criteria, go) => <>
       <GridSelect label="분류" ariaLabel="분류 필터" value={criteria.category} options={requestableCategories}
         onChange={(category) => go({ category, page: 1 })} />
@@ -201,7 +201,7 @@ async function viewExpiring(q) {
     frame={{ title: "곧 끝나는 승인", countUnit: "건" }}
     initial={initial} initialResult={await load(initial)} load={load} columns={columns} sortControl={serverSortControl(columns)}
     download={exporter(expiringPath, "expiring-approvals.csv")}
-    search={{ label: "곧 끝나는 승인 검색", placeholder: "호스트·소프트웨어 검색", maxLength: 200 }}
+    search={{ label: "곧 끝나는 승인 검색", placeholder: "호스트·소프트웨어 검색" }}
     filters={(criteria, _go, apply) => <GridSelect label="기간" ariaLabel="기간 필터" value={criteria.days} options={periods}
       onChange={(value) => apply({ days: value, page: 1 })} />}
     options={{ ariaLabel: "곧 끝나는 승인 목록", rowKey: (row) => JSON.stringify([row.host_id, row.source, row.name, row.arch, row.version]) }}
@@ -257,7 +257,7 @@ async function viewPreapprovals(q, alive) {
     })}>사전 허용 등록</button>;
   return <BusinessAppList documentTitle="중앙 허용 목록" tab={allowlistTab} frame={{ title: "중앙 허용 목록", actions, countUnit: "건" }}
     initial={initial} initialResult={initialResult} columns={columns} load={load}
-    search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색", maxLength: 200 }}
+    search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색" }}
     emptyMessage="조건에 맞는 중앙 사전 허용 항목이 없습니다."
     after={<>
       <p className="hint">등록한 버전이 설치되면 해당 호스트의 허용 목록에 자동으로 표시됩니다.</p>

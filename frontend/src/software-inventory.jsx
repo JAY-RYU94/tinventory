@@ -48,7 +48,7 @@ function SoftwareHosts({ product: { source, name }, version, hostId }) {
   return <LazyCollectionGrid what="호스트 목록을" frame={{ title, icon: "hosts", countUnit: "대" }}
     columns={hostColumns} initial={initial} pageSize={pageSize} load={load}
     sortControl={serverSortControl(hostColumns)} sortLabel="설치 호스트 정렬 기준"
-    search={{ label: `${title} 검색`, placeholder: "호스트·자산번호·담당자 검색", maxLength: 200 }}
+    search={{ label: `${title} 검색`, placeholder: "호스트·자산번호·담당자 검색" }}
     options={{ fixed: true, tableClass: "software-host-grid", ariaLabel: title, rowKey: (row) => JSON.stringify([row.host_id, row.arch]) }}
     emptyMessage="조건에 맞는 설치 호스트가 없습니다." />;
 }
@@ -93,7 +93,7 @@ export function SoftwareInventory({ hosts, initialResult, initial, replace, navi
   return <CollectionGrid frame={{ title: "소프트웨어", icon: "software", countUnit: "개" }}
     columns={catalogColumns} initial={initial} initialResult={initialResult} pageSize={pageSize} load={loadSoftwareCatalog}
     sortControl={serverSortControl(catalogColumns)} sortLabel="소프트웨어 정렬 기준" replace={replace} navigate={navigate}
-    search={{ label: "소프트웨어 검색", placeholder: "소프트웨어 이름 검색", maxLength: 200 }}
+    search={{ label: "소프트웨어 검색", placeholder: "소프트웨어 이름 검색" }}
     filters={(criteria, go, apply, result) => <>
       <GridSelect label="출처" ariaLabel="출처 필터" value={criteria.source}
         options={[["", "모든 출처"], ...Object.entries(result.sources).map(([source, count]) => [source, `${source} (${number(count)})`])]}
