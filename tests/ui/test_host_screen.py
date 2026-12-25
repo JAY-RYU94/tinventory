@@ -325,10 +325,10 @@ def test_an_interface_with_thousands_of_addresses_is_summed_up(tmp_path, make_pa
             page.evaluate("() => document.querySelectorAll('details.inventory-section').forEach((node) => { node.open = true; })")
             table = page.get_by_role("region", name=re.compile("인터페이스")).locator("tbody")
             shown = {row.locator("td").first.inner_text().split()[0]: row.locator("td").last.inner_text().split("\n") for row in table.locator("tr").all()}
-            assert shown == {"eth0": ["192.0.2.1/24", "2001:db8::1/64"], "kube-ipvs0": ["10.96.0.1/32", "10.96.0.2/32", "10.96.0.3/32", "외 9,991개 보기"],
+            assert shown == {"eth0": ["192.0.2.1/24", "2001:db8::1/64"], "kube-ipvs0": ["10.96.0.1/32", "10.96.0.2/32", "10.96.0.3/32", "외 9,991개"],
                              "br0": ["전역 주소 없음"], "four": [f"192.0.2.{n}/32" for n in range(11, 15)]}
             assert_usable(page)
-            page.get_by_role("link", name="외 9,991개 보기").click()
+            page.get_by_role("link", name="외 9,991개").click()
             settle(page)
             assert hash_query(page) == {"host": ["node"], "q": ["kube-ipvs0"]}
             expect(page.locator(".grid-toolbar-count")).to_have_text("9,994개")
