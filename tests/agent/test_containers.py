@@ -340,6 +340,14 @@ def test_huge_container_list_is_capped_and_says_so():
     assert len(res.value[0]) == 5000 and res.warning is None
 
 
+def test_exited_containers_are_the_first_to_be_left_out():
+    """끝난 작업을 지우지 않는 CI 서버에는 종료된 컨테이너가 수천 개 있다. 실행 중인 것이 빠지면 서버는 그 이미지를 그만 쓰는 것으로 본다."""
+    items = [{"id": f"{i:064x}", "metadata": {"name": f"job{i:04}"}, "image": {"image": "ci/job:1"}, "state": "CONTAINER_EXITED"} for i in range(5000)]
+    items += [{"id": "f" * 64, "metadata": {"name": "web"}, "image": {"image": "shop/web:2"}, "state": "CONTAINER_RUNNING"}]
+    sent, _ = crictl(json.dumps({"containers": items})).value
+    assert len(sent) == 5000 and [c.name for c in sent if c.state == "running"] == ["web"]
+
+
 def test_readable_image_comes_from_user_specified_image_even_when_the_image_list_lacks_it():
     files = load(K3S)
     files[f"{HELPER_DIR}/crictl_images.json"] = NO_IMAGES
