@@ -68,6 +68,18 @@ def waiting(site):
     return request["id"]
 
 
+@pytest.mark.parametrize("who", ["lee", "bob"])
+def test_only_the_requester_can_withdraw_or_resubmit(site, waiting, who):
+    """lee 는 같은 서버를 맡은 다른 요청자이고 bob 은 관리자다. 신청 하나로도, 묶음으로도 남의 신청은 건드리지 못한다."""
+    before = site.request(waiting)
+    for action, fields in (("withdraw", {}), ("resubmit", {"purpose": PURPOSE})):
+        assert site.act(who, waiting, action, **fields).status_code == 404
+        as_batch = {"action": action, "items": [{"request_id": waiting, "expected_revision": before["revision"]}], **fields}
+        assert site.post(who, f"/v1/software-request-batches/{before['batch_id']}/actions", as_batch).status_code == 404
+    assert site.request(waiting) == before
+    assert site.act("kim", waiting, "withdraw").status_code == 200
+
+
 def test_reassigning_keeps_waiting_for_the_requester(site, waiting):
     site.assign(waiting, to="bob")
     request = site.request(waiting)

@@ -130,6 +130,23 @@ def test_the_overview_counts_software_and_servers(fleet):
         "unapproved": {"software": 2, "hosts": 2}, "unclassified": {"software": 3, "hosts": 2}, "expiring": {"approvals": 1, "within_days": 30}}
 
 
+def test_an_approval_covers_only_that_server_product_and_version(repo, clock):
+    site = office(repo, clock)
+    until = site.approved("kim", "app1", DESK, days=20)["approval_until"]
+    others = [product("CorpDesk", "1.1"), product("CorpDesk", arch="arm64"), product("CorpDesk", source="rpm")]
+    site.install("app1", *(PackageRecord(i["source"], i["name"], i["version"], i["arch"]) for i in (DESK, *others)), sources=("dpkg", "rpm"))
+    site.classify("CorpDesk", arch="arm64")
+    site.classify("CorpDesk", source="rpm")
+
+    def shown(host_id):
+        items = site.get("alice", f"/v1/hosts/{host_id}/software-summary")["items"]
+        return {tuple(row[key] for key in DESK): (row["approval_status"], row["approval_until"]) for row in items if row["name"] == "CorpDesk"}
+
+    assert shown("app1") == {tuple(DESK.values()): ("active", until), **{tuple(item.values()): ("not_active", None) for item in others}}
+    assert shown("app2") == {tuple(DESK.values()): ("not_active", None)}
+    assert site.submit("kim", "app1", *others).status_code == site.submit("kim", "app2", DESK).status_code == 201, "승인한 것이 아니므로 새로 신청한다"
+
+
 def test_software_returns_to_the_list_when_its_approval_ends(repo, clock):
     site = office(repo, clock)
     site.approved("kim", "app1", DESK, days=20)
