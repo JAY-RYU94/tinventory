@@ -74,7 +74,9 @@ public static class Cli
         var options = new Options();
         for (var i = 0; i < args.Length; i++)
         {
-            string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} 에 값이 필요합니다");
+            // 빈 값은 대개 비어 있는 변수다. 정하지 않은 것으로 읽으면 --json-dir 를 주고도 설정에 있는 서버로 보낸다.
+            string Next() => i + 1 == args.Length ? throw new ArgumentException($"{args[i]} 에 값이 필요합니다")
+                : string.IsNullOrWhiteSpace(args[i + 1]) ? throw new ArgumentException($"{args[i]} 의 값이 비어 있습니다") : args[++i];
             switch (args[i])
             {
                 case "--config": options.Config = Next(); break;

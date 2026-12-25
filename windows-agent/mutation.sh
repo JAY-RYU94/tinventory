@@ -150,6 +150,7 @@ mutate "명령: 상주 실행이 한 회차의 실패로 끝남" $CLI 'ExitCode(
 mutate "명령: 상주 실행이 처음부터 틀린 설정으로 계속 돎" $CLI 'if (code == ConfigError && runs == 1) return code;' ''
 mutate "명령: 상주 실행이 도중의 설정 오류에 멈춤" $CLI 'code == ConfigError && runs == 1' 'code == ConfigError'
 mutate "명령: 15자로 잘린 이름을 보냄" $CLI 'Dns.GetHostName,' '() => Environment.MachineName,'
+mutate "명령: 빈 옵션을 정하지 않은 것으로 읽음" $CLI 'string.IsNullOrWhiteSpace(args[i + 1])' 'args[i + 1] is null'
 mutate "등록: 저장된 토큰을 두고 새로 등록함" $ENROLL 'Stored(cfg, api, hostId, log) ?? ' ''
 mutate "등록: 다른 서버의 토큰을 그대로 씀" $ENROLL 'api.Identity(token).HostId == hostId' 'api.Identity(token).HostId is not null'
 mutate "등록: 설정 파일에 적힌 토큰을 저장된 것으로 보지 않음" $ENROLL 'cfg.Token is null && !File.Exists' '!File.Exists'
