@@ -222,6 +222,20 @@ def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
     assert hash_query(page) == {"q": ["CorpCalc"]}
 
 
+def test_classifying_a_product_does_not_move_the_focus_to_the_next_one(office, make_page):
+    """분류로 거른 목록에서 그 분류를 바꾸면 행이 사라진다. 다음 제품의 '분류 편집'에 초점이 있으면 이어서 누를 때 다른 제품을 고친다."""
+    office.install("next1", *(unclassified(f"CorpNext-{number}") for number in range(2)), sources=("win_registry",))
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, "#/business-apps?q=CorpNext&category=needs_review")
+    page.locator("tbody tr", has_text="CorpNext-0").get_by_role("button", name="분류 편집").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("분류", exact=True).select_option("업무용 앱")
+    dialog.get_by_label("관리자 분류 근거").fill("설계팀이 쓰는 앱입니다.")
+    dialog.get_by_role("button", name="분류 저장").click()
+    expect(page.locator("tbody tr")).to_have_count(1)
+    expect(page.get_by_role("region", name="표 데이터")).to_be_focused()
+
+
 def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(office, make_page):
     """저장됐는데 답만 잃으면 창에는 실패로 보인다. 닫은 뒤의 목록까지 그대로면 모든 호스트에 허용한 것을 모른다."""
     def lose(answer: str) -> None:
