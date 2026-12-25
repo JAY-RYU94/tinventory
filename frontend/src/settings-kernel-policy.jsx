@@ -98,8 +98,12 @@ export function KernelPolicy({ initial, load, save }) {
   }
   async function catchUp() {
     const latest = await load();
-    show(latest, merged(saved.rules, rows.map(toRule), latest.rules));
-    setMessage({ error: "저장하지 않았습니다. 그사이 다른 관리자가 바꾼 하한선에 여기서 고친 규칙을 합쳤습니다. 확인하고 다시 저장하세요." });
+    const rules = merged(saved.rules, rows.map(toRule), latest.rules);
+    show(latest, rules);
+    // 저장한 뒤 답을 받지 못해 다시 누른 것이면 남은 변경이 없다.
+    const done = rules.length === latest.rules.length && rules.every((rule, index) => rule === latest.rules[index]);
+    setMessage(done ? { success: "이미 저장돼 있습니다." }
+      : { error: "저장하지 않았습니다. 그사이 다른 관리자가 바꾼 하한선에 여기서 고친 규칙을 합쳤습니다. 확인하고 다시 저장하세요." });
   }
   async function submit(event) {
     event.preventDefault();

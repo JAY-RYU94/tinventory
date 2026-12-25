@@ -183,6 +183,19 @@ def test_a_failed_save_keeps_the_rules_and_can_be_repeated(fleet, settings, answ
     assert saved(fleet) == [("rhel:9", "5.14.0-427")]
 
 
+def test_saving_again_after_a_lost_answer_does_not_blame_another_administrator(fleet, settings):
+    page = settings()
+    add(page)
+    fill(page, 1, "rhel", "9", "5.14.0-427")
+    page.route(f"**{POLICY}", lambda route: (route.fetch(), route.abort()), times=1)      # 저장은 됐고 답만 잃었다
+    save(page)
+    expect(page.get_by_role("alert").filter(has_text="서버에 연결할 수 없습니다")).to_be_visible()
+    save(page)
+    expect(page.get_by_role("status").filter(has_text="이미 저장돼 있습니다")).to_be_visible()
+    expect(page.get_by_role("alert").filter(has_text="다른 관리자")).to_have_count(0)
+    assert rows(page) == [("rhel", "9", "5.14.0-427")] and saved(fleet) == [("rhel:9", "5.14.0-427")]
+
+
 def test_what_two_admins_changed_at_once_is_shown_together_before_it_is_saved(fleet, settings):
     """먼저 저장한 관리자의 규칙이 말없이 사라지지 않고, 여기서 고친 것도 다시 입력하지 않는다."""
     page = settings(("rhel:8", "4.18.0-553"), ("rhel:9", "5.14.0-427"), ("debian", "6.1"))

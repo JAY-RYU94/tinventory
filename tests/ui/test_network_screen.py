@@ -247,6 +247,23 @@ def test_what_was_typed_survives_another_administrators_change(fleet, make_page,
     assert fleet.call(RANGES)["rules"] == [{"cidr": "10.30.0.0/16", "label": "서울"}, {"cidr": "10.20.4.0/22", "label": "판교 A동"}]
 
 
+def test_the_list_behind_the_window_follows_the_latest_ranges(fleet, make_page):
+    """저장은 됐는데 답만 잃었다. 창에는 등록된 대역인데 뒤의 목록이 '미지정'이면 등록되지 않은 줄 안다."""
+    page = make_page()
+    dialog = open_ranges(page, fleet)
+    dialog.get_by_label("IP 대역", exact=True).fill("10.20.4.0/22")
+    dialog.get_by_label("지역명", exact=True).fill("판교")
+    page.route(f"**{RANGES}", lambda route: (route.fetch(), route.abort()), times=1)
+    dialog.get_by_role("button", name="대역 등록").click()
+    expect(dialog.get_by_role("alert").filter(has_text="서버에 연결")).to_be_visible()
+    dialog.get_by_role("button", name="대역 등록").click()
+    dialog.get_by_role("button", name="최신 목록 불러오기").click()
+    expect(dialog.get_by_role("group", name="등록된 IP 대역")).to_contain_text("판교")
+    dialog.get_by_role("button", name="닫기").click()
+    expand_groups(page)
+    expect(page.get_by_role("row").filter(has_text="10.20.5.7")).to_contain_text("판교")
+
+
 def test_a_refused_or_lost_save_is_explained_and_can_be_repeated(fleet, make_page):
     page = make_page()
     dialog = open_ranges(page, fleet)
