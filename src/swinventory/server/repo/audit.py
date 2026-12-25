@@ -10,7 +10,10 @@ class AuditRepository(ABC):
     def add_audit(self, entries: Sequence[dict[str, Any]]) -> None: ...
 
     @abstractmethod
-    def list_audit(self, *, actor: str | None = None, action: str | None = None, target_type: str | None = None,
+    def list_audit(self, *, q: str | None = None, actor: str | None = None, action: str | None = None, target_type: str | None = None,
                    target_id: str | None = None, since: str | None = None, until: str | None = None,
                    offset: int = 0, limit: int | None = 100) -> tuple[int, list[dict[str, Any]]]:
-        """조건에 맞는 전체 건수와, 최근 것부터 정렬한 한 쪽. action 은 'host.' 처럼 앞부분만 줘도 된다."""
+        """조건에 맞는 전체 건수와, 최근 것부터 정렬한 한 쪽. action 이 'host.' 처럼 점으로 끝나면 그렇게 시작하는 동작을 모두 찾는다.
+
+        q 는 대상의 번호나 지금 이름, 바뀐 내용에 든 글자이고 actor 는 바꾼 사람 이름의 일부다.
+        target_name 은 대상이 지금 쓰는 이름이다. 지워졌거나 target_id 가 곧 이름인 대상이면 None 이다."""

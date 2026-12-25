@@ -24,7 +24,7 @@ def test_logging_in_opens_the_wanted_screen_and_logging_out_ends_it_on_the_serve
     page.goto(site.base + "/#/kernels")
     expect(page.get_by_label("ID", exact=True)).to_be_focused()
     expect(page.get_by_label("비밀번호", exact=True)).to_have_attribute("autocomplete", "current-password")
-    log_in(page, "commuter", PASSWORD)
+    log_in(page, " commuter ", PASSWORD)                          # 옮겨 붙인 ID 에는 공백이 섞인다
     expect(page.get_by_role("heading", name="커널 버전", exact=True)).to_be_visible()
     expect(page.locator("#role")).to_have_text("조회 전용")
     token = page.evaluate(TOKEN_IN_TAB)

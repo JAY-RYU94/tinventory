@@ -1,0 +1,398 @@
+"""감사 기록: 누가 언제 어디서 무엇을 어떻게 바꿨는지 읽고, 기간·사용자·동작·대상으로 거르고, 같은 조건의 CSV 를 받는다."""
+from __future__ import annotations
+
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+from swinventory.common.models import PackageRecord
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.audit import SYSTEM, Actor, AuditedChange, AuditTrail
+from swinventory.server.repo.sql import SqlInventoryRepository
+from tests.server.access import TEMPORARY
+from tests.ui.account_site import assert_usable, now
+from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
+from tests.ui.test_ui_ux import ROW_METRICS_JS, rows_over_two_lines
+
+NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
+AT = datetime(2026, 12, 11, 3, 30, tzinfo=timezone.utc)
+KIM = Actor("session", "u1", "kim.minsu", "10.20.0.7")
+
+
+@dataclass
+class AuditSite:
+    base: str
+    repo: SqlInventoryRepository
+
+    def write(self, *changes: AuditedChange, actor: Actor = KIM, at: datetime = AT) -> None:
+        """서버가 변경을 저장할 때 쓰는 기록기로 바로 남긴다. 지난 시각이나 만들기 어려운 값에 쓴다."""
+        AuditTrail(self.repo, lambda: at).write(actor, *changes)
+
+    def person(self, username: str, role: str) -> str:
+        return call(self.base, "/v1/auth/me", sign_in(self.base, username, role))["user_id"]
+
+
+@contextmanager
+def running_audit(root: Path) -> Iterator[AuditSite]:
+    (root / "agents").mkdir()
+    repo = SqlInventoryRepository.from_url(f"sqlite:///{root / 'audit.db'}")
+    app = create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,), require_scoped_ingest=False), env={}, agent_dir=root / "agents")
+    with serving(app) as base:
+        for number in (1, 2):
+            call(base, "/v1/ingest", ING, "POST", host_snapshot(f"web-0{number}", f"web-0{number}.example.com", now(), [PackageRecord("dpkg", "corp-app", "1.0", "amd64")]).to_dict())
+        yield AuditSite(base, repo)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with running_audit(tmp_path_factory.mktemp("audit")) as running:
+        yield running
+
+
+def rows(page):
+    return page.locator("tbody tr")
+
+
+def shown(page, base: str, target_type: str, target_id: str):
+    """이 대상의 기록 하나."""
+    open_route(page, base, f"#/audit?target_type={target_type}&target_id={target_id}")
+    expect(rows(page)).to_have_count(1)
+    return rows(page).first
+
+
+# --- 한 줄에 담기는 것 ---
+
+def test_each_row_says_who_did_what_where_and_when(server, make_page):
+    admin = sign_in(server.base, "park.audit", "admin")
+    member = server.person("lee.audit", "read")
+    call(server.base, f"/v1/users/{member}", admin, "PATCH", {"role": "request", "password": TEMPORARY})
+    page = make_page()
+    open_route(page, server.base, f"#/audit?target_type=user&target_id={member}")
+    row = rows(page).first
+    for words in ("park.audit", "로그인", "127.0.0.1", "사용자 변경", "lee.audit", "조회 → 요청자", "초기화"):
+        expect(row).to_contain_text(words)
+    assert abs(datetime.fromisoformat(row.locator("time").get_attribute("datetime")) - now()).total_seconds() < 120
+    expect(rows(page).last).to_contain_text("사용자 추가")
+    assert TEMPORARY not in page.content() and member not in row.inner_text(), "알아볼 수 없는 번호 대신 이름을 보여 준다"
+    row.get_by_role("link", name="lee.audit").click()
+    expect(page.get_by_role("heading", name="사용자 관리", exact=True)).to_be_visible()
+    expect(page.locator("tbody tr")).to_have_count(1)
+    assert page.problems == []
+
+
+def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
+    owner = server.person("choi.audit", "admin")
+    api_token = call(server.base, "/v1/tokens", method="POST", body={"name": "배포 자동화", "role": "admin", "user_id": owner, "expires_hours": 1})["access_token"]
+    call(server.base, "/v1/hosts/web-01/tags", api_token, "PUT", {"team": "infra"})
+    call(server.base, "/v1/hosts/web-01/tags", ADM, "PUT", {"team": "db", "role": "admin"})
+    server.write(AuditedChange("secrets.rotate", "setting", "encryption_key", after={"reencrypted": 2, "unreadable": 0}), actor=SYSTEM)
+    page = make_page()
+    open_route(page, server.base, "#/audit?target_type=host&target_id=web-01")
+    shared, issued = rows(page).nth(0), rows(page).nth(1)
+    expect(issued).to_contain_text("choi.audit (배포 자동화)")
+    expect(issued).to_contain_text("API 토큰")
+    expect(issued).to_contain_text("team없음 → infra")
+    expect(shared.locator(".audit-actor")).to_have_text("환경변수 토큰")
+    expect(shared).to_contain_text("teaminfra → db")
+    expect(shared).to_contain_text("role없음 → admin")           # 태그의 이름과 값은 관리자가 지은 그대로 보여 준다
+    expect(shared.get_by_role("link", name="web-01.example.com")).to_have_attribute("href", "#/hosts/web-01")
+    system = shown(page, server.base, "setting", "encryption_key")
+    expect(system.locator(".audit-actor")).to_have_text("서버 명령서버 안에서 실행")
+    expect(system.locator(".audit-target")).to_contain_text("암호화 키설정")
+    for words in ("암호화 키 교체", "다시 암호화한 값2"):
+        expect(system).to_contain_text(words)
+
+
+@pytest.mark.parametrize("change, words", [
+    (AuditedChange("token.create", "token", "t1", after={"name": "새 서버", "role": "ingest", "username": None, "host_id": None, "expires_at": None}),
+     ["이름새 서버", "권한수집 전용"]),
+    (AuditedChange("token.create", "token", "t2", after={"name": "연동", "role": "read", "username": "kim.minsu", "host_id": None, "expires_at": 1797000000}),
+     ["이름연동", "사용자 IDkim.minsu"]),
+    (AuditedChange("request_scope.update", "user", "u9", {"host_ids": ["web-01", "web-02"]}, {"host_ids": ["web-02", "web-03", "web-04"]}),
+     ["호스트 ID추가 web-03, web-04 · 제외 web-01"]),
+    (AuditedChange("settings.kernel_policy", "setting", "p1", {"rules": [{"os": "rhel:8", "min_kernel": "4.18.0-500"}]}, {"rules": [{"os": "rhel:8", "min_kernel": "4.18.0-553"}]}),
+     ["규칙추가 rhel:8 4.18.0-553 · 제외 rhel:8 4.18.0-500"]),
+    (AuditedChange("settings.kernel_policy", "setting", "p3", {"rules": [{"os": "rhel:8", "min_kernel": "4.18.0"}, {"os": "ubuntu", "min_kernel": "5.15.0"}]},
+                   {"rules": [{"os": "ubuntu", "min_kernel": "5.15.0"}, {"os": "rhel:8", "min_kernel": "4.18.0"}]}), ["규칙순서만 바뀜"]),
+    (AuditedChange("settings.ip_ranges", "setting", "p2", {"rules": [], "revision": 3}, {"rules": [{"cidr": "10.20.0.0/16", "label": "연구망"}], "revision": 4}),
+     ["규칙추가 10.20.0.0/16 연구망"]),
+    (AuditedChange("host.delete", "host", "gone-01", {"hostname": "old.example.com", "os_name": "Rocky Linux 8", "first_seen": "2026-01-02T03:04:05.000000Z", "last_seen": None}),
+     ["gone-01", "호스트명old.example.com", "OSRocky Linux 8"]),
+    (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0001 dpkg/bash/amd64", {"status": None, "match_source": "osv"}, {"status": "not_affected", "match_source": "manual"}),
+     ["CVE-2026-0001 dpkg/bash/amd64", "상태판정 정보 없음 → 영향 없음 판정", "판정한 쪽OSV → 사람"]),
+    (AuditedChange("request.approve", "software_request", "9001", {"status": "reviewing"}, {"status": "approved", "approval_until": "2027-01-01T00:00:00.000000Z", "self_approved": True}),
+     ["상태검토 중 → 승인", "승인 끝2027-01-01 09:00"]),
+    (AuditedChange("asset.update", "asset", "9001", {"primary_owner": "김민수", "serial": "S-1"}, {"primary_owner": "", "serial": "S-2"}),
+     ["시리얼S-1 → S-2", "담당자(정)김민수 → 없음"]),
+    (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0002 dpkg/bash/amd64", {"affected_versions": ["5.2", "5.1"]}, {"affected_versions": None}),
+     ["영향받는 버전제외 5.2, 5.1"]),
+    (AuditedChange("preapproval.create", "preapproval", "9002", after={"source": "windows", "name": "LibreOffice", "arch": "x86_64", "version": "24.8.1"}),
+     ["이름LibreOffice", "버전24.8.1"]),
+], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "emptied-list", "preapproval"])
+def test_changed_values_read_like_the_screens_they_came_from(server, make_page, change, words):
+    server.write(change)
+    page = make_page(timezone_id="Asia/Seoul")
+    row = shown(page, server.base, change.target_type, change.target_id)
+    for part in words:
+        expect(row).to_contain_text(part)
+    assert not re.search("revision|undefined|null|알 수 없음", row.inner_text())
+    assert rows_over_two_lines(page.evaluate(ROW_METRICS_JS)) == [], "흔한 변경은 두 줄에 담긴다"
+
+
+def test_a_long_change_folds_until_asked(server, make_page):
+    evidence = "공지를 확인했습니다. " * 12
+    server.write(AuditedChange("software.classify", "software", "dpkg/long/amd64", {}, {"category": "business_app", "product_name": "Long", "publisher": "ACME", "evidence": evidence}),
+                 AuditedChange("report.create", "report", "9003", after={"model": "m" * 61}),
+                 AuditedChange("token.create", "token", "t3", after={"name": "연동", "role": "read", "username": "kim", "host_id": None, "expires_at": 1797000000}),
+                 AuditedChange("token.create", "token", "t4", after={"name": "agent", "role": "ingest", "username": None, "host_id": "web-01", "expires_at": None}),
+                 AuditedChange("request_scope.update", "user", "u-many", {"host_ids": []}, {"host_ids": [f"node-{number:03d}" for number in range(40)]}),
+                 AuditedChange("cluster.rename", "cluster", "c-short", {"name": ""}, {"name": "운영"}))
+    page = make_page(width=390, timezone_id="Asia/Seoul")
+    detail = page.locator(".expanded-detail-row")
+
+    def unfold(row):
+        button = row.get_by_role("button", name="모두 보기")
+        expect(button).to_have_attribute("aria-expanded", "false")
+        button.click()
+        return button
+
+    row = shown(page, server.base, "software", "dpkg/long/amd64")
+    expect(row).to_contain_text("분류업무용 앱제품명Long")
+    expect(row).not_to_contain_text("근거")
+    button = unfold(row)
+    expect(detail).to_contain_text("게시자ACME근거" + evidence.strip())
+    left, right = detail.locator("dl").evaluate("(el) => { const { left, right } = el.getBoundingClientRect(); return [left, right]; }")
+    assert 0 <= left < right <= 390, "단추를 누르려고 표를 옆으로 민 자리에서도 펼친 내용이 보인다"
+    assert_usable(page)
+    button.press("Enter")
+    expect(detail).to_have_count(0)
+    unfold(shown(page, server.base, "token", "t3"))
+    expect(detail).to_contain_text("만료2026-12-11 23:40")
+    unfold(shown(page, server.base, "token", "t4"))
+    expect(detail).to_contain_text("호스트 IDweb-01만료만료 없음")
+    cut = shown(page, server.base, "report", "9003")
+    expect(cut).to_contain_text("m" * 60 + "…")
+    unfold(cut)
+    expect(detail).to_contain_text("m" * 61)
+
+    many = shown(page, server.base, "user", "u-many")
+    expect(many).to_contain_text("추가 node-000, node-001, node-002 외 37개")
+    unfold(many)
+    expect(detail).to_contain_text("추가 node-039")
+    expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
+
+
+def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page):
+    """새 서버가 더한 동작·대상·항목과, 객체의 기본 속성과 이름이 같은 태그."""
+    server.write(AuditedChange("backup.restore", "backup", "b-1", None, {"snapshot": "2026-12", "constructor": {"nested": True}}), actor=Actor("robot", None, "미래"))
+    server.write(AuditedChange("host.tags", "host", "proto-01", {"constructor": "a"}, {"toString": "b"}))
+    page = make_page()
+    row = shown(page, server.base, "backup", "b-1")
+    for words in ("알 수 없음(backup.restore)", "알 수 없음(backup)", "알 수 없음(robot)", "알 수 없음(snapshot)2026-12", '{"nested":true}'):
+        expect(row).to_contain_text(words)
+    tags = shown(page, server.base, "host", "proto-01")
+    expect(tags).to_contain_text("constructora → 없음")
+    expect(tags).to_contain_text("toString없음 → b")
+    assert page.problems == []
+
+
+# --- 거르기 ---
+
+def test_a_period_is_counted_in_the_days_of_the_browser(server, make_page):
+    """12월 11일(서울)은 UTC 로 10일 15시부터 11일 15시 전까지다. 끝나는 날도 다 들어간다."""
+    for tag, at in (("전날", "2026-12-10T14:59:59+00:00"), ("시작", "2026-12-10T15:00:00+00:00"), ("끝", "2026-12-11T14:59:59+00:00"), ("다음날", "2026-12-11T15:00:00+00:00")):
+        server.write(AuditedChange("host.tags", "host", "period-01", {}, {"when": tag}), actor=Actor("session", "u2", "period.tester", "10.0.0.9"), at=datetime.fromisoformat(at))
+    page = make_page(timezone_id="Asia/Seoul")
+    open_route(page, server.base, "#/audit?actor=period.tester")
+    expect(rows(page)).to_have_count(4)
+    page.get_by_label("시작일").fill("2026-12-11")
+    page.get_by_label("시작일").press("Enter")
+    expect(rows(page)).to_have_count(3)
+    page.get_by_label("종료일").fill("2026-12-11")
+    page.get_by_label("종료일").press("Enter")
+    expect(rows(page)).to_have_count(2)
+    expect(rows(page).first).to_contain_text("2026-12-11 23:59")
+    expect(rows(page).last).to_contain_text("2026-12-11 00:00")
+    assert hash_query(page) == {"actor": ["period.tester"], "since": ["2026-12-11"], "until": ["2026-12-11"]}
+    assert csv_query(page) == {"actor": ["period.tester"], "since": ["2026-12-10T15:00:00Z"], "until": ["2026-12-11T15:00:00Z"], "format": ["csv"]}
+    page.get_by_label("종료일").fill("2026-12-01")
+    page.get_by_label("종료일").press("Enter")
+    expect(page.locator("#app .empty")).to_have_text("종료일이 시작일보다 빠릅니다. 날짜를 확인하세요.")
+
+
+def test_person_action_and_target_narrow_the_list_and_the_csv(server, make_page):
+    who = Actor("session", "u3", "Filter.Tester", "10.0.0.9")
+    server.write(AuditedChange("vulnerability.match", "vulnerability", "CVE-1", {"status": None}, {"status": "confirmed"}),
+                 AuditedChange("vulnerability.match.revert", "vulnerability", "CVE-1", {"status": "confirmed"}, {"status": None}),
+                 AuditedChange("report.delete", "report", "3", {"model": "gpt"}), actor=who)
+    page = make_page()
+    open_route(page, server.base, "#/audit")
+    person = page.get_by_label("사용자", exact=True)
+    person.fill("filter.tester")
+    person.press("Enter")
+    expect(rows(page)).to_have_count(3)
+    expect(person).to_be_focused()
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if "/v1/audit" in request.url else None)
+    person.press("Tab")
+    page.wait_for_timeout(200)
+    assert asked == [], "바뀌지 않은 칸을 벗어났다고 다시 묻지 않는다"
+    choose_grid_option(page, "대상 종류", "취약점 판정")
+    expect(rows(page)).to_have_count(2)
+    choose_grid_option(page, "동작", "취약점 판정 변경")
+    expect(rows(page)).to_have_count(1)                              # 이름이 이 동작으로 시작하는 '되돌리기'는 다른 동작이다
+    expect(rows(page).first).to_contain_text("영향 확인")
+    chosen = {"actor": ["filter.tester"], "action": ["vulnerability.match"], "target_type": ["vulnerability"]}
+    assert hash_query(page) == chosen
+    assert csv_query(page) == {**chosen, "format": ["csv"]}
+    page.reload()
+    settle(page)
+    expect(grid_trigger(page, "동작", "취약점 판정 변경")).to_be_visible()
+    expect(person).to_have_value("filter.tester")
+    expect(rows(page)).to_have_count(1)
+    person.fill("없는 사람")
+    page.get_by_role("heading", name="감사 기록").click()               # 칸을 벗어나도 적용한다
+    expect(page.locator("#app .empty")).to_have_text("조건에 맞는 감사 기록이 없습니다.")
+    assert page.problems == []
+
+
+def test_a_target_is_found_by_the_name_people_know(server, make_page):
+    server.write(AuditedChange("host.delete", "host", "f00d" * 8, {"hostname": "retired.example.com"}),
+                 AuditedChange("host.tags", "host", "f00d" * 8, {}, {"team": "ops"}))
+    page = make_page()
+    open_route(page, server.base, "#/audit")
+    page.get_by_label("대상·내용 검색", exact=True).fill("RETIRED.example")
+    expect(rows(page)).to_have_count(1)
+    assert hash_query(page) == {"q": ["RETIRED.example"]}
+    assert csv_query(page) == {"q": ["RETIRED.example"], "format": ["csv"]}
+    expect(rows(page).locator(".audit-target [title]")).to_have_attribute("title", "f00d" * 8)
+    rows(page).get_by_role("link", name="이 대상의 기록").click()
+    expect(rows(page)).to_have_count(2)                              # 지운 서버의 지난 기록도 이어서 본다
+    expect(page.locator(".chip")).to_contain_text("대상 f00df00d")
+
+
+def test_a_target_leads_to_everything_that_happened_to_it(server, make_page):
+    call(server.base, "/v1/hosts/web-02/tags", method="PUT", body={"step": "1"})
+    call(server.base, "/v1/hosts/web-02/tags", method="PUT", body={"step": "2"})
+    page = make_page()
+    open_route(page, server.base, "#/audit")
+    rows(page).filter(has=page.get_by_text("web-02.example.com")).first.get_by_role("link", name="이 대상의 기록").click()
+    expect(page.locator(".chip")).to_contain_text("대상 web-02.example.com")
+    expect(rows(page)).to_have_count(2)
+    assert hash_query(page) == {"target_type": ["host"], "target_id": ["web-02"]}
+    page.get_by_role("button", name="대상 필터 해제").click()
+    expect(page.locator(".chip")).to_have_count(0)
+    assert hash_query(page) == {"target_type": ["host"]}
+    page.go_back()
+    expect(page.locator(".chip")).to_contain_text("web-02")
+
+
+def test_another_kind_of_target_drops_the_chosen_target(server, make_page):
+    server.write(AuditedChange("host.tags", "host", "drop-01", {}, {"n": "1"}), AuditedChange("cluster.rename", "cluster", "drop-02", {"name": ""}, {"name": "운영"}),
+                 actor=Actor("session", "u6", "drop.tester", ""))
+    page = make_page()
+    open_route(page, server.base, "#/audit?actor=drop.tester&target_type=host&target_id=drop-01")
+    expect(rows(page)).to_have_count(1)
+    choose_grid_option(page, "대상 종류", "클러스터")
+    expect(rows(page)).to_contain_text(["drop-02"])
+    assert hash_query(page) == {"actor": ["drop.tester"], "target_type": ["cluster"]}
+
+
+def test_the_name_of_a_target_opens_its_screen(server, make_page):
+    """이름을 받은 대상은 지금도 있다. 그 화면이 열려야 한다."""
+    asset = call(server.base, "/v1/assets", method="POST", body={"asset_no": "A-100", "kind": "physical"})["id"]
+    token = call(server.base, "/v1/tokens", method="POST", body={"name": "나스 백업", "role": "ingest", "host_id": "web-02"})["id"]
+    admin, app = sign_in(server.base, "links.audit", "admin"), {"source": "dpkg", "name": "corp-app", "arch": "amd64"}
+    call(server.base, "/v1/software-products/classification", admin, "PUT", {
+        **app, "category": "business_app", "product_name": "corp-app", "publisher": "Example", "evidence": "업무에 쓰는 앱입니다"})
+    batch = call(server.base, "/v1/software-request-batches", admin, "POST", {
+        "host_id": "web-02", "purpose": "업무에 필요합니다", "items": [{**app, "version": "1.0"}]})
+    request = batch["items"][0]
+    call(server.base, f"/v1/software-requests/{request['id']}/actions", sign_in(server.base, "links.owner", "admin"), "POST",
+         {"action": "request_changes", "reason": "용도를 자세히 적어 주세요", "expected_revision": request["revision"]})
+    page = make_page()
+    for kind, number, name, words in (("asset", asset, "A-100", "A-100"), ("token", token, "나스 백업", "나스 백업"),
+                                      ("software_request", request["id"], "corp-app 1.0", request["request_no"]), ("software_request_batch", batch["id"], "web-02.example.com", batch["batch_no"])):
+        shown(page, server.base, kind, number).get_by_role("link", name=name, exact=True).click()
+        expect(page.get_by_role("heading", name="감사 기록", exact=True)).to_have_count(0)
+        settle(page)
+        expect(page.locator("#app")).to_contain_text(words)
+        expect(page.locator("#app .error")).to_have_count(0)
+    assert page.problems == []
+
+
+def test_the_history_is_read_page_by_page(server, make_page):
+    for number in range(60):
+        server.write(AuditedChange("host.tags", "host", f"page-{number}", {}, {"n": str(number)}), actor=Actor("session", "u4", "page.tester", ""))
+    page = make_page()
+    open_route(page, server.base, "#/audit?actor=page.tester")
+    expect(rows(page)).to_have_count(50)
+    expect(page.locator(".grid-toolbar-count")).to_have_text("60건")
+    expect(rows(page).first).to_contain_text("page-59")
+    page.get_by_role("button", name="다음").click()
+    expect(rows(page)).to_have_count(10)
+    expect(rows(page).last).to_contain_text("page-0")
+    assert hash_query(page) == {"actor": ["page.tester"], "page": ["2"]}
+    choose_grid_option(page, "동작", "호스트 태그 변경")
+    expect(rows(page)).to_have_count(50)                             # 조건을 바꾸면 첫 쪽부터 본다
+    assert "page" not in hash_query(page)
+
+
+def test_an_unreachable_server_can_be_asked_again(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/audit")
+    page.route("**/v1/audit?*", lambda route: route.abort())
+    choose_grid_option(page, "대상 종류", "호스트")
+    alert = page.locator("#app .error")
+    expect(alert).to_contain_text(NET_DOWN)
+    page.unroute("**/v1/audit?*")
+    page.get_by_role("button", name="다시 시도").click()
+    expect(alert).to_have_count(0)
+    expect(grid_trigger(page, "대상 종류", "호스트")).to_be_visible()
+
+
+# --- 권한과 뜻밖의 값 ---
+
+@pytest.mark.parametrize("role, words", [("read", "관리자 권한으로 로그인해야 합니다"), ("request", "요청자 계정으로 볼 수 없는 화면입니다")])
+def test_only_admins_see_the_history(server, make_page, role, words):
+    page = make_page(token=sign_in(server.base, f"curious-{role}", role))
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if "/v1/audit" in request.url else None)
+    page.goto(f"{server.base}/#/audit")
+    expect(page.locator("#app")).to_contain_text(words)
+    expect(page.locator("#nav").get_by_role("link", name="감사 기록")).to_have_count(0)
+    assert asked == [] and page.problems == []
+
+
+@pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])
+def test_hostile_and_long_values_stay_text_inside_the_table(server, make_page, width, scheme):
+    who = f"odd-{width}-{scheme}"
+    server.write(AuditedChange("host.tags", "host", "h" * 128, {"<b>k</b>": '"\'><img src=x onerror=alert(1)>'}, {"<b>k</b>": "긴" * 250 + "\n둘째 줄"}),
+                 AuditedChange("user.sessions_end", "user", "u5", after={"username": "<i>x</i>", "ended": [f"<script>{n}</script>, 10.0.0.{n}" for n in range(8)]}),
+                 actor=Actor("session", "u5", f"{who} <img src=x onerror=alert(1)> " + "이름" * 60, "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"))
+    page = make_page(width=width, scheme=scheme)
+    open_route(page, server.base, f"#/audit?actor={who}")
+    expect(rows(page)).to_have_count(2)
+    for unfold in page.get_by_role("button", name="모두 보기").all():
+        unfold.click()
+    expect(page.locator(".expanded-detail-row")).to_have_count(2)
+    expect(page.locator(".expanded-detail-row").last).to_contain_text("둘째 줄")
+    assert page.locator("#app tbody :is(img, b, i, script)").count() == 0
+    assert spilled_cells(page) == []
+    assert_usable(page)
+    assert page.problems == []
+
+
+def test_the_menu_opens_the_history(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/overview", expand_inventory=False)
+    page.locator("#nav").get_by_role("link", name="감사 기록", exact=True).click()
+    expect(page.get_by_role("heading", name="감사 기록", exact=True)).to_be_visible()
+    assert page.title().startswith("감사 기록")
+    assert page.request.get(f"{server.base}/icons.svg").text().count('id="audit"') == 1

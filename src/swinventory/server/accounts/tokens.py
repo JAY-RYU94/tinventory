@@ -152,7 +152,7 @@ class TokenRegistry(AccountPart):
         """번호가 ids 에 있거나 enrolled_with 로 등록한 토큰을 회수하고 하나씩 감사 기록에 남긴다. 새로 회수한 수를 준다."""
         revoked = self.repo.revoke_tokens(self.at(), ids=ids, enrolled_with=enrolled_with)
         for token in revoked:
-            record("token.revoke", "token", token["id"], before={k: token[k] for k in ("name", "role", "user_id", "host_id")})
+            record("token.revoke", "token", token["id"], before={k: token[k] for k in ("name", "role", "username", "host_id")})
         return len(revoked)
 
     def note_use(self, principal: dict[str, Any]) -> None:

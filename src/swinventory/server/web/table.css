@@ -73,6 +73,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-value .workflow-state:is(.request-submitted, .request-reviewing)::before { background: var(--accent); }
 .grid-value .workflow-state.request-needs_changes::before { background: var(--warn); }
 .grid-value .workflow-state.request-rejected::before { background: var(--err); }
+.data-grid tr.has-expanded-row { --muted: var(--sidebar-muted); } /* --muted 는 --selected 위에서 대비가 4.5 에 못 미친다 */
 .data-grid tr.has-expanded-row > .grid-cell { background: var(--selected); }
 .data-grid .row-expand-toggle {
   display: inline-flex; max-width: 100%; min-height: 30px; align-items: center; gap: 9px; padding: 0;
