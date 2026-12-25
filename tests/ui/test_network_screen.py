@@ -376,6 +376,16 @@ def test_the_ports_of_a_server_can_be_asked_for_again(fleet, make_page):
     expect(opened.get_by_role("alert")).to_have_count(0)
 
 
+def test_asking_again_and_finding_nothing_does_not_lose_the_place(fleet, make_page):
+    """서버마다 묶은 목록에 하나도 없으면 누른 '다시 시도'가 사라진 뒤 초점을 받을 것이 없었다."""
+    page = make_page()
+    open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+    page.route("**/v1/network/port-hosts?*", lambda route: route.abort(), times=1)
+    page.get_by_label("포트·서비스 검색").fill("없는 서비스")
+    page.locator("#app").get_by_role("button", name="다시 시도").click()
+    expect(page.get_by_text("조건에 맞는 서버 데이터가 없습니다.")).to_be_focused()
+
+
 def test_a_long_list_of_servers_is_drawn_in_parts(fleet, make_page):
     page = make_page()
     many = [{"host_id": f"h{n}", "hostname": f"node{n:03}", "port_count": n, "exposed_count": 0, "notable_count": 0} for n in range(1, 451)]

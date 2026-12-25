@@ -92,7 +92,7 @@ export function GridFrame({ title, icon, count, countUnit = "개", actions, tool
   useEffect(() => {
     if (waiting) return;
     if (answered.current && document.activeElement === document.body) {
-      frame.current.querySelector(".error button, [role=region], .server-group > summary")?.focus({ preventScroll: true });
+      frame.current.querySelector(".error button, [role=region], .server-group > summary, .server-groups > .empty")?.focus({ preventScroll: true });
     }
     answered.current = true;
   }, [waiting]);
