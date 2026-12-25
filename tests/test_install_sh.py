@@ -747,6 +747,23 @@ def test_an_interrupted_install_removes_its_temporary_copies(box, server):
     assert process.returncode == 1 and not list((box.root / "run").glob("swinventory.*")) and not box.agent.exists()
 
 
+def test_a_closed_output_does_not_leave_the_token_behind(box):
+    """`| head` 나 끊긴 SSH 처럼 출력을 받던 쪽이 먼저 사라졌다. dash 는 SIGPIPE 에 EXIT 트랩을 실행하지 않고 끝난다."""
+    box.existing()
+    box.run("--pyz", box.new, shell=("/bin/sh", "-c", '/bin/sh "$0" "$@" 2>&1 | head -n 1'))
+    assert box.log("runuser") and not list((box.root / "run").glob("swinventory.*"))
+
+
+def test_a_signal_during_the_replacement_does_not_leave_a_mixed_install(box):
+    box.existing()
+    (box.bin / "mv").write_text(f'#!/bin/sh\n/usr/bin/mv "$@"\n[ -e {box.path}/hung-up ] || {{ : > {box.path}/hung-up; kill -HUP $PPID; }}\n')
+    (box.bin / "mv").chmod(0o755)
+    r = box.run("--pyz", box.new, "--interval", "*:0/30", "--server-url", "https://other.example.com")
+    assert r.returncode == 0 and (box.path / "hung-up").exists(), r.stderr
+    assert box.agent.read_bytes() == box.new.read_bytes() and box.config()["server_url"] == "https://other.example.com"
+    assert "OnCalendar=*:0/30\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+
+
 # --- 정기 수집 -------------------------------------------------------------------
 
 @pytest.mark.parametrize("interval", ["1h", "30min", "2020-01-01", "hourly\nOnCalendar=daily"])
@@ -838,17 +855,25 @@ def test_a_docker_client_without_a_local_daemon_is_not_a_container_host(box):
     assert box.run("--pyz", box.new).returncode == 0 and box.helper.exists()
 
 
-def test_declining_containers_is_remembered(box):
-    """업그레이드가 root 로 도는 헬퍼를 말없이 되살리면 안 된다."""
+def test_the_choice_about_containers_is_remembered(box):
+    """업그레이드가 root 로 도는 헬퍼를 말없이 되살리거나, 런타임이 잠시 멈춰 있었다고 수집을 끝내면 안 된다."""
     crictl(box)
     assert box.install().returncode == 0 and box.helper.exists()
     for args in (["--no-containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
         assert not box.helper.exists() and not list(box.units.glob("swinventory-containers.*")) and not (box.agent.parent / "containers-helper.sh").exists()
         assert box.units_in("timers") == {"swinventory.timer"} and "stop swinventory-containers.service" in box.log("systemctl")
+    (box.bin / "crictl").unlink()
     for args in (["--containers"], []):
         assert box.run("--pyz", box.new, *args).returncode == 0
         assert box.helper.exists() and len(list(box.units.glob("swinventory-containers.*"))) == 2 and len(box.units_in("timers")) == 2
+
+
+def test_a_runtime_that_starts_during_the_install_waits_for_the_next_run(box):
+    (box.bin / "runuser").write_text((box.bin / "runuser").read_text().replace("shift 3", 'printf "#!/bin/sh\\n" > "$BOX/bin/crictl"; chmod 755 "$BOX/bin/crictl"\nshift 3'))
+    r = box.install()
+    assert r.returncode == 0 and (box.bin / "crictl").exists() and not box.helper.exists(), r.stderr
+    assert box.run("--pyz", box.new).returncode == 0 and box.helper.exists()
 
 
 def test_the_serial_follows_the_firmware_unless_it_has_none(box):

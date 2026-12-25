@@ -18,7 +18,7 @@
 #   --containers | --no-containers               컨테이너 수집(처음에는 crictl 이나 docker 가 있으면 켭니다)
 #   --dmi-serial-file F                          장비 시리얼을 읽을 파일(펌웨어에 시리얼이 없는 장비)
 #   --allow-insecure-http                        http:// 주소를 허용합니다(실험실에서만 쓰세요)
-#   --no-systemd                                 정기 수집(타이머)을 등록하지 않습니다
+#   --no-systemd                                 정기 수집(타이머)을 등록하지 않습니다(기억하지 않으니 실행할 때마다 적으세요)
 #
 # 모든 확인과 토큰 교환이 끝난 뒤에 파일을 바꿉니다. 그 전에 실패하면 이미 설치된 에이전트와 설정은 그대로입니다.
 # 종료 코드: 0 성공 · 1 설치·수집 실패 · 2 인자·설정 오류 · 3 서버에 닿지 못해 등록·전송 실패 · 4 서버가 거절(이미 등록된 서버 등) · 6 서버가 토큰을 거부
@@ -61,7 +61,7 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT TERM PIPE      # dash 는 신호로 끝나면 EXIT 트랩을 실행하지 않는다
 
 while [ $# -gt 0 ]; do
   option=$1; shift
@@ -210,7 +210,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   fi
   rm -rf "$INSTALL_DIR"
   if [ "$PURGE" -eq 0 ]; then
-    info "제거했습니다. 설정·토큰·보관 중인 스냅샷은 $CONF_DIR 과 $STATE_DIR 에 남겼습니다(--purge 로 지웁니다)."
+    info "제거했습니다. 설정·토큰·보관 중인 스냅샷은 $CONF_DIR 와 $STATE_DIR 에 남겼습니다(--purge 로 지웁니다)."
     exit 0
   fi
   if is_agent_account; then userdel "$USER_NAME"; fi
@@ -341,10 +341,12 @@ PY
 want_containers() {
   case "$CONTAINERS" in on) return 0 ;; off) return 1 ;; esac
   [ ! -e "$CONF_DIR/no-containers" ] || return 1
+  [ ! -e "$INSTALL_DIR/containers-helper.sh" ] || return 0      # 켜 둔 서버. 런타임이 잠시 멈춰 있어도 끄지 않는다
   command -v crictl >/dev/null 2>&1 || { command -v docker >/dev/null 2>&1 && [ -S "$DOCKER_SOCKET" ]; }
 }
+USE_HELPER=0; if want_containers; then USE_HELPER=1; fi      # 설치하는 사이에 런타임이 떠도 판단이 달라지지 않게 한 번만 정한다
 # 런타임 소켓은 root 만 쓸 수 있어, 정해진 조회만 하는 헬퍼를 root 로 돌린다. 헬퍼는 해시를 확인한 에이전트 안에 들어 있다.
-if want_containers; then
+if [ "$USE_HELPER" -eq 1 ]; then
   "$PYTHON" -I -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("swinventory/agent/containers-helper.sh"))' \
     "$STAGE/agent.pyz" > "$STAGE/containers-helper.sh"
 fi
@@ -475,14 +477,16 @@ place 0755 root agent.pyz "$AGENT"
 [ ! -s "$STAGE/dmi_serial" ] || place 0640 "$USER_NAME" dmi_serial "$CONF_DIR/dmi_serial"
 place 0640 "$USER_NAME" agent.json "$CONFIG"
 if has_systemd; then for unit in swinventory.service swinventory.timer; do place 0644 root "$unit" "$UNIT_DIR/$unit"; done; fi
-if want_containers; then
+if [ "$USE_HELPER" -eq 1 ]; then
   place 0755 root containers-helper.sh "$INSTALL_DIR/containers-helper.sh"
   if has_systemd; then for unit in swinventory-containers.service swinventory-containers.timer; do place 0644 root "$unit" "$UNIT_DIR/$unit"; done; fi
 fi
 
 KEPT=""
 if has_systemd; then systemctl stop swinventory.service >/dev/null 2>&1 || :; fi      # 도는 에이전트는 제 파일을 다시 열어 모듈을 읽는다
+trap '' HUP INT TERM      # 새 에이전트와 옛 설정이 섞인 채로 멈추지 않는다
 for target in $PLACED; do mv -f "$target.new" "$target"; done
+trap 'exit 1' HUP INT TERM
 chgrp "$USER_NAME" "$CONF_DIR"; chmod 0750 "$CONF_DIR"
 if [ "$(stat -c %U "$STATE_DIR")" != "$USER_NAME" ]; then      # 수집 계정을 바꿨다
   chown -hR "$USER_NAME:$USER_NAME" "$STATE_DIR"
@@ -496,7 +500,7 @@ fi
 # --- 정기 수집 -----------------------------------------------------------------
 
 case "$CONTAINERS" in on) rm -f "$CONF_DIR/no-containers" ;; off) : > "$CONF_DIR/no-containers" ;; esac
-if want_containers; then
+if [ "$USE_HELPER" -eq 1 ]; then
   install -d -m 2750 -o root -g "$USER_NAME" "$HELPER_DIR"       # setgid: 헬퍼가 만드는 파일을 에이전트의 그룹이 읽는다
 else
   remove_helper
@@ -505,7 +509,7 @@ if has_systemd; then
   systemctl daemon-reload      # 켜져 있던 타이머도 새 주기로 다시 예약한다
   systemctl enable -q --now swinventory.timer
 fi
-if want_containers; then
+if [ "$USE_HELPER" -eq 1 ]; then
   info "컨테이너 헬퍼를 실행합니다(root, 조회만 합니다)."
   if has_systemd; then
     systemctl enable -q --now swinventory-containers.timer
