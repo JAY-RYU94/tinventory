@@ -16,6 +16,7 @@ export function IpRangesManager({ refresh, notify }) {
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const cidrInput = useRef(null);
+  const failed = useRef(false); // 저장하지 못한 적이 있다. 답만 잃었거나 다른 관리자가 먼저 바꿨으면 뒤의 목록에 붙은 지역명이 서버와 다르다
   const preview = cidrRange(draft.cidr);
   const same = preview && settings?.rules.find((rule) => rule.cidr === preview.cidr && rule.cidr !== editing);
   const full = !editing && settings?.rules.length >= MAX_RANGES;
@@ -36,7 +37,6 @@ export function IpRangesManager({ refresh, notify }) {
       const latest = await api(rangesPath);
       setSettings(latest);
       setConflict(false);
-      if (conflict) refresh(); // 뒤의 목록에 붙은 지역명은 바뀌기 전의 것이다
       // 적던 것은 그대로 둔다. 고치던 대역을 다른 관리자가 지웠으면 새로 등록하는 것이 된다.
       setEditing((cidr) => (latest.rules.some((rule) => rule.cidr === cidr) ? cidr : null));
       cidrInput.current?.focus();
@@ -60,6 +60,7 @@ export function IpRangesManager({ refresh, notify }) {
       refresh();
       notify(successText);
     } catch (failure) {
+      failed.current = true;
       setMessage({});
       setError(errMsg(failure));
       setConflict(failure.status === 409);
@@ -83,11 +84,12 @@ export function IpRangesManager({ refresh, notify }) {
     <button type="button" onClick={(event) => {
       setOpener(event.currentTarget);
       setSettings(null);
+      failed.current = false;
       startEditing();
       load();
     }}>IP 대역 설정</button>
     {opener && <EditorDialog title="IP 지역 대역 설정" className="ip-range-dialog" opener={opener}
-      onClose={() => { setOpener(null); setError(""); setMessage({}); }} busy={busy}>
+      onClose={() => { setOpener(null); setError(""); setMessage({}); if (failed.current) refresh(); }} busy={busy}>
       {(close) => <>
         <p className="hint">IP 대역에 지역명을 붙이면 IP 목록에 함께 보입니다. 대역이 겹치면 더 좁은 대역의 이름을 씁니다.</p>
         {error && <div className="error" role="alert">{error}</div>}
