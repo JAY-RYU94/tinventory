@@ -80,7 +80,7 @@ def test_software_that_was_not_judged_says_why_and_what_to_do(site, make_page, r
 def test_a_system_that_cannot_be_judged_is_not_shown_as_clean(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/hosts/odd?section=software")
-    expect(note(page, "미평가")).to_have_text(re.compile("2개.*이 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요."))
+    expect(note(page, "미평가")).to_have_text(re.compile("2개.*설치된 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요."))
 
 
 @pytest.mark.parametrize("who", [RD, "lim"], ids=["reader", "requester"])
@@ -89,7 +89,7 @@ def test_an_empty_vulnerability_list_is_not_taken_for_a_clean_host(site, make_pa
     page = make_page(getattr(site, who, who))
     open_route(page, site.base, "#/cves?host=odd")
     expect(page.locator(".table-toolbar-result")).to_have_text("전체 0건")
-    expect(note(page, "미평가")).to_have_text(re.compile("소프트웨어 2개.*이 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요."))
+    expect(note(page, "미평가")).to_have_text(re.compile("소프트웨어 2개.*설치된 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요."))
 
 
 @pytest.mark.parametrize("screen", ["#/cves?host=mixed", "#/assets/{asset}?tab=cves"], ids=["list", "asset"])

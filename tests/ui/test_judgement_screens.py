@@ -461,7 +461,7 @@ def test_an_unassessed_installation_says_what_to_do(site, opened, product):
     row = installed_on(page, f"{product.host}-odd")
     expect(row.locator(".badge", has_text=re.compile("^미평가$"))).to_be_visible()
     row.get_by_text("이유 보기", exact=True).click()
-    expect(row).to_contain_text("이 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요.")
+    expect(row).to_contain_text("설치된 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요.")
 
 
 def test_a_version_left_to_the_feed_shows_the_evidence_of_the_feed(site, opened, product):
