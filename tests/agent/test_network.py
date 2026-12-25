@@ -34,7 +34,9 @@ IP_JSON = json.dumps([
 ])
 
 
-INTERFACES = json.loads((Path(__file__).parents[2] / "contracts/interface-vectors.json").read_text(encoding="utf-8"))
+CONTRACTS = Path(__file__).parents[2] / "contracts"
+INTERFACES = json.loads((CONTRACTS / "interface-vectors.json").read_text(encoding="utf-8"))
+MOST_PORTS = json.loads((CONTRACTS / "snapshot.v1.schema.json").read_text(encoding="utf-8"))["properties"]["ports"]["maxItems"]
 
 
 def ip_collector(stdout=IP_JSON, rc=0):
@@ -254,3 +256,24 @@ def test_windows_ports_tcp_listen_and_udp_endpoints_without_ephemeral():
 def test_windows_empty_output_means_no_ports():
     res = WinPorts(FakeCommandRunner({TCP_LISTEN_CMD: CommandResult(0, ""), UDP_ENDPOINT_CMD: CommandResult(0, "  ")})).collect()
     assert res.ok and res.value == []
+
+
+def linux_ports(addresses):
+    rows = (row(n, f"{''.join(f'{int(part):02X}' for part in reversed(ip.split('.')))}:{port:04X}", ZERO4, "0A") for n, (ip, port) in enumerate(addresses))
+    return proc({"/proc/net/tcp": HDR + "".join(rows)}, **{path: None for path in ("/proc/net/tcp6", "/proc/net/udp6")}, **{"/proc/net/udp": HDR})
+
+
+def windows_ports(addresses):
+    tcp = json.dumps([{"LocalAddress": ip, "LocalPort": port} for ip, port in addresses])
+    return WinPorts(FakeCommandRunner({TCP_LISTEN_CMD: CommandResult(0, tcp), UDP_ENDPOINT_CMD: CommandResult(0, "")}))
+
+
+@pytest.mark.parametrize("ports_of", [linux_ports, windows_ports])
+def test_ports_are_cut_one_past_what_the_server_takes(ports_of):
+    """포트는 누구나 열 수 있어, 다 보내면 한 사용자가 본문의 한도를 넘겨 그 서버의 수집 전체를 막는다.
+    상한까지만 보내면 서버는 잘린 줄 모르고 뒤로 밀린 포트를 닫힌 것으로 적는다."""
+    addresses = [(f"127.0.0.{ip}", port) for port in range(1024, 1024 + MOST_PORTS // 2 + 1) for ip in (1, 2)]
+    full = ports_of(addresses[:MOST_PORTS + 1]).collect()
+    assert len(full.value) == MOST_PORTS + 1 and full.warning is None
+    cut = ports_of(addresses).collect()
+    assert cut.value == full.value and cut.warning == f"열린 포트 {MOST_PORTS + 2}개 가운데 {MOST_PORTS + 1}개만 보냄"

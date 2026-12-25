@@ -324,6 +324,10 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
 
 public sealed class WinPorts(INetworkProbe probe, int ephemeralStart = 49152) : CollectorBase<(IReadOnlyList<ProbeEndpoint> Tcp, IReadOnlyList<ProbeEndpoint> Udp), List<ListeningPort>>
 {
+    // 포트는 누구나 열 수 있어, 다 보내면 한 사용자가 본문의 한도를 넘겨 이 서버의 수집 전체를 막는다.
+    // 서버가 한 번에 받는 수보다 하나 많다. 넘친 것이 있어야 서버가 잘린 목록인 줄 알고 뒤로 밀린 포트를 닫힌 것으로 적지 않는다.
+    private const int Most = 20_001;
+
     public override string Name => "network.ports";
     protected override (IReadOnlyList<ProbeEndpoint> Tcp, IReadOnlyList<ProbeEndpoint> Udp) Run() => (probe.TcpListeners(), probe.UdpListeners());
 
@@ -333,7 +337,8 @@ public sealed class WinPorts(INetworkProbe probe, int ephemeralStart = 49152) : 
         foreach (var e in raw.Tcp) found.Add(new ListeningPort("tcp", e.Port, NetUtil.Parse(e.Address).ToString()));
         // UDP 는 '리슨' 개념이 없다: 시스템이 클라이언트 소켓에 임시로 나눠주는 동적 포트 범위는 서비스가 아니라 제외한다(TCP 리스너는 실제 서비스라 유지)
         foreach (var e in raw.Udp.Where(e => e.Port < ephemeralStart)) found.Add(new ListeningPort("udp", e.Port, NetUtil.Parse(e.Address).ToString()));
-        return found.OrderBy(p => p.Proto, StringComparer.Ordinal).ThenBy(p => p.Port).ThenBy(p => p.Bind, StringComparer.Ordinal).ToList();
+        var ports = found.OrderBy(p => p.Proto, StringComparer.Ordinal).ThenBy(p => p.Port).ThenBy(p => p.Bind, StringComparer.Ordinal).Take(Most).ToList();
+        return new(ports, found.Count <= Most ? null : $"열린 포트 {found.Count}개 가운데 {Most}개만 보냄");
     }
 
     protected override void Contribute(SnapshotBuilder b, List<ListeningPort> value) => b.Ports.AddRange(value);
