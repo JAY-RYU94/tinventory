@@ -541,6 +541,8 @@ else
   as_agent "$AGENT" collect --require-delivery --config "$CONFIG" || status=$?
   [ "$NO_SYSTEMD" -eq 1 ] ||
     echo "NOTE: systemd 가 없어 정기 수집을 등록하지 않았습니다. cron 등으로 주기마다 $USER_NAME 계정에서 실행하세요: $PYTHON $AGENT collect --config $CONFIG" >&2
+  [ "$USE_HELPER" -eq 0 ] ||
+    echo "NOTE: 컨테이너를 계속 수집하려면 이 조회도 root 로 15분마다 실행하세요: /bin/sh $INSTALL_DIR/containers-helper.sh $HELPER_DIR" >&2
 fi
 case "$status" in
   0) info "스냅샷을 서버에 전달했습니다." ;;
