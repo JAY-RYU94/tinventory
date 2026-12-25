@@ -148,8 +148,11 @@ export function AssetEditor({
       setMessage({});
       if (getLatest && failure.status === 409 && /다른 사용자/.test(failure.message)) {
         try {
-          const newest = await getLatest();
-          setConflict({ opened: { ...opened.current }, latest: valuesOf(newest.asset), mine: data, revision: newest.asset.revision });
+          const { asset: newest } = await getLatest();
+          const latest = valuesOf(newest);
+          // 저장은 됐고 답만 잃었거나 다른 사용자가 같은 값을 넣었다. 견줄 것이 없으니 그대로 마친다
+          if (JSON.stringify(latest) === JSON.stringify(data)) await save(data, newest.revision);
+          else setConflict({ opened: { ...opened.current }, latest, mine: data, revision: newest.revision });
         } catch (reloadError) { setMessage({ error: `최신 자산을 불러오지 못했습니다: ${reloadError.message}` }); }
         return;
       }

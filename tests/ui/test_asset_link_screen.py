@@ -255,6 +255,23 @@ def test_the_conflict_names_the_servers_and_assets_instead_of_their_keys(fleet, 
     fleet.call(f"/v1/assets/{asset_id}", "DELETE")
 
 
+def test_a_save_whose_answer_was_lost_is_finished_by_another_try(fleet, make_page):
+    """저장은 됐고 답만 잃었다. 다시 누르면 다른 사용자가 바꿨다고 하지 않고 저장을 마친다."""
+    page = make_page()
+    asset_id = fleet.call("/v1/assets", "POST", {"asset_no": "P-lost-answer", "kind": "physical"})["id"]
+    open_route(page, fleet.base, f"#/assets/{asset_id}/edit")
+    page.get_by_label("비고").fill(NOTE)
+    page.route(f"**/v1/assets/{asset_id}", lambda route: (route.fetch(), route.abort()), times=1)
+    save = page.get_by_role("button", name="저장", exact=True)
+    save.click()
+    expect(page.get_by_role("alert").filter(has_text="서버에 연결할 수 없습니다")).to_be_visible()
+    save.click()
+    expect(page.get_by_role("status").filter(has_text="자산 정보를 저장했습니다.")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert fleet.call(f"/v1/assets/{asset_id}")["asset"]["note"] == NOTE
+    fleet.call(f"/v1/assets/{asset_id}", "DELETE")
+
+
 # --- 어느 역할과 너비로도 쓸 수 있다 ---
 
 @pytest.mark.parametrize("token", ["adm", RD])
