@@ -8,7 +8,7 @@ import pytest
 
 from swinventory.common.models import OsInfo
 from tests.server.conftest import ctr, dpkg, hw, iface, k8s, port
-from tests.ui.browser import expect, open_route, settle
+from tests.ui.browser import expect, open_route, settle, spilled_cells
 from tests.ui.fleet import assert_usable, running_fleet
 
 CLUSTER = "b2" * 32
@@ -46,4 +46,5 @@ def test_one_server_with_long_names_does_not_push_the_other_columns_away(fleet, 
     expect(page.locator("#app").get_by_text("불러오는 중")).to_have_count(0)
     assert re.search(r"(\w)\1{99}", page.locator("#app").inner_text()), "긴 값이 화면에 없다"
     assert page.evaluate(PUSHING_JS) == []
+    assert spilled_cells(page) == []
     assert_usable(page)

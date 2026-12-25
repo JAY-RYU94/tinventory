@@ -272,6 +272,6 @@ def test_the_screens_stay_usable_with_hostile_names(fleet, make_page, width, tok
 def test_the_list_keeps_two_lines_a_row(fleet, make_page):
     page = make_page()
     open_route(page, fleet.base, "#/assets")
-    tall = page.evaluate("""() => [...document.querySelectorAll('tbody tr')].filter((row) => row.offsetHeight > 62)
-        .map((row) => [row.innerText.slice(0, 60), row.offsetHeight])""")
-    assert tall == []
+    rows = page.evaluate("() => [...document.querySelectorAll('tbody tr')].map((row) => [row.innerText.split(/\\s/)[0], row.offsetHeight])")
+    assert WIDEST["asset_no"] in dict(rows)         # 한도까지 채운 이름은 자르지 않고 줄을 바꾼다
+    assert [row for row in rows if row[1] > 62 and row[0] != WIDEST["asset_no"]] == []
