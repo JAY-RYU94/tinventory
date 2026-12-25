@@ -44,15 +44,28 @@ export function CopyButton({ text, label, source, failed = "복사하지 못했�
 export function EditorDialog({ title, opener, onClose, busy, canClose = () => true, className = "", children }) {
   const id = useId();
   const dialog = useRef(null);
+  const mayLeave = () => !busy && canClose(dialog.current);
+  const close = (value) => { if (value || mayLeave()) dialog.current?.close(value); };
   useLayoutEffect(() => {
     dialog.current.showModal();
     return () => { if (opener?.isConnected) opener.focus(); };
   }, [opener]);
+  // Chromium 은 Escape 를 이어서 누르면 cancel 을 막아도 창을 닫는다. 그래서 글쇠를 먼저 받는다. 누른 단추가 꺼지면 초점이 창 밖에 있으므로 문서에서 듣는다.
+  useEffect(() => {
+    function keydown(event) {
+      const clearsSearch = event.target.type === "search" && event.target.value;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || clearsSearch) return;
+      event.preventDefault();
+      close();
+    }
+    document.addEventListener("keydown", keydown);
+    return () => document.removeEventListener("keydown", keydown);
+  });
   return <dialog ref={dialog} className={`editor-dialog ${className}`} aria-labelledby={id}
-    onCancel={(event) => { if (busy || !canClose(event.currentTarget)) event.preventDefault(); }}
+    onCancel={(event) => { if (!mayLeave()) event.preventDefault(); }}
     onClose={(event) => onClose(event.currentTarget.returnValue)}>
     <h2 id={id}>{title}</h2>
-    {children((value) => { if (value || canClose(dialog.current)) dialog.current?.close(value); })}
+    {children(close)}
   </dialog>;
 }
 

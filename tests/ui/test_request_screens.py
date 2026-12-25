@@ -315,6 +315,27 @@ def test_a_request_that_is_not_accepted_says_why_and_keeps_the_purpose(desk, mak
     expect(page.locator("#app")).to_contain_text(purpose)
 
 
+def test_a_typed_reason_is_kept_however_often_escape_is_pressed(office, make_page):
+    """Chromium 은 Escape 를 이어서 누르면 창이 닫기를 막아도 닫는다. 닫을지 물을 때마다 답한 대로 한다."""
+    page, asked = opened(office, make_page, "alice", batch_route(office, office.single)), []
+    page.get_by_role("button", name=re.compile("반려$")).click()
+    reason = dialog_of(page).get_by_label("반려 사유")
+    reason.fill("다른 제품으로 표준화했습니다.")
+
+    def answer(accept: bool) -> None:
+        page.once("dialog", lambda question: (asked.append(question.message), question.accept() if accept else question.dismiss()))
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(50)
+
+    for _ in range(5):
+        answer(False)
+    expect(reason).to_have_value("다른 제품으로 표준화했습니다.")
+    answer(True)
+    expect(dialog_of(page)).to_have_count(0)
+    assert asked == ["작성한 사유를 지우고 닫을까요?"] * 6
+    expect(page.get_by_role("button", name=re.compile("반려$"))).to_be_focused()
+
+
 @pytest.mark.parametrize(("status", "said"), [
     (403, "관리자 권한이 필요합니다."), (404, "승인 요청을 찾을 수 없습니다."), (409, "승인하려면 제품을 업무용 앱으로 분류하세요."), (422, "처리 사유를 입력하세요."),
     (503, "서버가 바쁩니다. 잠시 뒤 다시 시도하세요."), (None, "서버에 연결할 수 없습니다"),
