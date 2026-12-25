@@ -7,7 +7,7 @@ import { InventoryList } from "./inventory-list";
 import {
   ASSET_STATUS, assetStatusBadge, assetStatusLabel, badge, flagBadges, KIND, kindBadge, kindLabel, labelOptions, MATCH_LABELS, number,
 } from "./labels";
-import { currentReturn, enc, hashOf, optionFrom, parseHash, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
+import { currentReturn, enc, hashOf, optionFrom, parseHash, reloadScreen, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { formDrafts, unsavedAsset } from "./screen-state";
 import { ADMIN_ONLY, adminOnlyReason, api, download, isAdmin } from "./session";
 import { GridSelect } from "./ui-table";
@@ -48,9 +48,10 @@ export async function viewAssets(rest, q, alive) {
     onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}><Icon name="plus" />자산 추가</button>;
   const importBtn = <button type="button" disabled={!isAdmin()} title={adminOnlyReason()}
     onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget}
-      onClose={(imported) => {
+      onClose={(outcome) => {
         closeDialog();
-        if (imported) setQuery("#/assets", { ...st, q: parseHash().query.get("q") || "", imported: "1" });
+        if (outcome === "saved") setQuery("#/assets", { ...st, q: parseHash().query.get("q") || "", imported: "1" });
+        else if (outcome === "unknown") reloadScreen();
       }} />)}>CSV 가져오기</button>;
   const columns = [
     { title: "자산번호", icon: "assets", nowrap: true, sort: (r) => (r.asset ? r.asset.asset_no : null), render: (r) => (r.asset ? assetLink(`#/assets/${r.asset.id}`, r.asset.asset_no) : <span className="muted">-</span>) },
