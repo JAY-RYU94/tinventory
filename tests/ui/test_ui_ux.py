@@ -851,6 +851,16 @@ def test_nav_marks_the_current_page_and_each_route_sets_title_and_moves_focus(si
     assert page.problems == []
 
 
+@pytest.mark.parametrize("address", ["#/hosts", "#/events"])
+def test_opening_a_list_takes_the_focus_to_its_title_alone(site, make_page, address):
+    """표에 먼저 들렀다 가면 화면 낭독기가 표를 읽다 만다."""
+    page = make_page()
+    page.add_init_script("window.focused = []; addEventListener('focusin', ({ target }) => focused.push(target.tagName));")
+    open_route(page, site.base, address)
+    expect(page.locator("#app h1")).to_be_focused()
+    assert page.evaluate("focused") == ["H1"]
+
+
 def test_changing_a_filter_keeps_focus_on_its_trigger(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/hosts")

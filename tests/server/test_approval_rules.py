@@ -61,11 +61,15 @@ def test_the_saved_classification_can_be_read_back_and_edited(site):
 def test_a_classification_sent_again_after_its_answer_was_lost_is_not_someone_elses_change(site):
     site.install("lib1", PackageRecord("dpkg", "report-tool", "3.1", "amd64", package_type="application"))
     path, tool = "/v1/software-products/classification", {"source": "dpkg", "name": "report-tool", "arch": "amd64"}
-    save = lambda category: site.client.put(path, headers=site.headers("alice"), json={**tool, "category": category, "evidence": "구매팀이 씁니다."})  # noqa: E731
+    history = lambda: len(site.get("read", "/v1/software-classification-history", **tool))  # noqa: E731
+
+    def save(category, **seen):
+        return site.client.put(path, headers=site.headers("alice"), json={**tool, "category": category, "evidence": "구매팀이 씁니다.", **seen})
+
     saved, again, other = (save(category) for category in ("business_app", "business_app", "needs_review"))
     assert (saved.status_code, again.status_code, other.status_code) == (200, 200, 409), again.text
-    assert again.json() == saved.json() == site.get("read", path, **tool)
-    assert len(site.get("read", "/v1/software-classification-history", **tool)) == 1
+    assert again.json() == saved.json() == site.get("read", path, **tool) and history() == 1
+    assert save("business_app", expected_revision=again.json()["revision"]).status_code == 200 and history() == 2    # 지금 분류를 보고 다시 확인한 것이다
 
 
 # --- 보완 요청과 재제출 ---
