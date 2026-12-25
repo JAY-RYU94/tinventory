@@ -60,7 +60,7 @@ function softwareColumns(hostId, reload) {
 }
 
 export function HostSoftware({
-  summary, summaryError, fallback, hostId, host, assetNo, requester, allowed, scopeMessage,
+  summary, summaryError, fallback, hostId, host, assetNo, requester, allowed, scopeMessage, scopeUnread,
   initialQuery, initialFilter, setLocation, reload, searchRef, assetView,
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -151,7 +151,8 @@ export function HostSoftware({
       </div>
       <span className="batch-selection-limit" role="alert">{limitMessage}</span>
       <p className="batch-selection-note">여러 앱을 선택해 묶어서 또는 SW별로 신청할 수 있습니다. 중앙 사전 허용 항목은 자동으로 허용 목록에 표시됩니다. 승인은 만료 {RENEWAL_DAYS}일 전부터 갱신을 신청할 수 있습니다.</p>
-      {scopeMessage && <p className="batch-selection-scope" role="status">{scopeMessage}</p>}
+      {scopeMessage && <p className="batch-selection-scope" role="status">{scopeMessage}
+        {scopeUnread && <> <button type="button" onClick={reload}>다시 시도</button></>}</p>}
     </div>;
   } : undefined;
   const assetControls = assetView && <>

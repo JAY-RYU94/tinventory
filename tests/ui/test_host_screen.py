@@ -235,6 +235,18 @@ def test_installed_software_can_be_searched_and_asked_again_when_the_states_cann
         expect(search).to_have_value("nginx")
 
 
+def test_software_can_be_requested_after_the_scope_is_read_again(tmp_path, make_page):
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[PackageRecord("dpkg", "CorpDraw", "1.0", package_type="application")])
+        page = make_page()
+        page.route("**/v1/software-request-scopes/me", lambda route: route.fulfill(status=503, json={"detail": "데이터베이스가 바쁩니다."}), times=1)
+        open_route(page, fleet.base, "#/hosts/app1?section=software")
+        choose = page.get_by_role("button", name="현재 화면에 보이는 항목 선택")
+        expect(choose).to_be_disabled()
+        page.get_by_text("요청 권한 범위를 확인하지 못했습니다: 데이터베이스가 바쁩니다.").get_by_role("button", name="다시 시도").click()
+        expect(choose).to_be_enabled()
+
+
 # --- 재부팅·인터페이스 ---
 
 def test_the_reboot_state_has_three_values(fleet, make_page):
