@@ -38,6 +38,11 @@ def _ledger_cells(asset: Mapping[str, Any], parent_asset_no: str | None) -> dict
     return {column: values[column] or "" for column in LEDGER_COLUMNS}
 
 
+def _cells_in(ledger: Ledger, asset: Mapping[str, Any]) -> dict[str, str]:
+    parent = ledger.get(asset["parent_asset_id"]) if asset["parent_asset_id"] else None
+    return _ledger_cells(asset, parent["asset_no"] if parent else None)
+
+
 def export_row(row: Mapping[str, Any], collected: Mapping[str, Any]) -> dict[str, Any]:
     """AssetBook.rows() 의 한 행. 등록하지 않은 서버는 대장 열이, 수집되지 않은 자산은 수집 열이 빈다."""
     asset = row["asset"]
@@ -60,12 +65,14 @@ class Change:
     row: CsvRow
     asset_id: int                       # 새 자산은 계획 안에서만 쓰는 음수
     before: Mapping[str, Any] | None    # 새 자산이면 None
+    shown: Mapping[str, str]            # 지금 대장에 보이는 글자. 새 자산이면 모두 빈다
     values: dict[str, Any]
 
 
 @dataclass(frozen=True)
 class ImportPlan:
     changes: list[Change]
+    rows: list[dict[str, Any]]          # changes 마다 어느 행이 무엇을 어떻게 바꾸는지
     unchanged: int
     skipped: int
 
@@ -111,7 +118,13 @@ def plan_import(raw_rows: Sequence[Mapping[str, str | int]], mode: Mode, ledger:
         with problems.of(change.row):
             ledger.check(change.asset_id)
     problems.raise_if_any()
-    return ImportPlan(changes, unchanged=len(rows) - len(changes), skipped=skipped)
+    return ImportPlan(changes, [_described(change, ledger) for change in changes], unchanged=len(rows) - len(changes), skipped=skipped)
+
+
+def _described(change: Change, ledger: Ledger) -> dict[str, Any]:
+    after = _cells_in(ledger, change.values)
+    return {"line": change.row.line, "asset_no": change.values["asset_no"], "action": "updated" if change.before else "inserted",
+            "changes": {column: {"before": was, "after": after[column]} for column, was in change.shown.items() if was != after[column]}}
 
 
 def _read(raw_rows: Sequence[Mapping[str, str | int]], ledger: Ledger) -> tuple[list[CsvRow], int]:
@@ -155,21 +168,15 @@ def _change(row: CsvRow, ids: Mapping[str, int], mode: Mode, ledger: Ledger) -> 
                                 "번호는 자산 화면에서 바꾸고, 새 자산으로 추가하려면 revision 칸을 비워 주세요.")
     elif mode == "insert":
         raise AssetConflict("이미 있는 자산번호입니다. 이 행을 빼거나, 기존 자산도 수정하는 방식으로 가져와 주세요.")
-    edited = _edited(row, before, ledger)
-    if before is not None:
+    if before is None:
+        shown, edited = dict.fromkeys(LEDGER_COLUMNS, ""), row.cells
+    else:
+        shown = _cells_in(ledger, before)
+        edited = {column: text for column, text in row.cells.items() if not _is_same(_comparable(column, text), _comparable(column, shown[column]))}
         if not edited:
             return None
         _require_current(row, before)
-    return Change(row, asset_id, before, _validated(before, edited, ids, ledger))
-
-
-def _edited(row: CsvRow, before: Mapping[str, Any] | None, ledger: Ledger) -> dict[str, str]:
-    """대장에 보이는 값과 다른 칸."""
-    if before is None:
-        return dict(row.cells)
-    parent = ledger.get(before["parent_asset_id"]) if before["parent_asset_id"] else None
-    shown = _ledger_cells(before, parent["asset_no"] if parent else None)
-    return {column: text for column, text in row.cells.items() if not _is_same(_comparable(column, text), _comparable(column, shown[column]))}
+    return Change(row, asset_id, before, shown, _validated(before, edited, ids, ledger))
 
 
 def _is_same(cell: str, stored: str) -> bool:
