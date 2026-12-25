@@ -198,6 +198,7 @@ V3, V4 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CVSS:4.0/AV:N/AC:L/AT:
 @pytest.mark.parametrize("fields, expected", [
     ({"severity": [{"type": "CVSS_V3", "score": V3}]}, ("9.1", "CRITICAL", "GHSA-1")),
     ({"severity": [{"type": "CVSS_V3", "score": V3}], "database_specific": {"severity": "HIGH"}}, ("9.1", "CRITICAL", "GHSA-1")),
+    ({"severity": [{"type": "CVSS_V3", "score": V3.replace("C:H", "C:N")}, {"type": "CVSS_V3", "score": V3}]}, ("9.1", "CRITICAL", "GHSA-1")),
     ({"severity": [{"type": "CVSS_V4", "score": V4}], "database_specific": {"severity": "HIGH"}}, (None, "HIGH", "GHSA-1")),  # 점수 계산은 3 판만 안다
     ({"database_specific": {"severity": "MODERATE"}}, (None, "MEDIUM", "GHSA-1")),
     ({"severity": [{"type": "Ubuntu", "score": "negligible"}]}, (None, "LOW", "GHSA-1")),
@@ -523,11 +524,14 @@ def test_a_binary_from_several_ubuntu_sources_is_confirmed_only_when_all_are_aff
 
 
 def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, install, sync):
-    """데비안 공지는 소스 이름으로만 적혀 있다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
+    """데비안 공지는 소스 이름으로만, Rocky 공지는 둘을 섞어 적는다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
     install("h1", "Debian:12", PackageRecord("dpkg", "libssl3", "3.0.11-1", "amd64"), PackageRecord("dpkg", "curl", "7.88-1", "amd64"))
+    install("h2", "Rocky Linux:9", PackageRecord("rpm", "openssl-libs", "1:3.0.7-24.el9", "x86_64"), PackageRecord("rpm", "curl", "7.76-1.el9", "x86_64"))
     osv.put("DSA-1", ("Debian:12", "curl", "7.88-1"), upstream=["CVE-2024-1000"])
+    osv.put("RLSA-1", ("Rocky Linux:9", "curl", "7.76-1.el9"), upstream=["CVE-2024-1000"])
     sync()
     assert on_tab(repo, "h1") == {"libssl3": ("not_assessed", 0), "curl": ("confirmed", 1)}
+    assert on_tab(repo, "h2") == {"openssl-libs": ("not_assessed", 0), "curl": ("confirmed", 1)}
 
 
 # ---- 우분투 Pro. 표준 지원이 끝난 뒤의 취약점과, 유료 지원으로만 고친 것은 다른 생태계에 적혀 있다
