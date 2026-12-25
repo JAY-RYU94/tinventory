@@ -189,6 +189,7 @@ def test_a_save_sent_again_after_its_answer_was_lost_is_not_someone_elses_change
     saved, again = (client.put(f"/v1/assets/{created['id']}", headers=AD, json=body) for _ in range(2))
     assert (saved.status_code, again.status_code) == (200, 200), again.text
     assert (again.json()["domain"], again.json()["ip"]) == ("corp.example.com", "2001:db8::5")
+    assert again.json() == saved.json(), "바뀐 것이 없는데 번호가 오르면, 같은 자산을 열어 둔 다른 사람의 저장이 거절된다"
 
 
 def test_registered_asset_card_scope_matches_its_summary_count(client):

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ActionFormDialog, CopyButton, FormField, FormMessage, useDraft } from "./form-controls";
 import { findHosts } from "./host-groups";
 import { number, roleLabel } from "./labels";
@@ -115,6 +115,7 @@ export function ScopeDialog({ user, initial, load, submit, ...dialog }) {
   const [saved, setSaved] = useState(initial);
   const [selected, setSelected] = useState(() => new Set(initial.host_ids));
   const [search, setSearch] = useState("");
+  const unanswered = useRef([]); // 저장하려 했지만 답을 받지 못한 범위들
   const assigned = new Set(saved.host_ids);
   const found = findHosts(saved.hosts, search).sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
   const columns = [
@@ -127,14 +128,17 @@ export function ScopeDialog({ user, initial, load, submit, ...dialog }) {
   async function catchUp() {
     const latest = await load();
     const next = new Set(latest.host_ids);
-    for (const { host_id: id } of latest.hosts) if (selected.has(id) && !assigned.has(id)) next.add(id);
-    for (const id of assigned) if (!selected.has(id)) next.delete(id);
+    // 지금 범위가 여기서 보내고 답만 잃은 것이면 그 뒤에 넣고 뺀 것만 적용한다. 처음 범위와 견주면 넣었다가 다시 뺀 호스트가 되살아난다.
+    const base = unanswered.current.find((sent) => sent.size === next.size && latest.host_ids.every((id) => sent.has(id))) || assigned;
+    for (const { host_id: id } of latest.hosts) if (selected.has(id) && !base.has(id)) next.add(id);
+    for (const id of base) if (!selected.has(id)) next.delete(id);
     setSaved(latest);
     setSelected(next);
   }
   async function save() {
     try { await submit([...selected], saved.host_ids); }
     catch (failure) {
+      if (failure.unanswered) unanswered.current.push(selected);
       if (![409, 422].includes(failure.status)) throw failure; // 409 는 바뀐 범위, 422 는 지워진 호스트
       await catchUp();
       throw new Error("저장하지 않았습니다. 그사이 범위나 호스트 목록이 바뀌어, 지금 상태에 여기서 넣고 뺀 것을 합쳤습니다. 확인하고 다시 저장하세요.");

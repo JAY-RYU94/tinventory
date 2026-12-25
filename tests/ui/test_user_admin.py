@@ -443,6 +443,13 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     assert page.problems == []
 
 
+def open_scope(page, base: str, username: str):
+    """요청 호스트 범위 창을 열고 저장 단추를 돌려준다."""
+    open_route(page, base, f"#/users?q={username}")
+    row_of(page, username).get_by_role("button", name="요청 호스트 범위").click()
+    return dialog(page).get_by_role("button", name="범위 저장")
+
+
 def scope_choice(page, host_id: str):
     return dialog(page).get_by_role("checkbox", name=re.compile(rf"\({re.escape(host_id)}\)$"))
 
@@ -459,9 +466,7 @@ def test_a_scope_window_left_open_does_not_undo_another_admins_change(site, make
 
     quicker_admin_gives(removed, kept, dropped)
     page = make_page(token=sign_in(site.base, "slower-admin", "admin"))
-    open_route(page, site.base, "#/users?q=shared-scope")
-    row_of(page, "shared-scope").get_by_role("button", name="요청 호스트 범위").click()
-    save = dialog(page).get_by_role("button", name="범위 저장")
+    save = open_scope(page, site.base, "shared-scope")
     scope_choice(page, wanted).check()
     scope_choice(page, dropped).uncheck()
     quicker_admin_gives(kept, dropped)
@@ -495,9 +500,7 @@ def test_a_scope_window_follows_hosts_that_came_and_went(server, make_page):
     kept, gone, picked_but_gone, picked = (register(server.base, f"scope-{number}") for number in range(4))
     call(server.base, path, admin, "PUT", {"host_ids": [kept, gone]})
     page = make_page(token=admin)
-    open_route(page, server.base, "#/users?q=moving-scope")
-    row_of(page, "moving-scope").get_by_role("button", name="요청 호스트 범위").click()
-    save = dialog(page).get_by_role("button", name="범위 저장")
+    save = open_scope(page, server.base, "moving-scope")
     for host_id in (picked_but_gone, picked):
         scope_choice(page, host_id).check()
     for host_id in (gone, picked_but_gone):
@@ -521,9 +524,7 @@ def test_a_scope_whose_answer_was_lost_is_not_called_someone_elses_change(site, 
     path = f"/v1/software-request-scopes/{user_of(site.base, 'lost-scope')['id']}"
     host_id = call(site.base, "/v1/hosts")[0]["host_id"]
     page = make_page(token=manager)
-    open_route(page, site.base, "#/users?q=lost-scope")
-    row_of(page, "lost-scope").get_by_role("button", name="요청 호스트 범위").click()
-    save = dialog(page).get_by_role("button", name="범위 저장")
+    save = open_scope(page, site.base, "lost-scope")
     scope_choice(page, host_id).check()
     page.route("**" + path, lambda route: (route.fetch(), route.abort()), times=1)
     save.click()
@@ -532,6 +533,47 @@ def test_a_scope_whose_answer_was_lost_is_not_called_someone_elses_change(site, 
     expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
     assert call(site.base, path, manager)["host_ids"] == [host_id]
     assert len(call(site.base, path + "/history", manager)) == 1
+
+
+def test_a_host_taken_out_after_the_answer_was_lost_does_not_come_back(site, make_page):
+    """넣고 저장한 답만 잃은 뒤 마음을 바꿔 빼면 서버에는 그 호스트가 들어 있다. 다른 관리자가 넣은 것으로 보고 합치면 뺀 호스트가 다시 골라진다."""
+    manager = sign_in(site.base, "undoing-admin", "admin")
+    sign_in(site.base, "undone-scope", "request")
+    path = f"/v1/software-request-scopes/{user_of(site.base, 'undone-scope')['id']}"
+    undone, wanted = (host["host_id"] for host in call(site.base, "/v1/hosts")[:2])
+    page = make_page(token=manager)
+    save = open_scope(page, site.base, "undone-scope")
+    scope_choice(page, undone).check()
+    page.route("**" + path, lambda route: (route.fetch(), route.abort()), times=1)
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+    scope_choice(page, undone).uncheck()
+    scope_choice(page, wanted).check()
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
+    assert [scope_choice(page, host_id).is_checked() for host_id in (undone, wanted)] == [False, True]
+    save.click()
+    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    assert call(site.base, path, manager)["host_ids"] == [wanted]
+
+
+def test_a_scope_that_never_arrived_keeps_what_was_picked(site, make_page):
+    """보낸 것이 닿지 않았으면, 지금 범위가 보낸 것의 일부와 같아도 다른 관리자가 정한 것이다."""
+    other = sign_in(site.base, "partial-admin", "admin")
+    sign_in(site.base, "never-arrived", "request")
+    path = f"/v1/software-request-scopes/{user_of(site.base, 'never-arrived')['id']}"
+    given, wanted = (host["host_id"] for host in call(site.base, "/v1/hosts")[:2])
+    page = make_page(token=sign_in(site.base, "cut-off-admin", "admin"))
+    save = open_scope(page, site.base, "never-arrived")
+    for host_id in (given, wanted):
+        scope_choice(page, host_id).check()
+    page.route("**" + path, lambda route: route.abort(), times=1)
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+    call(site.base, path, other, "PUT", {"host_ids": [given]})
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
+    assert [scope_choice(page, host_id).is_checked() for host_id in (given, wanted)] == [True, True]
 
 
 def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
@@ -559,9 +601,7 @@ def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes
     page.route("**/v1/software-request-scopes/*", lambda route: route.fulfill(json={"host_ids": many}))
     page.route("**/v1/software-request-scopes/*/history", lambda route: route.fulfill(json=[
         {"occurred_at": "2026-12-24T00:00:00Z", "actor_name": "scope-setter", "old_host_ids": [], "new_host_ids": many}]))
-    open_route(page, server.base, "#/users?q=many-hosts")
-    row_of(page, "many-hosts").get_by_role("button", name="요청 호스트 범위").click()
-    save, found = dialog(page).get_by_role("button", name="범위 저장"), dialog(page).get_by_role("checkbox")
+    save, found = open_scope(page, server.base, "many-hosts"), dialog(page).get_by_role("checkbox")
     expect(dialog(page)).to_contain_text("선택 1,001대 · 1,000대까지 지정할 수 있습니다")
     expect(dialog(page)).to_contain_text("1,002대 중 200대 표시")
     expect(save).to_be_disabled()
@@ -580,8 +620,7 @@ def test_a_search_for_a_host_name_does_not_bring_hosts_whose_number_happens_to_h
         ("web1", "250244E3BFCF2786DB1E5E69340A1E85", "10.0.0.1"), ("db1", "9c0f44e3bfcf2786e5e69340a1e8250e", "10.0.0.2"))]
     page = make_page(token=sign_in(server.base, "host-finder", "admin"))
     page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
-    open_route(page, server.base, "#/users?q=db-requester")
-    row_of(page, "db-requester").get_by_role("button", name="요청 호스트 범위").click()
+    open_scope(page, server.base, "db-requester")
     for term, name in (("DB1", "db1"), ("250244E3", "web1"), ("0.0.2", "db1")):
         dialog(page).get_by_label("호스트 범위 검색").fill(term)
         expect(dialog(page).get_by_role("checkbox")).to_have_count(1)

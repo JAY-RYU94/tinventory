@@ -36,7 +36,9 @@ class AssetLedgerService:
             before = ledger.get(asset_id)
             if before is None:
                 raise AssetNotFound
-            if expected_revision not in (None, before["revision"]) and values != _audited(before):    # 이미 같으면 답만 잃고 다시 보낸 것이다
+            if values == _audited(before):    # 답만 잃고 다시 보낸 것일 수 있다. 번호를 올리면 같은 자산을 열어 둔 다른 사람의 저장이 거절된다
+                return dict(before)
+            if expected_revision not in (None, before["revision"]):
                 raise AssetConflict("자산이 다른 사용자에 의해 변경되었습니다. 최신 값을 다시 불러오세요.")
             ledger.put(asset_id, values)
             ledger.check(asset_id)
