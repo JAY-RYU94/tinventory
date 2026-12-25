@@ -116,13 +116,13 @@ function TokenList({ initial, initialResult }) {
     columns={(refresh, notify) => columns({ picked, pick, revoke: revoke({ refresh, notify }) })}
     sortControl={serverSortControl(sorting)} sortLabel="토큰 정렬 기준" options={{ ariaLabel: "API 토큰 목록" }}
     search={{ label: "토큰 검색", placeholder: "이름·서버·사용자·호스트 ID", maxLength: 200 }}
-    filters={(criteria, go) => {
+    filters={(criteria, go, _apply, { rows }) => {
       const filter = (patch) => go({ ...patch, page: 1 });
       return <>
         <GridSelect label="상태" ariaLabel="토큰 상태" options={STATUSES} value={criteria.status} onChange={(status) => filter({ status })} />
         <GridSelect label="권한" ariaLabel="토큰 권한" options={ROLES} value={criteria.role} onChange={(role) => filter({ role })} />
         <GridSelect label="살펴볼 토큰" options={ALERTS} value={criteria.alert} onChange={(alert) => filter({ alert })} />
-        {criteria.host_id && <FilterChip text={`서버 ${criteria.host_id}`} onRemove={() => filter({ host_id: "" })} />}
+        {criteria.host_id && <FilterChip text={`서버 ${rows[0]?.hostname || criteria.host_id}`} onRemove={() => filter({ host_id: "" })} />}
         {criteria.enrolled_with && <FilterChip text="함께 등록한 서버" onRemove={() => filter({ enrolled_with: "" })} />}
       </>;
     }}
