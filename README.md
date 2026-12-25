@@ -54,7 +54,7 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 |---|---|
 | 요청 본문 32MB 이상(`SWINV_MAX_BODY_BYTES` 와 같게) | nginx 기본값은 1MB 라 패키지가 많은 서버의 수집이 413 으로 버려진다 |
 | 접속한 쪽의 주소를 `X-Forwarded-For` 로, 접속 방식을 `X-Forwarded-Proto` 로 전달 + 서버에 `SWINV_TRUSTED_PROXIES=<프록시 IP 나 대역>` | 모두 한 곳에서 접속한 것으로 보여 로그인 횟수 제한을 전 직원이 나눠 쓰고, 감사 기록에도 프록시 주소만 남는다 |
-| `SWINV_PUBLIC_URL=https://<접속 주소>` | 서버 등록 화면이 만드는 설치 명령에 잘못된 주소가 들어간다 |
+| `SWINV_PUBLIC_URL=https://<접속 주소>` | 서버 등록 화면이 설치 명령을 만들지 못하거나, 명령에 잘못된 주소가 들어간다 |
 | 응답 대기 시간 180초 이상(AI 설정의 타임아웃보다 길게) | AI 리포트를 만드는 동안 504 가 난다 |
 | 요청 머리글을 받는 시간 제한(nginx `client_header_timeout`) | 머리글을 아주 천천히 보내는 연결이 쌓여도 서버가 끊지 못한다 |
 
@@ -206,7 +206,7 @@ Linux 에이전트(Python)와 **같은 구조·같은 의미**다: 수집기 격
 - **권한**: 수집은 `LOCAL SERVICE` 의 제한된 권한으로 도는 **예약 작업**(기본 60분, 무작위 지연)이 한다. 이 계정은 실행 파일·토큰·설정을 읽기만 하고 `spool`·`logs` 폴더에만 쓴다. 다른 사용자가 먼저 만든 폴더나 다른 곳을 가리키는 링크이면 아무것도 바꾸지 않고 멈추며 고치는 방법을 알려 준다. `-NoTask` 는 예약 작업을 건드리지 않는다.
 - **스위치도 주지 않으면 그대로 둔다.** 끄려면 `-CheckCertificateRevocation:$false` 처럼 값을 적는다.
 - **`doctor`** 는 레지스트리·PowerShell·네트워크 API·설정·인증서 파일·서버 연결과 토큰을 항목마다 PASS/WARN/FAIL/SKIP 으로 알려 준다. 토큰이 이 서버용이 아니면 FAIL, 7일 안에 만료되면 WARN 이다. 서버에는 아무것도 저장하지 않고 토큰도 출력하지 않는다.
-- **인증서**: `ca_file` 을 주면 그 CA 만 믿는다(Linux 와 같다). 다만 화면이 만드는 명령의 첫 줄은 `Invoke-WebRequest` 로 내려받으므로 Windows 인증서 저장소가 서버 인증서를 믿어야 한다. 서버 인증서가 폐기됐는지까지 보려면 `-CheckCertificateRevocation` 을 준다(사내 PKI 의 폐기 정보에 접근할 수 있어야 한다).
+- **인증서**: `ca_file` 을 주면 그 CA 만 믿는다(Linux 와 같다). 다만 화면이 만드는 명령은 `Invoke-WebRequest` 로 내려받으므로 Windows 인증서 저장소가 서버 인증서를 믿어야 한다. 서버 인증서가 폐기됐는지까지 보려면 `-CheckCertificateRevocation` 을 준다(사내 PKI 의 폐기 정보에 접근할 수 있어야 한다).
 - 명령·설정 키·종료 코드는 아래 "에이전트"와 같다. 이름이 15자를 넘는 서버도 잘리지 않은 DNS 이름으로 보낸다.
 
 **보내지 못할 때**는 `C:\ProgramData\swinventory\logs\agent.log` 와 `doctor` 를 먼저 본다. 작업 스케줄러의 "마지막 실행 결과"는 에이전트의 종료 코드인데 Windows 가 자기 오류 문구로 바꿔 보여 준다.
