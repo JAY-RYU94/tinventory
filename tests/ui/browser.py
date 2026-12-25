@@ -2,6 +2,7 @@
 import itertools
 import re
 import shutil
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -69,6 +70,27 @@ def open_and_stop_timers(page, base: str, route: str) -> None:
     page.clock.install()
     open_route(page, base, route, expand_inventory=False)
     page.clock.pause_at(datetime.now() + timedelta(minutes=1))
+
+
+@contextmanager
+def held_answer(page, path):
+    """블록 안에서 path 로 묻는 것의 답을 그때 서버에서 받아 붙들어 둔다. 넘겨받은 함수를 부르면 화면에 주고, 화면이 그 답을 처리할 때까지 기다린다."""
+    held = []
+
+    def release() -> None:
+        route, answer = held.pop()
+        with page.expect_response(path) as late:
+            route.fulfill(response=answer)
+        late.value.finished()
+        page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+    page.route(path, lambda route: held.append((route, route.fetch())), times=1)
+    yield release
+    for _ in range(100):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{path} 를 묻지 않았다")
 
 
 def poll_once(page, path: str, interval: int) -> None:

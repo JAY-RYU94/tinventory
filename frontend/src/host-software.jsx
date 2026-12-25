@@ -5,6 +5,7 @@ import { softwareLink } from "./cells";
 import {
   APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, number, PRODUCT_CATEGORIES, productLabel, requestLabel,
 } from "./labels";
+import { useLatest } from "./latest";
 import { enc } from "./navigation";
 import { api, isAdmin, isAdminSession, session } from "./session";
 import { fmtTime, remaining, timeEl } from "./time";
@@ -91,20 +92,21 @@ export function HostSoftware({
     setLimitMessage("");
   }
   // 사전 허용과 신청이 바꾸는 것은 이 목록뿐이다. 화면을 다시 그리면 고른 항목과 정렬, 다른 칸에 쓰던 글이 사라진다.
-  // back: 초점이 돌아갈 곳. 누른 단추와 그 행은 그사이 꺼지거나 사라질 수 있어 마지막에는 표를 적는다.
-  // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 저장하지 못한 창을 닫을 때는 그대로 둔다.
-  async function refresh(back, onFail) {
-    let items;
-    try { ({ items } = await api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
-    catch {
-      if (back.at(-1).isConnected) onFail();
-      return;
-    }
+  const show = useLatest(({ items }) => {
     const requestable = new Map(items.filter(requestableSoftware).map((row) => [tupleKey(row), row]));
     flushSync(() => {
       setSummary(items);
       setSelected((previous) => new Map([...previous.keys()].filter((key) => requestable.has(key)).map((key) => [key, requestable.get(key)])));
     });
+  });
+  // back: 초점이 돌아갈 곳. 누른 단추와 그 행은 그사이 꺼지거나 사라질 수 있어 마지막에는 표를 적는다.
+  // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 저장하지 못한 창을 닫을 때는 그대로 둔다.
+  async function refresh(back, onFail) {
+    try { await show(api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
+    catch {
+      if (back.at(-1).isConnected) onFail();
+      return;
+    }
     const { activeElement } = document;
     if (activeElement === document.body || activeElement.disabled) {
       back.find((place) => place.isConnected && !place.disabled)?.focus({ preventScroll: true });

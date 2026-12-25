@@ -5,6 +5,7 @@ import { PersonalLoginNote, useFeedback } from "./form-controls";
 import {
   approvalLabel, approvalPeriodBadge, badge, impactBadge, impactLabel, REQUEST_ACTION, requestActionLabel, requestLabel,
 } from "./labels";
+import { useLatest } from "./latest";
 import { enc, hashOf } from "./navigation";
 import { api, errMsg, session } from "./session";
 import { deadlineEl, timeEl } from "./time";
@@ -69,11 +70,8 @@ function useDecisions(initial, path, admins, onDecided) {
     }
   }, [left]);
   const pick = (from, ids) => (from.items || [from]).filter((item) => ids.includes(item.id));
-  async function reread() {
-    const latest = await api(path);
-    setSubject(latest);
-    return latest;
-  }
+  const show = useLatest(setSubject);
+  const reread = () => show(api(path));
   function leave() {
     setDialog(null);
     setLeft(dialog);
@@ -85,7 +83,7 @@ function useDecisions(initial, path, admins, onDecided) {
     const revisions = subject.items ? { items: chosen.map((item) => ({ request_id: item.id, expected_revision: item.revision })) }
       : { expected_revision: subject.revision };
     try {
-      setSubject(await api(`${path}/actions`, { method: "POST", body: JSON.stringify({ action, ...revisions, ...payload }) }));
+      await show(api(`${path}/actions`, { method: "POST", body: JSON.stringify({ action, ...revisions, ...payload }) }));
     } catch (failure) {
       if (failure.status !== 409 && !failure.unanswered) throw failure;
       const latest = pick(await reread().catch(() => { throw failure; }), ids);
