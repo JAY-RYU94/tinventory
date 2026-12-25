@@ -1,9 +1,9 @@
-import { AUDIT_FIELD, auditFieldLabel, impactLabel, judgedByLabel, kindLabel, productLabel, requestLabel, roleLabel } from "./labels";
+import { AUDIT_FIELD, auditActorLabel, auditFieldLabel, impactLabel, judgedByLabel, kindLabel, productLabel, requestLabel, roleLabel } from "./labels";
 import { epochIso, fmtTime } from "./time";
 import { expandCell } from "./ui-table";
 
 const LINES = 2, ITEMS = 3; // 표 칸에 보이는 양. 나머지는 행을 펼쳐 본다
-const ROOM = 310; // 칸이 가장 좁을 때(components.css 의 .audit-change) 한 줄에서 항목의 이름과 값이 쓰는 너비(px)
+const ROOM = { actor: 176, target: 260, change: 298 }; // 칸이 가장 좁을 때(components.css 의 .audit-*) 글자가 한 줄에서 쓰는 너비(px)
 const NONE = "없음";
 const ORDER = Object.keys(AUDIT_FIELD);
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
@@ -59,9 +59,28 @@ function changesOf({ action, target_type: target, detail: { before, after } }) {
 
 // 글꼴은 컴퓨터마다 달라 글자 수로는 한 줄에 들어가는지 알 수 없다. 표에서는 숫자의 폭이 모두 같다(tabular-nums).
 const pen = document.createElement("canvas").getContext("2d");
-function fits({ label, line, counted }) {
-  pen.font = `13px ${window.getComputedStyle(document.body).fontFamily}`;
-  return !counted && pen.measureText((label + line).replace(/\d/g, "0")).width <= ROOM;
+function overflows(line, room, size = 13) {
+  pen.font = `${size}px ${window.getComputedStyle(document.body).fontFamily}`;
+  return pen.measureText(line.replace(/\d/g, "0")).width > room;
+}
+
+const FIXED = {
+  setting: { kernel_policy: "커널 하한선", ai: "AI 연결", ip_ranges: "IP 대역", encryption_key: "암호화 키" }, vulnerability_feed: { all: "모든 자료" },
+};
+export function targetName({ target_type: type, target_id: id, target_name: name }) {
+  const known = name || FIXED[type]?.[id];
+  return { line: known || (/^[0-9a-f]{32,}$/.test(id) ? id.slice(0, 8) : id), full: known || id }; // 토큰과 클러스터의 번호는 길고 뜻이 없어 앞만 적는다
+}
+export const actorNote = ({ actor_name: name, actor_kind: kind, address }) => [auditActorLabel(kind), address].filter((part) => part && part !== name).join(" · ");
+
+// 누가·어디서·무엇을도 칸에서는 한 줄로 잘린다. 잘린 것은 펼친 행에 다시 적는다.
+function cutNames(entry) {
+  const { line, full } = targetName(entry);
+  return [
+    ["사용자", entry.actor_name, overflows(entry.actor_name, ROOM.actor)],
+    ["접속 주소", entry.address, overflows(actorNote(entry), ROOM.actor, 12)],
+    ["대상", full, line !== full || overflows(line, ROOM.target)],
+  ].filter(([, , cut]) => cut).map(([label, value]) => ({ field: label, label, full: value }));
 }
 
 const Lines = ({ changes, part }) => <dl className="audit-changes">
@@ -71,7 +90,8 @@ const Lines = ({ changes, part }) => <dl className="audit-changes">
 const unfold = expandCell(() => "모두 보기");
 export function changeCell(entry, state) {
   const changes = changesOf(entry), shown = changes.slice(0, LINES);
+  const cut = changes.length > shown.length || shown.some(({ label, line, counted }) => counted || overflows(label + line, ROOM.change));
   return <div className="audit-summary"><Lines changes={shown} part="line" />
-    {(changes.length > shown.length || !shown.every(fits)) && unfold(entry, state)}</div>;
+    {(cut || cutNames(entry).length > 0) && unfold(entry, state)}</div>;
 }
-export const allChanges = (entry) => <Lines changes={changesOf(entry)} part="full" />;
+export const wholeEntry = (entry) => <Lines changes={[...cutNames(entry), ...changesOf(entry)]} part="full" />;
