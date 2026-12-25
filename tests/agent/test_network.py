@@ -269,11 +269,11 @@ def windows_ports(addresses):
 
 
 @pytest.mark.parametrize("ports_of", [linux_ports, windows_ports])
-def test_ports_are_cut_one_past_what_the_server_takes(ports_of):
+def test_ports_are_cut_to_what_the_server_takes(ports_of):
     """포트는 누구나 열 수 있어, 다 보내면 한 사용자가 본문의 한도를 넘겨 그 서버의 수집 전체를 막는다.
-    상한까지만 보내면 서버는 잘린 줄 모르고 뒤로 밀린 포트를 닫힌 것으로 적는다."""
-    addresses = [(f"127.0.0.{ip}", port) for port in range(1024, 1024 + MOST_PORTS // 2 + 1) for ip in (1, 2)]
-    full = ports_of(addresses[:MOST_PORTS + 1]).collect()
-    assert len(full.value) == MOST_PORTS + 1 and full.warning is None
+    잘랐다고 알리지 않으면 서버는 뒤로 밀린 포트를 닫힌 것으로 적는다."""
+    addresses = [(f"127.0.0.{ip}", port) for port in range(1024, 1025 + MOST_PORTS // 2) for ip in (1, 2)][:MOST_PORTS + 1]
+    full = ports_of(addresses[:MOST_PORTS]).collect()
+    assert len(full.value) == MOST_PORTS and full.warning is None and not full.truncated
     cut = ports_of(addresses).collect()
-    assert cut.value == full.value and cut.warning == f"열린 포트 {MOST_PORTS + 2}개 가운데 {MOST_PORTS + 1}개만 보냄"
+    assert cut.value == full.value and cut.truncated and cut.warning == f"열린 포트 {MOST_PORTS + 1}개 가운데 {MOST_PORTS}개만 보냄"

@@ -5,10 +5,10 @@ namespace Swinventory.Agent.Tests;
 
 public class OrchestratorTests
 {
-    private sealed class OkCollector(string name, Action<SnapshotBuilder> contribute) : ICollector
+    private sealed class OkCollector(string name, Action<SnapshotBuilder> contribute, string? warning = null, bool truncated = false) : ICollector
     {
         public string Name => name;
-        public CollectorResult Collect(SnapshotBuilder b) { contribute(b); return new CollectorResult(name, true, null); }
+        public CollectorResult Collect(SnapshotBuilder b) { contribute(b); return new CollectorResult(name, true, null, warning, truncated); }
     }
 
     private sealed class BadCollector(string name) : ICollector
@@ -39,6 +39,18 @@ public class OrchestratorTests
         Assert.Equal(new[] { "pkg" }, snap.Packages.Select(p => p.Name));
         Assert.NotNull(snap.Kernel);
         Assert.Null(snap.Os);
+    }
+
+    [Fact]
+    public void A_partial_result_is_collected_and_carries_a_warning()
+    {
+        var snap = Orch(new FakeProfile(
+            new OkCollector("software.fake_partial", _ => { }, "읽지 못한 폴더 2개"),
+            new OkCollector("software.fake_truncated", _ => { }, "시간 한도에서 멈춤", truncated: true),
+            new OkCollector("os", _ => { }))).Collect();
+        Assert.Equal(new[] { "software.fake_partial", "software.fake_truncated", "os" }, snap.Collected);
+        Assert.Equal(new Dictionary<string, string> { ["software.fake_partial"] = "읽지 못한 폴더 2개", ["software.fake_truncated"] = "시간 한도에서 멈춤" }, snap.Warnings);
+        Assert.Equal(new[] { "software.fake_truncated" }, snap.Truncated);
     }
 
     [Fact]
