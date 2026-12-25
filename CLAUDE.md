@@ -69,7 +69,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 
 ## 서버 기능별 규칙 (정책·AI·화면·운영)
 
-- **계정·토큰**(`server/accounts/`, `api/accounts.py`): 관리자가 사용자를 만들고 권한 지정·비활성화·비밀번호 초기화를 한다(공개 가입 없음). 본인이 하는 일은 `own.py:OwnAccount`, 관리자 작업은 `service.py:Accounts`, 토큰은 `tokens.py`, 횟수 제한은 `limits.py`, 다중 인증은 `mfa.py`, 비밀번호 규칙과 계산은 `passwords.py` 에 둔다.
+- **계정·토큰**(`server/accounts/`, `api/accounts.py`·`api/tokens.py`): 관리자가 사용자를 만들고 권한 지정·비활성화·비밀번호 초기화를 한다(공개 가입 없음). 본인이 하는 일은 `own.py:OwnAccount`, 관리자 작업은 `service.py:Accounts`, 토큰은 `tokens.py`, 횟수 제한은 `limits.py`, 다중 인증은 `mfa.py`, 비밀번호 규칙과 계산은 `passwords.py` 에 둔다.
   비밀번호는 PBKDF2-HMAC-SHA256 600,000회·개별 salt. 토큰은 HS256 고정 알고리즘·issuer/audience/exp/iat/nbf 와 DB 의 해시·회수·계정 generation 을 모두 확인한다. 서명만 검사하는 무상태 JWT 로 바꾸지 않는다. 계정을 바꾸면(`_save`) generation 이 올라 이미 나간 토큰이 모두 무효가 된다. 실제 권한 판정은 서버에서 한다.
 - **인증 동시성**: 로그인 실패 횟수·사용자 변경·토큰 발급/회수는 `repo.auth_lock()`(DB의 단일 행 UPDATE) 안에서 처리한다. Python 락만으로 대체하면 다중 프로세스에서 마지막 관리자가 사라질 수 있다. 계정 관리 뮤테이션은 잠금 안에서도 관리자 권한을 재검증한다.
   비밀번호 계산은 잠금 밖에서 `passwords.compute`(정해진 수의 스레드)로 돌리고, 그 사이에 바뀔 수 있는 사용자 상태와 횟수는 잠금 안에서 다시 확인한다. 이벤트 루프나 잠금 안에서 계산하면 로그인 몇 건에 서버 전체가 멈춘다. 계산할 비밀번호가 없는 변경(비활성화, 역할)은 `compute` 로 돌리지 않는다(로그인이 몰리는 동안에도 계정을 막을 수 있어야 한다). 틀린 횟수는 잠금 안에서 세고 예외는 잠금 밖에서 던진다(안에서 던지면 횟수까지 롤백된다). 본인 확인이 필요한 새 요청은 `OwnAccount._confirmed` 를 쓰고 틀리면 `WrongAnswer` 를 던진다.
