@@ -197,6 +197,26 @@ def test_the_notice_names_the_version_that_was_registered(office, make_page):
     expect(unapproved(page)).to_have_count(1)
 
 
+def test_a_late_answer_does_not_replace_the_classification_being_written(office, make_page):
+    """앞서 누른 단추의 답이 늦게 오면, 그사이 연 다른 제품의 창이 바뀌어 적던 분류와 근거가 앞 제품에 저장될 뻔했다."""
+    page, waiting = make_page(token(office, "alice")), []
+    open_route(page, office.base, "#/business-apps?q=tool-0")
+    page.route("**/v1/software-products/classification?*name=tool-01&*", waiting.append)
+
+    def edit(name: str) -> None:
+        page.locator("tbody tr", has=page.get_by_role("link", name=name, exact=True)).get_by_role("button", name="분류 편집").click()
+
+    edit("tool-01")
+    edit("tool-02")
+    evidence = page.get_by_role("dialog", name="tool-02 분류", exact=True).get_by_label("관리자 분류 근거")
+    evidence.fill("tool-02 는 회계팀이 쓰는 앱입니다.")
+    with page.expect_response(waiting[0].request.url):
+        waiting[0].continue_()
+    page.wait_for_timeout(300)
+    expect(page.get_by_role("dialog")).to_have_count(1)
+    expect(evidence).to_have_value("tool-02 는 회계팀이 쓰는 앱입니다.")
+
+
 def test_an_unclassified_app_is_classified_in_place(office, make_page):
     """이미 분류한 적이 있는 제품도 저장된다. 창을 열 때 읽은 개정을 보내지 않으면 서버가 충돌로 거절한다."""
     page = make_page(token(office, "alice"))
