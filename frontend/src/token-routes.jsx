@@ -101,13 +101,13 @@ function TokenList({ initial, initialResult }) {
     refresh();
   };
   const revoke = (grid) => (tokens, opener) => showDialog(<RevokeDialog tokens={tokens} scopedRequired={scopedRequired} opener={opener}
-    onClose={closeDialog} submit={revoking(grid)} />);
+    onClose={closeDialog} reread={grid.refresh} submit={revoking(grid)} />);
   async function issue(opener, { refresh, notify }) {
     let users;
     try { users = await api("/v1/users"); }
     catch (failure) { notify(errMsg(failure, "사용자 목록을 불러오지 못했습니다"), "alert"); return; }
     if (!opener.isConnected) return;
-    showDialog(<IssueTokenDialog users={users} scopedRequired={scopedRequired} opener={opener} {...draftProps("new-token", NEW_TOKEN)} submit={async (values) => {
+    showDialog(<IssueTokenDialog users={users} scopedRequired={scopedRequired} opener={opener} {...draftProps("new-token", NEW_TOKEN)} reread={refresh} submit={async (values) => {
       const issued = await api("/v1/tokens", { method: "POST", body: JSON.stringify(values) });
       refresh();
       return issued;
@@ -136,7 +136,7 @@ function TokenList({ initial, initialResult }) {
       return <>
         {criteria.enrolled_with && <EnrolledTogether enrolledWith={criteria.enrolled_with} revokeAll={(opener) =>
           showDialog(<RevokeEnrolledDialog enrolledWith={criteria.enrolled_with} scopedRequired={scopedRequired} opener={opener} onClose={closeDialog}
-            submit={revoking(grid)} />)} />}
+            reread={grid.refresh} submit={revoking(grid)} />)} />}
         {advice.size > 0 && <div className="notice">{[...advice].map((text) => <p key={text}>{text}</p>)}</div>}
         <PickedTokens rows={rows} picked={picked} pick={pick} clear={() => setPicked(new Map())} revoke={revoke(grid)} />
       </>;

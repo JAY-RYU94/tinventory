@@ -230,6 +230,35 @@ def test_a_password_that_was_set_is_shown_before_the_list_is_read_again(server, 
     expect(page.locator(".feedback")).to_contain_text("no-refresh 사용자를 생성했습니다. 목록은 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
 
 
+def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(server, make_page):
+    """처리됐는데 답만 잃으면 창에는 실패로 보인다. 닫은 뒤의 목록까지 그대로면 만든 사용자가 없는 줄 알고, 막은 계정이 아직 되는 줄 안다."""
+    lost = lambda route: (route.fetch(), route.abort()) if route.request.method != "GET" else route.fallback()
+    failed = lambda: expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.route(re.compile("/v1/users"), lost)
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("answer-lost")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    failed()
+    expect(row_of(page, "answer-lost")).to_have_count(0)
+    dialog(page).get_by_role("button", name="취소").click()
+    expect(row_of(page, "answer-lost")).to_contain_text("임시 비밀번호")
+    edit(page, "answer-lost")
+    dialog(page).get_by_label("계정 활성").uncheck()
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    failed()
+    page.keyboard.press("Escape")
+    expect(row_of(page, "answer-lost")).to_contain_text("비활성")
+    edit(page, "answer-lost")
+    dialog(page).get_by_label("계정 활성").check()
+    dialog(page).get_by_role("button", name="변경 적용").click()
+    failed()
+    page.route("**/v1/users", lambda route: route.abort())          # 아직 끊겨 있다
+    page.keyboard.press("Escape")
+    expect(page.locator(".feedback")).to_have_text("목록은 새로 불러오지 못했습니다. " + NET_DOWN + "닫기")
+
+
 # --- 잠긴 계정 ---
 
 def test_a_locked_account_is_shown_with_the_way_to_open_it(server, make_page):

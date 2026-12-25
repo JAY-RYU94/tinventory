@@ -597,6 +597,33 @@ def test_a_failed_revocation_can_be_tried_again(server, make_page, request, refu
     expect(row_of(page, name)).to_contain_text("회수됨")
 
 
+def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(server, make_page):
+    """처리됐는데 답만 잃으면 창에는 실패로 보인다. 닫은 뒤의 목록까지 그대로면 값을 잃은 토큰이 남은 것을 모르고, 회수한 토큰이 아직 되는 줄 안다."""
+    def lose(answer: str) -> None:
+        dialog(page).get_by_role("button", name=answer, exact=True).click()
+        expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+        page.keyboard.press("Escape")
+
+    page = make_page()
+    issue_dialog(page, server.base, "#/tokens?q=" + quote("답을 잃은"))
+    page.route("**/v1/tokens", lambda route: (route.fetch(), route.abort()))
+    page.route("**/v1/tokens/revoke", lambda route: (route.fetch(), route.abort()))
+    dialog(page).get_by_label("토큰 이름").fill("답을 잃은 토큰")
+    dialog(page).get_by_label("발급 권한").select_option("ingest")
+    lose("토큰 발급")
+    expect(row_of(page, "답을 잃은 토큰")).to_contain_text("유효")
+    row_of(page, "답을 잃은 토큰").get_by_role("button", name="회수", exact=True).click()
+    lose("회수")
+    expect(row_of(page, "답을 잃은 토큰")).to_contain_text("회수됨")
+
+    installer = server.issue("답을 잃은 설치", expires_hours=24)
+    server.enroll("lost-01", installer["access_token"])
+    open_route(page, server.base, f"#/tokens?enrolled_with={installer['id']}")
+    page.get_by_role("button", name="모두 회수", exact=True).click()
+    lose("회수")
+    expect(row_of(page, "lost-01.example.com (자동 등록)")).to_contain_text("회수됨")
+
+
 # --- 발급 ---
 
 def issue_dialog(page, base: str, route: str = "#/tokens"):

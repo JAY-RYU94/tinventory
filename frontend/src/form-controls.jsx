@@ -103,13 +103,14 @@ export function useDraft(initial, remember) {
 }
 
 // submit 이 요소를 돌려주면 창을 닫지 않고 양식 자리에 보여 준다. 한 번만 볼 수 있는 값이나 이어서 할 일을 알릴 때 쓴다.
+// reread 는 실패한 채 닫을 때 부른다. 처리됐는데 답만 잃었거나 그사이 다른 사람이 바꿔 거절됐으면, 뒤에 보이는 목록이 서버와 다르다.
 export function ActionFormDialog({
-  title, opener, onClose, submit, label, children, danger, canSubmit = true,
+  title, opener, onClose, submit, label, children, danger, canSubmit = true, reread,
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
   const [result, setResult] = useState(null);
-  return <EditorDialog title={title} opener={opener} onClose={onClose} busy={busy}>
+  return <EditorDialog title={title} opener={opener} busy={busy} onClose={(value) => { onClose(value); if (message.error) reread?.(); }}>
     {(close) => result ? <div className="form">
       {result}
       <div className="dialog-actions full"><button type="button" onClick={() => close("saved")}>닫기</button></div>
