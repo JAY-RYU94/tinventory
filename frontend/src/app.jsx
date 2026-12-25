@@ -1,6 +1,6 @@
 import { viewMyAccount, viewUsers } from "./account-routes";
 import { viewAudit } from "./audit-routes";
-import { ApiError } from "./api-client";
+import { ApiError, send } from "./api-client";
 import { viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
 import { viewBusinessSoftware } from "./business-app-routes";
@@ -14,7 +14,7 @@ import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
 import { claimDrafts, expandedServers, forgetDrafts, inventorySort, leaveScreens, unsavedAsset } from "./screen-state";
-import { api, canOpenScreen, endSession, loadIdentity, onSessionEnd, session } from "./session";
+import { canOpenScreen, endSession, loadIdentity, onSessionEnd, session } from "./session";
 import { viewSettings } from "./settings-routes";
 import { Login, unfinishedSignIn } from "./sign-in";
 import { viewSoftware } from "./software-routes";
@@ -143,12 +143,12 @@ async function logout() {
   const { token } = session;
   let notice;
   try {
-    await api("/v1/auth/logout", { method: "POST", signal: AbortSignal.timeout(5000) });
+    await send("/v1/auth/logout", { token, method: "POST", signal: AbortSignal.timeout(5000) });
   } catch (err) {
     // 401 은 이미 끝난 로그인이고, 공용 토큰(legacy)은 로그아웃해도 서버에서 끝나는 것이 없다.
     if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED[session.authKind === "api" ? "api" : "session"];
   }
-  if (session.token && session.token !== token) return; // 기다리는 동안 다시 로그인했으면 그 로그인은 그대로 둔다
+  if (session.token !== token) return; // 다른 요청이 먼저 로그인이 끝난 것을 알았다. 다시 그리면 그 뒤에 입력하던 것이나 새 로그인이 사라진다
   forgetDrafts();
   endSession(notice);
 }

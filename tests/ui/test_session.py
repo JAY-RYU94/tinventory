@@ -113,21 +113,34 @@ def test_logging_out_of_a_login_that_already_ended_is_not_an_error(site, make_pa
     expect(page.locator(".login > .error")).to_have_count(0)
 
 
-def test_a_late_answer_to_logging_out_does_not_end_the_next_login(site, make_page):
-    sign_in(site.base, "quick-successor", "read")
-    page = make_page(token=sign_in(site.base, "quick-leaver", "read"))
+@pytest.mark.parametrize("answered_while", ["typing", "logged-in"])
+def test_a_late_answer_to_logging_out_does_not_disturb_the_next_login(site, make_page, answered_while):
+    """다른 요청이 먼저 로그인이 끝난 것을 알면 로그인 화면이 뜬다. 그 뒤에 온 로그아웃의 답이 입력하던 것과 새 로그인을 지웠다."""
+    def answer() -> None:
+        route = held.pop()
+        route.continue_()
+        route.request.response()
+        page.wait_for_timeout(200)
+
+    successor = f"successor-{answered_while}"
+    sign_in(site.base, successor, "read")
+    page = make_page(token=sign_in(site.base, f"leaver-{answered_while}", "read"))
     open_route(page, site.base, "#/hosts")
     held = []
     page.route("**/v1/auth/logout", held.append)
+    page.route("**/v1/kernels*", lambda route: route.fulfill(status=401, json={"detail": "invalid token"}), times=1)
     page.get_by_role("button", name="로그아웃").click()
-    page.route("**/v1/kernels*", lambda route: route.fulfill(status=401, json={"detail": "invalid token"}))      # 다른 요청이 먼저 로그인이 끝난 것을 안다
     page.get_by_role("link", name="커널", exact=True).click()
-    page.unroute("**/v1/kernels*")
-    log_in(page, "quick-successor", PASSWORD)
+    if answered_while == "typing":
+        username = page.get_by_label("ID", exact=True)
+        username.fill("success")
+        answer()
+        expect(username).to_have_value("success")
+    log_in(page, successor, PASSWORD)
     expect(page.locator("#role")).to_have_text("조회 전용")
-    held.pop().continue_()
-    page.wait_for_timeout(300)
-    expect(page.locator("#role")).to_have_text("조회 전용")
+    if answered_while == "logged-in":
+        answer()
+        expect(page.locator("#role")).to_have_text("조회 전용")
     assert page.evaluate(TOKEN_IN_TAB)
 
 
