@@ -14,6 +14,7 @@ Impact = Literal["confirmed", "needs_review", "pending", "no_observed_match", "n
 IMPACTS: tuple[str, ...] = get_args(Impact)
 CONFIRMED, NEEDS_REVIEW, PENDING, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED = range(len(IMPACTS))
 AFFECTED = IMPACTS[:NO_MATCH]  # 사람이 할 일이 남은 판정
+WITHOUT_FINDING = (NO_MATCH, NOT_ASSESSED)  # 걸린 것도 사람이 판정한 것도 아니다. 같은 제품의 다른 버전에 걸린 취약점이라 연결됐을 뿐이다
 
 MAX_ID_LENGTH = 32
 VULNERABILITY_ID = re.compile(r"[A-Za-z0-9]+(?:[-:._][A-Za-z0-9]+)+")  # CVE 가 없는 공지는 자기 번호(GHSA-, MAL-, RLSA-2024:1610)로 저장한다

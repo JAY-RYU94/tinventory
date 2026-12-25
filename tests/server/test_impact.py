@@ -457,39 +457,63 @@ def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, rep
     assert {row["severity"]: row["cve_count"] for row in totals["severity_distribution"]} == {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 0, "UNSCORED": 0}
 
 
-def test_a_requester_learns_nothing_about_other_servers(client, admin, repo, install, known, answers):
+@pytest.fixture
+def asker(client, admin, install):
+    """openssl 3 이 설치된 mine 서버만 볼 수 있는 요청자."""
     install("mine", "Debian:12", dpkg("openssl", "3"))
-    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
-    known("CVE-2026-1000")
-    answers({("Debian:12", "dpkg", "openssl", "3"): ({}, "no_observed_match"), ("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
-    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "curl", "arch": "amd64",
-        "status": "needs_review", "evidence": "다른 서버의 제품에 남긴 메모"}).status_code == 200
     user = create_user(client, "asker", "request")
     assert client.put(f"/v1/software-request-scopes/{user['id']}", headers=admin, json={"host_ids": ["mine"]}).status_code == 200
-    asker = session(client, "asker")
+    return session(client, "asker")
+
+
+def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, repo, asker, install, known, answers):
+    """다른 서버의 버전에 걸린 취약점은 '일치 없음'이라고만 해도 어딘가에 그 버전이 있다는 뜻이다."""
+    install("other", "Debian:12", dpkg("openssl", "2"))
+    known("CVE-2026-1000", "CVE-2026-2000")
+    repo.fill_vulnerabilities([{"cve_id": "MAL-2026-1", "description": "", "references": [], "malicious": True}])
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "openssl", "2"): (dict.fromkeys(("CVE-2026-1000", "CVE-2026-2000", "MAL-2026-1"), "confirmed"), "no_observed_match")})
     [row] = client.get("/v1/vulnerabilities", headers=asker, params={"host": "mine", "impact": "all"}).json()["items"]
-    assert (row["impact_status"], row["host_count"], row["confirmed_host_count"], row["no_observed_match_host_count"]) == ("no_observed_match", 0, 0, 1)
+    assert (row["cve_id"], row["impact_status"], row["host_count"], row["confirmed_host_count"]) == ("CVE-2026-1000", "confirmed", 1, 1)
+    assert client.get("/v1/vulnerabilities", headers=asker, params={"host": "mine", "impact": "no_observed_match"}).json()["total"] == 0
+    assert set(listed(client, host="mine", impact="all")) == {"CVE-2026-1000", "CVE-2026-2000", "MAL-2026-1"}
+
+    def detail(headers, cve_id):
+        response = client.get(f"/v1/vulnerabilities/{cve_id}", headers=headers)
+        return response.status_code, [(match["affected_versions"], [row["host_id"] for row in match["observed_installations"]])
+                                      for match in response.json().get("matches", ())]
+
+    assert detail(asker, "CVE-2026-1000") == (200, [(["3"], ["mine"])]) and detail(READ, "CVE-2026-1000") == (200, [(["2", "3"], ["mine", "other"])])
+    assert detail(asker, "CVE-2026-2000") == (200, []) and detail(READ, "CVE-2026-2000") == (200, [(["2"], ["mine", "other"])])
+    assert detail(asker, "MAL-2026-1") == (404, []), "NVD 에 없는 번호는 어느 서버에서 걸려야 생긴다"
+
+
+def test_a_requester_cannot_tell_which_products_and_versions_others_have(client, admin, asker, install, known, answers):
+    install("other", "Debian:12", dpkg("openssl", "2"), dpkg("curl", "8"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    for judged in ({"name": "curl", "status": "needs_review"},
+                   {"name": "openssl", "status": "affected_confirmed", "affected_versions": ["2"], "unaffected_versions": ["1", "3"]}):
+        matches = {match["name"]: match["revision"] for match in client.get("/v1/vulnerabilities/CVE-2026-1000", headers=admin).json()["matches"]}
+        response = client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "arch": "amd64", **judged,
+            "evidence": "버전마다 직접 확인했습니다.", "expected_revision": matches.get(judged["name"])})
+        assert response.status_code == 200, response.text
     [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
-    assert (match["status"], match["impact_status"], match["affected_versions"], match["evidence"]) == (None, "no_observed_match", [], "")
-    assert {row["host_id"] for row in match["observed_installations"]} == {"mine"}
-    [_, everyone] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]
-    assert (everyone["name"], everyone["impact_status"], everyone["affected_versions"]) == ("openssl", "confirmed", ["2"])
+    assert (match["name"], match["impact_status"], match["affected_versions"], match["unaffected_versions"]) == ("openssl", "not_affected", [], ["3"])
 
-    # 사람이 정한 버전 가운데 다른 서버에만 있는 것
-    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "name": "openssl", "arch": "amd64",
-        "status": "affected_confirmed", "affected_versions": ["2"], "unaffected_versions": ["1", "3"], "evidence": "버전마다 직접 확인했습니다.",
-        "expected_revision": everyone["revision"]}).status_code == 200
-    [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
-    assert (match["impact_status"], match["affected_versions"], match["unaffected_versions"]) == ("not_affected", [], ["3"])
+    def found(headers, **params):
+        return client.get("/v1/vulnerabilities", headers=headers, params={"impact": "all", **params}).json()["total"]
 
-    # 다른 서버에만 있는 제품의 이름으로 찾으면 그 제품이 있는지 알 수 있다
-    search = lambda headers, **params: client.get("/v1/vulnerabilities", headers=headers, params={"impact": "all", **params}).json()["total"]  # noqa: E731
-    assert (search(asker, host="mine", q="curl"), search(asker, host="mine", q="OpenSSL"), search(READ, q="curl")) == (0, 1, 1)
+    assert (found(asker, host="mine", q="curl"), found(asker, host="mine", q="OpenSSL"), found(READ, q="curl")) == (0, 1, 1)
 
-    # 피드의 결과에는 모든 서버에서 찾은 수와, 다른 서버의 배포판이 적힌 오류가 있다
-    repo.record_vulnerability_feed("osv", "partial", AT, AT, error="OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99.", records=314)
+
+def test_a_requester_is_not_given_the_totals_of_the_feeds(client, repo, asker, known):
+    """모든 서버에서 찾은 수와, 다른 서버의 배포판이 적힌 오류다."""
+    refused = "OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99."
+    known("CVE-2026-1000")
+    repo.record_vulnerability_feed("osv", "partial", AT, AT, error=refused, records=314)
     for path, key in (("/v1/vulnerabilities?host=mine", "feeds"), ("/v1/vulnerabilities/CVE-2026-1000", "feed_status")):
-        for headers, expected in ((asker, (None, "")), (READ, (314, "OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99."))):
+        for headers, expected in ((asker, (None, "")), (READ, (314, refused))):
             [feed] = client.get(path, headers=headers).json()[key]
             assert (feed["source"], feed["state"], feed["last_success_at"], feed["records"], feed["last_error"]) == ("osv", "partial", AT, *expected)
 
