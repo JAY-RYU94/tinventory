@@ -186,7 +186,7 @@ Linux 에이전트(Python)와 **같은 구조·같은 의미**다: 수집기 격
 |---|---|
 | 소프트웨어 | HKLM Uninstall 64/32비트(SystemComponent·ParentKeyName·업데이트 항목 제외) + `Get-HotFix`(PowerShell). `Win32_Product`(WMI)는 쓰지 않는다 |
 | 커널·재부팅 | `10.0.<CurrentBuildNumber>.<UBR>`(2012 는 `6.2`, 2012 R2 는 `6.3`), `RebootPending`/`RebootRequired` 키 존재 여부. UBR 이 없으면 세 칸으로 보내고 패치 수준을 모르는 서버로 본다 |
-| IP·MAC·열린 포트 | **PowerShell 이 아니라 관리형 API**(`NetworkInterface`, `IPGlobalProperties`) — 관리자 권한이 필요 없고 Linux 에서도 동작해 컨테이너에서 실제로 검증했다. 루프백·링크 로컬·식별 정보 없는 터널 장치와 UDP 동적 포트(49152+)는 제외 |
+| IP·MAC·열린 포트 | **PowerShell 이 아니라 관리형 API**(`NetworkInterface`, `IPGlobalProperties`) — 관리자 권한이 필요 없고 Linux 에서도 동작해 컨테이너에서 실제로 검증했다. 루프백·링크 로컬·IPv6 임시 주소·식별 정보 없는 터널 장치와 UDP 동적 포트(49152+)는 제외 |
 | host_id | `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` |
 
 ```powershell
@@ -431,7 +431,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 수집 | 방법(Linux) | 비고 |
 |---|---|---|
-| 인터페이스 | `ip -j addr show`(iproute2) | 루프백·링크 로컬(fe80::, 169.254.x.x)·MAC도 주소도 없는 가상 장치(`gre0`, `ip6tnl0` 등)는 제외. 컨테이너와 가상 머신이 뜰 때마다 생기는 호스트 쪽 장치(`veth*`·`cali*`·`lxc*`·`eni*`·`tap*`·`vnet*`, Proxmox·OpenStack·Xen 의 장치)도 제외하고, `docker0`·`br-*`·`virbr0`·`cni0` 같은 브리지는 수집한다. MAC 형식이 아닌 값(터널 끝점)은 MAC 으로 받지 않는다 |
+| 인터페이스 | `ip -j addr show`(iproute2) | 루프백·링크 로컬(fe80::, 169.254.x.x)·저절로 바뀌는 IPv6 임시 주소·MAC도 주소도 없는 가상 장치(`gre0`, `ip6tnl0` 등)는 제외. 컨테이너와 가상 머신이 뜰 때마다 생기는 호스트 쪽 장치(`veth*`·`cali*`·`lxc*`·`eni*`·`tap*`·`vnet*`, Proxmox·OpenStack·Xen 의 장치)도 제외하고, `docker0`·`br-*`·`virbr0`·`cni0` 같은 브리지는 수집한다. MAC 형식이 아닌 값(터널 끝점)은 MAC 으로 받지 않는다 |
 | 열린 포트 | `/proc/net/{tcp,tcp6,udp,udp6}` 직접 읽기 | `ss` 같은 도구도 root 도 필요 없다. TCP 는 LISTEN 만, UDP 는 연결 안 된 소켓 중 **시스템 임시 포트 범위(`ip_local_port_range`)를 제외**(DHCP·NTP 클라이언트 소켓이 가짜 변경을 만든다). IPv4 매핑 주소(`::ffff:a.b.c.d`)는 IPv4 로 정규화 |
 
 - **프로세스 이름은 수집하지 않는다.** root 가 아니면 다른 사용자의 프로세스를 볼 수 없고, 보이는 것만 보이면 값이 들쭉날쭉해 가짜 변경이 생긴다(에이전트는 root 없이 동작해야 한다는 원칙).

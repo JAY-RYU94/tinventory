@@ -305,8 +305,8 @@ public sealed class WinInterfaces(INetworkProbe probe) : CollectorBase<IReadOnly
         foreach (var pi in raw)
         {
             if (pi.InterfaceType == "Loopback") continue;
-            // 전역 주소만(루프백·링크 로컬은 식별 정보가 아니고 잡음이다). IPv4 먼저, 같은 체계 안에서는 숫자순
-            var addresses = pi.Addresses.Select(a => (Ip: NetUtil.Parse(a.Ip), a.PrefixLength))
+            // 바뀌지 않는 전역 주소만(루프백·링크 로컬은 식별 정보가 아니고, 임시 주소는 바뀔 때마다 변경 이력이 쌓인다). IPv4 먼저, 같은 체계 안에서는 숫자순
+            var addresses = pi.Addresses.Where(a => !a.Temporary).Select(a => (Ip: NetUtil.Parse(a.Ip), a.PrefixLength))
                 .Where(a => !IPAddress.IsLoopback(a.Ip) && !NetUtil.IsLinkLocal(a.Ip))
                 .OrderBy(a => a.Ip.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).ThenBy(a => Convert.ToHexString(a.Ip.GetAddressBytes()))
                 .Select(a => $"{a.Ip}/{a.PrefixLength}").ToList();

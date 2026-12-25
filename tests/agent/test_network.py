@@ -65,6 +65,15 @@ def test_only_addresses_that_reach_beyond_the_link_are_reported():
         ("br-ex", ("169.45.0.5/24", "fd00::2/64")), ("cilium_host", ()), ("usb0", ())]
 
 
+def test_an_ipv6_address_that_changes_by_itself_is_not_reported():
+    """주소를 숨기려고 하루쯤 쓰고 바꾸는 임시 주소(RFC 8981)다. 보내면 바뀔 때마다 IP 변경 이력이 쌓인다. 바뀌지 않는 주소는 따로 있다."""
+    output = json.dumps([{"ifname": "enp1s0", "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01", "addr_info": [
+        {"family": "inet6", "local": "2001:db8::a1b2:c3d4:e5f6:708", "prefixlen": 64, "scope": "global", "temporary": True, "dynamic": True},
+        {"family": "inet6", "local": "2001:db8::a1b2:c3d4:e5f6:709", "prefixlen": 64, "scope": "global", "temporary": True, "deprecated": True, "dynamic": True},
+        {"family": "inet6", "local": "2001:db8::5054:ff:fe12:3456", "prefixlen": 64, "scope": "global", "dynamic": True, "mngtmpaddr": True}]}])
+    assert ip_collector(output).collect().value[0].addresses == ("2001:db8::5054:ff:fe12:3456/64",)
+
+
 def test_an_address_that_is_not_ip_does_not_hide_the_other_devices():
     """ip 는 IPv4 도 IPv6 도 아닌 주소(MCTP 를 쓰는 관리 버스 등)를 ??? 로 적는다."""
     output = json.dumps([{"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",

@@ -175,6 +175,7 @@ mutate "수집: SystemComponent 를 프로그램으로 셈" $COLLECTORS 'if (Val
 mutate "수집: UDP 임시 포트를 넣음" $COLLECTORS 'raw.Udp.Where(e => e.Port < ephemeralStart)' 'raw.Udp.Where(e => e.Port < ephemeralStart || e.Port >= 0)'
 mutate "수집: 루프백 장치를 넣음" $COLLECTORS 'if (pi.InterfaceType == "Loopback") continue;' ''
 mutate "수집: 링크 로컬 주소를 넣음" $COLLECTORS '!IPAddress.IsLoopback(a.Ip) && !NetUtil.IsLinkLocal(a.Ip)' '!IPAddress.IsLoopback(a.Ip)'
+mutate "수집: 저절로 바뀌는 IPv6 주소를 넣음" $COLLECTORS 'pi.Addresses.Where(a => !a.Temporary)' 'pi.Addresses'
 mutate "수집: 식별 정보 없는 장치를 넣음" $COLLECTORS 'if (mac.Length == 0 && addresses.Count == 0) continue;' ''
 mutate "수집: 어댑터에 붙은 필터 드라이버를 넣음" $COLLECTORS 'if (addresses.Count == 0 && raw.Any(adapter => IsFilterOn(adapter, pi))) continue;' ''
 mutate "수집: 주소가 있는 어댑터를 필터로 봄" $COLLECTORS 'if (addresses.Count == 0 && raw.Any(' 'if (raw.Any('

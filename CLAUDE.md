@@ -28,7 +28,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **저장소는 계약 뒤에서 접근.** `InventoryRepository`는 서버 조립에 쓰며, 승인과 소프트웨어 조회는 각각의 저장소 계약을 사용한다. SQL은 `server/repo/`에 두고 여러 쓰기를 묶을 때 기존 `transaction()`을 공유한다.
 - **diff 는 순수 함수**(`server/diff.py`, 저장소 비의존). 적재 규칙은 `server/services/ingest.py` 독스트링이 소유한다. 새 수집 대상은 `services/state.py` 의 `StateSection` 하나로 더한다(동기화·비우기·기준선이 함께 따라온다).
 - **계약**: `server/api/models.py:IngestSnapshot` 이 단일 소스. 바꾸면 `contracts/snapshot.v1.schema.json` 을 재생성하고 다른 언어 에이전트도 맞춘다.
-  Python 과 C# 이 같은 결과를 내야 하는 규칙은 공유 벡터로 고정한다: `contracts/{hardware,interface,lockfile,windows-version}-vectors.json`. 한쪽만 바꾸면 다른 쪽 시험이 깨진다.
+  Python 과 C# 이 같은 결과를 내야 하는 규칙은 공유 벡터로 고정한다: `contracts/{hardware,interface,lockfile,windows-version}-vectors.json`(스캔 한도·훑지 않는 폴더·줄인 인터페이스 이름도 여기 있다). 한쪽만 바꾸면 다른 쪽 시험이 깨진다.
 
 ## 반드시 지킬 함정 (테스트가 강제 — 먼저 실패하는 것을 확인한 가드들)
 
@@ -142,7 +142,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 ## 네트워크(IP·MAC·포트) 규칙
 
 - **수집은 비특권·도구 비의존**: 포트는 `/proc/net/*` 를 `FileReader` 로 읽는다(`ss`·root 불필요, 컨테이너·최소 설치에서도 동작). 인터페이스만 `ip -j addr` 를 쓴다. **프로세스 이름은 수집하지 않는다**(root 없이는 일부만 보여 값이 들쭉날쭉 → 가짜 변경).
-- **잡음 제거가 핵심이다**(실제 서버에서 관측): `veth*`, 루프백, 링크 로컬, MAC·주소가 모두 없는 가상 장치(`gre0`·`ip6tnl0`…), UDP 임시 포트 범위, 연결된 소켓. 터널 장치의 `address` 는 MAC 이 아니라 끝점 IP 다 — **MAC 형식일 때만 MAC 으로 받는다**.
+- **잡음 제거가 핵심이다**(실제 서버에서 관측): `veth*`, 루프백, 링크 로컬, 하루쯤마다 바뀌는 IPv6 임시 주소(RFC 8981), MAC·주소가 모두 없는 가상 장치(`gre0`·`ip6tnl0`…), UDP 임시 포트 범위, 연결된 소켓. 터널 장치의 `address` 는 MAC 이 아니라 끝점 IP 다 — **MAC 형식일 때만 MAC 으로 받는다**.
   fixture 만으로는 못 잡는다 — 컨테이너에서 실제로 돌려 보고 필터를 정했다. 새 필터를 넣으면 실제 환경 출력으로 확인한다.
 - **diff 규칙**: IP 는 인터페이스를 가로질러 비교(이동·접두사 변경은 이벤트 아님), MAC 은 양쪽에 값이 있을 때만, 포트는 `(proto, port, bind)` 단위(루프백→전체 바인딩 변화를 놓치지 않는다).
   인터페이스·포트는 **각각 기준선**이다(`host_sources` 에 `network.interfaces`/`network.ports`): 에이전트를 올려 데이터가 처음 도착할 때 이벤트가 쏟아지면 안 된다. 실패한 수집기는 이전 상태를 유지한다(`collected` 에 없으면 동기화 금지).
