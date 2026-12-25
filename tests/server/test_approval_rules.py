@@ -10,6 +10,7 @@ from sqlalchemy import delete, insert, text
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.repo import schema as S
+from tests.server.access import create_user
 from tests.server.approvals import office, product
 from tests.server.conftest import TEST_DB_URL, dpkg
 
@@ -87,6 +88,18 @@ def test_reassigning_keeps_waiting_for_the_requester(site, waiting):
     assert "approve" not in request["allowed_actions"] and site.approve("alice", waiting, 30).status_code == 409, "보완을 받기 전에는 승인할 수 없다"
     resubmitted = site.act("kim", waiting, "resubmit", purpose=PURPOSE)
     assert resubmitted.status_code == 200 and resubmitted.json()["status"] == "submitted"
+
+
+@pytest.mark.parametrize("who", ["요청자", "비활성 관리자", "없는 계정"])
+def test_only_an_active_administrator_can_be_assigned(site, who):
+    """처리할 수 없는 사람에게 맡기면 신청이 거기서 멈춘다."""
+    left = create_user(site.client, "left", "admin")["id"]
+    assert site.client.patch(f"/v1/users/{left}", headers=site.headers("alice"), json={"active": False}).status_code == 200
+    before = site.request(site.requested("kim", "app1", DESK)["id"])
+    assignee = {"요청자": site.ids["kim"], "비활성 관리자": left, "없는 계정": "0" * 32}[who]
+    refused = site.act("alice", before["id"], "assign", assignee_id=assignee, due_at=site.after(days=3))
+    assert refused.status_code == 422 and "활성 관리자" in refused.json()["detail"]
+    assert site.request(before["id"]) == before
 
 
 def test_assigning_a_whole_batch_starts_the_review_only_for_items_that_do_not_wait(site):
