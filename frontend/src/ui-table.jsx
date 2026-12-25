@@ -116,7 +116,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
   const active = String(value ?? "") !== String(defaultValue ?? "");
   const term = query.trim().toLocaleLowerCase();
   const filtered = options.map((option, index) => ({ option, index }))
-    .filter(({ option: [key, name] }) => !term || `${name} ${key}`.toLocaleLowerCase().includes(term));
+    .filter(({ option: [key, name] }) => String(name).toLocaleLowerCase().includes(term) || String(key).toLocaleLowerCase().startsWith(term));
   const limited = filtered.slice(0, 150);
   const enabled = limited.filter(({ option: [, , disabled] }) => !disabled);
   const safeActiveIndex = Math.min(activeIndex, Math.max(0, enabled.length - 1));

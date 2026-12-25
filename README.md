@@ -631,7 +631,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 |---|---|---|
 | GET | `/v1/whoami` | 이 토큰의 역할. 요청자 가능 |
 | GET | `/v1/overview` | 서버 수, 수집 상태, 재부팅 필요·하한선 미달·판정 못 한 수, 커널 분포, 승인 현황, 최근 변경 |
-| GET | `/v1/hosts?tag=&ip=&q=&status=&has=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `has`: warnings·clock_skew_seconds·identity_conflict 가 있는 서버만, `q`: 이름·ID·OS·자산번호·도메인·IP) / 상세. 요청자 가능 |
+| GET | `/v1/hosts?tag=&ip=&q=&status=&has=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `has`: warnings·clock_skew_seconds·identity_conflict 가 있는 서버만, `q`: 이름·OS·자산번호·도메인·IP 의 일부나 ID 의 앞부분) / 상세. 요청자 가능 |
 | GET | `/v1/hosts/{id}/snapshots?limit=` | 이 서버의 수집을 언제 어느 토큰·주소로 받았는지. 관리자 |
 | PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제(신청·승인 이력은 남는다). 관리자 |
 | GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정. `compliant=unknown` 은 맞는 규칙이나 커널 정보가 없어 판정하지 못한 서버 |

@@ -58,6 +58,23 @@ def test_enter_that_only_finishes_a_korean_word_does_not_choose(site, make_page)
     assert hash_query(page) == {"status": ["uncollected"]}
 
 
+def test_a_server_name_does_not_bring_servers_whose_number_happens_to_hold_it(site, make_page):
+    """ID 는 무작위 16진수라 한가운데까지 찾으면 db1·dc01 같은 이름에 상관없는 서버가 섞인다."""
+    hosts = [{"host_id": host_id, "hostname": f"{name}.example.com", "asset_no": None, "os_name": "Ubuntu 24.04", "ips": []}
+             for name, host_id in (("web1", "250244E3BFCF2786DB1E5E69340A1E85"), ("db1", "9c0f44e3bfcf2786e5e69340a1e8250e"))]
+    page, wanted = make_page(), (("DB1", "db1.example.com"), ("250244E3", "web1.example.com"))
+    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    open_route(page, site.base, "#/sw-requests/new")
+    for term, name in wanted:
+        page.get_by_role("searchbox", name="신청할 호스트 검색").fill(term)
+        expect(page.locator("tbody tr td:first-child")).to_have_text([name])
+    open_route(page, site.base, "#/network/ips")
+    grid_trigger(page, "서버 필터").click()
+    for term, name in wanted:
+        page.get_by_role("combobox", name="서버 필터 검색", exact=True).fill(term)
+        expect(page.get_by_role("option")).to_have_text([name])
+
+
 @pytest.mark.parametrize("address, box, said", [
     ("#/hosts/{host}?section=software", "설치된 소프트웨어 검색", "조건에 맞는 소프트웨어가 없습니다."),
     ("#/assets/{asset}?tab=cves", "자산 CVE 검색", "조건에 맞는 CVE가 없습니다."),

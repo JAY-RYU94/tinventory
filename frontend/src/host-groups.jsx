@@ -27,6 +27,13 @@ export function hostOptions(hosts, selected) {
   return options;
 }
 
+// ID 는 무작위 16진수라 한가운데까지 찾으면 db1 같은 이름에 상관없는 서버가 걸린다. 서버의 목록(sql_query.found_in)과 같은 규칙이다.
+export function findHosts(hosts, query) {
+  const term = query.trim().toLowerCase();
+  return hosts.filter(({ host_id, hostname, asset_no, ips }) => host_id.toLowerCase().startsWith(term)
+    || [hostname, asset_no, ...(ips || [])].join(" ").toLowerCase().includes(term));
+}
+
 export function HostGroups({ entries, label, previewTitle, renderGroup, showOwners = false, emptyMessage = "조건에 맞는 서버 데이터가 없습니다." }) {
   const duplicates = new Map();
   for (const { host } of entries) duplicates.set(host.hostname, (duplicates.get(host.hostname) || 0) + 1);
