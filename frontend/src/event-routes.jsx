@@ -17,7 +17,7 @@ const sizes = ["50", "100", "200"];
 
 function EventHostFilter({ hosts, selected, apply }) {
   const id = useId();
-  const options = hostOptions(hosts, "").slice(1).map(([key, name]) => {
+  const options = hostOptions(hosts ?? [], "").slice(1).map(([key, name]) => {
     const suffix = ` (${key})`;
     return [key, name.endsWith(suffix) ? `${name.slice(0, -suffix.length)} (${key.slice(0, 8)})` : name];
   });
@@ -42,7 +42,8 @@ function EventHostFilter({ hosts, selected, apply }) {
       onBlur={(event) => commit(event.currentTarget.value.trim())}
       onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) commit(event.currentTarget.value.trim()); }} />
     <datalist id={`${id}-list`}>{options.map(([key, label]) => <option key={key} value={label} />)}</datalist>
-    {invalid && <span className="field-error" role="alert" id={`${id}-error`}>목록에 없는 호스트입니다. 이름을 목록에서 고르세요.</span>}
+    {invalid && <span className="field-error" role="alert" id={`${id}-error`}>{hosts ? "목록에 없는 호스트입니다. 이름을 목록에서 고르세요."
+      : "호스트 목록을 받지 못해 이름으로 찾을 수 없습니다. 화면을 새로 고치세요."}</span>}
   </>;
 }
 
@@ -64,7 +65,7 @@ export async function viewEvents(_, q) {
     type: optionFrom(q, "type", types), host: q.get("host") || "", since: q.get("since") || "", until: q.get("until") || "",
     ...sortFrom(q, columns), page: pageNumber(q), page_size: sizes.includes(size) ? size : "200",
   };
-  const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts").catch(() => [])]);
+  const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts").catch(() => null)]);
   const reversed = initial.since && initial.until && initial.until < initial.since;
   return <CollectionGrid frame={{ title: "변경 이력", icon: "events", countUnit: "건" }}
     initial={initial} initialResult={initialResult} load={load} replace={replace} navigate={(criteria) => setQuery(base, criteria)}
