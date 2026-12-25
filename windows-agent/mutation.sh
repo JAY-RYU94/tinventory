@@ -145,6 +145,7 @@ mutate "설정: 깨진 설정 파일의 내용을 알림" $CONFIG '설정 파일
 mutate "명령: Windows 가 아닌데 수집함" $CLI 'if (!rt.IsWindows)' 'if (!rt.IsWindows && rt.Sleep is null)'
 mutate "명령: 예외가 호출 스택으로 끝남" $CLI 'catch (Exception ex) { log.Error($"실패했습니다: {ex.GetType().Name}: {ex.Message}"); return Failed; }' ''
 mutate "명령: --require-delivery 를 무시함" $CLI 'return outcome == SendOutcome.Spooled && options.RequireDelivery ? Undelivered : Ok;' 'return Ok;'
+mutate "명령: 파일로 쓴 것을 전송했다고 알림" $CLI 'api is null ? "파일로 저장" : "전송 완료"' '"전송 완료"'
 mutate "명령: 토큰이 거부돼도 0 으로 끝남" $CLI 'return TokenRejected;' 'return Ok;'
 mutate "명령: 실패한 수집기를 알리지 않음" $CLI 'foreach (var (name, error) in snapshot.Errors) log.Warning($"수집기 실패(계속 진행): {name}: {error}");' ''
 mutate "명령: 콘솔에만 남기고 파일에는 쓰지 않음" $CLI 'if (rt.LogFile is { } file) sinks.Add(new RotatingFileSink(file));' ''

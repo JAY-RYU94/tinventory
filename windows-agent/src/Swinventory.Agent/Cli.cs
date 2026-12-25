@@ -184,7 +184,8 @@ public static class Cli
         ITransport transport = api is null ? new JsonFileTransport(cfg.JsonDir!) : Spooling(cfg, api, log);
         var snapshot = Take(cfg, rt, log);
         var outcome = transport.Send(snapshot);
-        log.Info($"스냅샷 {(outcome == SendOutcome.Sent ? "전송 완료" : "스풀에 보관")} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
+        var result = outcome == SendOutcome.Spooled ? "스풀에 보관" : api is null ? "파일로 저장" : "전송 완료";
+        log.Info($"스냅샷 {result} (host={snapshot.HostId}, packages={snapshot.Packages.Count}, errors={snapshot.Errors.Count})");
         return outcome == SendOutcome.Spooled && options.RequireDelivery ? Undelivered : Ok;
     }
 
