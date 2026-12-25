@@ -151,7 +151,7 @@ def test_a_long_change_folds_until_asked(server, make_page):
                  AuditedChange("report.create", "report", "9003", after={"model": "m" * 61}),
                  AuditedChange("token.create", "token", "t3", after={"name": "연동", "role": "read", "username": "kim", "host_id": None, "expires_at": 1797000000}),
                  AuditedChange("token.create", "token", "t4", after={"name": "agent", "role": "ingest", "username": None, "host_id": "web-01", "expires_at": None}),
-                 AuditedChange("request_scope.update", "user", "u-many", {"host_ids": []}, {"host_ids": [f"node-{number:03d}" for number in range(40)]}),
+                 AuditedChange("request_scope.update", "user", "u-many", {"host_ids": ["web-01"]}, {"host_ids": [f"node-{number:03d}" for number in range(40)]}),
                  AuditedChange("cluster.rename", "cluster", "c-short", {"name": ""}, {"name": "운영"}))
     page = make_page(width=390, timezone_id="Asia/Seoul")
     detail = page.locator(".expanded-detail-row")
@@ -176,16 +176,31 @@ def test_a_long_change_folds_until_asked(server, make_page):
     expect(detail).to_contain_text("만료2026-12-11 23:40")
     unfold(shown(page, server.base, "token", "t4"))
     expect(detail).to_contain_text("호스트 IDweb-01만료만료 없음")
-    cut = shown(page, server.base, "report", "9003")
-    expect(cut).to_contain_text("m" * 60 + "…")
-    unfold(cut)
+    unfold(shown(page, server.base, "report", "9003"))
     expect(detail).to_contain_text("m" * 61)
 
     many = shown(page, server.base, "user", "u-many")
-    expect(many).to_contain_text("추가 node-000, node-001, node-002 외 37개")
+    expect(many).to_contain_text("호스트 ID추가 40개 · 제외 web-01")
     unfold(many)
     expect(detail).to_contain_text("추가 node-039")
     expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1360, 390])
+def test_a_summary_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, make_page, width):
+    """어디서 잘리는지는 글자의 폭과 열의 너비가 정한다. 잘린 칸에는 반드시 펼치는 단추가 있어야 한다."""
+    changes = [AuditedChange("host.tags", "host", f"{letter}{count}", {}, {name: letter * count})
+               for name in ("team", "TEAM" * 6) for letter in "W가8r" for count in (4, 10, 14, 18, 26, 34)]
+    server.write(*changes, AuditedChange("host.tags", "host", "both", {}, {"note": "설명 " * 60, "n" * 64: "v" * 256}), actor=Actor("session", "u7", f"summary-{width}"))
+    page = make_page(width=width)
+    open_route(page, server.base, f"#/audit?actor=summary-{width}")
+    expect(rows(page)).to_have_count(len(changes) + 1)
+    cells = page.locator(".audit-summary").evaluate_all("""(cells) => cells.map((cell) => ({
+      text: cell.querySelector('dl').textContent, unfolds: !!cell.querySelector('button'),
+      cut: [...cell.querySelectorAll('dl > div')].some((line) => line.scrollWidth > line.clientWidth) }))""")
+    assert [cell["text"] for cell in cells if cell["cut"] and not cell["unfolds"]] == []
+    assert {(cell["cut"], cell["unfolds"]) for cell in cells} >= {(True, True), (False, False)}, "두 경우가 모두 있어야 견줄 것이 있다"
+    assert rows_over_two_lines(page.evaluate(ROW_METRICS_JS)) == []
 
 
 def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page):
@@ -373,7 +388,7 @@ def test_only_admins_see_the_history(server, make_page, role, words):
 @pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])
 def test_hostile_and_long_values_stay_text_inside_the_table(server, make_page, width, scheme):
     who = f"odd-{width}-{scheme}"
-    server.write(AuditedChange("host.tags", "host", "h" * 128, {"<b>k</b>": '"\'><img src=x onerror=alert(1)>'}, {"<b>k</b>": "긴" * 250 + "\n둘째 줄"}),
+    server.write(AuditedChange("host.tags", "host", "h" * 128, {"<b>k</b>": '"\'><img src=x onerror=alert(1)>'}, {"<b>k</b>": "긴" * 250 + "\n둘째 줄", "k" * 64: "v"}),
                  AuditedChange("user.sessions_end", "user", "u5", after={"username": "<i>x</i>", "ended": [f"<script>{n}</script>, 10.0.0.{n}" for n in range(8)]}),
                  actor=Actor("session", "u5", f"{who} <img src=x onerror=alert(1)> " + "이름" * 60, "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"))
     page = make_page(width=width, scheme=scheme)
@@ -383,6 +398,7 @@ def test_hostile_and_long_values_stay_text_inside_the_table(server, make_page, w
         unfold.click()
     expect(page.locator(".expanded-detail-row")).to_have_count(2)
     expect(page.locator(".expanded-detail-row").last).to_contain_text("둘째 줄")
+    assert page.locator(".expanded-detail-row dl").evaluate_all("(lists) => lists.filter((list) => list.scrollWidth > list.clientWidth).length") == 0
     assert page.locator("#app tbody :is(img, b, i, script)").count() == 0
     assert spilled_cells(page) == []
     assert_usable(page)

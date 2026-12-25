@@ -218,8 +218,13 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .audit-summary .row-expand-toggle { flex: none; }
 .audit-changes { margin: 0; }
 .audit-changes > div { display: flex; gap: 8px; }
-.audit-changes dt { flex: none; color: var(--muted); font-weight: 400; }
-.audit-changes dd { min-width: 0; margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.audit-changes :is(dt, dd) { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.audit-changes dt { flex: none; max-width: 50%; color: var(--muted); font-weight: 400; }
+.audit-changes dd { white-space: pre-line; }
+.audit-summary > .audit-changes { flex: 1; contain: inline-size; } /* 긴 값이 열을 넓히지 않는다 */
+.audit-summary .audit-changes > div { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-summary :is(dt, dd) { display: inline; white-space: inherit; }
+.audit-summary dt { margin-inline-end: 8px; }
 .data-grid :is(.audit-actor, .audit-target) { min-width: 10em; max-width: 22em; overflow-wrap: anywhere; }
 .data-grid .audit-target { min-width: 18.5em; }
 .data-grid .audit-address { max-width: 12em; }

@@ -104,6 +104,16 @@ def test_a_screen_opened_while_the_login_is_being_read_still_knows_who_it_is(sit
     expect(page.get_by_role("button", name="허용 등록")).to_be_visible()
 
 
+def test_moving_between_screens_does_not_read_the_login_again(site, make_page, personal):
+    page = make_page(token=personal)
+    open_route(page, site.base, "#/hosts")
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if request.url.endswith(("/v1/whoami", "/v1/auth/me")) else None)
+    page.evaluate("() => { location.hash = '#/kernels'; }")
+    expect(page.get_by_role("heading", name="커널 버전", exact=True)).to_be_visible()
+    assert asked == []
+
+
 def test_a_late_answer_about_the_previous_login_does_not_change_the_next_one(site, make_page, personal):
     sign_in(site.base, "next-reader", "read")
     page = make_page(token=personal)

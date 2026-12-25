@@ -348,9 +348,9 @@ def test_history_can_be_filtered_paged_and_exported(client, world):
 
 
 def test_history_is_found_by_the_names_people_know(client, world):
-    """대상의 번호를 몰라도 지금 이름이나, 기록에 남은 값으로 찾는다."""
-    admin = world["admin"]
-    client.put("/v1/hosts/h1/tags", headers=admin, json={"path": "C:\\Program Files\\100%"})
+    """대상의 번호나 지금 이름, 기록에 남은 값으로 찾는다."""
+    admin, token = world["admin"], world["token"]["id"]
+    client.put("/v1/hosts/h1/tags", headers=admin, json={"path": "C:\\Program Files\\100%", "team": "인프라운영"})
     client.put(f"/v1/assets/{world['asset']['id']}", headers=admin, json={"asset_no": "Q-7", "kind": "physical", "expected_revision": world["asset"]["revision"]})
     client.delete("/v1/hosts/h2", headers=admin)
     request = str(world["single"]["id"])
@@ -362,11 +362,12 @@ def test_history_is_found_by_the_names_people_know(client, world):
     assert found("db01") == {("host.delete", "h2")}, "지운 서버는 기록에 남은 이름으로 찾는다"
     assert found("q-7") == found("P-1") == {("asset.create", asset), ("asset.update", asset)}
     about = lambda name: {("user.create", world["people"][name]["id"]), ("user.password_change", world["people"][name]["id"])}  # noqa: E731
-    assert found("viewer") == {*about("viewer"), ("token.create", world["token"]["id"])}
+    assert found("viewer") == {*about("viewer"), ("token.create", token)}
+    assert found(token[:12]) == {("token.create", token)}
     assert found("admin-a") == about("admin-a"), "그 사람이 바꾼 것은 actor 로 찾는다"
     assert found("corp-app 1.0") == {("request.withdraw", request)}
     assert found("old-app") == {("preapproval.create", str(world["rule"]["id"]))}
-    assert found("C:\\Program") == found("100%") == {("host.tags", "h1")}, "역슬래시와 LIKE 기호를 글자 그대로 찾는다"
+    assert found("C:\\Program") == found("100%") == found("인프라") == {("host.tags", "h1")}, "역슬래시와 LIKE 기호를 글자 그대로 찾는다"
     rows = csv.DictReader(io.StringIO(client.get("/v1/audit?format=csv&q=db01", headers=admin).text.lstrip("\ufeff")))
     assert [row["target_id"] for row in rows] == ["h2"]
 

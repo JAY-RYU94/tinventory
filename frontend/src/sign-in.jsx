@@ -19,7 +19,7 @@ export function Login({ message }) {
     const { username, password, code } = event.currentTarget.elements;
     setAccount({ question, busy: true });
     try {
-      await signInWithAccount({ username: username.value.trim(), password: password.value, code: code?.value });
+      await signInWithAccount({ username: username.value, password: password.value, code: code?.value });
     } catch ({ status, code: reason, message: error }) {
       if (reason === "mfa_required") {
         wanted.current = "code";
