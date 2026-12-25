@@ -124,8 +124,8 @@ class Site:
         self.client = TestClient(create_app(SqlInventoryRepository.from_url("sqlite://"), settings, clock=lambda: self.now,
                                             env={"SWINV_JWT_SECRET": "e2e-signing-key-" + "k" * 40}))
 
-    def agent(self, *command, machine="mid-1", home="home", stdin=""):
-        """에이전트를 한 번 실행한 결과 (종료 코드, 표준 출력)."""
+    def agent(self, *command, machine="mid-1", home="home", stdin="", ahead=timedelta(0)):
+        """에이전트를 한 번 실행한 결과 (종료 코드, 표준 출력). ahead 는 그 서버의 시계가 앞선 만큼이다."""
         self.now += timedelta(minutes=1)
         folder = self.tmp_path / home
         folder.mkdir(exist_ok=True)
@@ -133,7 +133,7 @@ class Site:
         env = debian_env()
         env["fs"].files["/etc/machine-id"] = f"{machine}\n"
         self.monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(stdin.encode())))
-        code = main([*command, "--config", config], http=AsgiHttpClient(self.client), clock=lambda: self.now, **env)
+        code = main([*command, "--config", config], http=AsgiHttpClient(self.client), clock=lambda: self.now + ahead, **env)
         return code, self.capsys.readouterr().out
 
     def install(self, home="home", token="shared", **kw):
@@ -190,6 +190,13 @@ def test_an_install_that_lost_the_token_can_enroll_again_until_it_is_used(site):
     assert site.install(home="lost") == 0  # 받은 토큰을 저장하지 못한 설치
     assert site.install(home="again") == 0 and site.agent("collect", home="again")[0] == 0
     assert site.install(home="other") == 4, "쓰고 있는 서버의 자리는 등록 토큰만으로 빼앗을 수 없다"
+
+
+@pytest.mark.parametrize("ahead", [timedelta(days=-3), timedelta(hours=5)])
+def test_a_host_with_a_wrong_clock_is_recorded_in_the_time_of_the_server(site, ahead):
+    assert site.install() == 0 and site.agent("collect", ahead=ahead)[0] == 0
+    host = site.client.get("/v1/hosts/mid-1", headers={"Authorization": "Bearer rd"}).json()["host"]
+    assert host["last_snapshot_at"][:16] == site.now.isoformat()[:16] and host["clock_skew_seconds"] == ahead.total_seconds()
 
 
 def test_a_revoked_host_catches_up_after_enrolling_again(site):

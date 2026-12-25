@@ -36,6 +36,8 @@ def test_approval_demo_is_ready_for_scoped_requests_and_review(tmp_path):
             by_name = {row["name"]: row for row in rows}
             assert by_name["7-Zip"]["approval_status"] == "active"
         assert client.get(f"/v1/hosts/{other_host}/software-summary", headers=requester).status_code == 404
+        unapproved = client.get("/v1/software-approvals/unapproved", params={"page_size": 200}, headers=admin).json()["items"]
+        assert {row["name"] for row in unapproved} == {"DBeaver Community", "draw.io Desktop", "Notepad++"}, "OS 패키지는 승인 대상이 아니다"
         pending = client.get("/v1/software-request-batches", params={"scope": "pending"}, headers=admin).json()["items"]
         assert len(pending) == 1 and pending[0]["host"]["host_id"] == host_id
         batch_path = f"/v1/software-request-batches/{pending[0]['id']}"

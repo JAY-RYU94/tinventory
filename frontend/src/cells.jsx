@@ -1,4 +1,4 @@
-import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel } from "./labels";
+import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
 import { stamp, timeEl } from "./time";
 
@@ -38,6 +38,16 @@ export const ownerLines = (asset) => <span className="asset-owner-cell">
 </span>;
 export const assetOwnerCell = (asset) => assetOwnerValue(asset?.primary_owner) || assetOwnerValue(asset?.secondary_owner)
   ? ownerLines(asset) : <span className="muted">미지정</span>;
+
+// 지정한 서버가 지금 목록에 없어도 지정은 남는다. 이름을 모르면 ID 로 부른다.
+export const missingHostName = ({ hostname, host_id: id }) => hostname || id;
+// 자산의 상세와 편집이 함께 쓴다. 잇지 않은 까닭을 적어야 관리자가 보고 지정할 수 있다.
+export const linkedHost = ({ host_id: id, hostname, match_by: basis, missing_host: missing, same_ip_hosts: sameIp }) => <>
+  {id ? <>{hostLink({ host_id: id, hostname })} · 연결 근거: {MATCH_LABELS[basis]}</> : <span className="muted">연결된 수집 호스트가 없습니다</span>}
+  {missing && <p className="hint">지정한 서버 {missingHostName(missing)} 이(가) 삭제됐습니다. 다시 수집되면 그대로 이어집니다.</p>}
+  {sameIp.length > 0 && <p className="hint">IP 만 같은 서버: {sameIp.map((host, index) => <span key={host.host_id}>{index > 0 && ", "}{hostLink(host)}</span>)}.
+    시리얼이나 호스트명이 다르거나 여러 곳에서 함께 쓰는 IP 라서 자동으로 연결하지 않았습니다. 같은 장비가 맞으면 편집 화면의 ‘수집 호스트 지정’에서 고르세요.</p>}
+</>;
 
 // 재부팅과 커널 하한선은 필요·준수 말고도 '알 수 없음'이 있다. 빈칸이나 아님으로 두면 확인한 것으로 읽힌다.
 export const rebootOrder = (required) => (required === null ? null : Number(required));

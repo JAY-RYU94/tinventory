@@ -138,6 +138,29 @@ def test_ip_used_by_two_hosts_is_not_evidence_and_a_stale_asset_does_not_block_t
     assert linked(b, 2) == ("h2", "ip"), "다른 자산에 이미 연결된 서버는 후보가 아니다"
 
 
+def same_ip(b) -> dict[str, list[str]]:
+    return {row["asset"]["asset_no"]: [found["hostname"] for found in row["same_ip_hosts"]] for row in b.rows() if row["asset"]}
+
+
+def test_servers_that_only_share_the_ip_are_named_for_the_admin_to_decide():
+    """이어받은 IP 인지, 이름을 바꾼 같은 서버인지는 사람이 안다. 이미 어느 자산의 서버인 것은 후보가 아니다."""
+    old, new = asset(1, "A-old", serial="S1", hostname="old01", ip="2001:DB8:0::5"), asset(2, "A-new", hostname="web02", ip="10.0.0.9")
+    hosts, hardware = [host("h1", "web01"), host("h2", "web02"), host("h3", "web03")], {"h1": hw(serial="S9")}
+    b = book([old, new], hosts, hardware, {"h1": {"2001:db8::5"}, "h2": {"10.0.0.9", "2001:db8::5"}, "h3": {"10.0.0.9"}})
+    assert (linked(b, 1), linked(b, 2)) == (None, ("h2", "hostname"))
+    assert same_ip(b) == {"A-old": ["web01"], "A-new": []}
+    assert b.rows()[0]["same_ip_hosts"] == [{"host_id": "h1", "hostname": "web01"}]
+    assert [row["same_ip_hosts"] for row in b.rows() if row["status"] == "unregistered"] == [[], []]
+    b = book([old, asset(3, "A-same", ip="2001:db8::5")], hosts[:1], hardware, {"h1": {"2001:db8::5"}})
+    assert linked(b, 3) == ("h1", "ip") and same_ip(b) == {"A-old": [], "A-same": []}
+
+
+def test_an_address_used_everywhere_does_not_list_every_server():
+    nat = {f"h{n}": {"10.0.2.15"} for n in range(9)}
+    b = book([asset(1, "A", ip="10.0.2.15"), asset(2, "B")], [host(host_id, f"vm{host_id}") for host_id in nat], ips=nat)
+    assert same_ip(b) == {"A": ["vmh0", "vmh1", "vmh2", "vmh3", "vmh4"], "B": []}
+
+
 def test_priority_explicit_then_serial_then_hostname_then_ip():
     assets = [asset(1, "A", host_id="h3", serial="S1", hostname="web01", ip="10.0.0.1")]
     hosts = [host("h1", "web01"), host("h2", "other"), host("h3", "zzz")]

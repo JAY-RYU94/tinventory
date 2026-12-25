@@ -38,9 +38,9 @@ def export(client, **params) -> list[dict[str, str]]:
     return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"), newline="")))
 
 
-def upload(client, rows, mode="upsert", status=200):
+def upload(client, rows, mode="upsert", status=200, **options):
     numbered = [{"_line": line, **row} for line, row in enumerate(rows, 2)]
-    response = client.post("/v1/assets/import", headers=ADMIN, json={"mode": mode, "rows": numbered})
+    response = client.post("/v1/assets/import", headers=ADMIN, json={"mode": mode, "rows": numbered, **options})
     assert response.status_code == status, response.text
     return response.json() if status == 200 else response.json()["detail"]
 
@@ -110,12 +110,29 @@ def test_only_edited_cells_are_saved(client, repo, ledger, clock):
     clock.advance(hours=1)
     result = upload(client, rows)
     assert counts(result) == {"inserted": 0, "updated": 1, "unchanged": 4, "skipped": 1}
-    assert result["rows"] == [{"line": 2 + rows.index(pick(rows, "P-1")), "asset_no": "P-1", "action": "updated"}]
+    assert result["rows"] == [{"line": 2 + rows.index(pick(rows, "P-1")), "asset_no": "P-1", "action": "updated",
+                               "changes": {"primary_owner": {"before": "홍길동", "after": "김새담당"}}}]
     after = {asset["asset_no"]: asset for asset in repo.list_assets()}
     assert after["P-1"] == {**before["P-1"], "primary_owner": "김새담당", "revision": before["P-1"]["revision"] + 1, "updated_at": normalize_ts(clock())}
     assert {no: asset for no, asset in after.items() if no != "P-1"} == {no: asset for no, asset in before.items() if no != "P-1"}
     entry = client.get("/v1/audit", headers=ADMIN).json()["items"][0]
     assert (entry["action"], entry["detail"]) == ("asset.update", {"before": {"primary_owner": "홍길동"}, "after": {"primary_owner": "김새담당"}})
+
+
+def test_a_preview_tells_what_the_file_would_change_and_saves_nothing(client, repo, ledger):
+    before, recorded = repo.list_assets(), repo.list_audit()[0]
+    rows = export(client)
+    pick(rows, "P-1").update(primary_owner="김새담당", note="")
+    pick(rows, "V-1").update(parent_asset_no="n-1", host_id="")
+    rows.append({"asset_no": "N-1", "kind": "physical", "serial": "SN-9"})
+    preview = upload(client, rows, dry_run=True)
+    assert counts(preview) == {"inserted": 1, "updated": 2, "unchanged": 3, "skipped": 1}
+    assert {row["asset_no"]: (row["action"], row["changes"]) for row in preview["rows"]} == {
+        "P-1": ("updated", {"note": {"before": "랙 A3\n  이관 예정\n\n\"따옴표\", 쉼표", "after": ""}, "primary_owner": {"before": "홍길동", "after": "김새담당"}}),
+        "V-1": ("updated", {"parent_asset_no": {"before": "P-1", "after": "N-1"}, "host_id": {"before": "h2", "after": ""}}),
+        "N-1": ("inserted", {"asset_no": {"before": "", "after": "N-1"}, "kind": {"before": "", "after": "physical"}, "serial": {"before": "", "after": "SN-9"}})}
+    assert repo.list_assets() == before and repo.list_audit()[0] == recorded
+    assert upload(client, rows) == preview, "미리 본 대로 저장한다"
 
 
 def test_a_cell_written_differently_but_meaning_the_same_is_not_an_edit(client, repo):
@@ -288,6 +305,7 @@ def test_a_file_with_a_problem_changes_nothing_and_says_what_to_fix(client, repo
     add(client, "V-1", kind="virtual", parent_asset_id=rack["id"])
     before, recorded = repo.list_assets(), repo.list_audit()[0]
     message = upload(client, rows, mode=mode, status=status)
+    assert upload(client, rows, mode=mode, status=status, dry_run=True) == message, "올리기 전에 같은 문제를 알려 준다"
     assert [word for word in words if word not in message] == [], message
     assert message.endswith("요.") and "Value error" not in message and "String should" not in message
     assert repo.list_assets() == before and repo.list_audit()[0] == recorded

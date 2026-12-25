@@ -148,7 +148,9 @@ def test_the_guide_covers_the_token_exchange_and_enrolling_again(open_enroll):
     expect(again).to_contain_text("이미 등록된 서버입니다")       # 설치 스크립트가 보여 주는 문구 그대로다
     expect(again.get_by_text("수집 토큰을 회수")).to_be_visible()
     expect(again).to_contain_text("저장된 수집 토큰을 그대로 쓰므로")
+    expect(again).to_contain_text("원본의 수집이 멈춥니다")
     expect(again).to_contain_text("sudo rm -f /etc/machine-id /var/lib/dbus/machine-id")
+    expect(again).to_contain_text("sysprep /generalize")
 
 
 def test_a_reader_is_told_to_ask_an_administrator_for_the_token(open_enroll):

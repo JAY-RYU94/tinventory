@@ -1,7 +1,7 @@
 import { AssetCsvImportDialog } from "./asset-csv-import";
 import { viewAssetDetail } from "./asset-detail-routes";
 import { AssetEditor } from "./asset-editor";
-import { assetLink, assetOwnerCell, hostColumn, hostLink } from "./cells";
+import { assetLink, assetOwnerCell, hostColumn, hostLink, linkedHost } from "./cells";
 import { AdminNote } from "./form-controls";
 import { InventoryList } from "./inventory-list";
 import {
@@ -45,7 +45,6 @@ export async function viewAssets(rest, q, alive) {
     onClick={() => { location.hash = `#/assets/new?return=${enc(currentReturn())}`; }}><Icon name="plus" />자산 추가</button>;
   const importBtn = <button type="button" disabled={!isAdmin()} title={adminOnlyReason()}
     onClick={(event) => showDialog(<AssetCsvImportDialog opener={event.currentTarget}
-      submit={(payload) => api("/v1/assets/import", { method: "POST", body: JSON.stringify(payload) })}
       onClose={(value) => {
         closeDialog();
         if (value === "imported") location.hash = hashOf("#/assets", { ...st, imported: "1" });
@@ -63,7 +62,10 @@ export async function viewAssets(rest, q, alive) {
       : row.vm_count ? badge(`VM ${row.vm_count}대`, "neutral") : "" },
     { title: "상태", sort: (row) => assetStatusLabel(row.status), render: (row) => <>
       {assetStatusBadge(row.status)}
-      {row.match_by && <span className="muted" title="연결 근거"> {MATCH_LABELS[row.match_by]}</span>}{flagBadges(row.flags)}
+      {row.match_by && <span className="muted" title="연결 근거"> {MATCH_LABELS[row.match_by]}</span>}
+      {!row.host_id && (row.missing_host || row.same_ip_hosts.length > 0) &&
+        <span className="muted"> {row.missing_host ? "지정한 서버 삭제됨" : "IP 만 같은 서버 있음"}</span>}
+      {flagBadges(row.flags)}
     </> },
     { title: "", srTitle: "작업", nowrap: true, render: rowAction },
   ];
@@ -92,13 +94,14 @@ export async function viewAssets(rest, q, alive) {
         {viewLink("자산 미등록", sum.unregistered, "unregistered", "수집됐지만 대장에 없음")}
         <a className="asset-kind-count" href="#/assets" title="대장 값, 미등록은 감지 값">물리 {sum.physical} / VM {sum.virtual}</a>
       </nav>,
-      notice: (sum.kind_mismatch || sum.serial_mismatch || sum.ip_mismatch) ? <div className="notice">
-        대장 값과 수집된 값이 다른 자산: 구분 {sum.kind_mismatch}건 · 시리얼 {sum.serial_mismatch}건 · IP {sum.ip_mismatch}건{" "}
+      notice: (sum.kind_mismatch || sum.serial_mismatch || sum.hostname_mismatch || sum.ip_mismatch) ? <div className="notice">
+        대장 값과 수집된 값이 다른 자산: 구분 {sum.kind_mismatch}건 · 시리얼 {sum.serial_mismatch}건 · 호스트명 {sum.hostname_mismatch}건 · IP {sum.ip_mismatch}건{" "}
         <a href={hashOf("#/assets", { ...st, q: query.trim(), status: "mismatch" })}>현재 조건의 불일치 보기</a>
       </div> : null,
     })}
     after={<><AdminNote /><p className="hint">
-      수집 호스트와의 연결은 시리얼 → 호스트명 → IP 순으로 자동 계산합니다(모호하면 연결하지 않음). 자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정하세요.
+      수집 호스트와의 연결은 시리얼 → 호스트명 → IP 순으로 자동 계산합니다(모호하면 연결하지 않음). IP 만 같고 시리얼이나 호스트명이 다르면 연결하지 않습니다.
+      자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정하세요.
     </p></>} />;
 }
 
@@ -113,10 +116,11 @@ async function assetForm(id, q, alive) {
   ]);
   const hardware = selectedHost?.hardware;
   const kindUnclear = !!selectedHost && !["physical", "virtual"].includes(hardware?.kind);
+  const addresses = selectedHost?.interfaces.filter((item) => !item.internal).flatMap((item) => item.addresses.map((address) => address.split("/")[0]));
   const asset = row?.asset || (selectedHost ? {
     kind: kindUnclear ? "" : hardware.kind, serial: hardware?.serial || "",
     hostname: selectedHost.host.hostname, domain: hardware?.domain || "", host_id: selectedHost.host.host_id,
-    ip: selectedHost.interfaces.flatMap((item) => item.addresses).map((address) => address.split("/")[0]).find((address) => !address.includes(":")) || "",
+    ip: addresses.find((address) => !address.includes(":")) || addresses[0] || "",
   } : {});
   let collected = null, collectionError = null;
   if (row?.host_id) {
@@ -125,7 +129,7 @@ async function assetForm(id, q, alive) {
   }
   const detected = collected?.hardware;
   const title = id ? `자산 ${asset.asset_no}` : "자산 추가";
-  return <AssetEditor asset={asset} title={title} back={back} backLabel={explicitBack ? "← 돌아가기" : "← 자산 목록"}
+  return <AssetEditor asset={asset} row={row} title={title} back={back} backLabel={explicitBack ? "← 돌아가기" : "← 자산 목록"}
     kindUnclear={kindUnclear} hosts={hosts} physical={physical.filter((item) => item.asset && String(item.asset.id) !== String(id))}
     collected={collected}
     kept={formDrafts.get(location.hash)}
@@ -153,9 +157,7 @@ async function assetForm(id, q, alive) {
     } : null}
     summary={row && <div className="panel"><dl className="kv">
       <dt>상태</dt><dd>{assetStatusBadge(row.status)}{flagBadges(row.flags)}</dd>
-      <dt>수집 호스트</dt><dd>{row.host_id ? <>
-        {hostLink(row)} · 연결 근거: {MATCH_LABELS[row.match_by]}
-      </> : <span className="muted">아직 연결된 수집 호스트가 없습니다</span>}</dd>
+      <dt>수집 호스트</dt><dd>{linkedHost(row)}</dd>
       {detected && <><dt>수집된 장비</dt><dd>
         {kindLabel(detected.kind)}{detected.virt ? ` (${detected.virt})` : ""} · {detected.vendor} {detected.model} · 시리얼 {detected.serial || "읽지 못함"}
       </dd></>}

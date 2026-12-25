@@ -86,6 +86,7 @@ def test_a_new_user_starts_with_a_password_the_admin_can_hand_over(server, make_
     expect(dialog(page).get_by_role("button", name="ID와 임시 비밀번호 복사")).to_be_focused()
     assert_usable(page)
     dialog(page).get_by_role("button", name="닫기").click()
+    expect(dialog(page)).to_have_count(0)
     expect(row_of(page, username)).to_contain_text("임시 비밀번호")
     assert password not in page.content()
     assert_usable(page)

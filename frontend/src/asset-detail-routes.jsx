@@ -1,11 +1,11 @@
 import { createRef } from "react";
 import { softwareAccess } from "./approval-actions";
-import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, hostLink, interfaceName, interfaceState } from "./cells";
+import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, interfaceName, interfaceState, linkedHost } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { CollectionNotices, CollectorTable } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
-  assetStatusBadge, assetStatusLabel, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
+  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions,
 } from "./labels";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
@@ -105,9 +105,9 @@ function overviewTab(detail, hostDetail, hostError) {
       <dt>호스트명 / 도메인</dt><dd>{asset.hostname || "-"} · {asset.domain || "-"}</dd>
       <dt>대장 관리 IP</dt><dd className="mono">{asset.ip || "-"}</dd>
       {assetOwnerDetails(asset)}
-      <dt>비고</dt><dd>{asset.note || "-"}</dd>
-      <dt>상태 / 연결 근거</dt><dd>{assetStatusBadge(detail.status)}{detail.match_by ? ` · ${MATCH_LABELS[detail.match_by]}` : ""}</dd>
-      <dt>수집 호스트</dt><dd>{detail.host_id ? hostLink(detail) : <span className="muted">호스트 미수집</span>}</dd>
+      <dt>비고</dt><dd className="lines">{asset.note || "-"}</dd>
+      <dt>상태</dt><dd>{assetStatusBadge(detail.status)}{flagBadges(detail.flags)}</dd>
+      <dt>수집 호스트</dt><dd>{linkedHost(detail)}</dd>
       <dt>상위 물리 자산</dt><dd>{detail.parent_asset_no
         ? <>{assetLink(`#/assets/${detail.parent_asset_id}`, detail.parent_asset_no)} · {detail.parent_hostname || ""}</> : "없음"}</dd>
       <dt>VM 자산</dt><dd>{detail.vms.length ? detail.vms.map((vm) => <div key={vm.id}>

@@ -293,6 +293,20 @@ def test_judgements_made_by_people_survive_the_upgrade(empty_engines):
             assert c.execute(text("SELECT changed_by FROM vulnerability_match_events")).all() == [("u1",)]
 
 
+def test_feeds_that_must_run_again_do_not_claim_to_be_complete(empty_engines):
+    """옛 서버는 NVD 의 최근 120일만 받고도 끝까지 받았다고 적었다. 그 기록을 믿으면 받지 않은 CVE 가 Windows 에서 '일치 없음'이 된다."""
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    with engine.begin() as c:
+        for source in ("cisa_kev", "nvd", "nvd_cpe", "osv"):
+            c.execute(text("INSERT INTO vulnerability_feed_status (source, state, last_success_at, last_attempt_at, last_error, data_version, records) "
+                           "VALUES (:source, 'ok', :at, :at, '', '2026.11.05', 7)"), {"source": source, "at": NOW})
+    [kev] = SqlInventoryRepository(engine).vulnerability_feed_status()
+    assert (kev["source"], kev["state"], kev["last_success_at"], kev["records"]) == ("cisa_kev", "ok", NOW, 7), "KEV 는 늘 목록 전체를 받았다"
+
+
 def test_tokens_revoked_before_the_upgrade_stay_revoked(empty_engines):
     from swinventory.server.repo.sql import SqlInventoryRepository
 

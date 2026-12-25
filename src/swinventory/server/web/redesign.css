@@ -263,6 +263,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .form-section { margin: 16px 0 2px; padding: 12px 0 0; border-top: 1px solid var(--line); color: var(--text); font-size: 15px; }
 .form-section:first-child { margin-top: 0; padding-top: 0; border: 0; }
 .ledger-form { padding: 4px; }
+.ledger-form textarea { font-family: inherit; }
 .ledger-form .toolbar { margin: 4px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .panel > h2:first-child { margin-top: 0; }
 .request-grid .detail-list { padding-top: 8px; }
@@ -286,7 +287,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .list-workspace .asset-owner-cell { width: 9em; max-width: 100%; }
 .ip-range-dialog { width: min(760px, calc(100vw - 32px)); }
 .ip-range-dialog > .hint { margin-bottom: 14px; }
-.ip-range-list { display: grid; max-height: 240px; overflow: auto; border-top: 1px solid var(--line); }
+.ip-range-list { display: grid; max-height: 270px; overflow: auto; border-top: 1px solid var(--line); }
 .ip-range-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--line); }
 .ip-range-row > div { display: grid; min-width: 0; gap: 2px; }
 .ip-range-row code, .ip-range-row .muted { overflow-wrap: anywhere; font-size: 12px; }

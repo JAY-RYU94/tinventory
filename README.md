@@ -332,6 +332,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - 한 서버에 여러 판정이 걸리면 위에 있는 것 하나로 한 번만 센다. 목록은 할 일이 남은 위의 셋을 먼저 보여 준다.
 - **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. 판정에 적지 않은 버전은 자동 판정을 따른다.
 - Rocky Linux 의 공지에는 같은 버전의 AlmaLinux 보다 CVE 가 적게 적혀 있다(실시간 커널 `kernel-rt` 는 425건과 1,576건). 두 배포판의 수를 견주지 않는다.
+- Ubuntu 는 CVE 마다의 기록으로 판정한다. 여러 CVE 를 묶어 적는 보안 공지(USN)와는 1~2% 가 다르다. 공지는 다른 릴리스의 CVE 까지 함께 적기 때문이다.
 - Windows 는 CPU 구조를 수집하지 않으므로, 모든 구조가 영향받는 취약점만 "영향 확인"이 된다.
 - 예전 버전의 DB 를 이어 쓰면 옛 자동 판정은 지워지고 다음 동기화 뒤에 다시 생긴다. 관리자의 판정은 남는다.
 
@@ -390,14 +391,14 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 웹 **자산** 탭에서 자산번호·구분(물리/VM)·시리얼·호스트명·도메인·관리 IP·상위 물리 호스트(VM 이 올라간 장비)·정/부 담당자·비고를 입력한다(쓰기는 관리자 토큰). 담당자는 계정에 연결하지 않는 문자열(각 128자 이하)이며, 사용자 계정이 없는 외부 담당자도 기록할 수 있다. 에이전트 재수집은 이 값을 변경하지 않는다.
 **자산 대장이 없어도 에이전트가 수집한 값은 모든 목록에 그대로 보인다** — 자산이 없으면 자산번호만 "미등록"이고 구분·도메인은 감지 값이다.
 
-- **연결**: 대장과 수집 호스트는 읽을 때마다 자동 계산해 잇는다(저장하지 않아 어긋난 연결이 남지 않는다). 우선순위 **명시 지정 > 시리얼 > 호스트명 > IP**. **모호하면 연결하지 않는다**(클론된 VM 의 같은 시리얼, 같은 짧은 이름 등) — 잘못 묶는 것보다 '미수집'으로 남는 편이 안전하다. IP 는 다른 서버가 이어받을 수 있어서, 시리얼이나 호스트명이 양쪽에 있는데 서로 다르거나 여러 서버가 함께 쓰는 IP 이면 근거로 쓰지 않는다. 자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정한다. 지정한 호스트를 지워도 자산과 지정은 남고, 다시 수집되면 이어진다.
+- **연결**: 대장과 수집 호스트는 읽을 때마다 자동 계산해 잇는다(저장하지 않아 어긋난 연결이 남지 않는다). 우선순위 **명시 지정 > 시리얼 > 호스트명 > IP**. **모호하면 연결하지 않는다**(클론된 VM 의 같은 시리얼, 같은 짧은 이름 등) — 잘못 묶는 것보다 '미수집'으로 남는 편이 안전하다. IP 는 다른 서버가 이어받을 수 있어서, 시리얼이나 호스트명이 양쪽에 있는데 서로 다르거나 여러 서버가 함께 쓰는 IP 이면 근거로 쓰지 않는다. 그런 서버는 연결하지 않고 화면에 이름만 알려 준다. 자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정한다. 지정한 호스트를 지워도 자산과 지정은 남고, 다시 수집되면 이어진다.
 - **상태**: 연결됨 / **미수집**(대장에만 있음 — 에이전트가 없는 사각지대) / **자산 미등록**(수집됐지만 대장에 없음). 대장 값과 수집 값이 다르면 구분·시리얼·호스트명·IP **불일치** 배지.
 - **연계**: 호스트·커널·소프트웨어 상세·변경 이력·IP·포트 상세·개요 목록에 자산번호·구분 열이 붙고(CSV 포함), 호스트 상세에는 "장비·자산" 패널, 미등록 호스트에는 수집값으로 미리 채워 주는 "자산으로 등록" 버튼이 있다.
 - **담당자**: 정/부 각각 비워 둘 수 있고 한쪽만 지정해도 된다. 자산의 PUT 은 전체 교체이므로 필드를 생략하면 빈 값이 저장된다. 자산 목록 검색(`q`)과 CSV 에 두 담당자가 포함되고, 연결 호스트 상세 자산 정보에서도 표시된다.
-- **CSV 로 한꺼번에 고치기**: 자산 목록에서 내려받은 CSV 를 고쳐 그대로 올린다. 내려받은 값과 **달라진 칸만** 저장하고, 한 행이라도 문제가 있으면 전부 취소한다.
+- **CSV 로 한꺼번에 고치기**: 자산 목록에서 내려받은 CSV 를 고쳐 그대로 올린다. 저장하기 전에 행마다 무엇이 어떻게 바뀌는지 먼저 보여 준다. **달라진 칸만** 저장하고, 한 행이라도 문제가 있으면 전부 취소한다.
   - 파일에는 `asset_no` 와 바꿀 열만 있으면 된다. 있는 열의 빈 칸은 값을 비운다. `collected_` 로 시작하는 열과 `status`·`match_by`·`flags` 는 참고용이라 읽지 않는다.
   - `revision` 열을 남겨 두면, 내려받은 뒤에 다른 사람이 고친 자산을 덮어쓰지 않고 알려 준다.
-  - 한 번에 5,000행, 파일 8 MiB 까지다. 넘으면 나눠 올린다.
+  - 화면에서는 한 번에 5,000행, 파일 5 MiB 까지다. 넘으면 나눠 올린다.
   - 엑셀에서는 **CSV UTF-8(쉼표로 분리)** 로 저장한다. 0 으로 시작하거나 12자리가 넘는 숫자 자산번호는 엑셀이 바꿔 버려 가져오기가 거절된다. **데이터 → 텍스트/CSV** 로 열면서 그 열을 텍스트로 지정한다. 날짜처럼 보이는 값(`1/2`)은 엑셀이 바꿔도 알아낼 수 없다.
 - **수집되는 장비 정보**(수집기 `hardware`): 구분(물리/VM/컨테이너/알 수 없음)·하이퍼바이저·제조사·모델·시리얼·FQDN·도메인. Linux 는 DMI(`/sys/class/dmi/id`)·`systemd-detect-virt`(없으면 DMI 문자열·CPU 플래그·컨테이너 표식 파일), Windows 는 `Win32_ComputerSystem`·`Win32_BIOS`. **근거가 없으면 `unknown`** — 물리로 단정하지 않는다.
 - **시리얼(Linux)**: 커널이 `product_serial` 을 root 만 읽게 하므로 설치 스크립트(root)가 설치 때 한 번 읽어 `/etc/swinventory/dmi_serial`(`root:swinventory 0640`)에 저장하고, 비특권 에이전트는 그 파일을 읽는다. 읽을 파일은 `--dmi-serial-file` 로 지정할 수 있다. `To Be Filled By O.E.M.`·`0000…` 같은 자리표시자 값은 시리얼로 쓰지 않는다.
@@ -626,7 +627,8 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET, PUT | `/v1/software-products?q=&category=&page=` , `/v1/software-products/classification` | 분류 목록 / 분류 저장(관리자) |
+| GET | `/v1/software-products?q=&category=&page=` | 제품과 분류의 목록 |
+| GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(관리자) |
 | GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력 |
 | GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch,version}], purpose}` 로 신청. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
 | GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 요청자·관리자, 승인 결정은 로그인한 관리자만 |
@@ -664,7 +666,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 |---|---|---|
 | GET | `/v1/assets?kind=&status=&q=&format=csv` , `/v1/assets/summary` , `/v1/assets/{id}` | 목록과 연결된 서버 / 수 / 하나 |
 | POST, PUT, DELETE | `/v1/assets` , `/v1/assets/{id}` | 등록 / 전체 교체 / 삭제. 관리자 |
-| POST | `/v1/assets/import` | CSV 행을 자산번호 기준으로 추가·수정. `{mode: "upsert"\|"insert"\|"update", rows:[…]}`, 5,000행까지. 모든 행이 맞을 때만 반영. 관리자 |
+| POST | `/v1/assets/import` | CSV 행을 자산번호 기준으로 추가·수정. `{mode: "upsert"\|"insert"\|"update", rows:[…], dry_run}`, 5,000행까지. 모든 행이 맞을 때만 반영하고, `dry_run: true` 이면 저장하지 않고 무엇이 바뀌는지만 알려 준다. 관리자 |
 
 ### 설정·리포트·기록
 
