@@ -107,6 +107,17 @@ def test_a_replaced_run_stops_even_inside_a_job_that_handles_errors(repo, clock)
     assert runner.run(_Job(body), "a") is None and went_on == []
 
 
+def test_a_replaced_run_that_never_reports_progress_has_no_result(repo, clock):
+    """정리처럼 진행 상황을 알리지 않는 작업은 다 끝내고서야 다른 실행이 넘겨받은 것을 안다."""
+    runner = JobRunner(repo, clock, lease=timedelta(minutes=5))
+
+    def body(progress):
+        clock.advance(minutes=6)
+        return runner.run(_Job(), "b")
+
+    assert runner.run(_Job(body), "a") is None and _only(runner)["actor_name"] == "b"
+
+
 def test_status_does_not_show_the_execution_key(runner):
     runner.run(_Job(), "a")
     assert "owner" not in _only(runner)
