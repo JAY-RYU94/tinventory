@@ -223,8 +223,23 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     totals = overview(client)
     assert [totals[f"{status}_cve_count"] for status in ("confirmed", "needs_review", "pending")] == [numbers[status] for status in ("confirmed", "needs_review", "pending")]
     assert totals["pending_host_count"] == len(rules.waiting())
-    answered = {place for (place, *_), (findings, otherwise) in lookups.items() if findings or otherwise != "not_assessed"}
+    answered = {place for (place, *_), (_, otherwise) in lookups.items() if otherwise != "not_assessed"}
     assert totals["unassessed_host_count"] == sum(not {place_of[host_id, "dpkg"], place_of[host_id, "rpm"]} & answered for host_id in hosts)
+    unassessed = {tuple(product) for _, place, *product in rules.installed if rules.product(place, *product)[0] == "not_assessed"}
+    assert totals["unassessed_software_count"] == len(unassessed)
+    assert {row["source"]: row["software_count"] for row in totals["unassessed_sources"]} == Counter(source for source, *_ in unassessed)
+
+    # 취약점마다 서버와 제품
+    places = repo.vulnerable_places(cves, 100)
+    assert places.keys() == {cve_id for cve_id in cves if expected[cve_id]}
+    for cve_id, found in places.items():
+        urgent = {(host_id, source, name, version) for host_id, place, source, name, arch, version in rules.installed
+                  if cve_id in rules.linked(source, name, arch) and rules.one(cve_id, place, source, name, arch, version) == status_of[cve_id]}
+        assert found["hosts"] == sorted({host_id for host_id, *_ in urgent})
+        assert found["host_count"] == len(found["hosts"]) == everything[cve_id][f"{status_of[cve_id]}_host_count"]
+        products = Counter(tuple(product) for _, *product in urgent)
+        assert {(row["source"], row["name"], row["version"]): row["host_count"] for row in found["products"]} == products
+        assert found["product_count"] == len(products)
 
     # 상세
     for cve_id in cves:
@@ -395,16 +410,16 @@ def test_a_request_shows_the_urgent_vulnerabilities_first(client, admin, repo, i
     assert [row["cve_id"] for row in item["impact_cves"]] == [cves[1], cves[50], cves[0]]
 
 
-def test_a_system_with_a_judged_package_is_assessed(client, install, known, answers):
-    """소스 패키지를 몰라 '일치 없음'이라고 답하지 못하는 버전이라도, 걸린 것이 있으면 조회하는 배포판이다."""
-    install("h1", "Ubuntu:22.04:LTS", dpkg("linux-image", "5"))
-    install("h2", "Debian:12", dpkg("linux-image", "5"))
+def test_a_system_is_assessed_only_if_a_clean_answer_can_be_trusted(client, install, known, answers):
+    """지원이 끝난 배포판에도 오래된 공지는 걸린다. 그것만으로 판정한 서버로 세면 나머지가 안전해 보인다."""
+    install("h1", "Ubuntu:22.04:LTS", dpkg("openssl", "3"))
+    install("h2", "Debian:11", dpkg("openssl", "1"))
     known("CVE-2026-1000")
-    answers({("Ubuntu:22.04:LTS", "dpkg", "linux-image", "5"): ({"CVE-2026-1000": "needs_review"}, "not_assessed"),
-             ("Debian:12", "dpkg", "linux-image", "5"): ({}, "not_assessed")})
+    answers({("Ubuntu:22.04:LTS", "dpkg", "openssl", "3"): ({}, "no_observed_match"),
+             ("Debian:11", "dpkg", "openssl", "1"): ({"CVE-2026-1000": "confirmed"}, "not_assessed")})
     totals = overview(client)
     assert totals["unassessed_host_count"] == 1
-    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:12"].name, "os_version": "12", "host_count": 1}]
+    assert totals["unassessed_systems"] == [{"os_name": SYSTEMS["Debian:11"].name, "os_version": "11", "host_count": 1}]
 
 
 def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, service):
@@ -414,6 +429,21 @@ def test_systems_that_cannot_be_judged_are_listed_from_the_most_common(client, s
     totals = overview(client)
     assert (totals["unassessed_host_count"], len(totals["unassessed_systems"])) == (27, 20)
     assert [(row["os_name"], row["host_count"]) for row in totals["unassessed_systems"][:2]] == [("Corp Linux 24", 3), ("Corp Linux 00", 1)]
+
+
+def test_places_are_counted_before_they_are_cut(service, repo, known, answers):
+    """이름이 같은 서버도 따로 센다. 한 서버에 여러 아키텍처로 설치된 제품은 한 번만 센다."""
+    for n in range(12):
+        packages = [dpkg("openssl", "2"), dpkg("openssl", "2", "i386"), dpkg("curl", str(n))]
+        service.ingest(replace(make_snapshot(host_id=f"h{n}", hostname=f"web{n // 2}", packages=packages), os=SYSTEMS["Debian:12"]))
+    known("CVE-2026-1000", "CVE-2026-2000")
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "needs_review"}, "no_observed_match"),
+             **{("Debian:12", "dpkg", "curl", str(n)): ({"CVE-2026-1000": "needs_review"}, "no_observed_match") for n in range(12)}})
+    assert repo.vulnerable_places(["CVE-2026-1000", "CVE-2026-2000"], 3) == {"CVE-2026-1000": {
+        "host_count": 12, "hosts": ["web0", "web0", "web1"], "product_count": 13,
+        "products": [{"source": "dpkg", "name": "openssl", "version": "2", "host_count": 12}, {"source": "dpkg", "name": "curl", "version": "0", "host_count": 1},
+                     {"source": "dpkg", "name": "curl", "version": "1", "host_count": 1}]}}
+    assert repo.vulnerable_places([], 3) == {}
 
 
 def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, repo, install, known, answers):

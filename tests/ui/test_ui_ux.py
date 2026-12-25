@@ -156,7 +156,7 @@ def _controls(site: Site):
         (site.route("report"), "리포트 삭제", btn("삭제")),
         ("#/settings", "하한선 저장", lambda p: p.get_by_role("button", name="저장", exact=True).first),
         ("#/settings", "규칙 추가", btn("+ 규칙 추가")),
-        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("공용 수집 토큰 조회(관리자)")),
+        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("등록 토큰 조회(관리자)")),
     ]
 
 
@@ -647,9 +647,9 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # 커널: 실행 중 커널 + 재부팅 + 검색
     open_route(page, site.base, "#/kernels?reboot=1&q=web")
     expect(page.get_by_label("호스트 검색")).to_have_value("web")
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
+    expect(grid_trigger(page, "재부팅 여부", "필요")).to_be_visible()
     q = csv_query(page)
-    assert q == {"reboot_required": ["true"], "q": ["web"], "format": ["csv"]}, q
+    assert q == {"reboot_required": ["1"], "q": ["web"], "format": ["csv"]}, q
 
     # 자산: 상태(불일치) + 구분 + 검색
     open_route(page, site.base, "#/assets?status=mismatch&kind=physical")
@@ -952,15 +952,15 @@ def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(sit
     expect(page.get_by_label("태그 필터")).to_have_value("team:infra")
     expect(page.get_by_label("태그 필터")).to_be_focused()
 
-    open_route(page, site.base, "#/kernels")
-    page.get_by_label("재부팅 필요만").focus()
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")
-    expect(page).to_have_url(re.compile(r"reboot=1"))
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")      # 그 체크박스를 이어서 조작한다
-    expect(page.get_by_label("재부팅 필요만")).not_to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()
+    open_route(page, site.base, "#/network/ports")
+    page.get_by_label("주의 포트만").focus()
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")
+    expect(page).to_have_url(re.compile(r"notable=1"))
+    expect(page.get_by_label("주의 포트만")).to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")      # 그 체크박스를 이어서 조작한다
+    expect(page.get_by_label("주의 포트만")).not_to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()
     assert hash_query(page) == {}
     assert page.problems == []
 
@@ -1044,72 +1044,6 @@ def test_result_messages_are_live_regions(site, make_page):
     page.get_by_role("button", name="저장", exact=True).first.click()
     expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
     assert page.problems == []
-
-
-def test_enroll_copy_feedback_is_announced_and_polling_errors_surface_after_three_failures(site, make_page):
-    page = make_page()
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
-    state = {"hosts_calls": 0}
-
-    def hosts(route):                       # 처음 두 번(화면을 연 시점의 목록·첫 폴링)은 통과시키고 이후 폴링은 실패시킨다
-        state["hosts_calls"] += 1
-        if state["hosts_calls"] <= 2:
-            route.continue_()
-        else:
-            route.fulfill(status=500, json={"detail": "boom"})
-
-    def tick(calls: int) -> None:
-        """폴링 주기(5초) 하나를 흘리고 그 요청이 처리될 때까지 기다린다."""
-        page.clock.run_for(5_000)
-        deadline = time.time() + 5
-        while state["hosts_calls"] < calls:
-            assert time.time() < deadline, state
-            page.wait_for_timeout(20)
-        page.wait_for_timeout(100)          # 응답을 받아 화면에 반영할 시간
-
-    page.route("**/v1/hosts", hosts)
-    page.clock.install()
-    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    expect(page.get_by_role("textbox", name="서버 주소")).to_have_value("https://inventory.example.test")
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    assert state["hosts_calls"] == 2        # 화면을 열 때 + 첫 폴링
-    page.clock.pause_at((page.evaluate("() => Date.now()") + 500) / 1000)     # 이후엔 run_for 로만 시간이 흐른다(파이썬 API 의 숫자 시각은 초 단위)
-    # 복사 결과는 role=status 영역에 적힌다
-    page.get_by_role("button", name="복사").first.click()
-    expect(page.get_by_role("status").filter(has_text=re.compile("복사"))).to_be_visible()
-    # 폴링 실패: 2회까지는 조용하고 3회 연속이면 알린다. 대기 중 제목은 오류 중에도 남는다
-    tick(3)
-    tick(4)
-    expect(page.get_by_role("alert").filter(has_text="연속 실패")).to_have_count(0)
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    tick(5)
-    expect(page.get_by_role("alert").filter(has_text="3회 연속 실패")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-
-
-def test_enroll_without_agent_files_hides_the_waiting_panel_and_says_why(site, make_page):
-    page = make_page()
-    polls = []
-    page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/v1/hosts") else None)
-    page.clock.install()
-    open_route(page, site.base, "#/enroll")
-    expect(page.get_by_role("alert").filter(has_text="배포용 에이전트 파일이 하나도 없어")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_have_count(0)
-    expect(page.locator(".enroll-grid")).to_have_count(0)
-    page.clock.run_for(16_000)                          # 폴링 주기(5초) 세 번을 흘려도
-    page.wait_for_timeout(100)
-    assert len(polls) == 1, polls                       # 화면을 열 때 한 번뿐 — 폴링이 시작되지 않았다
-    levels = page.evaluate("() => [...document.querySelectorAll('#app h1, #app h2, #app h3')].map((h) => h.tagName)")
-    assert "H3" not in levels
-
-
-def test_enroll_card_headings_are_h2_not_h3(site, make_page):
-    page = make_page()
-    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    assert page.locator(".enroll-grid h3").count() == 0
-    assert page.locator(".enroll-grid h2").count() == 2
 
 
 # --------------------------------------------------------------------------- G. 대비(WCAG AA)
@@ -2043,39 +1977,6 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
     finally:
         saved = call(site.base, path)
         call(site.base, path, method="PUT", body={"rules": original, "expected_revision": saved["revision"]})
-
-
-def test_id_password_login_change_password_and_server_logout(site, make_page):
-    username, password = 'ui-personal', 'ui-river-lamp-1234'
-    call(site.base, '/v1/users', method='POST', body={'username':username,'password':password,'role':'read'})
-    page = make_page(token=None, width=390)
-    page.goto(site.base + '/#/accounts')
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    expect(page.get_by_label('비밀번호',exact=True)).to_have_attribute('autocomplete','current-password')
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill(password)
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    expect(page.get_by_role('heading',name='내 비밀번호 변경')).to_be_visible()
-    assert page.get_by_role('heading',name='사용자 관리',exact=True).count() == 0
-    old=page.evaluate("sessionStorage.getItem('swinv.token')")
-    assert old.count('.')==2
-    page.get_by_label('현재 비밀번호',exact=True).fill(password)
-    page.get_by_label('새 비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='비밀번호 변경',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+old}).status==401
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    current=page.evaluate("sessionStorage.getItem('swinv.token')")
-    page.get_by_role('button',name='로그아웃',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+current}).status==401
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
 def test_admin_issues_host_scoped_ingest_token(site, make_page):

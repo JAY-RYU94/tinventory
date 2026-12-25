@@ -14,8 +14,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def write_report(prompt: str) -> str:
     facts = re.search(r"<inventory_facts>\n(.*)\n</inventory_facts>", prompt, re.S)
-    if not facts:
-        return "OK"   # 연결 시험
     items = json.loads(facts.group(1))["action_items"]
     lines = ["## 1. 핵심 요약", f"조치가 필요한 항목은 {', '.join(item['title'] for item in items)}입니다.", "", "## 2. 조치 권고"]
     for number, item in enumerate(items, 1):
@@ -41,8 +39,8 @@ class _Handler(BaseHTTPRequestHandler):
         key_ok = self.server.authorization in (None, self.headers.get("Authorization"))
         header_ok = not self.server.header or self.headers.get(self.server.header) == self.server.header_value
         print(f"POST {self.path} model={body['model']} key_ok={key_ok} custom_header_ok={header_ok}", flush=True)
-        payload = json.dumps({"choices": [{"message": {"content": write_report(body["messages"][-1]["content"])}}], "model": body["model"],
-                              "usage": {"prompt_tokens": 100, "completion_tokens": 50}}).encode()
+        answer = {"message": {"content": write_report(body["messages"][-1]["content"])}, "finish_reason": "stop"}
+        payload = json.dumps({"choices": [answer], "model": body["model"], "usage": {"prompt_tokens": 100, "completion_tokens": 50}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))

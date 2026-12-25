@@ -33,11 +33,11 @@ _WRONG_CODE = ("코드가 올바르지 않거나 이미 쓴 코드입니다. 인
                "계속 틀리면 휴대전화의 시각이 맞는지 확인하세요.")
 
 
-class WrongAnswer(HTTPException):
+class WrongAnswer(CodedError):
     """본인 확인에 틀렸다. _confirmed 안에서만 던진다. 횟수를 센 뒤에 알린다."""
 
-    def __init__(self, detail: str):
-        super().__init__(400, detail)
+    def __init__(self, code: str, detail: str):
+        super().__init__(400, code, detail)
 
 
 class OwnAccount(AccountPart):
@@ -183,7 +183,7 @@ class OwnAccount(AccountPart):
             user = self._confirming(token)  # 계산하는 동안 로그인이 끝났거나 다른 시도가 한도를 채웠을 수 있다
             try:
                 if not correct:
-                    raise WrongAnswer("현재 비밀번호가 올바르지 않습니다.")
+                    raise WrongAnswer("password_invalid", "현재 비밀번호가 올바르지 않습니다.")
                 yield user
                 return
             except WrongAnswer as exc:
@@ -193,7 +193,7 @@ class OwnAccount(AccountPart):
 
     def _confirm_code(self, user: dict[str, Any], code: str) -> None:
         if self.mfa.spend(user, code) is None:
-            raise WrongAnswer(_WRONG_CODE)
+            raise WrongAnswer("mfa_invalid", _WRONG_CODE)
 
     def change_password(self, token: str, current: str, new: str, origin: Origin, record: Recorder) -> dict[str, Any]:
         """본인이 바꾼다. 이미 나간 로그인과 토큰은 모두 무효가 되므로 이어서 쓸 새 로그인을 돌려준다."""

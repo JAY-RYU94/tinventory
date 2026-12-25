@@ -17,7 +17,7 @@ ING, RD, AD = ({"Authorization": f"Bearer {token}"} for token in ("ing", "rd", "
 @pytest.mark.parametrize("name", [
     "docker0", "docker_gwbridge", "br-1a2b3c4d5e6f", "virbr0", "virbr12", "lxcbr0", "lxdbr0", "incusbr0", "podman0", "nerdctl0", "cni0", "cni-podman0", "cbr0",
     "flannel.1", "flannel-v6.1", "flannel-wg", "cilium_host", "cilium_net", "vxlan.calico", "vxlan-v6.calico", "wireguard.cali", "tunl0",
-    "kube-ipvs0", "kube-bridge", "kube-dummy-if", "weave", "antrea-gw0", "vboxnet0", "vmnet8",
+    "kube-ipvs0", "kube-bridge", "kube-dummy-if", "weave", "antrea-gw0", "ovn-k8s-mp0", "ovn0", "nodelocaldns", "pod-id-link0", "vboxnet0", "vmnet8",
     "vEthernet (nat)", "vEthernet (Default Switch)", "vEthernet (기본 스위치)", "vEthernet (WSL)", "vEthernet (WSL (Hyper-V firewall))",
     "VMware Network Adapter VMnet8", "VirtualBox Host-Only Network", "VirtualBox Host-Only Ethernet Adapter #2",
 ])

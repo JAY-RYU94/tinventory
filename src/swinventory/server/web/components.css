@@ -54,6 +54,8 @@ a.badge:hover { text-decoration: underline; }
 .error { border-left-color: var(--err); color: var(--err); }
 .notice { border-left-color: var(--muted); }
 .notice a { color: inherit; font-weight: 600; }
+.notice > div + button { margin-top: 8px; }
+dl.kv + .toolbar { margin: 12px 0 0; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 dl.kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 dl.kv dt { color: var(--muted); }
@@ -149,11 +151,22 @@ details > summary { margin: 12px 0 6px; color: var(--muted); cursor: pointer; }
 .tab.active { border-bottom: 2px solid var(--accent); background: transparent; color: var(--text); font-weight: 600; }
 .enroll-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .enroll-grid .panel h2 { margin: 0 0 6px; font-size: 15px; }
+.enroll-guide { margin-bottom: 14px; }
+.enroll-guide :is(ol, ul), .placeholders ul { margin: 0; padding-inline-start: 20px; }
+.enroll-guide li + li { margin-top: 6px; }
+.enroll-guide pre.cmd { margin: 6px 0; }
+pre.cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.enroll-grid pre.cmd { max-height: 15em; margin: 10px 0 6px; }
+pre.cmd mark { padding: 0 2px; border-radius: 3px; background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.placeholders { margin-bottom: 10px; }
 .pulse { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--ok); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
 td.nowrap, .nobreak { white-space: nowrap; }
 td.asset, td.os { min-width: 11em; }
+/* 긴 IPv6 나 이미지 이름이 변경 내용을 표 밖으로 밀어내지 않게 한다 */
+td.event-subject { min-width: 11em; overflow-wrap: anywhere; }
+td.event-change { min-width: 18em; overflow-wrap: anywhere; }
 .kernel-platform { display: inline-flex; min-width: 4.6em; justify-content: center; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 600; }
 .kernel-platform.is-windows { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--accent); }
 .kernel-platform.is-linux { background: var(--toolbar-bg); color: var(--text); }
@@ -174,8 +187,13 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .token-login { margin-top: 20px; }
 .token-login > summary { padding: 10px 0; cursor: pointer; }
 .token-login form { margin-top: 10px; }
-.personal-form { margin-top: 14px; }
-.section-hint { margin-bottom: 14px; }
+.my-account > .panel { margin-bottom: 16px; }
+.my-account .form, .my-account .hint + button { margin-top: 12px; }
+.mfa-step > p, .mfa-step > .check { margin: 12px 0; }
+.mfa-step .check { display: flex; align-items: baseline; gap: 8px; }
+.qr-code { display: block; width: min(100%, 228px); }
+.recovery-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px 16px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--toolbar-bg); list-style: none; }
+.recovery-codes li { white-space: nowrap; }
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .row-actions button, .button-link { white-space: nowrap; }
 .button-link { display: inline-flex; min-height: 34px; align-items: center; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); text-decoration: none; }
@@ -195,9 +213,12 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary { padding: 8px 0; cursor: pointer; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
+.feed-run { margin: 10px 0 8px; }
 .feed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
-.feed-status { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
-.feed-status > span { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status { display: grid; grid-template-columns: auto 1fr; align-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
+.feed-status > span:not(.badge), .feed-status > progress { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status > .badge { justify-self: start; }
+.feed-status > progress { width: 100%; accent-color: var(--accent); }
 .kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }

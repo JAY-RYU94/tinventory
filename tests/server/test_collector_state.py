@@ -1,9 +1,12 @@
 """수집기별 상태: 꺼진 수집기의 값은 현재 상태에서 빼고, 오래 성공하지 못한 수집기와 판정하지 못한 값을 '정상'과 구분한다."""
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer
 from tests.server.conftest import ctr, dpkg, hw, iface, k8s, make_snapshot, port
 
@@ -160,6 +163,32 @@ def test_freshness_tells_disabled_failed_and_outdated_collectors_apart(client, c
     assert rows["containers"]["last_success_at"] == rows["software.dpkg"]["last_success_at"], "언제까지 모았는지는 남는다"
     collect(**EVERYTHING)
     assert {(row["state"], row["stale"]) for row in freshness(client).values()} == {("ok", False)}
+
+
+def test_asking_about_every_host_at_once_gives_what_their_screens_show(client, collect, repo, clock):
+    """값이 없는 서버와 오래된 값이 섞인 서버를 한 번에 찾는다. 상세 화면을 하나씩 열어 본 것과 같아야 한다."""
+    collect(host_id="gone", **EVERYTHING)
+    collect(host_id="failing", **EVERYTHING)
+    collect(host_id="turned_off", **EVERYTHING)
+    for _ in range(4):
+        collect(host_id="fine", **EVERYTHING)
+        collect(host_id="failing", collected=["os", "kernel", "software.dpkg", "network.interfaces"], errors={"network.ports": "읽지 못함"})
+        collect(host_id="turned_off", collected=["os", "kernel"], disabled=["network.interfaces", "software.dpkg", "software.project_dependencies"])
+        collect(host_id="never", collected=["os", "kernel", "network.interfaces"], errors={"network.ports": "읽지 못함"})
+    screens = {host["host_id"]: get(client, f"/v1/hosts/{host['host_id']}") for host in get(client, "/v1/hosts")}
+
+    def without(collectors):
+        return {host_id for host_id, screen in screens.items() if not any(
+            row["source"].startswith(collectors) and row["state"] != "disabled" and row["last_success_at"] for row in screen["source_freshness"])}
+
+    found = {collectors: repo.hosts_without(collectors) for collectors in ("software.", "network.interfaces", "network.ports")}
+    assert found == {collectors: without(collectors) for collectors in found} == {
+        "software.": {"turned_off", "never"}, "network.interfaces": {"turned_off"}, "network.ports": {"never"}}
+    outdated = [(row["host_id"], row["source"], row["last_success_at"]) for row in repo.outdated_sources(normalize_ts(clock() - timedelta(hours=3)))]
+    assert outdated == [(host_id, row["source"], row["last_success_at"]) for host_id, screen in sorted(screens.items()) if not screen["host"]["stale"]
+                        for row in screen["source_freshness"] if row["stale"]]
+    assert [host_id for host_id, source, _ in outdated if source == "network.ports"] == ["failing", "turned_off"]
+    assert screens["gone"]["host"]["stale"] and all(row["stale"] for row in screens["gone"]["source_freshness"]), "수집이 끊긴 서버는 따로 센다"
 
 
 # --- 재부팅 판정 불가 ---

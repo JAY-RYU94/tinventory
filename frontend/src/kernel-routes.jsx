@@ -1,18 +1,17 @@
-import { assetCols, hostColumn, tagsView } from "./cells";
+import { assetCols, complianceState, hostColumn, rebootOrder, rebootState, ruleName, tagsView } from "./cells";
 import { InventoryList } from "./inventory-list";
-import { badge } from "./labels";
 import { normTags, TagFilter, tagList } from "./list-controls";
 import { parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
 import { KernelDistribution } from "./overview";
 import { api, download } from "./session";
-import { collator, GridSelect, GridToggle } from "./ui-table";
+import { collator, GridSelect } from "./ui-table";
 
 export async function viewKernels(_, q) {
   const st = { reboot: q.get("reboot") || "", running: q.get("running") || "", compliant: q.get("compliant") || "",
     platform: q.get("platform") || "", distribution: q.get("distribution") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
   const params = (query = st.q) => {
     const p = new URLSearchParams();
-    if (st.reboot) p.set("reboot_required", "true");
+    if (st.reboot) p.set("reboot_required", st.reboot);
     if (st.running) p.set("running", st.running);
     if (st.compliant) p.set("compliant", st.compliant);
     if (st.platform) p.set("platform", st.platform);
@@ -52,8 +51,9 @@ export async function viewKernels(_, q) {
     { title: "실행 중 커널", mono: true, sort: (r) => r.running, render: (r) => r.running },
     { title: "설치된 최신 커널", mono: true, sort: (r) => r.latest_installed, render: (r) => r.latest_installed },
     { title: "하한선", mono: true, sort: (r) => r.min_kernel, render: (r) => r.min_kernel || "-" },
-    { title: "준수", sort: (r) => (r.compliant === null ? null : Number(r.compliant)), render: (r) => (r.compliant === null ? "" : r.compliant ? badge("준수", "ok") : badge("미달", "err")) },
-    { title: "재부팅", desc: true, sort: (r) => Number(!!r.reboot_required), render: (r) => (r.reboot_required ? badge("재부팅 필요", "warn") : badge("최신", "ok")) },
+    { title: "적용 기준", mono: true, sort: (r) => r.kernel_rule, render: (r) => ruleName(r.kernel_rule) || "-" },
+    { title: "준수", sort: (r) => (r.compliant === null ? null : Number(r.compliant)), render: (r) => complianceState(r.compliant, r.kernel_rule, r.os_family) },
+    { title: "재부팅", desc: true, sort: (r) => rebootOrder(r.reboot_required), render: (r) => rebootState(r.reboot_required) },
     { title: "태그", render: (r) => tagsView(r.tags) },
   ];
   return <InventoryList icon="kernels" title="커널 버전" sectionTitle="호스트별 커널" initialQuery={st.q} initialRows={first} columns={columns}
@@ -74,8 +74,9 @@ export async function viewKernels(_, q) {
       <GridSelect label="실행 중 커널" value={st.running} onChange={(running) => apply({ running })}
         options={[["", "모든 커널"], ...dist.map((kernel) => [kernel.version, `${kernel.version} (${kernel.host_count})`])]} />
       <GridSelect label="하한선" ariaLabel="하한선 준수 여부" value={st.compliant} onChange={(compliant) => apply({ compliant })}
-        options={[["", "전체"], ["false", "하한선 미달만", !hasPolicy], ["true", "하한선 준수만", !hasPolicy]]} />
-      <GridToggle label="재부팅 필요만" checked={!!st.reboot} onChange={(value) => apply({ reboot: value ? "1" : "" })} />
+        options={[["", "전체"], ["false", "하한선 미달만", !hasPolicy], ["true", "하한선 준수만", !hasPolicy], ["unknown", "판정하지 않은 호스트만", !hasPolicy]]} />
+      <GridSelect label="재부팅" ariaLabel="재부팅 여부" value={st.reboot} onChange={(reboot) => apply({ reboot })}
+        options={[["", "전체"], ["1", "필요"], ["0", "필요 없음"], ["unknown", "확인하지 못함"]]} />
       <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
       {!hasPolicy && <span className="muted">하한선이 설정되지 않았습니다 — <a href="#/settings">설정에서 지정</a></span>}
     </>} />;

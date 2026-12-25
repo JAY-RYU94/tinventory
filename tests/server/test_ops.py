@@ -1,13 +1,18 @@
 """운영 안전장치: 헬스체크·본문 상한·CSV·태그 필터·호스트 삭제·보존 정리·동시성 충돌."""
 import csv
 import io
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.app import WEB_DIR, ApiSettings, create_app
 from swinventory.server.repo.base import ConflictError
 from swinventory.server.timeutil import normalize_ts
 from tests.server.conftest import T0, dpkg, make_snapshot
@@ -39,6 +44,36 @@ def test_healthz_is_unauthenticated_and_checks_db(client, repo, monkeypatch):
     monkeypatch.setattr(repo, "ping", lambda: (_ for _ in ()).throw(RuntimeError("db down")))
     r = client.get("/healthz")
     assert r.status_code == 503 and "db down" not in r.text  # 내부 오류 내용은 노출하지 않는다
+
+
+@pytest.fixture
+def busy(file_repo, clock):
+    """남은 DB 연결도 작업 스레드도 없는 서버. 연결을 쥐지 못한 요청은 차례를 기다린다."""
+    released, holding = threading.Event(), threading.Semaphore(0)
+
+    def slow() -> None:
+        with file_repo._engine.connect():
+            holding.release()
+            released.wait(6)
+
+    app = create_app(file_repo, ApiSettings(read_tokens=("rd",)), clock=clock)
+    app.router.routes.insert(0, APIRoute("/slow", slow))  # 화면을 주는 "/" 마운트보다 앞에 둔다
+    with TestClient(app) as client, ThreadPoolExecutor(60) as pool:
+        for _ in range(60):  # 연결 15개와 작업 스레드 40개보다 많다
+            pool.submit(client.get, "/slow")
+        for _ in range(15):
+            assert holding.acquire(timeout=10)
+        try:
+            yield client
+        finally:
+            released.set()
+
+
+def test_healthz_answers_while_requests_hold_every_connection_and_thread(busy):
+    """바쁜 서버를 죽은 서버로 알면 오케스트레이터가 재시작해 처리하던 요청까지 버린다."""
+    started = time.monotonic()
+    assert busy.get("/healthz").json() == {"status": "ok"}
+    assert time.monotonic() - started < 5
 
 
 # --- 본문 크기 상한 -------------------------------------------------------
@@ -238,7 +273,7 @@ def test_concurrent_identical_ingest_converges_without_errors(repo, clock):
 
         def worker(host_id=host_id, barrier=barrier):
             try:
-                repo.ping()  # 풀 연결을 미리 확보
+                repo.list_hosts()  # 연결을 미리 맺는다
                 barrier.wait()
                 statuses[host_id].append(service.ingest(make_snapshot(
                     host_id=host_id, packages=[dpkg("bash", "5.1"), dpkg("vim", "9")])).status)
@@ -265,6 +300,14 @@ def test_ui_is_served_without_auth_and_api_still_wins(client):
     assert client.get("/v1/hosts").status_code == 401             # 데이터 API 는 여전히 인증 필요
 
 
+def test_screen_files_carry_no_version_kept_by_hand():
+    """새 파일을 쓰게 하는 것은 no-cache 다. 손으로 올리는 ?v= 는 잊기 쉽고, 잊으면 브라우저가 옛 화면을 계속 실행했다."""
+    addresses = {str(file.relative_to(WEB_DIR)): re.findall(r"""(?:href|src)="([^"]*)"|url\(["']?([^"')]*)""", file.read_text(encoding="utf-8"))
+                 for file in [*WEB_DIR.glob("*.html"), *WEB_DIR.glob("*.css")]}
+    assert addresses["index.html"] and addresses["style.css"]
+    assert [(file, found) for file, pairs in addresses.items() for pair in pairs for found in pair if "?" in found] == []
+
+
 def test_security_headers(client):
     r = client.get("/")
     csp = r.headers["content-security-policy"]
@@ -276,8 +319,6 @@ def test_security_headers(client):
 
 def test_ui_source_never_uses_innerhtml(client):
     """신뢰할 수 없는 호스트·패키지 텍스트는 어느 화면 모듈에서도 HTML sink 로 렌더링하지 않는다."""
-    import re
-
     html = client.get("/").text
     scripts = re.findall(r"<script\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html, flags=re.I)
     assert scripts

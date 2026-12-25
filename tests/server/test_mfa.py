@@ -349,6 +349,20 @@ def test_changing_the_password_gives_no_more_codes_to_try(client, clock, alice):
     assert [disable(client, renewed, phone.wrong(), new).status_code for _ in range(2)] == [400, 429]
 
 
+def test_the_answer_says_which_of_the_two_was_wrong(client, clock, alice):
+    """비밀번호와 코드를 함께 받는 화면이 문구를 견주지 않고 고칠 칸을 고른다."""
+    headers = session(client, "alice")
+    assert outcome(set_up(client, headers, "wrong-password")) == (400, "password_invalid")
+    phone = Phone(set_up(client, headers).json()["secret"], clock)
+    assert outcome(enable(client, headers, phone.wrong())) == (400, "mfa_invalid")
+    assert enable(client, headers, phone.code()).status_code == 200
+    clock.advance(minutes=5)
+    assert outcome(disable(client, headers, phone.code(), password="wrong-password")) == (400, "password_invalid")
+    assert outcome(disable(client, headers, phone.wrong())) == (400, "mfa_invalid")
+    changed = client.post("/v1/auth/password", headers=headers, json={"current_password": "wrong-password", "new_password": "another-long-password"})
+    assert outcome(changed) == (400, "password_invalid")
+
+
 def test_admin_resets_a_lost_device(client, clock, alice):
     create_user(client, "boss", "admin")
     boss, headers = session(client, "boss"), session(client, "alice")

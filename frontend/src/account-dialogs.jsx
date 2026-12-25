@@ -15,7 +15,7 @@ export function UserDialog({ user, initial, remember, submit, onClose, opener })
   }
   const canSubmit = !user || draft.role !== user.role || draft.active !== user.active || reset;
   return <ActionFormDialog title={user ? `${user.username} 계정 변경` : "사용자 추가"} opener={opener} onClose={onClose}
-    label={user ? "변경 적용" : "사용자 생성"} canSubmit={canSubmit} clearPasswordOnError
+    label={user ? "변경 적용" : "사용자 생성"} canSubmit={canSubmit}
     submit={async (data) => {
       const password = data.get("password");
       const changes = user ? {
@@ -23,8 +23,7 @@ export function UserDialog({ user, initial, remember, submit, onClose, opener })
         ...(user.active !== draft.active ? { active: draft.active } : {}),
         ...(password ? { password } : {}),
       } : { username: draft.username.trim(), role: draft.role, password };
-      try { await submit(changes); }
-      catch (error) { setReset(false); throw error; }
+      await submit(changes);
     }}>
     {!user && <FormField label="새 사용자 ID" hint="영문·숫자·점·밑줄·하이픈, 3~64자">
       <input type="text" autoComplete="off" required minLength={3} maxLength={64} value={draft.username}

@@ -80,10 +80,11 @@ def test_collect_over_https_with_token_file_and_spool(tmp_path):
     assert sent.json()["host_id"] == "mid-1"
 
 
-def test_server_down_spools_and_exits_zero_then_flush_delivers(tmp_path):
+def test_server_down_spools_and_exits_zero_then_flush_delivers(tmp_path, caplog):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t",
                        spool_path=str(tmp_path / "spool.db"))
     assert main(["collect", "--config", cfg], http=FakeHttpClient(503), **debian_env()) == 0
+    assert "스풀에 보관: 서버에서 오류가 났습니다 (HTTP 503" in caplog.text
     good = FakeHttpClient(200)
     assert main(["flush", "--config", cfg], http=good, **debian_env()) == 0
     assert len(good.requests) == 1
@@ -262,6 +263,17 @@ def test_json_dir_on_the_command_line_wins_over_the_configured_server(tmp_path):
     assert http.requests == [] and not (tmp_path / "spool.db").exists()
 
 
+@pytest.mark.parametrize("option", ["--config", "--server-url", "--json-dir", "--spool-path"])
+@pytest.mark.parametrize("empty", ["", " "])
+def test_an_empty_option_is_an_error(tmp_path, capsys, option, empty):
+    """비어 있는 셸 변수다. 정하지 않은 것으로 읽으면 --json-dir 를 주고도 설정에 있는 운영 서버로 보낸다."""
+    cfg = write_config(tmp_path, server_url="https://inv.example.com", token="t")
+    http = FakeHttpClient(200)
+    with pytest.raises(SystemExit) as done:
+        main(["collect", "--config", cfg, option, empty], http=http, **{**debian_env(), "env": {"XDG_STATE_HOME": str(tmp_path)}})
+    assert done.value.code == 2 and option in capsys.readouterr().err and http.requests == []
+
+
 def test_print_works_without_a_token(tmp_path, capsys):
     cfg = write_config(tmp_path, server_url="https://inv.example.com", token_file="/no/such/token")
     assert main(["print", "--config", cfg], **debian_env()) == 0
@@ -292,6 +304,13 @@ def test_run_loop_sleeps_between_iterations(tmp_path):
     rc = main(["run", "--interval", "600", "--max-runs", "3", "--json-dir", str(out)],
               sleep=sleeps.append, **debian_env())
     assert rc == 0 and sleeps == [600, 600] and len(list(out.iterdir())) == 3
+
+
+@pytest.mark.parametrize("interval", ["0", "-5", "604801", "nan", "inf", "soon"])
+def test_run_loop_refuses_an_interval_it_cannot_wait_for(tmp_path, capsys, interval):
+    with pytest.raises(SystemExit) as done:
+        main(["run", "--interval", interval, "--max-runs", "1", "--json-dir", str(tmp_path / "out")], **debian_env())
+    assert done.value.code == 2 and "--interval: 1 이상 604800" in capsys.readouterr().err and not (tmp_path / "out").exists()
 
 
 def test_run_loop_survives_a_failing_iteration(tmp_path):

@@ -130,6 +130,7 @@ input[type=search] { padding-inline: 12px; }
   --kernel-plot-height: 142px; --kernel-plot-top: 23px;
   display: grid; grid-template-columns: minmax(28px, max-content) minmax(0, 1fr); column-gap: 8px;
 }
+.list-workspace > .kernel-chart { margin-bottom: 16px; }
 .kernel-chart-axis { position: relative; padding-top: var(--kernel-plot-top); text-align: right; font-size: 11px; color: var(--muted); }
 .kernel-chart-axis > span { position: absolute; inset: 0 0 auto; }
 .kernel-chart-axis > div {
@@ -218,6 +219,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .login .token-login { border-top: 1px solid var(--line); }
 .login .token-login summary { margin-bottom: 0; }
 .login form > button { margin-top: 5px; }
+.login > .link { margin-top: 14px; }
 @media (min-width: 901px) and (max-width: 1150px) {
   :root { --lte-sidebar-width: 192px; }
 }

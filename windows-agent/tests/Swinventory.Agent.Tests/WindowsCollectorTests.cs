@@ -42,19 +42,31 @@ public class WindowsCollectorTests
         Assert.True(res.Ok);
         Assert.Equal(new[] { ("Git", "2.45.0", "x64"), ("Git", "2.45.0", "x86"), ("Legacy Tool", "1.0", "x86") },
             b.Packages.OrderBy(p => p.Name).ThenBy(p => p.Arch).Select(p => (p.Name, p.Version, p.Arch)));
-        Assert.All(b.Packages, p => Assert.Equal("win_registry", p.Source));
+        Assert.All(b.Packages, p => Assert.Equal(("win_registry", "application"), (p.Source, p.PackageType)));   // 서버는 이 종류로 승인 대상을 가린다
     }
 
     [Fact]
-    public void Registry_software_dedupes_identical_entries_and_handles_dword_flags_of_any_numeric_type()
+    public void Updates_are_recognized_by_either_their_type_or_their_key()
+    {
+        var u = WindowsKeys.Uninstall;
+        var reg = new FakeRegistry().Add(u, 64)
+            .Add(u + @"\{1}", 64, V(("DisplayName", "Update for Office"), ("ReleaseType", "UPDATE")))
+            .Add(u + @"\kb2999226", 64, V(("DisplayName", "Universal C Runtime")))
+            .Add(u + @"\KBTool", 64, V(("DisplayName", "KB Tool"), ("ReleaseType", "Release")));
+        Assert.Equal(new[] { "KB Tool" }, Run(new WinRegistrySoftware(reg)).Builder.Packages.Select(p => p.Name));
+    }
+
+    [Fact]
+    public void Registry_software_dedupes_identical_entries_but_keeps_every_version_and_handles_dword_flags_of_any_numeric_type()
     {
         var u = WindowsKeys.Uninstall;
         var reg = new FakeRegistry().Add(u, 64)
             .Add(u + @"\{1}", 64, V(("DisplayName", "Same"), ("DisplayVersion", "1")))
             .Add(u + @"\{2}", 64, V(("DisplayName", "Same"), ("DisplayVersion", "1")))
-            .Add(u + @"\{3}", 64, V(("DisplayName", "Sys"), ("SystemComponent", 1L)));      // long/int 어느 쪽이든
+            .Add(u + @"\{3}", 64, V(("DisplayName", "Same"), ("DisplayVersion", "2")))        // 나란히 설치된 다른 버전
+            .Add(u + @"\{4}", 64, V(("DisplayName", "Sys"), ("SystemComponent", 1L)));      // long/int 어느 쪽이든
         var (_, b) = Run(new WinRegistrySoftware(reg));
-        Assert.Equal(new[] { "Same" }, b.Packages.Select(p => p.Name));
+        Assert.Equal(new[] { ("Same", "1"), ("Same", "2") }, b.Packages.Select(p => (p.Name, p.Version)));
     }
 
     [Fact]
@@ -88,6 +100,19 @@ public class WindowsCollectorTests
     }
 
     [Fact]
+    public void Registry_text_ends_at_the_first_nul_like_regedit_shows_it()
+    {
+        // .NET 은 설치 프로그램이 NUL 뒤에 남긴 쓰레기까지 돌려준다. 서버는 NUL 만 지우므로 이름과 붙어 버린다
+        var u = WindowsKeys.Uninstall;
+        var reg = new FakeRegistry().Add(u, 64)
+            .Add(u + @"\{1}", 64, V(("DisplayName", "Tool \0garbage"), ("DisplayVersion", "1.0\0" + new string('x', 256))))
+            .Add(u + @"\{2}", 64, V(("DisplayName", "\0garbage")));                              // 이름이 없는 항목이다
+        var (res, b) = Run(new WinRegistrySoftware(reg));
+        Assert.Equal(new[] { ("Tool", "1.0") }, b.Packages.Select(p => (p.Name, p.Version)));
+        Assert.Null(res.Warning);
+    }
+
+    [Fact]
     public void Programs_that_cannot_be_read_at_all_are_a_failure_not_an_empty_list()
     {
         // 0건을 성공으로 알리면 서버는 프로그램이 모두 제거된 것으로 본다
@@ -109,8 +134,8 @@ public class WindowsCollectorTests
     {
         var (r1, b1) = Run(Hotfix(0, "{\"HotFixID\":\"KB5034441\",\"InstalledOn\":null}"));
         Assert.True(r1.Ok);
-        Assert.Equal(new[] { ("win_hotfix", "KB5034441") }, b1.Packages.Select(p => (p.Source, p.Name)));
-        var (_, b2) = Run(Hotfix(0, "[{\"HotFixID\":\"KB1\"},{\"HotFixID\":\"KB2\"},{\"HotFixID\":\"KB1\"}]"));
+        Assert.Equal(new[] { ("win_hotfix", "KB5034441", "os") }, b1.Packages.Select(p => (p.Source, p.Name, p.PackageType)));
+        var (_, b2) = Run(Hotfix(0, "[{\"HotFixID\":\"KB1\"},{\"HotFixID\":\"KB2\"},{\"HotFixID\":\" KB1 \"}]"));
         Assert.Equal(new[] { "KB1", "KB2" }, b2.Packages.Select(p => p.Name));
         var (r3, b3) = Run(Hotfix(0, "  \n"));
         Assert.True(r3.Ok);
@@ -121,6 +146,7 @@ public class WindowsCollectorTests
     public void Hotfix_failures_are_reported()
     {
         Assert.False(Run(Hotfix(1, "", "denied")).Result.Ok);
+        Assert.False(Run(Hotfix(1, "")).Result.Ok);                                          // 말없이 끝난 것도 핫픽스 0건이 아니다
         Assert.False(Run(Hotfix(0, "", "denied")).Result.Ok);
         Assert.False(Run(Hotfix(0, "not json")).Result.Ok);
         Assert.False(Run(new WinHotfixSoftware(new FakeCommandRunner())).Result.Ok);        // powershell 없음
@@ -231,6 +257,14 @@ public class WindowsCollectorTests
         Assert.Equal("1607", Run(new WinOs(reg2)).Builder.Os!.Version);
     }
 
+    [Fact]
+    public void Os_values_that_are_not_text_are_treated_as_missing()
+    {
+        var reg = new FakeRegistry().Add(WindowsKeys.CurrentVersion, 64,
+            V(("ProductName", new byte[] { 1, 2 }), ("DisplayVersion", new[] { "a", "b" }), ("ReleaseId", "2009"), ("CurrentBuildNumber", "19045")));
+        Assert.Equal(new OsInfo("windows", "Windows", "2009"), Run(new WinOs(reg)).Builder.Os);
+    }
+
     // --- 네트워크(관리형 API 의 Fake) ----------------------------------------------
 
     private static byte[] Mac(string s) => Convert.FromHexString(s.Replace(":", ""));
@@ -246,6 +280,8 @@ public class WindowsCollectorTests
                 new[] { A("10.1.2.3", 24), A("fe80::1", 64), A("2001:db8::9", 64) }),
             new ProbeInterface("Ethernet 2", "Ethernet", "Down", Mac("00:15:5D:0A:0B:0C"), new[] { A("169.254.1.1", 16) }),
             new ProbeInterface("isatap.{ABC}", "Tunnel", "Down", Array.Empty<byte>(), Array.Empty<ProbeAddress>()),     // 식별 정보 없음
+            new ProbeInterface("Teredo Tunneling Pseudo-Interface", "Tunnel", "Up", Convert.FromHexString("00000000000000E0"), Array.Empty<ProbeAddress>()),
+            new ProbeInterface("WAN Miniport (IP)", "Ppp", "Up", new byte[6], Array.Empty<ProbeAddress>()),
             new ProbeInterface("Wi-Fi", "Wireless80211", "NotPresent", Mac("AA-BB-CC-DD-EE-FF".Replace("-", ":")), Array.Empty<ProbeAddress>()),
             new ProbeInterface("OpenVPN", "Tunnel", "Unknown", Array.Empty<byte>(), new[] { A("10.8.0.2", 32) }),
         });
@@ -279,7 +315,9 @@ public class WindowsCollectorTests
         Assert.Equal(2, names.Distinct().Count());
         Assert.All(names, name => Assert.StartsWith("vEthernet (Broadcom NetXtreme E-Series Advanced", name));
         Assert.All(names, name => Assert.Equal(64, name.Length));
-        Assert.Equal(names, Names(ports));                     // 회차마다 이름이 달라지면 인터페이스가 바뀐 것으로 보인다
+        // 회차마다, 또는 Python 에이전트와 이름이 다르면 인터페이스가 바뀐 것으로 보인다
+        Assert.All(SharedVectors.Load("interface-vectors.json").GetProperty("windows").GetProperty("shortened").EnumerateObject(),
+            vector => Assert.Equal([vector.Value.GetString()!], Names(vector.Name)));
         Assert.Equal([new string('a', 64)], Names(new string('a', 64)));
     }
 
@@ -327,10 +365,13 @@ public class WindowsCollectorTests
         Add("Ethernet 3-lab-0002", nic, A("10.9.0.1", 24));
         Add("Ethernet 3-lab-main", nic);
         Add("Ethernet 3-0001", nic);
+        Add("Ethernet 3 lab-0004", nic);
+        Add("Ethernet 3-lab0005", nic);
         Add("Ethernet 4-lab-0003", nic);
         Add("L1", nat);
         Add("L1-2", nat);
-        Assert.Equal(["Ethernet 3", "Ethernet 3-0001", "Ethernet 3-lab-0001", "Ethernet 3-lab-0002", "Ethernet 3-lab-main", "Ethernet 4-lab-0003", "L1", "L1-2", "vEthernet (nat)"],
+        Assert.Equal(["Ethernet 3", "Ethernet 3 lab-0004", "Ethernet 3-0001", "Ethernet 3-lab-0001", "Ethernet 3-lab-0002", "Ethernet 3-lab-main", "Ethernet 3-lab0005",
+                "Ethernet 4-lab-0003", "L1", "L1-2", "vEthernet (nat)"],
             Run(new WinInterfaces(p)).Builder.Interfaces.Select(i => i.Name));
     }
 

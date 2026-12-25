@@ -4,10 +4,13 @@ export const EVENT_LABELS = {
   os_changed: ["OS 변경", "warn"], ip_added: ["IP 추가", "ok"], ip_removed: ["IP 제거", "err"],
   mac_changed: ["MAC 변경", "warn"], port_opened: ["포트 열림", "warn"], port_closed: ["포트 닫힘", ""],
   container_image_added: ["이미지 추가", "ok"], container_image_removed: ["이미지 제거", ""], container_image_changed: ["이미지 변경", "warn"],
+  hostname_changed: ["호스트명 변경", "warn"], identity_conflict: ["식별자 중복 의심", "err"],
+  collector_disabled: ["수집 꺼짐", ""], events_omitted: ["이력 생략", "warn"],
 };
 const EXPOSURE = { any: ["모든 인터페이스", "warn"], specific: ["특정 주소", "neutral"], loopback: ["로컬 전용", "ok"] };
 export const STATUS = { ok: ["정상", "ok"], error: ["수집 오류", "warn"], stale: ["수집 끊김", "err"] };
 export const STATUS_ORDER = { stale: 0, error: 1, ok: 2 }; // 정렬할 때 문제 있는 쪽이 먼저 오게
+const COLLECTOR_STATE = { ok: ["성공", "ok"], failed: ["실패", "err"], disabled: ["꺼짐·해당 없음", ""] };
 const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
 export const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
 export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
@@ -46,6 +49,7 @@ export const kindBadge = (r) => {
 export const flagBadges = (flags) => flags?.length > 0 && <>{" "}<span className="flag-badges" title="자산 대장 값과 수집된 값이 다릅니다">
   {flags.map((flag) => <span key={flag} className="badge warn">{FLAG_LABELS[flag] || flag}</span>)} 불일치</span></>;
 export const statusBadge = (host) => badge(...entryOf(STATUS, host.status));
+export const collectorState = (state) => badge(...entryOf(COLLECTOR_STATE, state));
 export const eventLabel = (type) => entryOf(EVENT_LABELS, type)[0];
 export const eventBadge = (type) => badge(...entryOf(EVENT_LABELS, type));
 export const assetStatusLabel = (status) => entryOf(ASSET_STATUS, status)[0];

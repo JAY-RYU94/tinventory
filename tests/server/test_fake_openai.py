@@ -39,10 +39,12 @@ def test_the_report_is_written_from_what_the_server_sends(repo, clock, fake, cap
                   "extra_headers": [{"name": "X-Gateway", "value": "gateway-secret"}], "auth_header": "X-Gateway"}
     assert client.put("/v1/settings/ai", json=connection, headers=ADMIN).status_code == 200
 
-    assert client.post("/v1/settings/ai/test", headers=ADMIN).json()["ok"] is True
+    connected = client.post("/v1/settings/ai/test", headers=ADMIN).json()
+    assert connected["ok"] is True and not connected.get("warning"), connected
     report = client.post("/v1/reports", headers=ADMIN)
 
     assert report.status_code == 200, report.text
+    assert report.json()["markdown"].startswith("## 1. 핵심 요약"), "완성된 답인데 끝까지 왔는지 확인하라는 안내가 붙었다"
     for expected in ("## 1. 핵심 요약", "## 2. 조치 권고", "최소 커널 버전 미달", "규모: 2 호스트", "`web01`, `web02`", "`tcp/6379`", "권고 조치: "):
         assert expected in report.json()["markdown"]
     log = capsys.readouterr().out

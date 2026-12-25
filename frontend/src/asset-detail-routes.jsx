@@ -1,12 +1,14 @@
 import { createRef } from "react";
 import { softwareAccess } from "./approval-actions";
-import { assetLink, assetOwnerDetails, assetOwnerValue, hostLink } from "./cells";
+import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, hostLink, interfaceName, interfaceState } from "./cells";
 import { CollectionGrid } from "./collection-grid";
+import { CollectionNotices, CollectorTable } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
-  assetStatusBadge, assetStatusLabel, eventBadge, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
+  assetStatusBadge, assetStatusLabel, exposureBadge, IMPACT_STATUS, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
+import { serverSortControl, sortFrom } from "./server-sort";
 import { api, errMsg, isAdmin } from "./session";
 import { timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
@@ -14,13 +16,14 @@ import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
 
 const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
   ["network", "네트워크"], ["history", "변경 이력"]];
+const historyColumns = eventColumns(false);
 
 // 탭을 오가도 각 탭의 검색 조건과 쪽이 남도록 모든 탭의 조건을 주소에 함께 싣는다.
 const tabParams = (tab, { back, software, cves, history }) => ({
   return: back, tab, software_q: software.q, software_category: software.category,
   software_approval: software.approval, software_impact: software.impact,
   asset_cve_q: cves.q, asset_cve_impact: cves.impact, asset_cve_page: cves.page > 1 ? cves.page : "",
-  history_page: history.page > 1 ? history.page : "",
+  history_sort: history.sort, history_direction: history.direction, history_page: history.page > 1 ? history.page : "",
 });
 
 export async function viewAssetDetail(id, q) {
@@ -35,7 +38,10 @@ export async function viewAssetDetail(id, q) {
       approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
     },
     cves: { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page: pageNumber(q, "asset_cve_page") },
-    history: { page: pageNumber(q, "history_page") },
+    history: {
+      ...sortFrom(new URLSearchParams({ sort: q.get("history_sort") || "", direction: q.get("history_direction") || "" }), historyColumns),
+      page: pageNumber(q, "history_page"),
+    },
   };
   const tabHref = (key) => hashOf(base, tabParams(key, state));
   const linkTo = (href) => ({ href: href(), onClick: (event) => { event.currentTarget.href = href(); } });
@@ -88,7 +94,6 @@ export async function viewAssetDetail(id, q) {
 
 function overviewTab(detail, hostDetail, hostError) {
   const asset = detail.asset;
-  const errors = Object.entries(hostDetail?.host.last_errors || {});
   return <section className="panel">
     <dl className="kv">
       <dt>자산번호</dt><dd>{asset.asset_no}</dd><dt>종류</dt><dd>{kindLabel(asset.kind)}</dd>
@@ -108,8 +113,7 @@ function overviewTab(detail, hostDetail, hostError) {
     </dl>
     {hostError ? <><div className="error" role="alert">호스트 세부 정보를 불러오지 못했습니다. 대장 정보는 표시했으며 호스트 조회 오류: {hostError.message}</div>
       <button type="button" onClick={reloadScreen}>호스트 정보 다시 시도</button>
-    </> : errors.length > 0 && <div className="notice"><strong>마지막 수집의 항목 오류</strong>
-      {errors.map(([source, error]) => <div key={source}>{source}: {error}</div>)}</div>}
+    </> : hostDetail && <CollectionNotices host={hostDetail.host} freshness={hostDetail.source_freshness} />}
   </section>;
 }
 
@@ -120,13 +124,6 @@ async function softwareTab(assetNo, hostDetail, base, state) {
   catch (err) { return <div className="error" role="alert">설치 소프트웨어 요약을 불러오지 못했습니다: {errMsg(err)}</div>; }
   const access = await softwareAccess(host.host_id, summary);
   const changed = (term, facets) => ({ ...state, software: { ...facets, q: term } });
-  const collectorColumns = [
-    { title: "수집기", render: (row) => row.source },
-    { title: "상태", render: (row) => <span className={`badge ${row.state === "ok" ? "ok" : "err"}`}>{row.state === "ok" ? "성공" : "실패"}</span> },
-    { title: "마지막 성공", render: (row) => timeEl(row.last_success_at) },
-    { title: "마지막 시도 / 오류", render: (row) => <>{timeEl(row.last_attempt_at)}
-      {row.last_error && <span className="error-text"> · {row.last_error}</span>}</> },
-  ];
   return <>
     <HostSoftware summary={summary} hostId={host.host_id} host={host.hostname} assetNo={assetNo} {...access}
       initialQuery={state.software.q} initialFilter="" searchRef={createRef()}
@@ -138,8 +135,7 @@ async function softwareTab(assetNo, hostDetail, base, state) {
       onPreapproved={reloadScreen} />
     <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다. 모든 설치 항목은 보안 조회에 포함됩니다.</p>
     <details className="asset-collection-details"><summary>소프트웨어 수집기 상태</summary>
-      <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={collectorColumns}
-        rows={(freshness || []).filter((row) => row.source.startsWith("software."))}
+      <CollectorTable rows={freshness.filter((row) => row.source.startsWith("software."))} warnings={host.warnings}
         emptyMessage="소프트웨어 수집기별 성공 시각이 아직 없습니다. 다음 정상 수집 후 표시됩니다." />
     </details>
   </>;
@@ -175,9 +171,9 @@ async function cvesTab(hostId, base, state) {
 
 function networkTab({ host, interfaces, ports }) {
   const interfaceColumns = [
-    { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => row.name },
+    { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
     { title: "MAC", mono: true, sort: (row) => row.mac, render: (row) => row.mac || "-" },
-    { title: "상태", sort: (row) => row.state, render: (row) => row.state },
+    { title: "상태", sort: (row) => row.state, render: (row) => interfaceState(row.state) },
     { title: "주소", mono: true, render: (row) => row.addresses.join(", ") || "전역 주소 없음" },
   ];
   const portColumns = [
@@ -195,16 +191,17 @@ function networkTab({ host, interfaces, ports }) {
 }
 
 async function historyTab(hostId, base, state) {
-  const { page } = state.history;
-  let result;
-  try { result = await api(`/v1/events?host=${enc(hostId)}&page=${page}&page_size=100`); }
+  const load = async ({ sort, direction, page }) => {
+    const params = new URLSearchParams({ host: hostId, page: String(page), page_size: "100", ...(sort && { sort, direction }) });
+    const { items, total } = await api(`/v1/events?${params}`);
+    return { rows: items, total };
+  };
+  let initialResult;
+  try { initialResult = await load(state.history); }
   catch (err) { return <div className="error" role="alert">이력 조회 실패: {err.message}</div>; }
-  const columns = [
-    { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
-    { title: "변경", render: (row) => eventBadge(row.event_type) }, { title: "대상", render: (row) => row.subject_key },
-    { title: "이전 / 이후", render: (row) => `${row.old_value || "-"} → ${row.new_value || "-"}` },
-  ];
   return <CollectionGrid frame={{ title: "호스트 변경 이력", icon: "events", as: "h2", countUnit: "건" }}
-    initial={{ page }} initialResult={{ rows: result.items, total: result.total }} pageSize={100} columns={columns}
+    initial={state.history} initialResult={initialResult} load={load} pageSize={100}
+    columns={historyColumns} sortControl={serverSortControl(historyColumns)}
+    replace={(criteria) => { state.history = criteria; replaceQuery(base, tabParams("history", state)); }}
     navigate={(history) => setQuery(base, tabParams("history", { ...state, history }))} emptyMessage="이 호스트의 변경 이력이 없습니다." />;
 }

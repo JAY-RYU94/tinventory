@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Annotated, Any, Callable, Iterator, Literal
+from datetime import timedelta
+from typing import Annotated, Any, Callable, Iterator, Literal, Sequence
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -19,6 +20,7 @@ from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.vulnerability import VulnerabilitySort
+from swinventory.server.scheduler import Schedule
 from swinventory.server.timeutil import normalize_ts
 
 ImpactFilter = Literal["affected", "all", Impact]
@@ -88,10 +90,11 @@ def _bearer(authorization: str | None) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner, feed_sync: Job,
+def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner, feed_sync: Job, schedules: Sequence[Schedule],
                  access: Access, clock: Callable) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read, admin = [Depends(access.read)], [Depends(access.admin)]
+    sync_every_hours = next((schedule.every // timedelta(hours=1) for schedule in schedules if schedule.job.name == feed_sync.name), None)
 
     def last_sync() -> dict[str, Any] | None:
         return next((row for row in jobs.status() if row["name"] == feed_sync.name), None)
@@ -122,8 +125,10 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
 
     @router.get("/vulnerability-feeds", dependencies=read)
     def feeds_status():
-        """피드별 마지막 결과(feeds)와 마지막 동기화 실행(job). 실행 중이면 job.detail.feeds 에 피드별 진행 상황이 있다."""
-        return {"feeds": repo.vulnerability_feed_status(), "job": last_sync()}
+        """피드별 마지막 결과(feeds)와 마지막 동기화 실행(job). 실행 중이면 job.detail.feeds 에 피드별 진행 상황이 있다.
+
+        sync_every_hours 는 자동 동기화의 간격이다. 꺼져 있으면 null 이다."""
+        return {"feeds": repo.vulnerability_feed_status(), "job": last_sync(), "sync_every_hours": sync_every_hours}
 
     @router.get("/vulnerability-products", dependencies=read)
     def vulnerability_products(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200)):

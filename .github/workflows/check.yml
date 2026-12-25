@@ -30,7 +30,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: python -m pip install --require-hashes -r requirements/build.txt -r requirements/dev.txt
       - run: python -m pip install --no-deps --no-build-isolation -e .
-      - run: python -m ruff check src scripts
+      - run: python -m ruff check src scripts tests
       - run: shellcheck -x -S warning scripts/*.sh deploy/agent/*.sh windows-agent/*.sh
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run check
