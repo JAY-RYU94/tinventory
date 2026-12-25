@@ -306,6 +306,10 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .approval-table .approval-due { width: 12%; }
 .approval-table .approval-number { width: 11%; white-space: nowrap; }
 .software-table { min-width: 980px; }
+/* 표가 가로로 스크롤될 때(980px) 붙박인 첫 열의 너비 */
+.software-grid { --pinned-width: 216px; }
+.software-grid:has(.software-select-column) { --pinned-width: 40px; }
+.vulnerability-grid { --pinned-width: 147px; }
 /* 이름 열은 너비를 정하지 않아 남는 폭을 쓴다. 너비의 합이 100% 가 되면 너비를 빠뜨린 열은 0 이 된다. */
 .software-table .software-select-column { width: 4%; }
 .software-table .software-version { width: 11%; }
