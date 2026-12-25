@@ -407,14 +407,18 @@ class Impacts:
         return any(self._conn.execute(stmt.limit(1)).first() for stmt in self._installed("host_id"))
 
     @cached_property
-    def _judged_products(self) -> set[_Product]:
-        """사람이 취약점 하나라도 판정한 제품."""
-        return {product for products in self._people().values() for product in products}
+    def _by_person(self) -> dict[_Product, set[str | None]]:
+        """사람이 취약점에 연결한 제품과 거기 내린 판정들. 문구만 고친 것은 None 이다."""
+        found: dict[_Product, set[str | None]] = defaultdict(set)
+        for products in self._people().values():
+            for product, person in products.items():
+                found[product].add(person.status)
+        return found
 
     def _waits(self, variant: _Variant) -> bool:
         """피드의 답을 기다리는 제품 버전인가. 취약점에 연결된 적이 없는 제품의 새 버전은 기다리는 것이 아니라 평가하지 않은 것으로 본다."""
         answer = self._known.of(variant)
-        return answer.otherwise == PENDING and bool(answer.checked_at or variant[:3] in self._judged_products or self._known.sets(variant[:2]))
+        return answer.otherwise == PENDING and bool(answer.checked_at or variant[:3] in self._by_person or self._known.sets(variant[:2]))
 
     def waiting_host_count(self) -> int:
         """재판정을 기다리는 제품 버전이 하나라도 설치된 서버 수."""
@@ -435,8 +439,8 @@ class Impacts:
     def unassessed_sources(self) -> list[dict[str, Any]]:
         """평가하지 않은 소프트웨어(제품 버전)를 출처별로 센다. 피드가 다루지 않거나, 조회를 끄거나 제외했거나, 아직 조회하지 않은 것이다."""
         def is_unassessed(variant: _Variant) -> bool:
-            answer = self._known.of(variant)
-            return (answer.finding_set is None and answer.otherwise != NO_MATCH and variant[:3] not in self._judged_products and not self._waits(variant))
+            answer, judged = self._known.of(variant), self._by_person.get(variant[:3], set()) - {None}
+            return answer.finding_set is None and answer.otherwise != NO_MATCH and not judged and not self._waits(variant)
 
         counts = Counter(source for source, *_ in {variant[:4] for variant in self._variants if is_unassessed(variant)})
         return [{"source": source, "software_count": number} for source, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]

@@ -166,7 +166,7 @@ def test_the_fake_server_does_not_wait_for_a_client_that_left():
         with socket.create_connection(server.server_address) as client:
             client.sendall(b"POST /v1/chat/completions HTTP/1.1\r\n")
             deadline = time.monotonic() + 10
-            while not (handlers := set(threading.enumerate()) - before) and time.monotonic() < deadline:
+            while not (handlers := {each for each in threading.enumerate() if each.is_alive()} - before) and time.monotonic() < deadline:
                 time.sleep(0.01)
         (handler,) = handlers
         handler.join(5)
