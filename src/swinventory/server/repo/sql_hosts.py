@@ -76,6 +76,11 @@ class SqlHostMethods(SqlMethods, HostRepository):
             out["snapshots"] = self._delete_older(S.snapshots.c.received_at, snapshots_before)
         return out
 
+    def received_between(self, since: str, until: str) -> bool:
+        received = S.snapshots.c.received_at
+        with self._conn() as c:
+            return bool(c.scalar(select(exists().where(received > since, received <= until))))
+
     def latest_report(self) -> int:
         with self._conn() as c:
             return c.execute(select(func.max(S.snapshots.c.id))).scalar() or 0
