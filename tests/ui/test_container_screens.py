@@ -161,6 +161,23 @@ def test_the_running_card_lists_only_the_running_ones(mixed, make_page):
     assert csv_query(page) == {"state": ["running"], "format": ["csv"]}
 
 
+def test_the_list_asks_only_for_the_containers_of_the_opened_server(mixed, make_page):
+    page, asked = make_page(token=RD), []
+    page.on("request", lambda request: asked.append(request.url.partition("/v1/")[2]) if "/v1/container" in request.url else None)
+    open_route(page, mixed.base, "#/containers/list?q=nginx&active=1", expand_inventory=False)
+    groups = page.locator("details.server-group")
+    expect(groups).to_have_count(5)
+    expect(page.locator(".grid-toolbar-count")).to_have_text("10개")
+    docker = groups.filter(has_text="docker01").locator("summary")
+    expect(docker).to_contain_text("3개")
+    expect(docker).to_contain_text("외 2종")
+    assert asked == ["container-hosts?active=1&q=nginx"]
+    docker.click()
+    expect(groups.filter(has_text="docker01").locator("tbody tr")).to_have_count(3)
+    assert asked[1:] == ["containers?active=1&host=d1&q=nginx"]
+    assert page.problems == []
+
+
 def test_one_node_with_an_unreadable_address_does_not_hide_the_clusters(mixed, make_page):
     page = make_page()
     open_route(page, mixed.base, "#/containers")

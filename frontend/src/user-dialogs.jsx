@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ActionFormDialog, CopyButton, FormField, useDraft } from "./form-controls";
-import { roleLabel } from "./labels";
+import { number, roleLabel } from "./labels";
 import { isAdminSession, session } from "./session";
 import { fmtClock, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
@@ -116,8 +116,8 @@ export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialo
       <p className="hint">요청 가능한 호스트를 지정합니다. 업무용 앱은 지정된 호스트에서 승인 요청할 수 있습니다.</p>
       <input type="search" aria-label="호스트 범위 검색" placeholder="호스트명·호스트 ID·자산번호·IP 검색"
         value={search} onChange={(event) => setSearch(event.target.value)} />
-      <p className="hint" role="status">선택 {selected.size.toLocaleString("ko-KR")}대{selected.size > MOST_IN_SCOPE && ` · ${MOST_IN_SCOPE.toLocaleString("ko-KR")}대까지 지정할 수 있습니다`}
-        {found.length > SHOWN && ` · ${found.length.toLocaleString("ko-KR")}대 중 ${SHOWN}대 표시. 검색어를 더 입력하세요.`}</p>
+      <p className="hint" role="status">선택 {number(selected.size)}대{selected.size > MOST_IN_SCOPE && ` · ${number(MOST_IN_SCOPE)}대까지 지정할 수 있습니다`}
+        {found.length > SHOWN && ` · ${number(found.length)}대 중 ${SHOWN}대 표시. 검색어를 더 입력하세요.`}</p>
       <div className="scope-list" role="group" aria-label="요청 가능 호스트">
         {!found.length && <div className="empty">조건에 맞는 호스트가 없습니다.</div>}
         {found.slice(0, SHOWN).map((host) => <label className="scope-row" key={host.host_id}>

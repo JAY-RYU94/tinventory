@@ -1,11 +1,12 @@
 """주소: 뜻하지 않은 값이 들어 있거나 화면을 그리지 못했을 때, 그리고 화면을 옮긴 뒤에도 주소가 보이는 화면과 맞는가."""
 from __future__ import annotations
 
+import re
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
 from tests.ui.browser import expect, fresh_url, open_and_stop_timers, open_route, settle
-from tests.ui.site import ADM
+from tests.ui.site import ADM, RD, call, sign_in
 
 BROKEN = "화면을 표시하지 못했습니다. 다시 시도해도 같으면 관리자에게 알려 주세요."
 
@@ -54,6 +55,46 @@ def test_an_unexpected_answer_leaves_the_menu_and_a_way_to_retry(site, make_page
     page.get_by_role("button", name="다시 시도").click()
     settle(page)
     expect(alert).to_have_count(0)
+
+
+FIXED = {"allowlist", "batches", "clusters", "edit", "expiring", "facts", "images", "list", "new", "ports", "refused", "unapproved"}
+REFUSED = re.compile("요청자 계정으로 볼 수 없는 화면입니다|^(관리자 권한으로 로그인해야 합니다|이 계정에는 승인 요청 권한이 없습니다.)$")
+
+
+def kind_of(address: str) -> str:
+    """이름과 번호를 뺀 주소. 같은 화면은 하나만 열어 본다."""
+    first, *rest = address.removeprefix("#/").split("?")[0].split("/")
+    return "/".join([first, *(part if part in FIXED else ":id" for part in rest)])
+
+
+def requester(site) -> str:
+    """모든 서버를 지정받은 요청자."""
+    kim, manager = sign_in(site.base, "links-kim", "request"), sign_in(site.base, "links-manager", "admin")
+    hosts = [host["host_id"] for host in call(site.base, "/v1/hosts")]
+    call(site.base, f"/v1/software-request-scopes/{call(site.base, '/v1/auth/me', kim)['user_id']}", manager, "PUT", {"host_ids": hosts})
+    return kim
+
+
+@pytest.mark.parametrize("sign_in_as, opened", [
+    (requester, {"hosts/:id", "events", "cves", "sw-requests/new", "business-apps/expiring", "business-apps/allowlist", "accounts"}),
+    (lambda site: RD, {"hosts/:id", "assets/:id", "software/:id", "containers/clusters/:id", "network/ports/:id/:id", "reports/:id", "settings"}),
+], ids=["request", "read"])
+def test_no_link_leads_to_a_screen_that_refuses_the_reader(site, make_page, sign_in_as, opened):
+    page = make_page(sign_in_as(site))
+    node = next(host["host_id"] for host in call(site.base, "/v1/hosts")
+                if (detail := call(site.base, f"/v1/hosts/{host['host_id']}"))["k8s"] and detail["asset"]["asset_id"])
+    seen, waiting = {}, [("주소창", "#/hosts"), ("주소창", f"#/hosts/{node}")]
+    while waiting:
+        found_on, address = waiting.pop()
+        if kind_of(address) in seen:
+            continue
+        seen[kind_of(address)] = address
+        open_route(page, site.base, address)
+        expect(page.locator("#app").get_by_text(REFUSED), f"{found_on} 에 {address} 로 가는 링크가 있다").to_have_count(0)
+        page.evaluate("() => document.querySelectorAll('#app details').forEach((section) => { section.open = true; })")
+        waiting += [(address, href) for href in page.locator('a[href^="#/"]').evaluate_all("(links) => links.map((link) => link.getAttribute('href'))")]
+    assert opened <= seen.keys()
+    assert page.problems == []
 
 
 def test_a_table_that_breaks_while_refreshing_does_not_blank_the_page(site, make_page):

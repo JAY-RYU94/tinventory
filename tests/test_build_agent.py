@@ -1,5 +1,8 @@
 """에이전트 .pyz 빌드 산출물 — root 로 도는 컨테이너 헬퍼가 해시로 고정된 .pyz 안에 들어 있어야 한다(별도 다운로드 경로 없음)."""
 import importlib.util
+import os
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -23,6 +26,20 @@ def test_pyz_embeds_the_container_helper_identical_to_the_deploy_script(tmp_path
 def test_pyz_has_no_server_code(tmp_path):
     names = zipfile.ZipFile(_build(tmp_path)).namelist()
     assert not any(n.startswith("swinventory/server") for n in names)
+
+
+def test_when_and_where_it_was_built_leaves_no_trace(tmp_path):
+    """해시가 달라지면 서버 이미지를 다시 빌드할 때마다 Ansible 이 모든 서버를 다시 설치한다."""
+    entries = zipfile.ZipFile(_build(tmp_path)).infolist()
+    assert len({(entry.date_time, entry.external_attr) for entry in entries}) == 1, "파일의 시각이나 권한이 들어 있다"
+    assert [entry.filename for entry in entries] == sorted(entry.filename for entry in entries)
+
+
+def test_the_built_file_runs_on_its_own(tmp_path):
+    pyz = _build(tmp_path)
+    assert pyz.read_bytes().startswith(b"#!/usr/bin/env python3\n") and os.access(pyz, os.X_OK)
+    ran = subprocess.run([sys.executable, "-I", str(pyz), "--help"], capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0 and "collect" in ran.stdout, ran.stderr
 
 
 def _copy_sources(dockerfile: str) -> list[str]:

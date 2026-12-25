@@ -1,9 +1,11 @@
 import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
-import { session } from "./session";
+import { canOpenScreen } from "./session";
 import { stamp, timeEl } from "./time";
 
-export const link = (text, hash, cls) => <a href={hash} className={cls}>{text}</a>;
+const opens = (hash) => canOpenScreen(hash.slice(2).split("?")[0]);
+// 열 수 없는 화면으로 가는 링크는 글자만 적는다. 눌러도 거절만 보인다.
+export const link = (text, hash, cls) => (opens(hash) ? <a href={hash} className={cls}>{text}</a> : text);
 export const hostLink = (row, cls = "", params = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
   : link(row.hostname || row.host_id, hashOf(`#/hosts/${enc(row.host_id)}`, params), `long-name ${cls}`.trim()));
 export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
@@ -11,15 +13,14 @@ export const hostColumn = { title: "호스트", sort: (row) => row.hostname, ren
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
 // 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처를 빼면 열린 화면에서 다시 골라야 한다.
 export const softwareHref = ({ source, name }, scope) => hashOf(`#/software/${enc(name)}`, { source, ...scope });
-// 요청자는 소프트웨어 화면을 열 수 없고, Windows 자체는 소프트웨어 목록에 없다. 그때는 글자만 적는다.
-export const softwareLink = (text, product, { scope, cls } = {}) => (session.role === "request" || product.source === "windows_os" ? text
-  : <a className={cls} href={softwareHref(product, scope)}>{text}</a>);
+// Windows 자체는 소프트웨어 목록에 없다.
+export const softwareLink = (text, product, { scope, cls } = {}) => (product.source === "windows_os" ? text : link(text, softwareHref(product, scope), cls));
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
 // 그린 뒤에 검색어 입력으로 주소가 바뀌었을 수 있으므로 돌아올 주소는 누르는 순간의 화면으로 다시 계산한다.
-export const assetLink = (path, text, className = "") => <a href={withReturn(path)} className={`nobreak ${className}`.trim()}
-  onClick={(event) => { event.currentTarget.href = withReturn(path); }}>{text}</a>;
+export const assetLink = (path, text, className = "") => (opens(path) ? <a href={withReturn(path)} className={`nobreak ${className}`.trim()}
+  onClick={(event) => { event.currentTarget.href = withReturn(path); }}>{text}</a> : <span className="nobreak">{text}</span>);
 
 // 호스트를 가진 모든 목록이 같은 두 열을 쓴다. 자산이 없어도 수집된 구분(감지)이 보이고 자산번호만 '미등록'이다.
 // 자산번호 칸은 nowrap 이 아니다: 자산번호와 불일치 묶음은 저마다 끊기지 않고, 묶음은 아래 줄로 내려간다(cls: "asset" 은 칸의 최소 너비).
@@ -76,7 +77,7 @@ const interfaceAddresses = (hostId, { name, addresses }) => {
   const shown = addresses.length > 4 ? addresses.slice(0, 3) : addresses;
   const rest = addresses.length - shown.length;
   return <>{shown.map((address) => <div key={address}>{address}</div>)}
-    {rest > 0 && <a href={hashOf("#/network", { host: hostId, q: name })}>외 {rest.toLocaleString("ko-KR")}개 보기</a>}</>;
+    {rest > 0 && link(`외 ${rest.toLocaleString("ko-KR")}개`, hashOf("#/network", { host: hostId, q: name }))}</>;
 };
 export const interfaceColumns = (hostId) => [
   { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },

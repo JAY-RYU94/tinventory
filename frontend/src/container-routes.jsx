@@ -2,7 +2,7 @@ import { useState } from "react";
 import { assetCols, hostColumn, imageLink, link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { AdminNote } from "./form-controls";
-import { badge, CONTAINER_STATE, containerStateBadge, containerStateLabel, labelOptions } from "./labels";
+import { badge, CONTAINER_STATE, containerStateBadge, containerStateLabel, labelOptions, number } from "./labels";
 import { FilterChip, ServerFilter, ViewTabs } from "./list-controls";
 import { enc, hashOf, optionFrom, replaceQuery, setQuery, withFormat } from "./navigation";
 import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
@@ -117,7 +117,7 @@ async function clusterDetail(id) {
     <ClusterName cluster={d} />
     <p className="hint mono">{d.cluster_id ? `CA 해시 ${d.cluster_id}` : "CA 인증서를 읽지 못한 노드들입니다."}</p>
     <SortableGrid columns={nodeColumns} rows={d.nodes} frame={{ title: "노드", icon: "hosts",
-      actions: <a className="button-link" href={target()}>컨테이너 {d.containers.length}개 보기 →</a> }} />
+      actions: <a className="button-link" href={target()}>컨테이너 {d.container_count}개 보기 →</a> }} />
     <SortableGrid columns={namespaceColumns} rows={d.namespaces} frame={{ title: "네임스페이스", icon: "containers" }}
       emptyMessage="실행 중인 파드가 없습니다." />
     {outside > 0 && <p className="hint">쿠버네티스 밖에서 띄운 컨테이너 {outside}개는 네임스페이스가 없어 이 표에 없습니다.</p>}
@@ -169,7 +169,8 @@ async function imageDetail(repo, q) {
     frame={{ title: "이 이미지를 쓰는 컨테이너", icon: "containers", actions: detail.containers.length > 0 &&
       <a className="button-link" href={imageContainers(detail.repo, scope)}>목록에서 검색·CSV 내보내기 →</a> }}
     initial={scope} initialResult={{ rows: detail.containers }} columns={containerColumns()}
-    groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }} navigate={(criteria) => setQuery(base, criteria)}
+    groups={{ label: "컨테이너", previewTitle: "이미지", preview: (items) => imagePreview(items[0].image, new Set(items.map((item) => item.image)).size) }}
+    navigate={(criteria) => setQuery(base, criteria)}
     filters={(criteria, go) => <>
       <GridToggle label="종료된 컨테이너 포함" checked={!!all} onChange={(checked) => go({ all: checked ? "1" : "" })} />
       {cluster && <FilterChip text={`클러스터: ${clusterLabel(cluster)}`} label="클러스터" onRemove={() => go({ cluster: "" })} />}
@@ -204,7 +205,7 @@ function containerColumns() {
   ];
 }
 
-const containerPreview = (items) => items[0].image || "—";
+const imagePreview = (image, count) => `${image || "—"}${count > 1 ? ` 외 ${number(count - 1)}종` : ""}`;
 const runtimes = [["", "모든 런타임"], ["docker", "docker"], ["containerd", "containerd"], ["cri-o", "cri-o"]];
 const states = [["", "모든 상태"], ...labelOptions(CONTAINER_STATE)];
 
@@ -214,7 +215,12 @@ async function containersList(q) {
   const initial = { ...Object.fromEntries(fields.map((key) => [key, q.get(key) || ""])),
     runtime: optionFrom(q, "runtime", runtimes), state: optionFrom(q, "state", states), active: q.get("active") ? "1" : "" };
   const params = (criteria) => new URLSearchParams(fields.map((key) => [key, criteria[key].trim()]).filter(([, value]) => value));
-  const load = async (criteria) => ({ rows: await api(`/v1/containers?${params(criteria)}`) });
+  // 서버마다의 수만 먼저 받는다. 모든 서버의 컨테이너는 서버 5,000대에서 70MB 다.
+  const load = async (criteria) => {
+    const rows = await api(`/v1/container-hosts?${params(criteria)}`);
+    return { rows, count: rows.reduce((sum, row) => sum + row.container_count, 0),
+      itemsOf: (host) => api(`/v1/containers?${params({ ...criteria, host })}`) };
+  };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
   const scopes = [
     ["cluster", "클러스터", clusterLabel(initial.cluster)], ["namespace", "네임스페이스", initial.namespace],
@@ -223,7 +229,8 @@ async function containersList(q) {
   ];
   return <CollectionGrid title="컨테이너·쿠버네티스" tabs={containerTabs("list")}
     frame={{ title: "호스트별 컨테이너", icon: "containers" }} initial={initial} initialResult={initialResult}
-    columns={containerColumns()} groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
+    columns={containerColumns()}
+    groups={{ label: "컨테이너", previewTitle: "이미지", preview: ([row]) => imagePreview(row.image, row.image_count), count: ([row]) => row.container_count }}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     download={(criteria) => download(`/v1/containers?${withFormat(params(criteria))}`, "containers.csv")}
     search={{ label: "컨테이너 검색", placeholder: "컨테이너·이미지·파드 검색" }}

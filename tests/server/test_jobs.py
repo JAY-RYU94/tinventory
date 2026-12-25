@@ -107,6 +107,17 @@ def test_a_replaced_run_stops_even_inside_a_job_that_handles_errors(repo, clock)
     assert runner.run(_Job(body), "a") is None and went_on == []
 
 
+def test_a_replaced_run_that_never_reports_progress_has_no_result(repo, clock):
+    """정리처럼 진행 상황을 알리지 않는 작업은 다 끝내고서야 다른 실행이 넘겨받은 것을 안다."""
+    runner = JobRunner(repo, clock, lease=timedelta(minutes=5))
+
+    def body(progress):
+        clock.advance(minutes=6)
+        return runner.run(_Job(), "b")
+
+    assert runner.run(_Job(body), "a") is None and _only(runner)["actor_name"] == "b"
+
+
 def test_status_does_not_show_the_execution_key(runner):
     runner.run(_Job(), "a")
     assert "owner" not in _only(runner)
@@ -203,14 +214,14 @@ def test_a_long_run_keeps_signalling_even_after_one_signal_fails(shared, clock, 
 
     def body(progress):
         clock.advance(minutes=1)
-        for _ in range(500):
+        for _ in range(100):  # 2초. 신호는 lease 안에 여러 번 와야 한 번 놓쳐도 빼앗기지 않는다
             if (row := _only(runner))["heartbeat_at"] == "2026-11-05T00:01:00.000000Z":
                 return JobResult("ok", {"seen": row["state"]})
             threading.Event().wait(0.02)
         raise AssertionError("신호가 남지 않았다")
 
     monkeypatch.setattr(shared, "touch_job", flaky)
-    runner = JobRunner(shared, clock, lease=timedelta(milliseconds=100))
+    runner = JobRunner(shared, clock, lease=timedelta(seconds=2))
     with caplog.at_level(logging.WARNING, logger="swinventory.jobs"):
         assert runner.run(_Job(body), "a") == JobResult("ok", {"seen": "running"})
     assert [record.levelname for record in caplog.records if "실행 신호를 남기지 못했다" in record.message] == ["WARNING"]

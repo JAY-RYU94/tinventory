@@ -125,16 +125,18 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
     (AuditedChange("host.delete", "host", "gone-01", {"hostname": "old.example.com", "os_name": "Rocky Linux 8", "first_seen": "2026-01-02T03:04:05.000000Z", "last_seen": None}),
      ["gone-01", "호스트명old.example.com", "OSRocky Linux 8"]),
     (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0001 dpkg/bash/amd64", {"status": None, "match_source": "osv"}, {"status": "not_affected", "match_source": "manual"}),
-     ["CVE-2026-0001 dpkg/bash/amd64", "상태판정 정보 없음 → 영향 없음 판정", "판정한 쪽OSV → 사람"]),
+     ["CVE-2026-0001 dpkg/bash/amd64", "상태판정 정보 없음 → 영향 없음 판정", "판정한 쪽자동 판정 · OSV → 관리자 판정"]),
     (AuditedChange("request.approve", "software_request", "9001", {"status": "reviewing"}, {"status": "approved", "approval_until": "2027-01-01T00:00:00.000000Z", "self_approved": True}),
      ["상태검토 중 → 승인", "승인 끝2027-01-01 09:00"]),
     (AuditedChange("asset.update", "asset", "9001", {"primary_owner": "김민수", "serial": "S-1"}, {"primary_owner": "", "serial": "S-2"}),
      ["시리얼S-1 → S-2", "담당자(정)김민수 → 없음"]),
+    (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0004 dpkg/bash/amd64", {"status": "needs_review", "match_source": "osv", "evidence": ""},
+                   {"status": "not_affected", "match_source": "manual", "evidence": "쓰지 않는 기능입니다."}), ["상태확인 필요 → 영향 없음 판정근거없음 → 쓰지 않는 기능입니다."]),
     (AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0002 dpkg/bash/amd64", {"affected_versions": ["5.2", "5.1"]}, {"affected_versions": None}),
      ["영향받는 버전제외 5.2, 5.1"]),
     (AuditedChange("preapproval.create", "preapproval", "9002", after={"source": "windows", "name": "LibreOffice", "arch": "x86_64", "version": "24.8.1"}),
      ["이름LibreOffice", "버전24.8.1"]),
-], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "emptied-list", "preapproval"])
+], ids=["no-owner", "owner", "scope", "kernel-policy", "order-only", "ip-ranges", "deleted-host", "judgement", "approval", "asset", "judgement-evidence", "emptied-list", "preapproval"])
 def test_changed_values_read_like_the_screens_they_came_from(server, make_page, change, words):
     server.write(change)
     page = make_page(timezone_id="Asia/Seoul")
@@ -212,7 +214,7 @@ def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page)
     row = shown(page, server.base, "backup", "b-1")
     for words in ("알 수 없음(backup.restore)", "알 수 없음(backup)", "알 수 없음(robot)", "알 수 없음(snapshot)2026-12", '{"nested":true}'):
         expect(row).to_contain_text(words)
-    expect(shown(page, server.base, "vulnerability", "CVE-2026-0003 dpkg/bash/amd64")).to_contain_text("판정한 쪽OSV → ghsa")
+    expect(shown(page, server.base, "vulnerability", "CVE-2026-0003 dpkg/bash/amd64")).to_contain_text("판정한 쪽자동 판정 · OSV → 알 수 없음(ghsa)")
     tags = shown(page, server.base, "host", "proto-01")
     expect(tags).to_contain_text("constructora → 없음")
     expect(tags).to_contain_text("toString없음 → b")
