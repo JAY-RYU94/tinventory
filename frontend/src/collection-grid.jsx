@@ -124,7 +124,8 @@ export function CollectionGrid({
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
-      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
+      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
+        options={typeof options === "function" ? options(criteria) : options}
         beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}

@@ -13,18 +13,23 @@ import { api, errMsg, isAdmin } from "./session";
 import { timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
+import { ImpactLegend } from "./vulnerability-status";
 
 const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
   ["network", "네트워크"], ["history", "변경 이력"]];
 const historyColumns = eventColumns(false);
+const cveColumns = (detailHref) => vulnerabilityColumns(detailHref, { oneHost: true });
 
 // 탭을 오가도 각 탭의 검색 조건과 쪽이 남도록 모든 탭의 조건을 주소에 함께 싣는다.
 const tabParams = (tab, { back, software, cves, history }) => ({
   return: back, tab, software_q: software.q, software_category: software.category,
   software_approval: software.approval, software_impact: software.impact,
-  asset_cve_q: cves.q, asset_cve_impact: cves.impact, asset_cve_page: cves.page > 1 ? cves.page : "",
+  asset_cve_q: cves.q, asset_cve_impact: cves.impact, asset_cve_sort: cves.sort, asset_cve_direction: cves.direction,
+  asset_cve_page: cves.page > 1 ? cves.page : "",
   history_sort: history.sort, history_direction: history.direction, history_page: history.page > 1 ? history.page : "",
 });
+const tabSort = (q, name, columns) =>
+  sortFrom(new URLSearchParams({ sort: q.get(`${name}_sort`) || "", direction: q.get(`${name}_direction`) || "" }), columns);
 
 export async function viewAssetDetail(id, q) {
   const tab = q.get("tab") || "overview";
@@ -37,11 +42,10 @@ export async function viewAssetDetail(id, q) {
       q: q.get("software_q") || "", category: q.get("software_category") || "",
       approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
     },
-    cves: { q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", page: pageNumber(q, "asset_cve_page") },
-    history: {
-      ...sortFrom(new URLSearchParams({ sort: q.get("history_sort") || "", direction: q.get("history_direction") || "" }), historyColumns),
-      page: pageNumber(q, "history_page"),
+    cves: {
+      q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", ...tabSort(q, "asset_cve", cveColumns()), page: pageNumber(q, "asset_cve_page"),
     },
+    history: { ...tabSort(q, "history", historyColumns), page: pageNumber(q, "history_page") },
   };
   const tabHref = (key) => hashOf(base, tabParams(key, state));
   const linkTo = (href) => ({ href: href(), onClick: (event) => { event.currentTarget.href = href(); } });
@@ -146,8 +150,8 @@ async function softwareTab(assetNo, hostDetail, base, state) {
 
 async function cvesTab(hostId, base, state) {
   const searchRef = createRef();
-  const load = async ({ q, impact, page }) => {
-    const params = new URLSearchParams({ host: hostId, impact: impact || "all", page: String(page), page_size: "50" });
+  const load = async ({ q, impact, sort, direction, page }) => {
+    const params = new URLSearchParams({ host: hostId, impact: impact || "all", page: String(page), page_size: "50", ...(sort && { sort, direction }) });
     if (q.trim()) params.set("q", q.trim());
     const result = await api(`/v1/vulnerabilities?${params}`);
     return { rows: result.items, total: result.total };
@@ -155,10 +159,10 @@ async function cvesTab(hostId, base, state) {
   let initialResult;
   try { initialResult = await load(state.cves); }
   catch (err) { return <div className="error" role="alert">취약점 조회 실패: {err.message}</div>; }
-  const detailHref = (row, status) => hashOf(`#/cves/${enc(row.cve_id)}`, { return: location.hash, host: hostId, impact: status || "" });
+  const columns = cveColumns((row, status) => hashOf(`#/cves/${enc(row.cve_id)}`, { return: location.hash, host: hostId, impact: status || "" }));
   return <CollectionGrid frame={{ title: "호스트 취약점", icon: "cves", as: "h2", count: null }}
     initial={state.cves} initialResult={initialResult} load={load} pageSize={50} options={vulnerabilityOptions}
-    columns={vulnerabilityColumns(detailHref)}
+    columns={columns} sortControl={serverSortControl(columns)}
     search={{ label: "자산 CVE 검색", placeholder: "CVE ID·설명·제품 검색", inputRef: searchRef }}
     replace={(criteria) => { state.cves = criteria; replaceQuery(base, tabParams("cves", state)); }}
     navigate={(criteria) => setQuery(base, tabParams("cves", { ...state, cves: criteria }))} emptyMessage="CVE가 없습니다."
@@ -169,7 +173,7 @@ async function cvesTab(hostId, base, state) {
       <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
       <span className="table-toolbar-result" role="status">전체 {result.total}건</span>
     </>}
-    after={<p className="table-note">판정별 호스트 수는 설치 제품 매핑 기준입니다. 여러 제품이 설치된 호스트는 상태 간 중복될 수 있습니다.</p>} />;
+    after={<ImpactLegend />} />;
 }
 
 function networkTab(hostDetail) {

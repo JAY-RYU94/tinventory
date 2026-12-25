@@ -332,6 +332,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - 한 서버에 여러 판정이 걸리면 위에 있는 것 하나로 한 번만 센다. 목록은 할 일이 남은 위의 셋을 먼저 보여 준다.
 - **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. 판정에 적지 않은 버전은 자동 판정을 따른다.
 - Rocky Linux 의 공지에는 같은 버전의 AlmaLinux 보다 CVE 가 적게 적혀 있다(실시간 커널 `kernel-rt` 는 425건과 1,576건). 두 배포판의 수를 견주지 않는다.
+- Ubuntu 는 CVE 마다의 기록으로 판정한다. 여러 CVE 를 묶어 적는 보안 공지(USN)와는 1~2% 가 다르다. 공지는 다른 릴리스의 CVE 까지 함께 적기 때문이다.
 - Windows 는 CPU 구조를 수집하지 않으므로, 모든 구조가 영향받는 취약점만 "영향 확인"이 된다.
 - 예전 버전의 DB 를 이어 쓰면 옛 자동 판정은 지워지고 다음 동기화 뒤에 다시 생긴다. 관리자의 판정은 남는다.
 
@@ -653,7 +654,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록 / 서로 다른 서버가 쓰는 같은 IP |
-| GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
+| GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 저장(관리자) |
 | GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` | 컨테이너 목록 |
 | GET | `/v1/images?q=&active=` , `/v1/images/{repo}?cluster=&active=` | 이미지 목록 / 태그 분포와 쓰는 컨테이너 |

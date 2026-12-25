@@ -294,7 +294,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         expect(page.locator(".table-toolbar-result")).to_have_text("전체 1건")
         expect(page.get_by_role("button", name=CVE_ID, exact=True)).to_be_visible()
         capture_widths("cve-list")
-        page.get_by_role("link", name="1대", exact=True).click()
+        page.locator(".vulnerability-table").get_by_role("link", name="영향 확인", exact=True).click()
         expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
         install_section = page.locator("section.panel").filter(has_text="설치 호스트 영향 판정 (1)")
         expect(install_section.locator("tbody tr")).to_have_count(1)
@@ -354,8 +354,8 @@ def test_requester_sees_only_the_screens_limited_to_assigned_hosts(app_site):
         expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
         expect(page.get_by_text("other.corp.example")).to_have_count(0)
         menu = page.get_by_role("navigation", name="주 메뉴")
-        assert menu.get_by_role("link").all_inner_texts() == ["호스트", "SW 사용 승인", "변경 이력"]
-        for name, heading in (("변경 이력", "변경 이력"), ("SW 사용 승인", "호스트별 승인 요청")):
+        assert menu.get_by_role("link").all_inner_texts() == ["호스트", "SW 사용 승인", "취약점", "변경 이력"]
+        for name, heading in (("변경 이력", "변경 이력"), ("SW 사용 승인", "호스트별 승인 요청"), ("취약점", "취약점 영향 조회")):
             menu.get_by_role("link", name=name, exact=True).click()
             expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
         page.get_by_role("link", name="내 계정", exact=True).click()
