@@ -260,7 +260,7 @@ def test_revoking_the_token_of_a_server_tells_what_happens_to_it(server, make_pa
     page = make_page(width=390)
     open_route(page, server.base, "#/tokens?host_id=shop-01")
     expect(page.locator("tbody tr")).to_have_count(1)
-    expect(page.locator(".chip")).to_contain_text("shop-01")
+    expect(page.locator(".chip")).to_contain_text("서버 shop-01.example.com")
     revoke = row_of(page, "shop-01.example.com (자동 등록)").get_by_role("button", name="회수", exact=True)
     revoke.click()
     expect(dialog(page)).to_contain_text("shop-01.example.com")
@@ -276,7 +276,7 @@ def test_revoking_the_token_of_a_server_tells_what_happens_to_it(server, make_pa
     expect(row_of(page, "shop-01.example.com (자동 등록)")).to_contain_text("회수됨")
     assert not server.report("shop-01", token)
     assert server.enroll("shop-01")
-    page.get_by_role("button", name="서버 shop-01 필터 해제").click()
+    page.get_by_role("button", name="서버 shop-01.example.com 필터 해제").click()
     expect(row_of(page, "10월 설치")).to_be_visible()
     assert hash_query(page) == {} and page.problems == []
 
@@ -676,14 +676,14 @@ def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_pa
 @pytest.mark.parametrize("width", [1360, 1280, 390])
 def test_tokens_of_real_servers_take_two_lines_each(server, make_page, width):
     """실제 서버의 ID 는 Linux 가 32자, Windows 가 36자이고 이름은 도메인까지 길다. 목록의 대부분이 이런 행이다."""
-    mark = f"7{width:04d}"      # 폭만으로 찾으면 이름에 폭을 쓰는 다른 시험의 토큰이 섞인다
-    common = {f"74bf20f876ffc474c0251908fcd{mark}": f"web-{mark}.corp.example.com", f"dd311ca8-7190-2316-d984-1aab4cc{mark}": f"WIN-{mark}K2L9QX4"}
-    long_name = f"db-primary-{mark}.seoul.datacenter.corp.example.com"
-    for host_id, hostname in {**common, f"0123456789abcdef0123456789a{mark}": long_name}.items():
+    mine = f"cafe{width:04d}"
+    common = {f"74bf20f876ffc474c0251908{mine}": f"web-{width}.corp.example.com", f"dd311ca8-7190-2316-d984-1aab{mine}": f"WIN-{width}K2L9QX4B"}
+    long_name = f"db-primary-{width}.seoul.datacenter.corp.example.com"
+    for host_id, hostname in {**common, f"0123456789abcdef01234567{mine}": long_name}.items():
         server.enroll(host_id, hostname=hostname)
-    server.issue(f"점검용 {mark}", host_id=f"check-{mark}", expires_hours=72)      # 다른 열도 가장 넓을 때
+    server.issue(f"점검용 {width}", host_id=f"check-{mine}", expires_hours=72)      # 다른 열도 가장 넓을 때
     page = make_page(width=width)
-    open_route(page, server.base, f"#/tokens?q={mark}")
+    open_route(page, server.base, f"#/tokens?q={mine}")
     shown = page.locator("#app tbody tr")
     expect(shown).to_have_count(4)
     metrics = page.evaluate(ROW_METRICS_JS)
