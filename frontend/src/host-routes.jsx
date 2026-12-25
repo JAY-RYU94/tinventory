@@ -1,7 +1,7 @@
 import { createRef, useState } from "react";
 import { softwareAccess } from "./approval-actions";
 import {
-  assetCols, assetLink, assetOwnerDetails, complianceState, eventColumns, hostColumn, hostLink, imageLink, interfaceName, interfaceState, link,
+  assetCols, assetLink, assetOwnerDetails, complianceState, eventColumns, hostColumn, hostLink, imageLink, interfaceColumns, link,
   rebootOrder, rebootState, ruleName, tagsView,
 } from "./cells";
 import { AdminNote } from "./form-controls";
@@ -105,14 +105,6 @@ async function hostDetail(hostId, q) {
     { title: "바인딩", mono: true, sort: (p) => p.bind, render: (p) => p.bind },
     { title: "노출", sort: (p) => p.exposure, render: exposureCell },
   ];
-  const interfaces = [
-    { title: "이름", mono: true, sort: (item) => item.name, render: (item) => interfaceName(item.name, item.internal) },
-    { title: "MAC", mono: true, sort: (item) => item.mac, render: (item) => item.mac || "-" },
-    { title: "상태", sort: (item) => item.state, render: (item) => interfaceState(item.state) },
-    { title: "주소", mono: true, render: (item) => item.addresses.length
-      ? <>{item.addresses.map((address) => <div key={address}>{address}</div>)}</>
-      : <span className="muted">전역 주소 없음</span> },
-  ];
   return <div data-title={host.hostname}>
     {saved && <p className="notice" role="status">자산 정보를 저장했습니다.</p>}
     <a href="#/hosts" className="back-link">← 호스트 목록</a>
@@ -144,7 +136,7 @@ async function hostDetail(hostId, q) {
       </dl> : <span className="muted">커널 정보 없음</span>}</div>
     </div>
     <details className="asset-collection-details"><summary>수집기 상태 ({data.source_freshness.length})</summary>
-      <CollectorTable rows={data.source_freshness} warnings={host.warnings} emptyMessage="수집기별 기록이 아직 없습니다. 다음 수집 뒤에 보입니다." />
+      <CollectorTable rows={data.source_freshness} warnings={host.warnings} />
     </details>
     {isAdmin() && <ReceivedSnapshots hostId={hostId} sectionRef={receivedSection} />}
     <h2>장비·자산</h2>
@@ -169,7 +161,7 @@ async function hostDetail(hostId, q) {
     </details>
     <details className="inventory-section" data-kind="network">
       <summary><h2>네트워크 인터페이스 ({data.interfaces.length})</h2></summary>
-      <SortableGrid frame={{ title: "인터페이스", icon: "network" }} columns={interfaces} rows={data.interfaces}
+      <SortableGrid frame={{ title: "인터페이스", icon: "network" }} columns={interfaceColumns(hostId)} rows={data.interfaces}
         emptyMessage="네트워크 정보가 아직 수집되지 않았습니다(에이전트 0.2 이상 필요)." />
     </details>
     <details className="inventory-section" data-kind="ports">

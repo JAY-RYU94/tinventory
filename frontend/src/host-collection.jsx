@@ -59,7 +59,7 @@ export function CollectionNotices({ host, freshness, showReceived }) {
 }
 
 const collectorOrder = { failed: 0, ok: 2, disabled: 3 };
-export function CollectorTable({ rows, warnings, emptyMessage }) {
+export function CollectorTable({ rows, warnings }) {
   const reason = (row) => row.last_error || warnings[row.source] || "";
   const columns = [
     { title: "수집기", mono: true, sort: (row) => row.source, render: (row) => row.source },
@@ -69,7 +69,8 @@ export function CollectorTable({ rows, warnings, emptyMessage }) {
     { title: "마지막 시도", sort: (row) => stamp(row.last_attempt_at), render: (row) => timeEl(row.last_attempt_at) },
     { title: "이유", render: reason },
   ];
-  return <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={columns} rows={rows} emptyMessage={emptyMessage} />;
+  return <SortableGrid frame={{ title: "수집기 상태", icon: "software" }} columns={columns} rows={rows}
+    emptyMessage="수집기별 기록이 아직 없습니다. 다음 수집 뒤에 보입니다." />;
 }
 
 const received = [
