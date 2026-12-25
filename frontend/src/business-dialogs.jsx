@@ -18,7 +18,8 @@ export function PreapprovalDialog({ item, opener, onClose, submit }) {
   </ActionFormDialog>;
 }
 
-export function ClassificationDialog({ product, lastChange, opener, onClose, submit }) {
+export function ClassificationDialog({ product, saved, lastChange, opener, onClose, submit }) {
+  const current = saved || { ...product, evidence: product.classification_evidence };
   return <ActionFormDialog title={`${product.product_name || product.name} 분류`} opener={opener} onClose={onClose}
     label="분류 저장" submit={(data) => {
       const evidence = data.get("evidence").trim();
@@ -26,17 +27,17 @@ export function ClassificationDialog({ product, lastChange, opener, onClose, sub
       return submit({
         source: product.source, name: product.name, arch: product.arch, category: data.get("category"),
         product_name: data.get("product_name").trim(), publisher: data.get("publisher").trim(), evidence,
-        expected_revision: product.revision ?? null,
+        expected_revision: saved?.revision ?? null,
       });
     }}>
-    <FormField label="분류"><select name="category" defaultValue={product.category}>
+    <FormField label="분류"><select name="category" defaultValue={current.category}>
       {Object.entries(PRODUCT_CATEGORIES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
     </select></FormField>
-    <FormField label="제품 표시명"><input name="product_name" type="text" maxLength={512} defaultValue={product.product_name || product.name} /></FormField>
-    <FormField label="게시자"><input name="publisher" type="text" maxLength={255} defaultValue={product.publisher || ""} /></FormField>
+    <FormField label="제품 표시명"><input name="product_name" type="text" maxLength={512} defaultValue={current.product_name || product.name} /></FormField>
+    <FormField label="게시자"><input name="publisher" type="text" maxLength={255} defaultValue={current.publisher || ""} /></FormField>
     <FormField label="관리자 분류 근거" hint="분류 확인 필요 상태에서도 사용 승인 신청을 접수할 수 있습니다. 승인하려면 업무용 앱으로 분류해야 합니다.">
       <textarea name="evidence" required maxLength={1000} rows={4} placeholder="패키지 메타데이터·게시자·업무 소유자 확인 등 분류 근거"
-        defaultValue={product.classification_evidence || ""} />
+        defaultValue={current.evidence || ""} />
     </FormField>
     {lastChange && <p className="hint full">최근 변경 {lastChange}</p>}
   </ActionFormDialog>;

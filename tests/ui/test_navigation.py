@@ -66,7 +66,8 @@ def test_a_table_that_breaks_while_refreshing_does_not_blank_the_page(site, make
     expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
 
 
-PAGED = ("#/cves?page={}", "#/software?page={}", "#/business-apps?page={}", "#/business-apps/allowlist?page={}", "#/sw-requests?page={}",
+PAGED = ("#/cves?page={}", "#/software?page={}", "#/business-apps?page={}", "#/business-apps/unapproved?page={}",
+         "#/business-apps/expiring?page={}", "#/business-apps/allowlist?page={}", "#/sw-requests?page={}",
          "#/assets/{asset}?tab=cves&asset_cve_page={}", "#/assets/{asset}?tab=history&history_page={}")
 
 

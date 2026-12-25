@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { hostLink, ownerLines } from "./cells";
 import { CollectionGrid } from "./collection-grid";
+import { LazyCollectionGrid } from "./lazy-grid";
 import { ServerFilter } from "./list-controls";
-import { pageNumber } from "./navigation";
+import { pageNumber, queryOf } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
 import { api, errMsg } from "./session";
 import { expandCell, GridSearch, GridSelect, SortableGrid } from "./ui-table";
@@ -22,8 +23,7 @@ const hostColumns = [
   { title: "아키텍처", serverSort: "arch", render: (row) => row.arch || "-" },
 ];
 
-const pageParams = (criteria) => new URLSearchParams(
-  Object.entries({ ...criteria, q: criteria.q.trim(), page_size: pageSize }).filter(([, value]) => value));
+const pageParams = (criteria) => queryOf({ ...criteria, q: criteria.q.trim(), page_size: pageSize });
 
 export const catalogCriteria = (query) => ({
   q: query.get("q") || "", source: query.get("source") || "", host: query.get("host") || "",
@@ -36,8 +36,6 @@ export async function loadSoftwareCatalog(criteria) {
 }
 
 function SoftwareHosts({ product: { source, name }, version, hostId }) {
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState("");
   const load = useCallback(async (criteria) => {
     const params = pageParams({ ...criteria, name, source });
     params.set("version", version); // 버전을 기록하지 않은 설치는 빈 값으로 찾는다
@@ -45,22 +43,9 @@ function SoftwareHosts({ product: { source, name }, version, hostId }) {
     return { rows: data.items, total: data.total, count: data.host_count, page: data.page };
   }, [source, name, version]);
   const [initial] = useState({ q: "", host: hostId, sort: "", direction: "", page: 1 });
-  useEffect(() => {
-    let ignore = false;
-    load(initial).then((data) => {
-      if (!ignore) setResult(data);
-    }).catch((failure) => {
-      if (!ignore) setError(errMsg(failure));
-    });
-    return () => { ignore = true; };
-  }, [load, initial]);
-
-  if (error) return <div className="error" role="alert">호스트 목록을 불러오지 못했습니다: {error}</div>;
-  if (!result) return <p className="hint" role="status">호스트 목록을 불러오는 중…</p>;
-
   const title = `${name} ${version || "버전 미기록"} 설치 호스트`;
-  return <CollectionGrid frame={{ title, icon: "hosts", countUnit: "대" }}
-    columns={hostColumns} initial={initial} initialResult={result} pageSize={pageSize} load={load}
+  return <LazyCollectionGrid what="호스트 목록을" frame={{ title, icon: "hosts", countUnit: "대" }}
+    columns={hostColumns} initial={initial} pageSize={pageSize} load={load}
     sortControl={serverSortControl(hostColumns)} sortLabel="설치 호스트 정렬 기준"
     search={{ label: `${title} 검색`, placeholder: "호스트·자산번호·담당자 검색", maxLength: 200 }}
     options={{ fixed: true, tableClass: "software-host-grid", ariaLabel: title, rowKey: (row) => JSON.stringify([row.host_id, row.arch]) }}

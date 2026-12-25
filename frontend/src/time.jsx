@@ -34,3 +34,7 @@ export function ago(iso) {
   return `${Math.round(s / 86400)}일 전`;
 }
 export const agoEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{ago(iso)}</time> : "-";
+export function remaining(iso) {
+  const days = Math.floor((Date.parse(iso) - Date.now()) / 86400000);
+  return days >= 1 ? `${days}일 남음` : days === 0 ? "하루 안에 끝남" : "끝남";
+}

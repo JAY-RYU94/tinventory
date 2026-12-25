@@ -33,6 +33,7 @@ READ = {
     ("GET", "/v1/software"), ("GET", "/v1/software-hosts"), ("GET", "/v1/software/{name:path}"), ("GET", "/v1/software-catalog"),
     ("GET", "/v1/software-versions"), ("GET", "/v1/software-installations"), ("GET", "/v1/software-products"),
     ("GET", "/v1/software-approvals/unapproved"), ("GET", "/v1/software-approvals/unapproved/hosts"),
+    ("GET", "/v1/software-products/classification"),
     ("GET", "/v1/software-classification-history"), ("GET", "/v1/network/ips"), ("GET", "/v1/network/ip-ranges"),
     ("GET", "/v1/network/ip-conflicts"), ("GET", "/v1/network/ports"), ("GET", "/v1/network/listening"),
     ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name:path}"), ("GET", "/v1/k8s/clusters"),
