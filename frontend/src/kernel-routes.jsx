@@ -1,5 +1,6 @@
 import { assetCols, complianceState, hostColumn, rebootOrder, rebootState, ruleName, tagsView } from "./cells";
 import { InventoryList } from "./inventory-list";
+import { number } from "./labels";
 import { normTags, TagFilter, tagList } from "./list-controls";
 import { optionFrom, parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
 import { KernelDistribution } from "./overview";
@@ -75,7 +76,7 @@ export async function viewKernels(_, q) {
       <GridSelect label="배포판·제품" ariaLabel="배포판 및 제품 필터" value={st.distribution}
         options={distributionOptions} onChange={(distribution) => apply({ distribution })} />
       <GridSelect label="실행 중 커널" value={st.running} onChange={(running) => apply({ running })}
-        options={[["", "모든 커널"], ...dist.map((kernel) => [kernel.version, `${kernel.version} (${kernel.host_count})`])]} />
+        options={[["", "모든 커널"], ...dist.map((kernel) => [kernel.version, `${kernel.version} (${number(kernel.host_count)})`])]} />
       <GridSelect label="하한선" ariaLabel="하한선 준수 여부" value={st.compliant} onChange={(compliant) => apply({ compliant })}
         options={compliances.map(([value, name]) => [value, name, !!value && !hasPolicy])} />
       <GridSelect label="재부팅" ariaLabel="재부팅 여부" value={st.reboot} onChange={(reboot) => apply({ reboot })} options={reboots} />
