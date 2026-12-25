@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -48,6 +49,12 @@ class LineFormatter(logging.Formatter):
         return "\n  | ".join(map(_shown, text.splitlines()))
 
 
+def _thread_failed(failed: threading.ExceptHookArgs) -> None:
+    name = failed.thread.name if failed.thread else "-"
+    logging.getLogger("swinventory.server").error("스레드 %s 가 처리하지 못한 예외로 끝났습니다.", name,
+                                                  exc_info=(failed.exc_type, failed.exc_value, failed.exc_traceback))
+
+
 def configure(level: str = "info") -> None:
     """이 프로세스의 로그를 모두 한 형식으로 표준 오류에 쓴다. 부른 쪽이 이미 정해 두었으면 그대로 둔다."""
     if logging.getLogger().handlers:
@@ -56,6 +63,7 @@ def configure(level: str = "info") -> None:
     handler.setFormatter(LineFormatter())
     logging.basicConfig(level=level.upper(), handlers=[handler])
     logging.getLogger("httpx").setLevel(logging.WARNING)  # 보내는 요청의 주소를 쿼리까지 적는다
+    threading.excepthook = _thread_failed  # 파이썬이 직접 찍으면 형식도 가림도 거치지 않는다
 
 
 class AccessLog(RequestObserver):

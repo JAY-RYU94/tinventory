@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -229,11 +230,12 @@ def test_trusted_proxy_is_not_pointed_out(repo, clock, caplog):
 def newly_started_process():
     """처리기가 없는 로그 설정. pytest 가 시험 본문 앞에서 자기 처리기를 붙이므로 본문 안에서 비운다."""
     root, http = logging.getLogger(), logging.getLogger("httpx")
-    handlers, levels = root.handlers[:], (root.level, http.level)
+    handlers, levels, hook = root.handlers[:], (root.level, http.level), threading.excepthook
     root.handlers.clear()
     try:
         yield root, http
     finally:
+        threading.excepthook = hook
         root.handlers[:] = handlers
         root.setLevel(levels[0])
         http.setLevel(levels[1])
@@ -245,6 +247,21 @@ def test_every_logger_writes_one_format_at_the_chosen_level():
         handler, = root.handlers
         assert isinstance(handler.formatter, LineFormatter) and root.level == logging.DEBUG
         assert not http.isEnabledFor(logging.INFO), "보내는 요청의 주소는 쿼리까지 적혀 비밀이 섞일 수 있다"
+
+
+def test_failure_of_a_background_thread_is_written_in_the_same_format(capsys):
+    """배경 작업이 끝나는 순간 DB 가 끊기면 그 예외를 받을 곳이 없다. 파이썬이 그대로 찍으면 형식도 가림도 거치지 않는다."""
+    def work():
+        raise RuntimeError("postgresql://swinv:hunter2@db/swinv 에 닿지 않는다\n지어낸 줄")
+
+    with newly_started_process():
+        configure()
+        thread = threading.Thread(target=work, name="swinventory-job")
+        thread.start()
+        thread.join()
+    first, *cause = capsys.readouterr().err.splitlines()
+    assert "ERROR" in first and "swinventory-job" in first and all(line.startswith("  | ") for line in cause)
+    assert cause[-1] == "  | 지어낸 줄" and "hunter2" not in "".join(cause)
 
 
 def test_logging_already_set_up_by_the_caller_is_left_alone():
