@@ -164,7 +164,7 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
     catch (err) { setError(err.message); setBusy(false); }
   }
 
-  return <EditorDialog title={label} className="batch-action-dialog" opener={opener} busy={busy} onClose={onClose}>
+  return <EditorDialog title={label} className="batch-action-dialog" opener={opener} busy={busy} onClose={() => onClose(error)}>
     {(close) => <form className="form batch-action-form" onSubmit={onSubmit}>
       <p className="batch-action-targets">{items.length}개 소프트웨어 요청 · {items.map((item) =>
         `${item.product_name || item.name} ${item.version || ""}`).join(" · ")}</p>
