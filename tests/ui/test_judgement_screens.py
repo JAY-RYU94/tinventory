@@ -351,6 +351,7 @@ def test_a_lost_answer_is_settled_by_the_page_once_the_window_is_closed(site, op
     page.get_by_role("dialog").get_by_role("button", name="자동 판정으로 되돌리기").click()
     closed_after_failure()
     expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
+    expect(page.get_by_role("heading", name="제품 영향 판정", exact=True)).to_be_focused()    # 누른 단추가 사라졌다
 
     dialog = edit(page, product.name)
     dialog.get_by_label("판정", exact=True).select_option(label="영향 없음 판정")
@@ -425,6 +426,7 @@ def test_undoing_what_somebody_else_already_undid_shows_the_result(site, opened,
     expect(dialog.get_by_role("button", name="자동 판정으로 되돌리기")).to_be_disabled()
     dialog.get_by_role("button", name="취소").click()
     expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
+    expect(page.get_by_role("heading", name="제품 영향 판정", exact=True)).to_be_focused()
 
 
 def test_a_saved_judgement_is_not_called_a_failure_when_the_screen_cannot_be_read_again(site, opened, product):
