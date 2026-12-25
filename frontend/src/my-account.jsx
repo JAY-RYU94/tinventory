@@ -46,6 +46,8 @@ function Mfa({ username, state, refresh }) {
   </>;
 }
 
+const placeOf = ({ browser, address }) => (browser || "알 수 없는 프로그램") + (address && `(${address})`);
+
 function Logins({ rows, refresh }) {
   const [busy, setBusy] = useState(false);
   async function end(path, notice) {
@@ -66,8 +68,8 @@ function Logins({ rows, refresh }) {
       { title: "마지막 사용", sort: (row) => row.last_used_at, render: (row) => row.last_used_at ? agoEl(row.last_used_at) : unknown },
       { title: "만료", sort: (row) => row.expires_at, render: (row) => epochEl(row.expires_at) },
       { title: "작업", render: (row) => !row.current && <button type="button" disabled={busy}
-        aria-label={`${row.browser} ${row.address} 로그인 끝내기`}
-        onClick={() => end(`/${enc(row.id)}`, () => `${row.browser}(${row.address}) 로그인을 끝냈습니다.`)}>끝내기</button> },
+        aria-label={`${placeOf(row)} 로그인 끝내기`}
+        onClick={() => end(`/${enc(row.id)}`, () => `${placeOf(row)} 로그인을 끝냈습니다.`)}>끝내기</button> },
     ]} />;
 }
 
