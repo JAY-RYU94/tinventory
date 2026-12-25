@@ -11,7 +11,7 @@ from tests.server.conftest import ctr, dpkg, hw, iface, make_snapshot, port
 from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import WINDOWS, running_fleet
-from tests.ui.site import RD
+from tests.ui.site import RD, sign_in
 
 SHORTENED = "vEthernet (Intel(R) Ethernet 10G 2P X550-t Adapter - Vi~0A1B2C3D"
 
@@ -256,6 +256,62 @@ def test_software_can_be_requested_after_the_scope_is_read_again(tmp_path, make_
         expect(choose).to_be_disabled()
         page.get_by_text("요청 권한 범위를 확인하지 못했습니다: 데이터베이스가 바쁩니다.").get_by_role("button", name="다시 시도").click()
         expect(choose).to_be_enabled()
+
+
+def _preapprove(page, table, name: str) -> None:
+    table.get_by_role("button", name=f"{name} 1.0 중앙 사전 허용").click()
+    page.get_by_role("dialog", name="중앙 사전 허용 등록").get_by_role("button", name="사전 허용 등록").click()
+
+
+@pytest.mark.parametrize("screen", ["host", "asset"])
+def test_preapproving_one_product_keeps_what_was_chosen_and_typed(tmp_path, make_page, screen):
+    """사전 허용이 바꾸는 것은 설치 목록의 승인 상태뿐이다. 화면을 다시 그리면 신청하려고 고른 것과 정렬, 저장하지 않은 태그가 사라진다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[PackageRecord("dpkg", name, "1.0", package_type="application") for name in ("CorpCalc", "CorpDesk", "CorpDraw")])
+        asset = fleet.call("/v1/assets", "POST", {"asset_no": "A-1", "kind": "virtual", "host_id": "app1"})["id"]
+        page = make_page(sign_in(fleet.base, "manager", "admin"))
+        open_route(page, fleet.base, "#/hosts/app1?section=software" if screen == "host" else f"#/assets/{asset}?tab=software")
+        table = page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태")
+        by_name, tags = table.get_by_role("columnheader", name="소프트웨어"), page.get_by_label("태그 (key=value, 한 줄에 하나)")
+        by_name.get_by_role("button").dblclick()
+        for name in ("CorpCalc", "CorpDesk"):
+            table.get_by_role("checkbox", name=f"{name} 1.0 선택").check()
+        if screen == "host":
+            tags.fill("team=infra")
+        _preapprove(page, table, "CorpDesk")
+        row = table.locator("tbody tr").filter(has_text="CorpDesk")
+        expect(row.get_by_text("중앙 사전 허용", exact=True)).to_be_visible()
+        expect(row.get_by_role("link", name="CorpDesk")).to_be_focused()              # 누른 단추는 사라졌다
+        expect(page.locator(".batch-selection-count")).to_contain_text("선택 1개")    # 허용한 것은 신청할 것이 없다
+        expect(table.get_by_role("checkbox", name="CorpCalc 1.0 선택")).to_be_checked()
+        expect(by_name).to_have_attribute("aria-sort", "descending")
+        if screen == "host":
+            expect(tags).to_have_value("team=infra")
+            expect(page.get_by_role("button", name=re.compile("^허용 목록"))).to_have_text("허용 목록1")
+            page.get_by_role("button", name=re.compile("^신청 대상")).click()
+            _preapprove(page, table, "CorpCalc")                                     # 거른 목록의 마지막 행은 허용하면 사라진다
+            expect(table.locator("tbody tr")).to_have_count(1)
+            expect(table).to_be_focused()
+
+
+def test_a_list_that_could_not_be_read_after_a_preapproval_does_not_redraw_another_screen(tmp_path, make_page):
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[PackageRecord("dpkg", name, "1.0", package_type="application") for name in ("CorpCalc", "CorpDesk")])
+        page, waiting, asked = make_page(sign_in(fleet.base, "manager", "admin")), [], []
+        open_route(page, fleet.base, "#/hosts/app1?section=software")
+        table, summary = page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태"), "**/software-summary"
+        page.route(summary, lambda route: route.abort(), times=1)
+        _preapprove(page, table, "CorpCalc")
+        expect(table.locator("tbody tr").filter(has_text="CorpCalc").get_by_text("중앙 사전 허용", exact=True)).to_be_visible()     # 화면을 다시 읽어서라도 보인다
+        page.route(summary, waiting.append)
+        _preapprove(page, table, "CorpDesk")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        page.evaluate("location.hash = '#/hosts'")
+        settle(page)
+        page.on("request", lambda request: asked.append(request.url) if "/v1/" in request.url else None)
+        waiting[0].abort()
+        page.wait_for_timeout(300)
+        assert asked == []
 
 
 # --- 재부팅·인터페이스 ---
