@@ -44,7 +44,7 @@ def _left_open(lines: list[str]) -> tuple[int, str] | None:
 def _self_contained(answer: str) -> str:
     """AI 가 쓴 글의 코드 블록을 그 글 안에서 끝낸다. 열린 채로 두면 서버가 이어 적는 부분까지 코드가 된다.
     답 전체를 ```markdown 으로 감싸는 모델이 있어 그 껍데기는 벗긴다."""
-    lines = re.split(r"\r\n?|\n", answer)
+    lines = written = re.split(r"\r\n?|\n", answer)
     if _WRAPPER.fullmatch(lines[0]):
         inside = lines[1:]
         if (left := _left_open(inside)) and not inside[left[0]].strip("` \t"):  # 껍데기를 닫는 줄이다
@@ -52,8 +52,8 @@ def _self_contained(answer: str) -> str:
         if any(map(str.strip, inside)):
             lines = inside
     if left := _left_open(lines):
-        lines.append(left[1])
-    return "\n".join(lines)
+        lines = [*lines, left[1]]
+    return answer if lines is written else "\n".join(lines)
 
 
 class ReportService:
