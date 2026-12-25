@@ -162,6 +162,8 @@ def test_comparing_versions_waits_for_the_source(software, make_page):
     choose_grid_option(page, "출처 필터", "rpm")
     expect(page.locator("tbody tr")).to_have_count(2)
     assert hash_query(page) == {"source": ["rpm"]}
+    page.get_by_role("button", name="조회", exact=True).click()                 # 빈칸으로 누르면 적을 칸을 가리킨다
+    expect(below).to_be_focused()
     below.fill("3.2.2")
     below.press("Enter")
     # 1: 을 적지 않아도 이미 3.2.2 인 서버는 나오지 않는다
@@ -245,6 +247,9 @@ def test_a_name_that_is_gone_says_so(software, make_page):
     page = make_page(token=RD)
     open_route(page, software, "#/software/no-such-tool")
     expect(page.locator(".empty")).to_have_text("설치 버전 정보가 없습니다.")
+    for narrowed in (f"host={RHEL_OLD}", "source=rpm"):
+        page.goto(fresh_url(software, f"#/software/redis?{narrowed}"))
+        expect(page.locator(".empty")).to_have_text("조건에 맞는 설치 버전이 없습니다.")
     page.goto(fresh_url(software, "#/software/no-such-tool?below=1.0"))
     expect(page.get_by_role("alert")).to_contain_text("이 이름으로 설치된 소프트웨어를 찾을 수 없습니다. 목록에서 다시 고르세요.")
 

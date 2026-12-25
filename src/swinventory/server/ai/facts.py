@@ -24,14 +24,17 @@ NO_TEAM = "(태그 없음)"
 _LONG_TEXT = {"description": 500}
 _EVENT_DAYS = 7
 
-_INVISIBLE = {"Cc", "Cf", "Zl", "Zp"}  # 제어문자, 서식 문자(폭 없는 글자·방향 바꾸기·태그), 줄과 문단의 구분자
+_INVISIBLE = {"Cc", "Cf", "Cn", "Zl", "Zp"}  # 제어문자, 서식 문자(폭 없는 글자·방향 바꾸기·태그), 배정되지 않은 글자, 줄과 문단의 구분자
+# 보통 글자로 분류되지만 화면에는 아무것도 그리지 않는 글자(글리프 선택자, 한글 채움 문자, 몽골어·크메르어의 조절 문자)
+_UNDRAWN = frozenset(map(chr, (*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0), *range(0x180B, 0x1810),
+                               0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0)))
 
 type _Row = Mapping[str, Any]
 
 
 def clean(value: Any, limit: int = 200) -> str:
     """제어문자와 화면에 보이지 않는 글자를 빈칸으로 바꾸고 길이를 제한한다. 사람은 못 보고 AI 만 읽는 지시를 숨길 수 없게 한다."""
-    text = "".join(" " if unicodedata.category(ch) in _INVISIBLE else ch for ch in str(value))
+    text = "".join(" " if ch in _UNDRAWN or unicodedata.category(ch) in _INVISIBLE else ch for ch in str(value))
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 

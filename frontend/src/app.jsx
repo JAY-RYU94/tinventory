@@ -35,6 +35,8 @@ let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한
 let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
 let groupPath = "";
 let loginViewId = 0;
+let door = ""; // 지금 보이는, 주소와 상관없는 화면. 로그인은 "login", 먼저 끝낼 일은 그 이름(session.pending)이다
+const doorNow = () => (session.token ? session.pending : "login");
 
 const documentTitle = (name, sub) => (sub ? `${sub} · ${screenNames[name]} · swinventory` : `${screenNames[name]} · swinventory`);
 
@@ -115,6 +117,7 @@ async function render() {
 }
 
 function renderSignedOut(title, element) {
+  door = doorNow();
   lastPath = "";
   document.title = `${title} · swinventory`;
   updateWorkspace({ signedIn: false, role: "", authKind: "", view: { element } });
@@ -131,8 +134,12 @@ const LOGOUT_UNCONFIRMED = {
   session: "이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, 바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.",
   api: "이 탭에서는 로그아웃했지만 토큰은 회수하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 회수해야 합니다.",
 };
+const LEAVE_WITH_TOKEN = "발급받은 API 토큰으로 접속했습니다. 로그아웃하면 이 토큰이 회수되어 다시 쓸 수 없고, 같은 토큰을 쓰는 다른 프로그램도 바로 끊깁니다. "
+  + "토큰을 남기려면 취소한 뒤 이 탭을 닫으세요. 로그아웃할까요?";
 async function logout() {
   if (unsavedAsset.current?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
+  if (session.authKind === "api" && !confirm(LEAVE_WITH_TOKEN)) return;
+  const { token } = session;
   let notice;
   try {
     await api("/v1/auth/logout", { method: "POST", signal: AbortSignal.timeout(5000) });
@@ -140,6 +147,7 @@ async function logout() {
     // 401 은 이미 끝난 로그인이고, 공용 토큰(legacy)은 로그아웃해도 서버에서 끝나는 것이 없다.
     if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED[session.authKind === "api" ? "api" : "session"];
   }
+  if (session.token && session.token !== token) return; // 기다리는 동안 다시 로그인했으면 그 로그인은 그대로 둔다
   forgetDrafts();
   endSession(notice);
 }
@@ -152,7 +160,11 @@ export function startApp() {
     renderLogin(kept ? `${message} 입력하던 자산 정보는 이 탭에 남아 있습니다. 같은 계정으로 로그인하면 이어서 편집할 수 있습니다.` : message);
   });
   updateWorkspace({ onLogout: logout });
-  window.addEventListener("hashchange", render);
+  window.addEventListener("hashchange", ({ isTrusted }) => {
+    // 뒤로 가기로 주소만 바뀌었다. 다시 그리면 입력하던 것과 한 번만 보이는 복구 코드가 사라진다.
+    if (isTrusted && door && door === doorNow()) return;
+    render();
+  });
   window.addEventListener("beforeunload", (event) => { if (unsavedAsset.current?.isDirty()) event.preventDefault(); });
   render();
 }

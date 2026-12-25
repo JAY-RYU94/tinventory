@@ -186,7 +186,7 @@ export function HostSoftware({
     {summary && <UnjudgedNotes rows={summary} />}
     <SortableGrid frame={{ title: "설치 항목", icon: "software" }} columns={columns} rows={filtered}
       beforeRows={selectionBar} options={summary ? softwareOptions : undefined}
-      emptyMessage={summary ? "설치된 소프트웨어가 없습니다." : "일치하는 패키지가 없습니다."}
+      emptyMessage="조건에 맞는 소프트웨어가 없습니다."
       toolbar={<><GridSearch label={assetView ? "설치 소프트웨어 검색" : "설치된 소프트웨어 검색"} placeholder="이름·버전·출처 검색" value={query}
         inputRef={searchRef} onChange={(next) => change(next, filter)} />{assetControls}</>} />
   </>;

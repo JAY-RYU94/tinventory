@@ -152,7 +152,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         ? <p className="muted" role="status">승인 요청을 불러오는 중…</p>
         : <GridBody columns={columns} rows={rows} sortIndex={sorted} direction={direction} toggle={toggle}
           options={{ fixed: true, wrapClass: "batch-queue-grid", tableClass: "batch-queue-table", ariaLabel: "호스트별 승인 요청" }}
-          emptyMessage={emptyPageMessage(result.total, "승인 요청이 없습니다.")} footer={<>
+          emptyMessage={emptyPageMessage(result.total, "조건에 맞는 승인 요청이 없습니다.")} footer={<>
             {sorted >= 0 && <div className="more"><span className="muted" role="status">
               현재 페이지 {rows.length}건 표시 · {localSort ? "현재 페이지 안에서 정렬" : "전체 결과 기준 정렬"}
             </span></div>}

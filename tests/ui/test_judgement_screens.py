@@ -283,6 +283,18 @@ def test_a_search_that_is_cut_says_how_many_there_are(site, opened):
     expect(dialog.get_by_text("130개 가운데 처음 100개만 표시합니다. 이름을 더 입력해 좁히세요.")).to_be_visible()
 
 
+def test_a_long_name_pasted_into_the_search_is_found(site, opened):
+    """서버는 검색어를 200자까지 받는다. 넘겨 보내면 까닭을 알 수 없는 오류만 남고 제품을 고를 수 없다."""
+    name = "긴이름" * 80
+    site.install("long-name", "Debian:12", deb(name, "1"))
+    page = opened()
+    page.get_by_role("button", name="제품 영향 판정 추가").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("searchbox", name="제품 검색").focus()
+    page.evaluate("(text) => document.execCommand('insertText', false, text)", name)
+    expect(dialog.get_by_label("설치 제품").locator("option")).to_have_text(["제품을 선택하세요", f"{name} · dpkg · amd64"])
+
+
 # --------------------------------------------------------------------------- 그사이 바뀐 것과 실패
 
 def test_a_change_made_meanwhile_is_shown_and_the_input_is_kept(site, opened, product):
@@ -385,6 +397,14 @@ def test_a_judgement_that_was_not_saved_says_why_and_keeps_the_input(opened, pro
     expect(dialog.get_by_role("button", name="판정 저장")).to_be_enabled()
 
 
+@pytest.mark.parametrize("evidence", [" " * 8, "   짧은 근거   "], ids=["blank", "padded"])
+def test_spaces_do_not_count_as_evidence(opened, product, evidence):
+    """브라우저는 빈칸까지 세어 통과시키고 서버는 빼고 세어 거절한다."""
+    dialog = edit(opened(), product.name)
+    save(dialog, evidence)
+    expect(dialog.get_by_role("alert").filter(has_text="근거를 8자 이상 적으세요.")).to_be_visible()
+
+
 # --------------------------------------------------------------------------- 설치가 없는 제품, Windows
 
 def test_a_judgement_without_an_installation_can_only_be_undone(site, opened, product):
@@ -441,7 +461,7 @@ def test_an_unassessed_installation_says_what_to_do(site, opened, product):
     row = installed_on(page, f"{product.host}-odd")
     expect(row.locator(".badge", has_text=re.compile("^미평가$"))).to_be_visible()
     row.get_by_text("이유 보기", exact=True).click()
-    expect(row).to_contain_text("이 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요.")
+    expect(row).to_contain_text("설치된 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요.")
 
 
 def test_a_version_left_to_the_feed_shows_the_evidence_of_the_feed(site, opened, product):

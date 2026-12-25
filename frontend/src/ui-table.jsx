@@ -246,7 +246,7 @@ export function HostGroupSort({ value, onChange }) {
   ]} />;
 }
 
-const SEARCH_LENGTH = 200; // 서버의 목록이 검색어로 받는 길이
+export const SEARCH_LENGTH = 200; // 서버의 목록이 검색어로 받는 길이
 
 export function GridSearch({ label, placeholder, value, onChange, inputRef }) {
   return <label className="grid-search"><Icon name="search" />

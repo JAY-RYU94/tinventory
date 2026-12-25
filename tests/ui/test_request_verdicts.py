@@ -72,7 +72,7 @@ def test_each_item_has_the_verdict_of_the_vulnerability_screens(site, page):
     counted = page.locator(".batch-security-summary .badge").all_inner_texts()
     assert counted == [label for label, _ in STATUSES.values()]                 # 급한 것부터 모두
     notes = page.get_by_role("list", name="판정하지 못한 소프트웨어").get_by_role("listitem")
-    expect(notes).to_have_text([re.compile("재판정 대기 1개.*동기화하면 다시 판정합니다"), re.compile("미평가 1개.*OSV 에서 답을 얻지 못했습니다")])
+    expect(notes).to_have_text([re.compile("재판정 대기 소프트웨어 1개.*동기화하면 다시 판정합니다"), re.compile("미평가 소프트웨어 1개.*OSV 에서 답을 얻지 못했습니다")])
     expect(item(page, "left-out").locator(".batch-item-impact [title]")).to_have_attribute("title", re.compile("OSV 에서 답을 얻지 못했습니다"))
 
 

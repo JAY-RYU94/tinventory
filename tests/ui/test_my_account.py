@@ -190,6 +190,29 @@ def test_mfa_can_be_turned_on_with_a_scanned_code_and_off_again(server, make_pag
     assert not me(server, token)["mfa"]["enabled"]
 
 
+def test_recovery_codes_stay_while_other_parts_of_the_screen_are_used(server, make_page):
+    """켜면 다른 로그인이 끝나므로 아래 목록의 '끝내기'를 이어서 누르기 쉽다. 코드는 다시 볼 수 없다."""
+    token = sign_in(server.base, "tidy", "read")
+    another_login(server, "tidy")
+    page = make_page(token=token)
+    open_account(page, server)
+    mfa = section(page, "다중 인증")
+    mfa.get_by_role("button", name="다중 인증 켜기").click()
+    _, codes = turn_on_mfa(page)
+    shown = mfa.get_by_role("list", name="복구 코드").get_by_role("listitem")
+    section(page, "로그인한 곳").get_by_role("button", name=re.compile("로그인 끝내기$")).click()
+    expect(notice(page)).to_contain_text("이미 끝난 로그인입니다.")
+    expect(section(page, "로그인한 곳").locator("tbody tr")).to_have_count(1)
+    assert shown.all_inner_texts() == codes
+    page.get_by_label("현재 비밀번호").fill(PASSWORD)
+    page.get_by_label("새 비밀번호", exact=True).fill(NEW)
+    page.get_by_role("button", name="비밀번호 변경").click()
+    expect(notice(page)).to_contain_text("비밀번호를 바꿨습니다.")
+    assert shown.all_inner_texts() == codes
+    keep_recovery_codes(page)
+    expect(mfa).to_contain_text("남은 복구 코드 10개")
+
+
 def test_leaving_the_forms_changes_nothing_and_returns_to_the_button(server, make_page):
     token = sign_in(server.base, "hesitant", "read")
     page = make_page(token=token)
@@ -251,6 +274,19 @@ def test_a_lost_answer_does_not_leave_the_person_stuck(server, make_page):
     page.keyboard.press("Enter")
     expect(notice(page)).to_contain_text("다중 인증이 이미 켜져 있습니다.")
     expect(mfa).to_contain_text("켜져 있습니다. 로그인할 때")
+
+
+def test_a_change_that_was_made_is_not_shown_as_failed_when_the_screen_cannot_be_read_again(server, make_page):
+    page = make_page(token=sign_in(server.base, "disconnected", "read"))
+    open_account(page, server)
+    page.route("**/v1/auth/me", lambda route: route.abort())
+    page.get_by_label("현재 비밀번호").fill(PASSWORD)
+    page.get_by_label("새 비밀번호", exact=True).fill(NEW)
+    page.get_by_role("button", name="비밀번호 변경").click()
+    alert = notice(page).and_(page.get_by_role("alert"))
+    expect(alert).to_contain_text("비밀번호를 바꿨습니다. 다른 곳의 로그인은 모두 끝났습니다. 화면은 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
+    assert alert.evaluate("(el) => getComputedStyle(el).borderLeftColor") == page.evaluate(
+        "() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'var(--err)'; return getComputedStyle(probe).color; }")
 
 
 # --- 토큰으로 접속했을 때 ---

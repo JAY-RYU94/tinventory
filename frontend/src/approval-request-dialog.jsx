@@ -4,6 +4,8 @@ import { impactBadge, number, requestActionLabel } from "./labels";
 import { session } from "./session";
 import { timeEl, utcTime } from "./time";
 
+const REASON_LENGTH = 5; // 서버가 받는 가장 짧은 사유
+
 function canDiscardReasons(dialog) {
   const changed = [...dialog.querySelectorAll("textarea")].some((field) => field.value !== field.defaultValue);
   return !changed || window.confirm("작성한 사유를 지우고 닫을까요?");
@@ -26,16 +28,22 @@ export function ApprovalRequestDialog({
     event.preventDefault();
     if (busy) return;
     const data = new FormData(event.currentTarget);
+    const reasons = items.map((_row, index) => String(data.get(`purpose-${index}`) || "").trim()); // 묶어서 신청하면 칸이 꺼져 있어 모두 비어 있다
+    // 접어 둔 칸의 잘못은 브라우저가 가리키지 못해 제출을 눌러도 아무 일이 없다. 그래서 여기서 알린다.
+    const short = items.find((_row, index) => reasons[index] && reasons[index].length < REASON_LENGTH);
+    if (short) {
+      setError(`${short.product_name || short.name} ${short.version}의 개별 사유는 ${REASON_LENGTH}자 이상 적거나 비워 두세요. 앞뒤 빈칸은 세지 않습니다.`);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const result = await submit({
         mode,
         purpose: String(data.get("purpose")).trim(),
-        items: items.map((row, index) => {
-          const purpose = mode === "individual" ? String(data.get(`purpose-${index}`) || "").trim() : "";
-          return { source: row.source, name: row.name, arch: row.arch || "", version: row.version, ...(purpose ? { purpose } : {}) };
-        }),
+        items: items.map((row, index) => ({
+          source: row.source, name: row.name, arch: row.arch || "", version: row.version, ...(reasons[index] && { purpose: reasons[index] }),
+        })),
       });
       if (!opener.isConnected) return;
       onAccepted(result);
@@ -75,7 +83,7 @@ export function ApprovalRequestDialog({
       </fieldset>}
       <label htmlFor={`${id}-purpose`}>요청 사유</label>
       <div>
-        <textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={4}
+        <textarea id={`${id}-purpose`} name="purpose" required minLength={REASON_LENGTH} maxLength={2000} rows={4}
           autoComplete="off" placeholder="업무에서 선택한 소프트웨어가 필요한 이유를 입력하세요…" />
         {items.length > 1 && <div className="hint">선택한 소프트웨어의 공통 사유입니다.</div>}
       </div>
@@ -83,7 +91,7 @@ export function ApprovalRequestDialog({
         <summary>SW별 사유 입력 (선택)</summary>
         {items.map((row, index) => <label key={index}>
           {row.product_name || row.name} · {row.version}
-          <textarea rows={2} minLength={5} maxLength={2000} name={`purpose-${index}`}
+          <textarea rows={2} maxLength={2000} name={`purpose-${index}`}
             aria-label={`${row.product_name || row.name} ${row.version} 개별 사유`} disabled={mode !== "individual"}
             placeholder="비워 두면 공통 요청 사유를 사용합니다." />
         </label>)}
@@ -194,7 +202,7 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
             : <>지금 승인은 늦어도 {timeEl(current)}에 끝나고, 갱신은 저마다 끝나는 때부터 이어집니다. 새로 승인하는 것은 바로 쓸 수 있습니다.</>} />}
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
-        <div><textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={3}
+        <div><textarea id={`${id}-purpose`} name="purpose" required minLength={REASON_LENGTH} maxLength={2000} rows={3}
           defaultValue={oneItem ? items[0].purpose : purpose} />
           <div className="hint">{oneItem ? "이 요청의 보완 내용을 확인하고 사유를 수정하세요." : "선택한 요청 모두에 같은 사유가 적용됩니다."}</div>
         </div>

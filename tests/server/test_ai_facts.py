@@ -28,7 +28,7 @@ from swinventory.server.secrets import SecretBox
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
 from tests.server.access import bearer
-from tests.server.ai import AD, RD, FakeLlm, configure, make_client
+from tests.server.ai import AD, RD, FakeLlm, answer_of, configure, make_client
 from tests.server.approvals import office, product
 from tests.server.conftest import dpkg, hw, iface, make_snapshot, port
 from tests.server.feed_fakes import kev_row
@@ -433,8 +433,9 @@ def test_no_string_reaches_the_ai_uncleaned(client, repo, collect, clock, linked
 
 def test_clean_replaces_control_characters_and_cuts_long_text():
     assert clean("ev\x00il\x1b[2Jhost") == "ev il [2Jhost" and clean("a\x07b\x1b]0;t\x07c") == "a b ]0;t c"
-    tagged = "web" + "".join(chr(0xE0000 + ord(letter)) for letter in "ignore")     # 화면에는 'web' 으로만 보이는 지시
-    assert clean(tagged) == "web" + " " * 6
+    for first in (0xE0000, 0xE0100, 0xE0200):       # 태그 문자, 글리프 선택자, 배정되지 않은 글자. 화면에는 'web' 으로만 보이는 지시
+        assert clean("web" + "".join(chr(first + ord(letter)) for letter in "ignore")) == "web" + " " * 6
+    assert clean("a\ufe0fb\u3164c\u1160d\u034fe") == "a b c d e"
     assert clean("a\u200bb\u202ec\u2028d\u2029e") == "a b c d e" and clean("서버\u00a01번 é") == "서버\u00a01번 é"
     assert clean("x" * 300) == "x" * 199 + "…" and clean("ok") == "ok"
 
@@ -578,6 +579,26 @@ def test_what_could_not_be_judged_follows_the_text_of_the_ai(client, judged, llm
     (_, sent), = llm.calls
     sent = json.loads(sent.split("<inventory_facts>")[1].split("</inventory_facts>")[0])
     assert sent == report["facts"]["ai_input"] and [item["type"] for item in sent["action_items"]] == ["kernel_below_minimum"]
+
+
+@pytest.mark.parametrize("written, kept", [
+    ("## 요약\n\n```\ndnf update kernel", "## 요약\n\n```\ndnf update kernel\n```"),
+    ("```sh\ndnf update\n```sh\nreboot", "```sh\ndnf update\n```sh\nreboot\n```"),
+    ("~~~~\ndnf update\n~~~\n```", "~~~~\ndnf update\n~~~\n```\n~~~~"),
+    ("```sh\ndnf update\n  ```  \n\n- ``` 는 `코드`", None),
+    ("````\n```\n````\n\n```a`b``` 는 문장이다", None),
+    ("```markdown\n## 요약\n\n- `web01`\n```", "## 요약\n\n- `web01`"),
+    ("``` MD\r\n## 요약\r\n```sh\r\nreboot\r\n```\r\n```", "## 요약\n```sh\nreboot\n```"),
+    ("```markdown\n## 요약\n```\n위와 같습니다.", "## 요약\n위와 같습니다."),
+    ("```markdown\n## 요약\n```sh\nreboot", "## 요약\n```sh\nreboot\n```"),
+    ("```markdown\n```", None),
+], ids=["닫지 않음", "언어를 적은 줄은 닫지 않는다", "물결표", "닫음", "긴 울타리", "답 전체를 감쌈", "감싼 안의 코드", "감싼 뒤의 글", "감쌌는데 안쪽을 닫지 않음", "빈 껍데기"])
+def test_code_the_ai_leaves_open_does_not_cover_what_the_server_adds(client, judged, llm, written, kept):
+    """모델은 코드 블록을 닫지 않거나 답 전체를 ```markdown 으로 감싸기도 한다. 그대로 이으면 판정하지 못한 부분까지 코드가 된다."""
+    llm.text = written
+    judged(kernel="4.4-1", reboot=None)
+    report = write_report(client)
+    assert answer_of(report) == (kept or written) and "재부팅이 필요한지 판정하지 못한 호스트 1대" in gaps_in(report)
 
 
 def test_names_in_the_report_cannot_change_its_format(client, judged):

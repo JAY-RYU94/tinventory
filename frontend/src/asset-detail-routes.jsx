@@ -165,7 +165,7 @@ async function cvesTab(hostId, base, state) {
     columns={columns} sortControl={serverSortControl(columns)}
     search={{ label: "자산 CVE 검색", placeholder: "CVE ID·설명·제품 검색", inputRef: searchRef }}
     replace={(criteria) => { state.cves = criteria; replaceQuery(base, tabParams("cves", state)); }}
-    navigate={(criteria) => setQuery(base, tabParams("cves", { ...state, cves: criteria }))} emptyMessage="CVE가 없습니다."
+    navigate={(criteria) => setQuery(base, tabParams("cves", { ...state, cves: criteria }))} emptyMessage="조건에 맞는 CVE가 없습니다."
     filters={(criteria, _go, apply, result, resetSearch) => <>
       <GridSelect label="영향 판정" ariaLabel="자산 CVE 영향 판정 필터" value={criteria.impact}
         options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]}
