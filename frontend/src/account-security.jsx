@@ -103,19 +103,20 @@ function RecoveryCodes({ username, codes, onDone }) {
   </div>;
 }
 
+// 켜거나 끈 답을 받지 못했거나 다른 탭에서 먼저 바꿨으면 409 가 온다. 그때는 recover 를 불러 지금 상태를 다시 읽게 한다.
+export const whenStale = (request, recover) => async (data) => {
+  try { await request(data); }
+  catch (error) {
+    if (error.status !== 409) throw error;
+    await recover(error.message);
+  }
+};
+
 // 비밀번호 확인 → 인증 앱에 키 옮기기 → 복구 코드 보관. 키와 복구 코드는 이 화면에서만 보이고 어디에도 남기지 않는다.
-// 켠 답을 받지 못했거나 다른 창에서 먼저 켰으면 409 가 온다. 그때도 onDone 을 불러 지금 상태를 다시 읽게 한다.
 export function MfaSetup({ username, className, autoFocus, onDone, onCancel }) {
   const [registration, setRegistration] = useState(null);
   const [codes, setCodes] = useState(null);
   const [notice, setNotice] = useState("");
-  const whenStale = (request, recover) => async (data) => {
-    try { await request(data); }
-    catch (error) {
-      if (error.status !== 409) throw error;
-      recover(error.message);
-    }
-  };
   if (codes) return <RecoveryCodes username={username} codes={codes} onDone={onDone} />;
   if (registration) return <Registration {...registration}>
     <ConfirmForm className={className} label="다중 인증 켜기" wrong={{ mfa_invalid: "code" }} onCancel={onCancel}
