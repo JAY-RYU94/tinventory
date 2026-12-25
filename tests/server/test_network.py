@@ -261,6 +261,21 @@ def test_port_counts_are_the_hosts_of_the_matching_rows(ask):
         assert counts == {key: (len(hosts[key]), len(exposed[key]), bool(exposed[key]) and key in NOTABLE_PORTS) for key in hosts}
 
 
+def test_servers_are_counted_by_the_rows_that_the_same_question_lists(ask):
+    """화면은 서버마다의 수를 먼저 보이고, 펼친 서버의 포트를 같은 조건으로 받는다. 둘이 다르면 3개라던 서버를 펼쳤을 때 2개가 나온다."""
+    conditions = [dict(zip(("exposure", "proto", "notable", "q"), values))
+                  for values in product(EXPOSURES, (None, "udp"), (None, True), (None, "SSH", "54", "tcp", "없음"))]
+    for where in [*conditions, {"host": "e"}, {"tag": "team:infra"}, {"host": "a", "tag": "team:infra", "q": "ssh"}, {"host": "b", "tag": "team:infra"}]:
+        expected = {}
+        for r in ask("listening", **where):
+            _, ports, exposed, risky = expected.get(r["host_id"], ("", 0, 0, 0))
+            expected[r["host_id"]] = (r["hostname"], ports + 1, exposed + (r["exposure"] != "loopback"), risky + r["notable"])
+        found = ask("port-hosts", **where)
+        assert {r["host_id"]: (r["hostname"], r["port_count"], r["exposed_count"], r["notable_count"]) for r in found} == expected, where
+        assert [r["hostname"] for r in found] == sorted(r["hostname"] for r in found)
+    assert ask("port-hosts", q=" SSH TCP ") == ask("port-hosts", proto="tcp", q="ssh") != []
+
+
 def test_listening_filters_and_csv(client):
     seed(client)
     get = lambda **p: client.get("/v1/network/listening", params=p, headers=RD).json()  # noqa: E731
@@ -296,7 +311,7 @@ def test_overview_counts_ip_conflicts_and_hosts_exposing_notable_ports(client):
 
 
 def test_network_endpoints_require_read_role(client):
-    for path in ("/v1/network/ips", "/v1/network/ip-conflicts", "/v1/network/ports", "/v1/network/listening"):
+    for path in ("/v1/network/ips", "/v1/network/ip-conflicts", "/v1/network/ports", "/v1/network/port-hosts", "/v1/network/listening"):
         assert client.get(path).status_code == 401
         assert client.get(path, headers=ING).status_code == 403
 

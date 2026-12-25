@@ -1,11 +1,13 @@
-"""네트워크 화면: 서버 안에서만 쓰는 주소를 충돌과 가려 보여 주고, 어떤 길이의 대역에도 지역명을 붙인다."""
+"""네트워크 화면: 서버 안에서만 쓰는 주소를 충돌과 가려 보여 주고, 어떤 길이의 대역에도 지역명을 붙이고, 열린 포트는 펼친 서버의 것만 받는다."""
 from __future__ import annotations
 
 import ipaddress
+import json
+from contextlib import contextmanager
 
 import pytest
-from tests.server.conftest import iface
-from tests.ui.browser import expect, open_route
+from tests.server.conftest import iface, port
+from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, hash_query, open_route
 from tests.ui.fleet import assert_usable, running_fleet
 from tests.ui.site import RD
 
@@ -17,8 +19,9 @@ SHORTENED = "vEthernet (Intel(R) Ethernet 10G 2P X550-t Adapter - Vi~0A1B2C3D"
 def fleet(tmp_path_factory):
     with running_fleet(tmp_path_factory.mktemp("network")) as fleet:
         docker = iface("docker0", addresses=("172.17.0.1/16",), state="down")
-        fleet.report("web01", interfaces=[iface("eth0", addresses=("192.168.30.70/26", "2001:db8:5::7/64")), docker])
-        fleet.report("web02", interfaces=[iface("eth0", addresses=("10.20.5.7/22",)), docker])
+        fleet.report("web01", interfaces=[iface("eth0", addresses=("192.168.30.70/26", "2001:db8:5::7/64")), docker],
+                     ports=[port("tcp", 22), port("tcp", 3306, "127.0.0.1"), port("tcp", 3306, "192.168.30.70"), port("udp", 161)])
+        fleet.report("web02", interfaces=[iface("eth0", addresses=("10.20.5.7/22",)), docker], ports=[port("tcp", 3306, "127.0.0.1"), port("tcp", 631, "::1")])
         fleet.report("vip01", interfaces=[iface("eth0", addresses=("10.20.9.9/24",)), docker])
         fleet.report("vip02", interfaces=[iface("ens192", addresses=("10.20.9.9/24",)), iface(SHORTENED, addresses=("10.99.0.1/24",), state="testing")])
         yield fleet
@@ -231,4 +234,107 @@ def test_the_range_window_fits_a_phone(fleet, make_page, scheme):
     dialog.get_by_label("IP 대역", exact=True).fill("2001:db8:1111:2222:3333:4444:5555:6666/65")
     box = dialog.evaluate("node => [node.scrollWidth, node.clientWidth]")
     assert box[0] <= box[1], box
+    assert_usable(page)
+
+
+# --- 열린 포트 ---
+
+PORTS = "**/v1/network/listening?*"
+
+
+@contextmanager
+def asked_ports(page):
+    """그동안 화면이 받은 포트 목록의 조건들."""
+    asked = []
+    page.on("request", listen := lambda request: asked.append(request.url.partition("/v1/network/listening?")[2]) if "/network/listening" in request.url else None)
+    yield asked
+    page.remove_listener("request", listen)
+
+
+def servers(page) -> dict[str, tuple[str, str]]:
+    """서버마다 접힌 줄에 보이는 노출과 포트 수."""
+    return {group.get_attribute("data-host-id"): tuple(" ".join(group.locator(cell).inner_text().split()) for cell in (".row-preview", ".server-count"))
+            for group in page.locator("details.server-group").all()}
+
+
+def server(page, host_id: str):
+    return page.locator(f'details.server-group[data-host-id="{host_id}"]')
+
+
+def test_only_the_ports_of_an_opened_server_are_read(fleet, make_page):
+    """서버 5,000대의 포트를 모두 받으면 45MB 라 화면이 1분 넘게 멈춘다."""
+    page = make_page(token=RD)
+    with asked_ports(page) as asked:
+        open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+        assert servers(page) == {"web01": ("주의 2개 외부 바인딩 3개", "열린 포트 4개"), "web02": ("로컬 전용", "열린 포트 2개")}
+        expect(page.locator(".grid-toolbar-count")).to_have_text("6개")
+        assert asked == []
+        for _ in range(3):                                              # 접었다 다시 펼쳐도 한 번만 받는다
+            server(page, "web01").locator("summary").click()
+        expect(server(page, "web01").locator("tbody tr")).to_have_count(4)
+        assert asked == ["host=web01"]
+    assert_usable(page)
+
+
+def test_an_opened_server_shows_the_ports_that_were_counted(fleet, make_page):
+    """조건을 바꾸면 펼쳐 둔 서버의 목록도 그 조건으로 다시 받는다."""
+    page = make_page()
+    open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+    server(page, "web01").locator("summary").click()
+    rows = server(page, "web01").locator("tbody tr")
+    expect(rows).to_have_count(4)
+    with asked_ports(page) as asked:
+        page.get_by_label("포트·서비스 검색").fill("mysql")               # 화면을 새로 그리지 않는 조건
+        expect(rows).to_have_count(2)
+        assert servers(page) == {"web01": ("주의 1개 외부 바인딩 1개", "열린 포트 2개"), "web02": ("로컬 전용", "열린 포트 1개")}
+        page.get_by_label("주의 포트만").press("Space")                   # 화면을 새로 그리는 조건
+        expect(rows).to_have_count(1)
+        assert servers(page) == {"web01": ("주의 1개 외부 바인딩 1개", "열린 포트 1개")}
+        assert asked == ["host=web01&q=mysql", "host=web01&notable=true&q=mysql"]
+    assert hash_query(page) == {"q": ["mysql"], "notable": ["1"]}
+    assert csv_query(page) == {"q": ["mysql"], "notable": ["true"], "format": ["csv"]}
+    choose_grid_option(page, "노출 필터", "로컬 전용")                     # 주의 포트는 루프백이 아닌 것만이다
+    expect(page.get_by_text("조건에 맞는 서버 데이터가 없습니다.")).to_be_visible()
+    assert page.problems == []
+
+
+def test_the_ports_of_a_server_can_be_asked_for_again(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+    page.route(PORTS, lambda route: route.fulfill(status=503, content_type="application/json", body=json.dumps({"detail": "서버가 바쁩니다. 잠시 뒤 다시 시도하세요."})))
+    opened = server(page, "web01")
+    opened.locator("summary").click()
+    expect(opened.get_by_role("alert")).to_contain_text("불러오지 못했습니다: 서버가 바쁩니다. 잠시 뒤 다시 시도하세요.")
+    page.unroute(PORTS)
+    opened.get_by_role("button", name="다시 시도").click()
+    expect(opened.locator("tbody tr")).to_have_count(4)
+    expect(opened.get_by_role("alert")).to_have_count(0)
+
+
+def test_a_long_list_of_servers_is_drawn_in_parts(fleet, make_page):
+    page = make_page()
+    many = [{"host_id": f"h{n}", "hostname": f"node{n:03}", "port_count": n, "exposed_count": 0, "notable_count": 0} for n in range(1, 451)]
+    page.route("**/v1/network/port-hosts?*", lambda route: route.fulfill(json=many))
+    open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+    groups, more = page.locator("details.server-group"), page.get_by_role("button", name="개 더 보기")
+    expect(groups).to_have_count(200)
+    expect(page.get_by_role("status").filter(has_text="전체 450개 중 200개 표시")).to_be_visible()
+    choose_grid_option(page, "표 정렬 기준", "항목 수 ↓")
+    expect(groups.first).to_have_attribute("data-host-id", "h450")       # 아직 그리지 않은 서버까지 정렬한다
+    more.click()
+    expect(more).to_have_text("50개 더 보기")
+    expect(more).to_be_focused()
+    more.press("Enter")
+    expect(groups).to_have_count(450)
+    expect(groups.nth(400).locator("summary")).to_be_focused()           # 단추가 사라져도 보던 자리에서 이어 간다
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_the_port_list_fits_a_phone(fleet, make_page, scheme):
+    page = make_page(width=390, scheme=scheme)
+    open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+    cell = server(page, "web01").locator(".row-preview")
+    warning, edge = cell.locator(".badge").bounding_box(), cell.bounding_box()
+    assert warning["x"] + warning["width"] <= edge["x"] + edge["width"]    # 좁은 칸에서 잘리는 것은 주의 포트가 있다는 표시가 아니다
+    expand_groups(page)
     assert_usable(page)
