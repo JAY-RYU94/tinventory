@@ -35,7 +35,7 @@ let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한
 let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
 let groupPath = "";
 let loginViewId = 0;
-let door = ""; // 지금 보이는, 주소와 상관없는 화면. 로그인은 "login", 먼저 끝낼 일은 그 이름(session.pending)이고, 다른 화면이면 비어 있다
+let door = ""; // 지금 보이는, 주소와 상관없는 화면. 로그인은 "login", 먼저 끝낼 일은 그 이름(session.pending)이다
 const doorNow = () => (session.token ? session.pending : "login");
 
 const documentTitle = (name, sub) => (sub ? `${sub} · ${screenNames[name]} · swinventory` : `${screenNames[name]} · swinventory`);
@@ -91,7 +91,6 @@ async function render() {
   const mine = ++generation;
   pendingFocus = rememberFocus() || pendingFocus;
   const kept = session.pending && leaveScreens(); // 화면을 바꾸기 전에 남겨야 한다. 바꾸면 양식이 사라진다
-  door = "";
   updateWorkspace({ signedIn: !session.pending, route: name, role: session.role, authKind: session.authKind, retry: render, view: { loading: true } });
   try {
     if (!session.role && !(await loadIdentity())) return;
@@ -161,9 +160,9 @@ export function startApp() {
     renderLogin(kept ? `${message} 입력하던 자산 정보는 이 탭에 남아 있습니다. 같은 계정으로 로그인하면 이어서 편집할 수 있습니다.` : message);
   });
   updateWorkspace({ onLogout: logout });
-  window.addEventListener("hashchange", () => {
-    // 이 화면은 주소와 상관없다. 뒤로 가기나 늦게 온 답 때문에 다시 그리면 입력하던 것과 한 번만 보이는 복구 코드가 사라진다.
-    if (door && door === doorNow()) return;
+  window.addEventListener("hashchange", ({ isTrusted }) => {
+    // 뒤로 가기로 주소만 바뀌었거나, 로그아웃한 뒤에 온 답이 화면을 다시 읽으려 한다. 다시 그리면 입력하던 것과 한 번만 보이는 복구 코드가 사라진다.
+    if (door && door === doorNow() && (isTrusted || !session.token)) return;
     render();
   });
   window.addEventListener("beforeunload", (event) => { if (unsavedAsset.current?.isDirty()) event.preventDefault(); });

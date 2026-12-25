@@ -202,6 +202,19 @@ def test_recovery_codes_stay_until_the_person_says_they_are_kept(strict, make_pa
     assert not any(code in page.evaluate("() => JSON.stringify([{...sessionStorage}, {...localStorage}])") for code in codes)
 
 
+def test_a_step_that_is_needed_again_starts_over(strict, make_page):
+    """복구 코드를 적는 사이 같은 로그인의 다른 탭에서 다중 인증을 껐다."""
+    strict.invite("two-tabs")
+    page = make_page(token=None)
+    page.goto(strict.base + "/")
+    log_in(page, "two-tabs", TEMPORARY)
+    change_password(page)
+    _, codes = turn_on_mfa(page)
+    call(strict.base, "/v1/auth/mfa/disable", page.evaluate(TOKEN_IN_TAB), method="POST", body={"password": PASSWORD, "code": codes[0]})
+    keep_recovery_codes(page)
+    expect(page.get_by_role("button", name="인증 앱 등록")).to_be_visible()
+
+
 def test_going_back_keeps_the_step_and_what_was_typed(strict, make_page):
     """로그인과 그 뒤에 남은 일의 화면은 주소와 상관없이 같다. 휴대전화에서는 뒤로 가기가 손가락에 자주 걸린다."""
     strict.invite("swiper")

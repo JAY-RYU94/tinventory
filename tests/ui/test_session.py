@@ -232,6 +232,7 @@ def test_a_late_answer_about_the_previous_login_does_not_change_the_next_one(sit
     settle(page)
     route, answer = held[0]
     route.fulfill(response=answer)
+    page.wait_for_timeout(200)
     page.evaluate("() => { location.hash = '#/kernels'; }")
     settle(page)
     expect(page.locator("#role")).to_have_text("조회 전용")
