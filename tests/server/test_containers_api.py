@@ -329,6 +329,14 @@ def test_the_count_of_each_server_is_the_size_of_its_own_list(mixed, asked):
         assert (server["container_count"], server["image"], server["image_count"]) == (len(mine), mine[0]["image"], len({r["image"] for r in mine}))
 
 
+def test_servers_with_the_same_name_keep_their_own_containers(client):
+    for host in ("t1", "t2"):
+        push(client, make_snapshot(host_id=host, hostname="twin", containers=[
+            ctr("web", "nginx:1.2", pod=f"web-{n}", namespace="prod", cid=str(n) * 12) for n in (1, 2)]))
+    assert [(r["host_id"], r["pod"]) for r in get(client, "/v1/containers")] == [("t1", "web-1"), ("t1", "web-2"), ("t2", "web-1"), ("t2", "web-2")]
+    assert [(s["host_id"], s["container_count"], s["image_count"]) for s in get(client, "/v1/container-hosts")] == [("t1", 2, 1), ("t2", 2, 1)]
+
+
 @pytest.mark.parametrize("path, scope, repos", [
     ("/v1/images", {"active": True}, {"nginx": 6, "team/nginx": 2, "localhost:5000/nginx": 1}),
     ("/v1/images", {"active": False}, {"nginx": 7, "team/nginx": 2, "localhost:5000/nginx": 1, "busybox": 2}),

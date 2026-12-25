@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { hostLink, ownerLines } from "./cells";
 import { CollectionGrid } from "./collection-grid";
+import { number } from "./labels";
 import { LazyCollectionGrid } from "./lazy-grid";
 import { ServerFilter } from "./list-controls";
 import { pageNumber, queryOf } from "./navigation";
@@ -12,8 +13,8 @@ const pageSize = 50;
 const catalogColumns = [
   { title: "소프트웨어", cls: "pkg-name", icon: "software", serverSort: "name", render: expandCell((row) => row.name) },
   { title: "출처", serverSort: "source", render: (row) => row.source },
-  { title: "버전 수", align: "right", serverSort: "versions", render: (row) => row.version_count.toLocaleString("ko-KR") },
-  { title: "호스트 수", align: "right", serverSort: "hosts", render: (row) => row.host_count.toLocaleString("ko-KR") },
+  { title: "버전 수", align: "right", serverSort: "versions", render: (row) => number(row.version_count) },
+  { title: "호스트 수", align: "right", serverSort: "hosts", render: (row) => number(row.host_count) },
 ];
 const hostColumns = [
   { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, "record-link") },
@@ -75,7 +76,7 @@ function SoftwareVersions({ product, hostId }) {
     { title: "버전", mono: true, rowHeader: true, sort: (row) => row.version,
       render: expandCell((row) => row.version || "버전 미기록") },
     { title: "호스트 수", align: "right", sort: (row) => row.host_count,
-      render: (row) => row.host_count.toLocaleString("ko-KR") },
+      render: (row) => number(row.host_count) },
   ];
   const term = query.trim().toLocaleLowerCase();
   const versions = state.versions.filter((row) => !term || String(row.version || "버전 미기록").toLocaleLowerCase().includes(term));
@@ -95,7 +96,7 @@ export function SoftwareInventory({ hosts, initialResult, initial, replace, navi
     search={{ label: "소프트웨어 검색", placeholder: "소프트웨어 이름 검색", maxLength: 200 }}
     filters={(criteria, go, apply, result) => <>
       <GridSelect label="출처" ariaLabel="출처 필터" value={criteria.source}
-        options={[["", "모든 출처"], ...Object.entries(result.sources).map(([source, count]) => [source, `${source} (${count.toLocaleString("ko-KR")})`])]}
+        options={[["", "모든 출처"], ...Object.entries(result.sources).map(([source, count]) => [source, `${source} (${number(count)})`])]}
         onChange={(source) => apply({ source, page: 1 })} />
       <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host, page: 1 })} />
     </>}

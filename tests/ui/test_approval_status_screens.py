@@ -309,3 +309,19 @@ def test_hosts_that_cannot_be_read_do_not_look_like_no_hosts(office, make_page):
     page.route("**/software-approvals/unapproved/hosts?*", lambda call: call.fulfill(status=503, json={"detail": "데이터베이스에 연결하지 못했습니다."}))
     unapproved(page).get_by_role("button", name="CorpDesk", exact=True).click()
     expect(page.locator("#app").get_by_role("alert")).to_contain_text("호스트 목록을 불러오지 못했습니다: 데이터베이스에 연결하지 못했습니다.")
+
+
+@pytest.mark.parametrize(("address", "path", "row", "said"), [
+    ("#/business-apps", "**/v1/software-products?*", {"install_count": 12_345, "host_count": 2_345, "version_count": 1_234}, "12,345설치 · 2,345대 · 1,234개 버전"),
+    (UNAPPROVED, "**/v1/software-approvals/unapproved?*", {"host_count": 12_345}, "12,345"),
+], ids=["products", "unapproved"])
+def test_large_counts_are_written_so_they_can_be_read(office, make_page, address, path, row, said):
+    def many(route):
+        answer = route.fetch()
+        found = answer.json()
+        route.fulfill(response=answer, json={**found, "items": [{**item, **row} for item in found["items"]]})
+
+    page = make_page(token(office, "read"))
+    page.route(path, many)
+    open_route(page, office.base, address)
+    expect(page.locator("#app tbody").first).to_contain_text(said)

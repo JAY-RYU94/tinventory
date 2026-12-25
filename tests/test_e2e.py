@@ -1,6 +1,7 @@
 """층간 계약: 에이전트가 만든 스냅샷을 에이전트 전송 계층으로 보내 실제 서버가 적재하는지."""
 import io
 import json
+import string
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -9,8 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.agent.cli import main
+from swinventory.agent.collectors import project_dependencies
+from swinventory.agent.collectors.lockfiles import Lockfile, parse_lockfile
+from swinventory.agent.transport.base import to_json
 from swinventory.agent.transport.http import HttpClient, HttpResponse
 from swinventory.agent.transport.spool import SqliteSpool
+from swinventory.server import sender_limits
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.agent.test_cli import debian_env, write_config
@@ -54,6 +59,19 @@ def test_a_hostile_lockfile_costs_only_its_own_entries(tmp_path):
     detail = client.get("/v1/hosts/mid-1", headers={"Authorization": "Bearer rd"}).json()
     assert sorted(p["name"] for p in detail["packages"]) == ["bash", "left-pad"]
     assert SqliteSpool(spool).count() == SqliteSpool(spool).rejected_count() == 0
+
+
+def test_no_lockfile_makes_a_snapshot_the_server_refuses():
+    """서버는 본문의 크기와 쉼표·여는 괄호의 수로 스냅샷 전체를 거절한다. 어느 글자로 채운 이름을 상한까지 실어도 그 안이어야 한다."""
+    accepted, most = "", project_dependencies._MAX_PACKAGES
+    for letter in map(chr, range(0x21, 0x7f)):
+        lockfile = {"lockfileVersion": 3, "packages": {f"node_modules/{letter * 256}": {"version": "1" * 128}}}
+        for package in parse_lockfile(Lockfile("package-lock.json", json.dumps(lockfile)))[0]:
+            accepted += letter
+            item = f"{to_json(package.to_dict())}, ".encode()
+            assert len(item) * most < 0.9 * ApiSettings().max_body_bytes, letter  # 나머지는 다른 수집기의 몫이다
+            assert sender_limits.values_in(item) * most < 0.9 * sender_limits.MOST_VALUES, letter
+    assert {*"@/:.-_", *string.ascii_letters, *string.digits} <= set(accepted)
 
 
 def test_moving_an_image_tag_is_not_an_image_change(tmp_path):
