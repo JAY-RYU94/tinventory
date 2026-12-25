@@ -70,7 +70,9 @@ def running_tokens(root: Path) -> Iterator[TokenSite]:
     with server(days_ago=26) as base:
         TokenSite(base, {}).issue("DB 서버", host_id="db-01", expires_hours=720)
     with server(days_ago=10) as base:
-        TokenSite(base, {}).issue("옛 서버", host_id="old-01", expires_hours=24)
+        past = TokenSite(base, {})
+        past.issue("옛 서버", host_id="old-01", expires_hours=24)
+        call(base, "/v1/enroll", past.issue("지난 설치", expires_hours=24)["access_token"], "POST", {"host_id": "past-01", "hostname": "past-01.example.com"})
     with server(LOST) as base:
         TokenSite(base, {}).issue("키를 잃은 서버", host_id="lost-01")
     with server(PREVIOUS) as base:
@@ -433,6 +435,25 @@ def test_the_dialog_says_only_what_really_stops(server, make_page, name, expecte
     row_of(page, name).get_by_role("button", name="회수", exact=True).click()
     said = dialog(page).inner_text()
     assert {effect for effect, words in STOPS.items() if words in said} == expected
+
+
+def test_the_dialog_never_says_that_a_server_it_stops_goes_on(server, make_page):
+    """등록 토큰은 하루면 만료된다. 샌 것을 알았을 때는 대개 그 토큰은 이미 쓸 수 없고, 그것으로 등록한 서버만 돌고 있다."""
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=" + quote("지난 설치"))
+    row_of(page, "지난 설치").get_by_role("button", name="회수", exact=True).click()
+    expect(dialog(page)).to_contain_text(STOPS["nothing"])
+    dialog(page).get_by_label("이 토큰으로 등록한 서버 1대의 토큰도 함께 회수").check()
+    expect(dialog(page)).to_contain_text("서버 1대는 " + STOPS["servers"])
+    expect(dialog(page)).not_to_contain_text(STOPS["nothing"])
+    dialog(page).get_by_role("button", name="취소").click()
+    for query, name in (("10월 설치", "10월 설치"), ("web-01", "web-01.example.com (자동 등록)")):
+        page.get_by_label("토큰 검색", exact=True).fill(query)
+        pick(page, name)
+    page.get_by_role("button", name="고른 토큰 회수").click()
+    expect(dialog(page)).to_contain_text(STOPS["installs"])
+    expect(dialog(page)).to_contain_text("서버 1대는 " + STOPS["servers"])
+    expect(dialog(page)).not_to_contain_text("계속 보고합니다")
 
 
 def test_servers_enrolled_with_the_configured_token_can_be_found_and_revoked(server, make_page):
