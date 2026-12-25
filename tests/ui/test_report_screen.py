@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import pytest
-from tests.ui.browser import expect, fresh_url
-from tests.ui.site import call
+from tests.ui.browser import expect, fresh_url, open_route, settle
+from tests.ui.fleet import assert_usable
+from tests.ui.site import ADM, call
 
 
-def open_report(page, site, markdown: str):
+def open_report(page, site, markdown: str = "# 요약", **changes):
     report = call(site.base, f"/v1/reports/{site.report_id}")
-    page.route(f"**/v1/reports/{site.report_id}", lambda route: route.fulfill(json={**report, "markdown": markdown}))
+    page.route(f"**/v1/reports/{site.report_id}", lambda route: route.fulfill(json={**report, "markdown": markdown, **changes}))
     page.goto(fresh_url(site.base, site.route("report")))
     return page.locator(".md")
 
@@ -54,3 +55,120 @@ def test_a_line_that_repeats_itself_does_not_freeze_the_screen(site, make_page, 
     expect(open_report(page, site, f"{line}\n\n끝")).to_contain_text("끝", timeout=120_000)      # 긴 글을 배치하는 브라우저의 시간은 뺀다
     busy = next(metric["value"] for metric in cdp.send("Performance.getMetrics")["metrics"] if metric["name"] == "TaskDuration")
     assert busy < 1, busy
+
+
+# ---------------------------------------------------------------------------- 만들기
+
+SETTINGS = "ai_settings"            # 설정을 고쳐야 풀리는 실패에 서버가 붙이는 이름
+CUT_OFF = "리포트를 만들지 못했습니다. AI 의 답이 최대 출력 토큰(4096)에 걸려 중간에 잘렸습니다. 설정에서 최대 출력 토큰을 늘리세요."
+UNUSABLE = "저장된 AI 설정을 쓸 수 없습니다. 엔드포인트는 /chat/completions 앞까지만 입력하세요."
+
+
+def generate(page, site, **answer):
+    """만들기만 정해진 답을 받게 하고, 목록은 서버가 준 것을 보인다."""
+    page.route("**/v1/reports", lambda route: route.fulfill(**answer) if route.request.method == "POST" else route.continue_())
+    open_route(page, site.base, "#/reports")
+    page.get_by_role("button", name="AI 리포트 생성").click()
+    alert = page.locator("#app [role=alert]")
+    expect(alert).to_be_visible()
+    expect(page.get_by_role("button", name="AI 리포트 생성")).to_be_enabled()
+    return alert
+
+
+def test_a_server_without_an_ai_leads_to_its_settings(site, make_page):
+    page = make_page(ADM)
+    open_route(page, site.base, "#/reports")
+    page.get_by_role("button", name="AI 리포트 생성").click()
+    alert = page.locator("#app [role=alert]")
+    expect(alert).to_have_text("AI 연결이 설정되지 않았습니다. 설정 화면에서 엔드포인트와 모델을 입력하세요. AI 설정 열기")     # 할 일을 두 번 적지 않는다
+    alert.get_by_role("link", name="AI 설정 열기").click()
+    settle(page)
+    expect(page.get_by_role("heading", name="AI 연결")).to_be_visible()
+
+
+@pytest.mark.parametrize(("status", "detail"), [(502, CUT_OFF), (409, UNUSABLE)], ids=["cut-off", "unusable"])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_failure_the_settings_can_mend_leads_to_them(site, make_page, scheme, status, detail):
+    page = make_page(ADM, width=390, height=800, scheme=scheme)
+    alert = generate(page, site, status=status, json={"detail": detail, "code": SETTINGS})
+    expect(alert).to_have_text(f"{detail} AI 설정 열기")
+    expect(alert.get_by_role("link")).to_have_attribute("href", "#/settings")
+    page.problems.clear()                                                # 만들기가 거절됐다는 브라우저의 기록
+    assert_usable(page)
+
+
+@pytest.mark.parametrize(("answer", "said"), [
+    ({"status": 429, "json": {"detail": "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."}}, "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."),
+    ({"status": 502, "body": "<html>Bad Gateway</html>"}, "서버에 연결할 수 없습니다(잠시 후 다시 시도)."),
+], ids=["busy", "proxy"])
+def test_a_failure_that_has_nothing_to_do_with_the_settings_does_not_send_people_there(site, make_page, answer, said):
+    alert = generate(make_page(ADM), site, **answer)
+    expect(alert).to_have_text(said)
+    expect(alert.get_by_role("link")).to_have_count(0)
+
+
+def test_trying_again_takes_the_last_failure_away(site, make_page):
+    page, held = make_page(ADM), []
+    alert = generate(page, site, status=502, json={"detail": CUT_OFF, "code": SETTINGS})
+    page.route("**/v1/reports", lambda route: held.append(route))
+    page.get_by_role("button", name="AI 리포트 생성").click()
+    expect(page.get_by_text("생성 중…")).to_be_visible()
+    expect(alert).to_have_count(0)
+    held[0].abort()
+
+
+def test_the_screen_says_what_leaves_the_server(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/reports")
+    notice = page.locator("#app .notice").first
+    for part in ("조치할 항목", "호스트 이름", "IP 주소", "소프트웨어", "취약점", "열린 포트", "사용 승인", "토큰의 수", "오류",
+                 "조치할 항목이 없으면 AI 를 부르지 않습니다", "판정하지 못한 부분은 서버가 리포트 끝에 적습니다"):
+        expect(notice).to_contain_text(part)
+
+
+# ---------------------------------------------------------------------------- 근거
+
+HOSTILE = "<img src=x onerror=alert(1)>\n'\"" + "가" * 300
+SENT = {"generated_at": "2026-12-01T00:00:00Z", "action_items": [
+    {"type": "something_new", "title": HOSTILE, "count": 1, "targets": {"count": 1, "items": [HOSTILE], "truncated": False}}]}
+UNKNOWN = {"generated_at": "2026-12-01T00:00:00Z", "newer": {"nested": [None, True, 1.5, [], {"name": HOSTILE}]}, "empty": None}
+
+
+def assert_whole(page) -> None:
+    expect(page.locator("#app img")).to_have_count(0)
+    assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth"), page.url
+    assert page.problems == []
+
+
+def evidence(page, title: str):
+    section = page.locator(".report-evidence").filter(has=page.get_by_text(title, exact=True))
+    section.locator("summary").click()
+    return section.locator("pre")
+
+
+def test_a_report_shows_what_was_sent_to_the_ai(site, make_page):
+    page = make_page(width=390, height=800)
+    open_report(page, site, facts={**UNKNOWN, "ai_input": SENT})
+    expect(page.get_by_text("AI 분석 작성")).to_be_visible()
+    sent = evidence(page, "AI 에 보낸 조치 항목")
+    expect(sent).to_contain_text("something_new")
+    expect(sent).not_to_contain_text("newer")                            # 보내지 않은 것은 섞지 않는다
+    everything = evidence(page, "근거 집계 전체")
+    expect(everything).to_contain_text("newer")
+    expect(everything).not_to_contain_text("ai_input")
+    assert_whole(page)
+
+
+def test_a_report_made_without_the_ai_says_nothing_was_sent(site, make_page):
+    page = make_page()
+    open_report(page, site, model="규칙 판정 (AI 미호출)", facts={**UNKNOWN, "ai_input": {"generated_at": "2026-12-01T00:00:00Z", "action_items": []}})
+    expect(page.get_by_text("규칙 기반 판정")).to_be_visible()
+    expect(page.locator(".report-evidence summary")).to_have_text(["근거 집계 전체"])
+
+
+def test_the_current_facts_open_whatever_they_hold(site, make_page):
+    page = make_page(width=390, height=800)
+    page.route("**/v1/reports/facts", lambda route: route.fulfill(json=UNKNOWN))
+    open_route(page, site.base, "#/reports/facts")
+    expect(page.locator("pre.json")).to_contain_text("newer")
+    assert_whole(page)

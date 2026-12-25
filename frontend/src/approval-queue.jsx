@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { SubmitAccessNote } from "./approval-actions";
 import { batchStatusSummary, ImpactCounts } from "./approval-detail";
 import { emptyPageMessage, Pagination } from "./collection-grid";
-import { IMPACT_STATUS, labelOptions, REQUEST_STATUS } from "./labels";
+import { IMPACT_STATUS, labelOptions, number, REQUEST_STATUS } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg, isAdminSession } from "./session";
@@ -80,7 +80,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
     { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
       render: (row) => `${Number(row.item_count) || 0}개` },
     { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} /> },
+    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} shown={2} /> },
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
     { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
@@ -135,7 +135,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         {filters.host && <FilterChip text={`호스트: ${label}${assetNo ? ` · 자산 ${assetNo}` : ""}`} label="호스트"
           onRemove={() => { apply({ host: "" }); searchRef.current.focus(); }} />}
         <span className="table-toolbar-result" role="status" aria-live="polite">
-          {result.loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${result.total}건`}
+          {result.loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${number(result.total)}건`}
         </span>
         <button type="button" className="link table-filter-reset" onClick={() => {
           apply({ q: "", status: "", security: "", assigned: false }); searchRef.current.focus();

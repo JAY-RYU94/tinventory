@@ -116,8 +116,8 @@ class IngestRepository(HostLookup, ABC):
         """None 이면 이 호스트는 더 이상 쿠버네티스 노드가 아니다(행 삭제)."""
 
     @abstractmethod
-    def list_containers(self) -> list[dict[str, Any]]:
-        """호스트×컨테이너 행: host_id, hostname + ContainerRecord 필드."""
+    def list_containers(self, host_id: str | None = None) -> list[dict[str, Any]]:
+        """호스트×컨테이너 행: host_id, hostname + ContainerRecord 필드. host_id 를 주면 그 호스트의 것만 읽는다."""
 
     @abstractmethod
     def list_k8s_nodes(self) -> list[dict[str, Any]]:

@@ -104,8 +104,8 @@ def test_deadlines_show_the_year_and_the_same_clock_everywhere(site, make_page, 
     settle(page)
     created = datetime.fromisoformat(batch["created_at"]).astimezone(timezone.utc)
     detail = page.locator("tbody tr").filter(has=page.get_by_role("link", name=item["request_no"]))
-    expect(detail.locator("td").nth(5)).to_have_text(f"승인됨{until}까지")
-    expect(detail.locator("td").nth(8)).to_contain_text(due)
+    expect(detail.locator(".batch-item-approval")).to_have_text(f"승인됨{until}까지")
+    expect(detail.locator(".batch-item-assignment")).to_contain_text(due)
     expect(page.locator(".batch-detail-meta time")).to_have_text(re.compile(rf"^{created.year}-\d\d-\d\d \d\d:\d\d$"))
     assert spilled_cells(page) == []
     page.get_by_role("link", name=item["request_no"]).click()

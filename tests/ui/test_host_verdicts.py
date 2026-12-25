@@ -96,8 +96,13 @@ def test_the_verdict_opens_the_vulnerabilities_behind_it(site, make_page, who):
     row(page, "openssl").get_by_role("link", name="영향 확인, 연결된 CVE 2건").click()
     settle(page)
     expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(2)
-    assert hash_query(page)["product_name"] == ["openssl"] and hash_query(page)["host"] == ["mixed"]
+    assert hash_query(page) == {"impact": ["confirmed"], "host": ["mixed"], "product_source": ["dpkg"], "product_name": ["openssl"],
+                                "product_arch": ["amd64"], "product_version": ["1.0"]}
+    open_route(page, site.base, "#/hosts/mixed?section=software")
     expect(row(page, "bash").get_by_role("link", name=re.compile("CVE"))).to_have_count(0)
+    row(page, HTML).get_by_role("link", name=re.compile("CVE")).click()
+    settle(page)
+    assert "&product_arch=&" in page.url                                        # 아키텍처가 없는 제품이라고 적어야 같은 이름의 다른 것이 섞이지 않는다
 
 
 def test_a_requester_is_not_led_to_screens_that_do_not_open(site, make_page):
@@ -110,6 +115,21 @@ def test_a_requester_is_not_led_to_screens_that_do_not_open(site, make_page):
     expect(page.get_by_role("alert")).to_contain_text("잠시 뒤 다시 시도하세요.")
     expect(page.locator("#host-software")).to_contain_text("openssl")
     assert page.locator('#app a[href^="#/software"]').count() == 0
+
+
+def test_a_host_with_more_than_a_thousand_packages_has_readable_counts(site, make_page, route):
+    def many(asked):
+        answer = asked.fetch().json()
+        asked.fulfill(json={**answer, "items": [{**answer["items"][0], "name": f"package-{number:04d}", "category": "os_package"} for number in range(1_234)]})
+
+    page = make_page()
+    page.route("**/software-summary", many)
+    open_route(page, site.base, route)
+    if "assets" in route:
+        expect(page.locator(".table-toolbar-result")).to_have_text("1,234개 표시 · 전체 1,234개")
+        expect(page.get_by_role("navigation", name="설치 소프트웨어 분류").get_by_role("link", name=re.compile("OS 패키지"))).to_have_text("OS 패키지 1,234")
+    else:
+        expect(page.locator("[data-filter='']")).to_have_text("설치 전체1,234")
 
 
 def test_a_verdict_this_screen_does_not_know_is_not_taken_for_another(site, make_page):

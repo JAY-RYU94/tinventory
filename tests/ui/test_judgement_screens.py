@@ -169,6 +169,23 @@ def test_each_installed_version_is_judged_on_its_own(site, opened, product):
     match = site.matches(product.cve)[product.name, "amd64"]
     assert (match["evidence"], match["affected_versions"], match["unaffected_versions"]) == ("공급자의 답을 받아 다시 적었습니다.", ["1.1"], ["1.0"])
 
+    dialog = edit(page, product.name)                                        # 공지에 걸리지 않은 버전도 영향 없음으로 정할 수 있다
+    version_of(dialog, "1.2").select_option(label="영향 없음")
+    save(dialog)
+    expect(dialog).to_have_count(0)
+    assert site.matches(product.cve)[product.name, "amd64"]["unaffected_versions"] == ["1.0", "1.2"]
+
+
+def test_a_personal_judgement_the_feed_caught_up_with_is_not_called_automatic(site, opened, product):
+    """공지가 뒤늦게 사람의 판정과 같아져도 사람의 판정이다. 공지가 또 바뀌면 따라가지 않는다."""
+    site.judge(site.judge_token, product.cve, product.name, "affected_confirmed", affected_versions=["1.0", "1.1"])
+    site.web.osv.put(product.advisory, ("Debian:12", product.name, "1.1"), upstream=[product.cve])
+    site.sync()
+    assert site.matches(product.cve)[product.name, "amd64"]["feed"]["affected_versions"] == ["1.0", "1.1"]
+    dialog = edit(opened(), product.name)
+    expect(notice(dialog, "자동 판정이 바뀌어도 그대로입니다")).to_be_visible()
+    expect(notice(dialog, "계속 자동으로 갱신됩니다")).to_have_count(0)
+
 
 def test_all_versions_can_be_confirmed_at_once(site, opened, product):
     page = opened()
@@ -281,6 +298,7 @@ def test_undoing_what_somebody_else_already_undid_shows_the_result(site, opened,
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("button", name="자동 판정으로 되돌리기").click()
     expect(dialog.get_by_role("alert").filter(has_text="이미 자동 판정을 따르고 있습니다")).to_be_visible()
+    expect(dialog.get_by_role("button", name="자동 판정으로 되돌리기")).to_be_disabled()
     dialog.get_by_role("button", name="취소").click()
     expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
 

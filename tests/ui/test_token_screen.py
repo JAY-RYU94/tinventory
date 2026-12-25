@@ -676,7 +676,7 @@ def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_pa
 @pytest.mark.parametrize("width", [1360, 1280, 390])
 def test_tokens_of_real_servers_take_two_lines_each(server, make_page, width):
     """실제 서버의 ID 는 Linux 가 32자, Windows 가 36자이고 이름은 도메인까지 길다. 목록의 대부분이 이런 행이다."""
-    mine = f"cafe{width:04d}"
+    mine = f"cafe{width:04d}"        # 폭만으로 찾으면 이름에 폭을 쓰는 다른 시험의 토큰이 섞인다
     common = {f"74bf20f876ffc474c0251908{mine}": f"web-{width}.corp.example.com", f"dd311ca8-7190-2316-d984-1aab{mine}": f"WIN-{width}K2L9QX4B"}
     long_name = f"db-primary-{width}.seoul.datacenter.corp.example.com"
     for host_id, hostname in {**common, f"0123456789abcdef01234567{mine}": long_name}.items():

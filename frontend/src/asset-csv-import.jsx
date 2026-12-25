@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { EditorDialog, FormField } from "./form-controls";
-import { ASSET_FIELDS, badge, kindLabel } from "./labels";
+import { ASSET_FIELDS, badge, kindLabel, number } from "./labels";
 import { saveFile } from "./save-file";
 import { api, errMsg } from "./session";
 import { SortableGrid } from "./ui-table";
@@ -145,7 +145,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
   }
 
   const tally = ({ inserted, updated, unchanged, skipped }) => [["추가", inserted], ["수정", updated], ["그대로", unchanged],
-    ["건너뜀", skipped + file.skipped]].map(([name, count]) => `${name} ${count.toLocaleString("ko-KR")}개`).join(" · ");
+    ["건너뜀", skipped + file.skipped]].map(([name, count]) => `${name} ${number(count)}개`).join(" · ");
 
   return <EditorDialog title="자산 CSV 가져오기" opener={opener} onClose={onClose} busy={busy} className="asset-import-dialog">
     {(close) => <div className="form">

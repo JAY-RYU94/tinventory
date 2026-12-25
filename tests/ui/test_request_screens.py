@@ -112,9 +112,12 @@ def test_a_request_from_another_tool_waits_in_the_queue(office, make_page):
     row = queue(page).filter(has_text="app1.example")
     expect(row).to_have_count(1)
     expect(row).to_contain_text("접수 1건")
+    expect(row.locator(".batch-queue-security")).to_have_text(re.compile("^미평가 1개$"))
     row.get_by_role("link").first.click()
     settle(page)
     expect(page.get_by_role("link", name=number(office.single))).to_be_visible()
+    expect(page).to_have_title(re.compile("^SWB-"))
+    expect(page.locator(".batch-detail-context").get_by_role("link", name="app1.example")).to_have_attribute("href", "#/hosts/app1?section=software")
 
 
 @pytest.mark.parametrize("typed", ["SW-{:06d}", "sw-{}"])
@@ -149,9 +152,13 @@ def test_a_request_closed_by_removing_its_host_says_so(office, make_page):
     page = opened(office, make_page, "alice", f"#/sw-requests/{office.gone}")
     assert history_rows(page)[-1] == ["서버", "호스트 삭제로 종료", "검토 중 → 철회", "대상 서버가 삭제되었습니다."]
     expect(page.locator(".detail-list")).to_contain_text("app9.example (삭제됨)")
+    expect(page.locator(".detail-list")).not_to_contain_text("보안 영향")           # 어느 OS 였는지 모르므로 판정할 수 없다
     assert page.locator('#app a[href*="/hosts/app9"]').count() == 0        # 열 화면이 없다
     open_route(page, office.base, batch_route(office, office.gone))
     expect(page.locator(".batch-detail-context")).to_contain_text("app9.example (삭제됨)")
+    expect(page.locator("tbody .batch-item-impact")).to_have_text("-")
+    expect(page.get_by_text("요청한 소프트웨어의 보안 영향")).to_have_count(0)
+    expect(page.get_by_role("list", name="판정하지 못한 소프트웨어")).to_have_count(0)
     assert page.locator('#app a[href*="/hosts/app9"]').count() == 0
     open_route(page, office.base, "#/sw-requests?scope=all")
     expect(queue(page).filter(has_text="app9.example")).to_contain_text("삭제된 호스트")
@@ -201,6 +208,7 @@ def test_changing_the_reviewer_leaves_the_request_with_the_requester(desk, make_
     expect(admin.get_by_role("status").filter(has_text="담당자를 지정했습니다")).to_be_visible()
     expect(admin.locator(".batch-item-status")).to_contain_text(["요청 상태", "보완 요청"])
     expect(admin.locator(".batch-item-assignment").last).to_contain_text("bob")
+    expect(admin.get_by_role("button", name="CorpDesk 담당 배정")).to_be_focused()
     expect(admin.get_by_role("button", name="CorpDesk 승인")).to_have_count(0)
 
     page = opened(desk, make_page, "kim", f"#/sw-requests/{desk.waiting}")
@@ -225,6 +233,29 @@ def test_a_deadline_that_passed_meanwhile_does_not_make_the_new_request_late(des
     expect(page.locator(".detail-list")).not_to_contain_text(late)
     admin = opened(desk, make_page, "alice", "#/sw-requests?scope=overdue")
     expect(admin.locator(".empty")).to_have_text("승인 요청이 없습니다.")
+
+
+def test_the_latest_reason_is_offered_when_it_has_to_be_improved_again(desk, make_page):
+    """처음에 묶음으로 낸 사유가 아니라, 그 소프트웨어에 마지막으로 적은 사유에서 이어 쓴다."""
+    assert desk.act("kim", desk.waiting, "resubmit", purpose="구매팀이 계약서를 만드는 데 씁니다.").status_code == 200
+    desk.assign(desk.waiting, "alice")
+    assert desk.act("alice", desk.waiting, "request_changes", reason="언제까지 쓰는지 적어 주세요.").status_code == 200
+    page = opened(desk, make_page, "kim", batch_route(desk, desk.waiting))
+    page.get_by_role("button", name="CorpDesk 보완 후 재제출").click()
+    expect(dialog_of(page).get_by_label("요청 사유")).to_have_value("구매팀이 계약서를 만드는 데 씁니다.")
+
+
+def test_an_approval_that_was_withdrawn_says_when_and_why(desk, make_page):
+    page = opened(desk, make_page, "bob", f"#/sw-requests/{desk.desk}")
+    record = page.get_by_role("region", name="승인 기록")
+    expect(record.locator("tbody tr")).to_contain_text("유효")
+    page.get_by_role("button", name="승인 취소").click()
+    dialog_of(page).get_by_label("취소 사유").fill("보안 문제가 확인됐습니다.")
+    dialog_of(page).get_by_role("button", name="승인 취소").click()
+    expect(page.get_by_role("status").filter(has_text="승인을 취소했습니다")).to_be_visible()
+    expect(record.locator("tbody tr")).to_contain_text("취소 · 보안 문제가 확인됐습니다.")
+    expect(record.locator(".badge")).to_have_text("취소됨")
+    assert history_rows(page)[-1][1] == "승인 취소"
 
 
 def test_what_cannot_be_done_now_says_why(desk, make_page):
@@ -276,6 +307,16 @@ def test_a_refused_decision_says_what_to_do_and_keeps_the_reason(office, make_pa
     expect(dialog.get_by_role("alert")).not_to_contain_text("관리자 전용")
     expect(dialog.get_by_label("반려 사유")).to_have_value("다른 제품으로 표준화했습니다.")
     expect(dialog.get_by_role("button", name="반려")).to_be_enabled()
+
+
+def test_a_refusal_is_not_hidden_when_the_request_cannot_be_read_again(office, make_page):
+    page = opened(office, make_page, "alice", f"#/sw-requests/{office.single}")
+    page.route(re.compile(rf"/v1/software-requests/{office.single}(/actions)?$"), lambda route: route.fulfill(
+        status=409 if route.request.method == "POST" else 503, json={"detail": "최신 상태에서 다시 시도하세요." if route.request.method == "POST" else "서버가 바쁩니다."}))
+    page.get_by_role("button", name="반려").click()
+    dialog_of(page).get_by_label("반려 사유").fill("다른 제품으로 표준화했습니다.")
+    dialog_of(page).get_by_role("button", name="반려").click()
+    expect(dialog_of(page).get_by_role("alert")).to_have_text("최신 상태에서 다시 시도하세요.")
 
 
 @pytest.mark.parametrize("screen", ["batch", "request"])

@@ -5,7 +5,7 @@ import {
 import { HostRequestChoices } from "./business-dialogs";
 import { assetCols, hostLink, ownerLines, softwareHref } from "./cells";
 import { CollectionGrid, ExportButton } from "./collection-grid";
-import { PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
+import { number, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
 import { LazyCollectionGrid } from "./lazy-grid";
 import { ServerFilter, ViewTabs } from "./list-controls";
 import { enc, optionFrom, pageNumber, queryOf, replaceQuery, setQuery, withFormat } from "./navigation";
@@ -59,7 +59,7 @@ async function viewProducts(q, alive) {
     { title: "분류", sort: (p) => productLabel(p.category), render: (p) => <span className={`badge ${p.category === "business_app" ? "ok" :
       p.category === "needs_review" ? "warn" : "neutral"}`}>{productLabel(p.category)}</span> },
     { title: "설치 / 호스트 / 버전", desc: true, sort: (p) => p.install_count,
-      render: (p) => `${p.install_count}설치 · ${p.host_count}대 · ${p.version_count}개 버전` },
+      render: (p) => `${number(p.install_count)}설치 · ${number(p.host_count)}대 · ${number(p.version_count)}개 버전` },
     { title: "게시자 / 근거", render: (p) => <span title={p.classification_evidence || "분류 이력이 없습니다."}>
       {p.publisher || "게시자 미기록"} · {p.classification_evidence || "분류 근거 없음"}
     </span> },
@@ -122,7 +122,7 @@ async function viewUnapproved(q) {
     { title: "출처", render: origin },
     { title: "게시자", render: (row) => row.publisher || <span className="muted">미기록</span> },
     { title: "분류", render: (row) => productLabel(row.category) },
-    { title: "호스트 수", align: "right", desc: true, serverSort: "hosts", render: (row) => row.host_count.toLocaleString("ko-KR") },
+    { title: "호스트 수", align: "right", desc: true, serverSort: "hosts", render: (row) => number(row.host_count) },
   ];
   const actionColumn = (refresh, notify) => ({ title: "작업", render: (row) => <span className="row-actions">
     {row.version && <button type="button" aria-label={`${row.name} ${row.version} 사전 허용`}

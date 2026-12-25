@@ -289,6 +289,8 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
             assert {found["cve_id"]: found["impact_status"] for found in row["impact_cves"]} == {
                 cve_id: status for cve_id in rules.linked(*product[:3]) if (status := rules.one(cve_id, place, *product)) not in ("no_observed_match", "not_assessed")}
             assert (single[row["id"]]["security_impact"], single[row["id"]]["security_cve_count"]) == judged[row["id"]]
+            alone = client.get(f"/v1/software-requests/{row['id']}", headers=admin).json()
+            assert (alone["security_impact"], alone["impact_cves"]) == (row["security_impact"], row["impact_cves"])
     for status in IMPACTS:
         found = client.get("/v1/software-request-batches", headers=admin, params={"security_impact": status, "page_size": 200}).json()
         assert {row["id"] for row in found["items"]} == {batch_id for batch_id, row in queue.items() if row["security_impact_counts"][status]}

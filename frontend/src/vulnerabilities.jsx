@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { assetLink, assetOwnerCell, hostColumn } from "./cells";
-import { IMPACT_STATUS, impactBadge, impactLabel, impactOrder, severityBadge } from "./labels";
+import { IMPACT_STATUS, impactBadge, impactLabel, impactOrder, number, severityBadge } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc } from "./navigation";
 import { api, errMsg } from "./session";
@@ -49,13 +49,13 @@ function verdictColumns(detailHref) {
     href={detailHref(row, status)}>{text}</a>;
   return [
     { title: "조치 대상", cls: "vulnerability-hosts", align: "right", serverSort: "host_count", desc: true,
-      render: (row) => (row.host_count ? link(row, "affected", `${row.host_count}대`) : none) },
+      render: (row) => (row.host_count ? link(row, "affected", `${number(row.host_count)}대`) : none) },
     ...AFFECTED.map((status) => ({ title: impactLabel(status), cls: `vulnerability-${status}`, align: "right",
-      render: (row) => (count(row, status) ? link(row, status, `${count(row, status)}대`) : none) })),
+      render: (row) => (count(row, status) ? link(row, status, `${number(count(row, status))}대`) : none) })),
     { title: "그 밖의 판정", cls: "vulnerability-settled", render: (row) => {
       const found = SETTLED.filter((status) => count(row, status));
       return found.length ? <span className="vulnerability-counts">{found.map((status) =>
-        <span key={status}>{link(row, status, `${impactLabel(status)} ${count(row, status)}대`)}</span>)}</span> : none;
+        <span key={status}>{link(row, status, `${impactLabel(status)} ${number(count(row, status))}대`)}</span>)}</span> : none;
     } },
   ];
 }
@@ -89,7 +89,7 @@ export function grouped(rows, fields) {
   return [...groups.values()].map((group) => ({ ...group, hosts: new Set(group.rows.map((row) => row.host_id)).size }));
 }
 const verdictColumn = { title: "영향 판정", sort: (row) => impactOrder(row.impact_status), render: (row) => impactBadge(row.impact_status) };
-const hostCountColumn = { title: "호스트 수", align: "right", sort: (row) => row.hosts, render: (row) => `${row.hosts.toLocaleString("ko-KR")}대` };
+const hostCountColumn = { title: "호스트 수", align: "right", sort: (row) => row.hosts, render: (row) => `${number(row.hosts)}대` };
 
 function VulnerabilityHosts({ name, rows }) {
   const columns = [
@@ -119,7 +119,7 @@ function VulnerabilityProducts({ rows }) {
     { title: "출처", sort: (row) => row.source, render: (row) => row.source },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "—" },
     { title: "버전 수", align: "right", sort: (row) => new Set(row.rows.map((item) => item.version)).size,
-      render: (row) => `${new Set(row.rows.map((item) => item.version)).size.toLocaleString("ko-KR")}개` },
+      render: (row) => `${number(new Set(row.rows.map((item) => item.version)).size)}개` },
     hostCountColumn,
   ];
   return <SortableGrid frame={{ title: "설치 소프트웨어", icon: "software" }} columns={columns} rows={grouped(rows, ["source", "name", "arch"])}

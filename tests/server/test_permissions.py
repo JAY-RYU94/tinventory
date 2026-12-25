@@ -37,7 +37,7 @@ READ = {
     ("GET", "/v1/software-classification-history"), ("GET", "/v1/network/ips"), ("GET", "/v1/network/ip-ranges"),
     ("GET", "/v1/network/ip-conflicts"), ("GET", "/v1/network/ports"), ("GET", "/v1/network/port-hosts"),
     ("GET", "/v1/network/listening"),
-    ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name}"), ("GET", "/v1/k8s/clusters"),
+    ("GET", "/v1/containers"), ("GET", "/v1/container-hosts"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name}"), ("GET", "/v1/k8s/clusters"),
     ("GET", "/v1/k8s/clusters/{cluster_id}"), ("GET", "/v1/assets"), ("GET", "/v1/assets/summary"), ("GET", "/v1/assets/{asset_id}"),
     ("GET", "/v1/reports"), ("GET", "/v1/reports/facts"), ("GET", "/v1/reports/{report_id}"), ("GET", "/v1/vulnerability-feeds"),
     ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"), ("GET", "/metrics"),

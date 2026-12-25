@@ -76,7 +76,7 @@ export function KernelDistribution({ entries, selected, change }) {
 
 const vulnerabilitySeverities = [
   ["CRITICAL", "치명", "critical"], ["HIGH", "높음", "high"], ["MEDIUM", "보통", "medium"],
-  ["LOW", "낮음", "low"], ["UNSCORED", "심각도 미산정", "unscored"],
+  ["LOW", "낮음", "low"], ["UNSCORED", "심각도 없음", "unscored"],
 ];
 
 const NAMED_SYSTEMS = 5;
