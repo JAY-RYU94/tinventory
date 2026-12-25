@@ -338,7 +338,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-request-dialog .form, .asset-import-dialog .form { max-width: none; }
 .batch-request-dialog .field-error, .batch-request-dialog [role=alert] { color: var(--err); }
 .batch-queue-grid, .batch-item-grid { min-width: 0; }
-.batch-queue-table { min-width: 1080px; }
+.batch-queue-table { min-width: 1060px; }
 .batch-queue-table .batch-queue-items { width: 9%; }
 .batch-queue-table .batch-queue-status { width: 16%; }
 .batch-queue-table .batch-queue-security { width: 16%; }

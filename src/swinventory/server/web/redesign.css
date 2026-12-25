@@ -287,7 +287,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .asset-views a[aria-current] { color: var(--text); background: var(--selected); font-weight: 600; }
 .asset-views a span { font-size: 12px; font-variant-numeric: tabular-nums; }
 .asset-views .asset-kind-count { margin-inline-start: auto; font-size: 12px; }
-.list-workspace > .hint + .list-dataset { margin-top: 10px; }
+:is(.list-workspace, .workflow-page) > .hint + .list-dataset { margin-top: 10px; }
 .list-workspace > .notice { margin-top: 12px; padding: 7px 11px; font-size: 12px; }
 .list-workspace .data-grid .asset-owner-label { font-size: 11px; color: var(--muted); }
 .list-workspace td.asset-owners { width: 9em; min-width: 7em; }

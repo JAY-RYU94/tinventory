@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from tests.ui.browser import expect, fresh_url, open_route, settle
 from tests.ui.fleet import assert_usable
-from tests.ui.site import ADM, call
+from tests.ui.site import ADM, RD, call
 
 
 def open_report(page, site, markdown: str = "# 요약", **changes):
@@ -89,6 +89,15 @@ def test_the_list_tells_how_much_was_sent_and_received(site, make_page):
         {**report, "id": number, "prompt_tokens": sent, "completion_tokens": received} for number, (sent, received) in enumerate(counts, 1)]))
     open_route(page, site.base, "#/reports")
     expect(page.locator("tbody td:last-child")).to_have_text(["12,345 / 6,789", "12,345 / -", "-"])
+
+
+@pytest.mark.parametrize(("token", "said"), [(ADM, "생성된 리포트가 없습니다. 위 버튼으로 첫 리포트를 만드세요."), (RD, "생성된 리포트가 없습니다.")],
+                         ids=["admin", "reader"])
+def test_only_a_person_who_can_make_a_report_is_told_to_make_one(site, make_page, token, said):
+    page = make_page(token)
+    page.route("**/v1/reports", lambda route: route.fulfill(json=[]))
+    open_route(page, site.base, "#/reports")
+    expect(page.locator("#app .empty")).to_have_text(said)
 
 
 # ---------------------------------------------------------------------------- 만들기

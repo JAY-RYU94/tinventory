@@ -118,7 +118,7 @@ export function CollectionGrid({
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
   const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
-  const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria) : emptyMessage;
+  const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria, result) : emptyMessage;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
     {typeof before === "function" ? before(result) : before}

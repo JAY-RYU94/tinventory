@@ -64,10 +64,24 @@ def test_enter_that_only_finishes_a_korean_word_does_not_choose(site, make_page)
     ("#/containers/images", "이미지 검색", "조건에 맞는 이미지가 없습니다."),
     ("#/sw-requests", "승인 요청 검색", "조건에 맞는 승인 요청이 없습니다."),
     ("#/business-apps/expiring", "곧 끝나는 승인 검색", "조건에 맞는 승인이 없습니다."),
+    ("#/business-apps/unapproved", "승인 없이 쓰는 소프트웨어 검색", "조건에 맞는 소프트웨어가 없습니다."),
+    ("#/business-apps/allowlist", "중앙 허용 목록 검색", "조건에 맞는 중앙 사전 허용 항목이 없습니다."),
+    ("#/business-apps", "업무용 앱 검색", "조건에 맞는 제품이 없습니다."),
 ])
 def test_a_search_that_finds_nothing_does_not_say_there_is_nothing(site, make_page, address, box, said):
     """검색으로 좁혔을 뿐인데 'CVE가 없습니다' 라고 하면 취약점이 없는 서버로 읽는다."""
     page = make_page()
     open_route(page, site.base, address.format(host=site.unknown_kind_host, asset=site.linked_asset))
     page.get_by_role("searchbox", name=box).fill("없는 이름")
+    expect(page.locator(".empty:visible").first).to_have_text(said)
+
+
+@pytest.mark.parametrize("address, path, said", [
+    ("#/business-apps/unapproved", "software-approvals/unapproved", "승인 없이 쓰는 소프트웨어가 없습니다."),
+    ("#/business-apps/allowlist", "software-preapprovals", "중앙에서 허용한 소프트웨어가 없습니다."),
+])
+def test_a_list_that_is_really_empty_does_not_blame_a_condition(site, make_page, address, path, said):
+    page = make_page()
+    page.route(f"**/v1/{path}?*", lambda route: route.fulfill(json={"items": [], "total": 0}))
+    open_route(page, site.base, address)
     expect(page.locator(".empty:visible").first).to_have_text(said)
