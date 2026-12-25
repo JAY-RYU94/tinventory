@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { hostLink, ownerLines } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { number } from "./labels";
+import { Lazy } from "./lazy";
 import { LazyCollectionGrid } from "./lazy-grid";
 import { ServerFilter } from "./list-controls";
 import { pageNumber, queryOf } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
-import { api, errMsg } from "./session";
+import { api } from "./session";
 import { expandCell, GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
 const pageSize = 50;
@@ -55,23 +56,12 @@ function SoftwareHosts({ product: { source, name }, version, hostId }) {
 
 function SoftwareVersions({ product, hostId }) {
   const { source, name } = product;
-  const [state, setState] = useState({ loading: true, versions: [], error: "" });
+  const load = useCallback(() => api(`/v1/software-versions?${queryOf({ name, source, host: hostId })}`), [source, name, hostId]);
+  return <Lazy what="버전 목록을" load={load}>{(versions) => <VersionGrid product={product} hostId={hostId} installed={versions} />}</Lazy>;
+}
+
+function VersionGrid({ product, hostId, installed }) {
   const [query, setQuery] = useState("");
-  useEffect(() => {
-    let ignore = false;
-    const params = new URLSearchParams({ name, source });
-    if (hostId) params.set("host", hostId);
-    api(`/v1/software-versions?${params}`).then((versions) => {
-      if (!ignore) setState({ loading: false, versions, error: "" });
-    }).catch((error) => {
-      if (!ignore) setState({ loading: false, versions: [], error: errMsg(error) });
-    });
-    return () => { ignore = true; };
-  }, [source, name, hostId]);
-
-  if (state.loading) return <p className="hint" role="status">버전 목록을 불러오는 중…</p>;
-  if (state.error) return <div className="error" role="alert">버전 목록을 불러오지 못했습니다: {state.error}</div>;
-
   const columns = [
     { title: "버전", mono: true, rowHeader: true, sort: (row) => row.version,
       render: expandCell((row) => row.version || "버전 미기록") },
@@ -79,11 +69,11 @@ function SoftwareVersions({ product, hostId }) {
       render: (row) => number(row.host_count) },
   ];
   const term = query.trim().toLocaleLowerCase();
-  const versions = state.versions.filter((row) => !term || String(row.version || "버전 미기록").toLocaleLowerCase().includes(term));
+  const versions = installed.filter((row) => !term || String(row.version || "버전 미기록").toLocaleLowerCase().includes(term));
   return <SortableGrid frame={{ title: "설치 버전", icon: "software", count: versions.length, countUnit: "개" }}
     columns={columns} rows={versions}
-    toolbar={<GridSearch label={`${name} 설치 버전 검색`} placeholder="설치 버전 검색" value={query} onChange={setQuery} />}
-    options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${name} 설치 버전`,
+    toolbar={<GridSearch label={`${product.name} 설치 버전 검색`} placeholder="설치 버전 검색" value={query} onChange={setQuery} />}
+    options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${product.name} 설치 버전`,
       rowKey: (row) => row.version,
       renderExpanded: (row) => <SoftwareHosts product={product} version={row.version || ""} hostId={hostId} /> }}
     emptyMessage={term ? "검색한 설치 버전이 없습니다." : "설치 버전 정보가 없습니다."} />;

@@ -270,3 +270,16 @@ def test_a_failed_list_explains_itself(software, make_page):
     page.unroute("**/v1/software-catalog?*")
     page.get_by_role("button", name="다시 시도").click()
     expect(catalog(page)).to_have_count(50)
+
+
+def test_versions_that_could_not_be_read_can_be_asked_again(software, make_page):
+    page = make_page(token=RD)
+    open_route(page, software, "#/software?q=redis&source=dpkg", expand_inventory=False)
+    page.route("**/v1/software-versions?*", lambda route: route.abort())
+    page.get_by_role("button", name="redis", exact=True).click()
+    failed = page.locator(".expanded-detail-content").get_by_role("alert")
+    expect(failed).to_contain_text("버전 목록을 불러오지 못했습니다: 서버에 연결할 수 없습니다")
+    page.unroute("**/v1/software-versions?*")
+    failed.get_by_role("button", name="다시 시도").click()
+    expect(page.get_by_role("region", name="redis 설치 버전").locator("tbody tr")).to_have_count(2)
+    expect(failed).to_have_count(0)

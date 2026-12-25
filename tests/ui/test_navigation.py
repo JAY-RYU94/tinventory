@@ -137,7 +137,8 @@ def test_a_page_number_that_makes_no_sense_opens_the_first_page(site, make_page,
 
 @pytest.mark.parametrize("address", ["#/hosts?status=nope&has=nope", "#/kernels?platform=nope&compliant=nope&reboot=nope", "#/events?type=nope",
                                      "#/network/ports?proto=nope&exposure=nope", "#/containers/list?state=nope&active=nope&runtime=nope",
-                                     "#/assets?kind=nope&status=nope"])
+                                     "#/assets?kind=nope&status=nope", "#/sw-requests?status=nope&security_impact=nope&sort=nope&direction=nope",
+                                     "#/sw-requests?sort=due&direction=nope"])
 def test_a_condition_the_screen_does_not_offer_is_not_sent(site, make_page, address):
     page, sent = make_page(), []
     page.on("request", lambda request: sent.append(urlparse(request.url).query))
