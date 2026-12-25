@@ -128,10 +128,12 @@ export function ScopeDialog({ user, initial, load, submit, ...dialog }) {
   async function catchUp() {
     const latest = await load();
     const next = new Set(latest.host_ids);
-    // 지금 범위가 여기서 보내고 답만 잃은 것이면 그 뒤에 넣고 뺀 것만 적용한다. 처음 범위와 견주면 넣었다가 다시 뺀 호스트가 되살아난다.
-    const base = unanswered.current.find((sent) => sent.size === next.size && latest.host_ids.every((id) => sent.has(id))) || assigned;
-    for (const { host_id: id } of latest.hosts) if (selected.has(id) && !base.has(id)) next.add(id);
-    for (const id of base) if (!selected.has(id)) next.delete(id);
+    // 답을 잃은 저장이 닿았는지는 알 수 없어 그것과도 견준다. 처음 범위와만 견주면 그 저장으로 들어간 호스트를 여기서 다시 빼도 남의 것으로 보인다.
+    for (const before of [assigned, ...unanswered.current]) {
+      for (const { host_id: id } of latest.hosts) if (selected.has(id) && !before.has(id)) next.add(id);
+      for (const id of before) if (!selected.has(id)) next.delete(id);
+    }
+    unanswered.current = [];
     setSaved(latest);
     setSelected(next);
   }
