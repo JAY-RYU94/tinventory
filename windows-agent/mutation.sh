@@ -78,7 +78,10 @@ mutate "API: 토큰을 가리지 않음" $API 'redactor.Protect(token);' ''
 mutate "API: 403 을 토큰 거부로 보지 않음" $API '401 or 403 =>' '401 =>'
 mutate "API: 413 을 다시 시도할 실패로 봄" $API '413 => new PermanentTransportException(' '413 => new TransportException('
 mutate "API: 413 에 보낸 크기를 적지 않음" $API '{sentBytes:N0}' '{0:N0}'
-mutate "API: 400·422 를 다시 시도할 실패로 봄" $API '400 or 422 => new PermanentTransportException(' '400 or 422 => new TransportException('
+mutate "API: 422 를 다시 시도할 실패로 봄" $API ' 422 => new PermanentTransportException(' ' 422 => new TransportException('
+mutate "API: 프록시의 400 에 스냅샷을 버림" $API '400 when Explanation(response) is not null =>' '400 when Explanation(response) is not null || response.Body is not null =>'
+mutate "API: 서버의 400 을 다시 시도할 실패로 봄" $API '400 when Explanation(response) is not null => new PermanentTransportException(' '400 when Explanation(response) is not null => new TransportException('
+mutate "API: 다른 곳의 200 응답을 전송으로 봄" $API 'root.GetProperty("status").GetString() ?? throw new FormatException()' 'root.ToString()'
 mutate "API: 5xx 를 세지 않음" $API '>= 500 => new ServerErrorException(' '>= 500 => new TransportException('
 mutate "API: 다른 서버의 200 응답에서 예외로 끝남" $API 'ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException' 'ex is FormatException'
 mutate "API: 연결 실패의 안쪽 원인을 버림" $API 'e = e.InnerException)' 'e = null)'
@@ -115,6 +118,7 @@ mutate "스풀: 다른 실행이 지운 파일에 보관이 실패함" $SPOOL '.
 mutate "스풀: 지우지 못한 파일 하나가 전송을 막음" $SPOOL 'when (ex is IOException or UnauthorizedAccessException)' 'when (ex is NotSupportedException)'
 mutate "스풀: 폴더를 다른 사용자도 읽음" $SPOOL 'else Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);' 'else Directory.CreateDirectory(dir);'
 mutate "스풀: 최신순으로 꺼냄" $SPOOL 'Files(_dir).Order(StringComparer.Ordinal)' 'Files(_dir).OrderDescending(StringComparer.Ordinal)'
+mutate "스풀: 폴더 자리에 파일이 있으면 빈 스풀로 봄" $SPOOL 'if (File.Exists(_dir))' 'if (_dir.Length == 0)'
 mutate "스풀: 손상된 파일이 큐를 막음" $SPOOL 'when (ex is JsonException or NotSupportedException or ArgumentException)' 'when (ex is NotSupportedException)'
 
 # --- 기록
@@ -273,6 +277,7 @@ mutate "폴더: 한도보다 큰 파일을 읽음" $DIRECTORIES 'if (stream.Leng
 # --- 프로젝트 의존성: 잠금 파일
 mutate "잠금 파일: 고정되지 않은 버전을 보냄" $LOCKFILES ' && ExactVersion().IsMatch(version)' ''
 mutate "잠금 파일: 형식이 틀린 이름을 보냄" $LOCKFILES 'PackageName().IsMatch(name) && ' ''
+mutate "잠금 파일: 서버가 값으로 세는 글자가 든 이름을 보냄" $LOCKFILES "A-Za-z0-9@/:._~!*'()-" '!#-\[\]-~'
 mutate "잠금 파일: 너무 긴 버전을 보냄" $LOCKFILES 'version is { Length: <= MaxVersion }' 'version is not null'
 mutate "잠금 파일: ASCII 가 아닌 버전을 보냄" $LOCKFILES 'Ascii.IsValid(version) && ' ''
 mutate "잠금 파일: 항목 수 한도가 없음" $LOCKFILES 'if (count++ == maxEntries)' 'if (count++ < 0)'

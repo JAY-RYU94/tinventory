@@ -59,6 +59,11 @@ class ChangeEvent:
     new_value: str | None = None
     detail: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def open_to_any_user(self) -> bool:
+        """그 서버의 일반 사용자도 일으킬 수 있는가. 잠금 파일은 누구나 제 폴더에 두고 포트는 누구나 연다."""
+        return self.subject_type == "port" or self.detail.get("source") in _PROJECT_SOURCES
+
 
 @dataclass
 class HostRecord:

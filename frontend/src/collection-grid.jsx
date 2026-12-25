@@ -1,10 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useFeedback } from "./form-controls";
 import { HostGroups, orderGroups } from "./host-groups";
+import { number } from "./labels";
+import { Lazy } from "./lazy";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
 
-function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emptyMessage }) {
+// itemsOf 가 있으면 rows 는 서버마다의 요약이고, 내용은 펼친 서버의 것만 받는다.
+function GroupItems({ hostId, itemsOf, label, columns }) {
+  const load = useCallback(() => itemsOf(hostId), [itemsOf, hostId]);
+  return <Lazy what={`${label} 목록을`} load={load}>{(items) => <SortableGrid columns={columns} rows={items} />}</Lazy>;
+}
+
+function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, error, emptyMessage }) {
   const [sort, setSort] = useState("");
   const byHost = new Map();
   for (const row of rows) {
@@ -12,14 +20,16 @@ function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emp
     byHost.get(row.host_id).push(row);
   }
   const entries = [...byHost.values()].map((items) => ({
-    host: items[0], items, count: items.length, preview: groups.preview?.(items),
+    host: items[0], items, count: groups.count?.(items) ?? items.length, preview: groups.preview?.(items),
   }));
   return <GridFrame count={rows.length} {...frame} toolbar={<>
     <HostGroupSort value={sort} onChange={setSort} />{toolbar}
   </>}>
     {error || notice}
     {!error && <HostGroups entries={orderGroups(entries, sort)} {...groups} emptyMessage={emptyMessage}
-      renderGroup={({ items }, open, opened) => opened && <SortableGrid columns={columns} rows={items} />} />}
+      renderGroup={({ host, items }, open, opened) => opened && (itemsOf
+        ? <GroupItems hostId={host.host_id} itemsOf={itemsOf} label={groups.label} columns={columns} />
+        : <SortableGrid columns={columns} rows={items} />)} />}
   </GridFrame>;
 }
 
@@ -27,7 +37,7 @@ export function Pagination({ page, size, total, navigate }) {
   const last = Math.max(1, Math.ceil(total / size));
   return <div className="pagination" role="group" aria-label="페이지 이동">
     <span className="muted" role="status">
-      전체 {total}건{page <= last && total > 0 && ` · ${(page - 1) * size + 1}–${Math.min(total, page * size)}건`}{total > 0 && ` · ${page}페이지`}
+      전체 {number(total)}건{page <= last && total > 0 && ` · ${number((page - 1) * size + 1)}–${number(Math.min(total, page * size))}건`}{total > 0 && ` · ${page}페이지`}
     </span>
     <button type="button" disabled={page <= 1} onClick={() => navigate({ page: Math.min(page - 1, last) })}>이전</button>
     <button type="button" disabled={page >= last} onClick={() => navigate({ page: page + 1 })}>다음</button>
@@ -113,9 +123,10 @@ export function CollectionGrid({
     {title && <div className="page-heading"><h1 className={titleClass}><Icon name={frame.icon} />{title}</h1></div>}
     {tabs}
     {summary}
-    {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
+    {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
-      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
+      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
+        options={typeof options === "function" ? options(criteria) : options}
         beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}

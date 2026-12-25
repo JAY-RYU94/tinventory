@@ -1,7 +1,6 @@
 """컨테이너·이미지·쿠버네티스 클러스터 조회 API. 노드는 기존 호스트이므로 자산 열(자산번호·구분)이 그대로 붙는다."""
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any, Callable
 
@@ -17,10 +16,9 @@ from swinventory.server.api.params import FORMAT
 from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
+from swinventory.server.cluster_names import ClusterNames
 from swinventory.server.repo.base import InventoryRepository
-from swinventory.server.timeutil import normalize_ts
 
-NAMES_KEY = "k8s_cluster_names"
 _NO_CLUSTER = "클러스터를 찾을 수 없습니다. 목록에서 다시 고르세요."
 _STATE = Query(None, pattern="^(running|exited|created|paused|unknown)$")
 _ACTIVE = Query(True, description="false 면 종료된 컨테이너까지 센다")
@@ -39,30 +37,32 @@ class ClusterNameIn(BaseModel):
 def build_router(repo: InventoryRepository, assets: AssetService, access: Access, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read = [Depends(access.read)]
-
-    def names(raw: str | None) -> dict[str, str]:
-        try:
-            data = json.loads(raw) if raw else {}
-        except ValueError:
-            return {}
-        return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+    names = ClusterNames(repo, clock)
 
     def cluster_key(value: str | None) -> str | None:
         return "" if value == "unknown" else value
 
-    def everything(nodes: list[dict]) -> list[dict]:
-        return V.attach_clusters(repo.list_containers(), nodes)
+    def everything(nodes: list[dict], host: str | None = None) -> list[dict]:
+        return V.attach_clusters(repo.list_containers(host), nodes)
+
+    def asked(q: str = Query("", max_length=200, description="컨테이너·이미지·파드·네임스페이스·호스트명 부분 일치(대소문자 무시)"),
+              state: str | None = _STATE,
+              active: bool = Query(False, description="true 면 종료된 컨테이너를 뺀다. false 는 필터가 아니다"),
+              namespace: str | None = Query(None, max_length=255), cluster: str | None = _CLUSTER,
+              host: str | None = Query(None, max_length=128),
+              image: str | None = Query(None, max_length=512, description="이미지 하나: 저장소(nginx), 저장소와 태그(nginx:1.25, repo@sha256:…) 또는 목록에 적힌 그대로"),
+              runtime: str | None = Query(None, max_length=32)) -> list[dict]:
+        """물은 조건에 맞는 컨테이너. 서버마다의 수와 그 서버의 목록이 같은 답을 낸다."""
+        return V.select(everything(repo.list_k8s_nodes(), host), active=active, state=state, cluster=cluster_key(cluster), namespace=namespace,
+                        runtime=runtime, image=image, q=q)
+
+    @router.get("/container-hosts", dependencies=read, response_model=None)
+    def container_hosts(rows: list[dict] = Depends(asked)) -> Response:
+        """서버별 컨테이너 수(container_count)와 이미지 이름의 수(image_count). 조건은 /containers 와 같고, 맞는 컨테이너가 없는 서버는 빠진다."""
+        return JSONResponse(V.by_host(rows))
 
     @router.get("/containers", dependencies=read, response_model=None)
-    def list_containers(q: str = Query("", max_length=200, description="컨테이너·이미지·파드·네임스페이스·호스트명 부분 일치(대소문자 무시)"),
-                        state: str | None = _STATE,
-                        active: bool = Query(False, description="true 면 종료된 컨테이너를 뺀다. false 는 필터가 아니다"),
-                        namespace: str | None = Query(None, max_length=255), cluster: str | None = _CLUSTER,
-                        host: str | None = Query(None, max_length=128),
-                        image: str | None = Query(None, max_length=512, description="이미지 하나: 저장소(nginx), 저장소와 태그(nginx:1.25, repo@sha256:…) 또는 목록에 적힌 그대로"),
-                        runtime: str | None = Query(None, max_length=32), fmt: str = FORMAT) -> Response | list[dict]:
-        rows = V.select(everything(repo.list_k8s_nodes()), active=active, state=state, cluster=cluster_key(cluster), namespace=namespace, host=host,
-                        runtime=runtime, image=image, q=q)
+    def list_containers(rows: list[dict] = Depends(asked), fmt: str = FORMAT) -> Response | list[dict]:
         assets.annotate(rows)
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "cluster_id", "runtime", "namespace", "pod", "name",
@@ -84,7 +84,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     @router.get("/k8s/clusters", dependencies=read)
     def list_clusters() -> list[dict]:
         nodes, book = repo.list_k8s_nodes(), assets.book()
-        out = V.clusters(nodes, everything(nodes), names(repo.get_setting(NAMES_KEY)))
+        out = V.clusters(nodes, everything(nodes), names.load())
         for c in out:
             assets.annotate(c["nodes"], book)
         return out
@@ -96,23 +96,20 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         if not nodes:
             raise HTTPException(404, _NO_CLUSTER)
         mine = V.select(everything(nodes), active=True, cluster=cid)
-        (found,) = V.clusters(nodes, mine, names(repo.get_setting(NAMES_KEY)))
+        (found,) = V.clusters(nodes, mine, names.load())
         assets.annotate(found["nodes"], book)
-        return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine, book)}
+        return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine)}
 
     @router.put("/k8s/clusters/{cluster_id}/name", dependencies=[Depends(access.admin)])
     def set_cluster_name(cluster_id: str, body: ClusterNameIn, record: Recorder = Depends(access.audited)) -> dict:
+        """이름을 정하고 앞으로 보일 이름을 답한다."""
         cid = cluster_key(cluster_id)
-        if not any(n["cluster_id"] == cid for n in repo.list_k8s_nodes()):
+        members = [n for n in repo.list_k8s_nodes() if n["cluster_id"] == cid]
+        if not members:
             raise HTTPException(404, _NO_CLUSTER)
         with repo.transaction():
-            current = names(saved := repo.get_setting(NAMES_KEY))
-            previous = current.pop(cid, "")
-            if body.name:
-                current[cid] = body.name
-            if not repo.replace_setting(NAMES_KEY, saved, json.dumps(current, ensure_ascii=False, sort_keys=True), normalize_ts(clock())):
-                raise HTTPException(409, "다른 관리자가 방금 클러스터 이름을 바꿨습니다. 다시 저장하세요.")
-            record("cluster.rename", "cluster", cid, before={"name": previous}, after={"name": body.name})
-        return {"cluster_id": cid, "name": body.name}
+            changed = names.change(lambda named: {**named, cid: body.name})
+            record("cluster.rename", "cluster", cid, before={"name": changed.before.get(cid, "")}, after={"name": body.name})
+        return {"cluster_id": cid, "name": body.name or V.default_name(cid, members)}
 
     return router

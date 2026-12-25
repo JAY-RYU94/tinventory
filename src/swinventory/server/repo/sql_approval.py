@@ -336,19 +336,11 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             if row is None:
                 return None
             batch = dict(row)
-            children = c.execute(select(S.software_request_batch_items.c.request_id).where(
+            children = c.scalars(select(S.software_request_batch_items.c.request_id).where(
                 S.software_request_batch_items.c.batch_id == batch_id)
                 .order_by(S.software_request_batch_items.c.item_order)).all()
-            impacts = Impacts(c).request_details([request_id for (request_id,) in children])
-        items = []
-        for (request_id,) in children:
-            item = self.get_software_request(int(request_id))
-            if item is None:
-                continue
-            item["batch_id"] = batch_id
-            item["host_ids"] = [batch["host_id"]]
-            item.update(impacts[request_id])
-            items.append(item)
+            impacts = Impacts(c).request_details(children)
+            items = [{**self._software_request(c, request_id), "host_ids": [batch["host_id"]], **impacts[request_id]} for request_id in children]
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
         status_counts = {state: sum(i["status"] == state for i in items) for state in status_values}
         item_count = len(items)
@@ -478,33 +470,37 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             return total, result
 
     def get_software_request(self, request_id: int) -> dict[str, Any] | None:
+        with self._snapshot() as c:
+            request = self._software_request(c, request_id)
+            return request and {**request, **Impacts(c).request_details([request_id])[request_id]}
+
+    def _software_request(self, c: Connection, request_id: int) -> dict[str, Any] | None:
         t, requester, assignee = S.software_requests, S.users.alias("requester"), S.users.alias("assignee")
         stmt = (select(t, requester.c.username.label("requester_name"), assignee.c.username.label("assignee_name"))
                 .select_from(t.join(requester, t.c.requester_id == requester.c.id)
                              .outerjoin(assignee, t.c.assignee_id == assignee.c.id)).where(t.c.id == request_id))
-        with self._conn() as c:
-            row = c.execute(stmt).mappings().first()
-            if row is None:
-                return None
-            data = dict(row)
-            data["request_no"] = request_no(data["id"])
-            batch_id = c.execute(select(S.software_request_batch_items.c.batch_id).where(
-                S.software_request_batch_items.c.request_id == request_id)).scalar_one_or_none()
-            data["batch_id"] = batch_id
-            target, gone, hostname = S.software_request_hosts, S.deleted_hosts, _hostname(S.hosts)
-            targets = c.execute(select(target.c.host_id, hostname.label("hostname"), S.hosts.c.host_id.is_(None).label("deleted"))
-                .select_from(target.outerjoin(S.hosts, S.hosts.c.host_id == target.c.host_id).outerjoin(gone, gone.c.host_id == target.c.host_id))
-                .where(target.c.request_id == request_id).order_by(hostname)).mappings().all()
-            data["hosts"] = [{**h, "deleted": bool(h["deleted"])} for h in targets]
-            events = c.execute(select(S.software_request_events, func.coalesce(S.users.c.username, SERVER_ACTOR).label("actor_name"))
-                .select_from(S.software_request_events.outerjoin(S.users, S.users.c.id == S.software_request_events.c.actor_id))
-                .where(S.software_request_events.c.request_id == request_id).order_by(S.software_request_events.c.id)).mappings().all()
-            data["history"] = [{**dict(e), "detail": json.loads(e["detail"])} for e in events]
-            approvals = c.execute(select(S.software_approvals, S.users.c.username.label("decided_by_name"))
-                .select_from(S.software_approvals.join(S.users, S.users.c.id == S.software_approvals.c.decided_by))
-                .where(S.software_approvals.c.request_id == request_id).order_by(S.software_approvals.c.id)).mappings().all()
-            data["approvals"] = [dict(a) for a in approvals]
-            return data
+        row = c.execute(stmt).mappings().first()
+        if row is None:
+            return None
+        data = dict(row)
+        data["request_no"] = request_no(data["id"])
+        batch_id = c.execute(select(S.software_request_batch_items.c.batch_id).where(
+            S.software_request_batch_items.c.request_id == request_id)).scalar_one_or_none()
+        data["batch_id"] = batch_id
+        target, gone, hostname = S.software_request_hosts, S.deleted_hosts, _hostname(S.hosts)
+        targets = c.execute(select(target.c.host_id, hostname.label("hostname"), S.hosts.c.host_id.is_(None).label("deleted"))
+            .select_from(target.outerjoin(S.hosts, S.hosts.c.host_id == target.c.host_id).outerjoin(gone, gone.c.host_id == target.c.host_id))
+            .where(target.c.request_id == request_id).order_by(hostname)).mappings().all()
+        data["hosts"] = [{**h, "deleted": bool(h["deleted"])} for h in targets]
+        events = c.execute(select(S.software_request_events, func.coalesce(S.users.c.username, SERVER_ACTOR).label("actor_name"))
+            .select_from(S.software_request_events.outerjoin(S.users, S.users.c.id == S.software_request_events.c.actor_id))
+            .where(S.software_request_events.c.request_id == request_id).order_by(S.software_request_events.c.id)).mappings().all()
+        data["history"] = [{**dict(e), "detail": json.loads(e["detail"])} for e in events]
+        approvals = c.execute(select(S.software_approvals, S.users.c.username.label("decided_by_name"))
+            .select_from(S.software_approvals.join(S.users, S.users.c.id == S.software_approvals.c.decided_by))
+            .where(S.software_approvals.c.request_id == request_id).order_by(S.software_approvals.c.id)).mappings().all()
+        data["approvals"] = [dict(a) for a in approvals]
+        return data
 
     def renewal_request(self, approval: Mapping[str, Any]) -> int | None:
         a = S.software_approvals

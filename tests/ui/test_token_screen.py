@@ -15,8 +15,9 @@ import pytest
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.ui.account_site import assert_usable, now, running_accounts
-from tests.ui.browser import choose_grid_option, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, cut_lines, dialog_removed, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
+from tests.ui.test_ui_ux import ROW_METRICS_JS, rows_over_two_lines
 
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
 CURRENT, PREVIOUS, LOST = (f"ui-{name}-signing-key-" + "x" * 40 for name in ("current", "previous", "lost"))
@@ -125,21 +126,22 @@ def test_each_row_says_whose_token_it_is_and_whether_it_works(server, make_page)
     page = make_page()
     open_route(page, server.base, "#/tokens")
     enrolled = row_of(page, "web-01.example.com (자동 등록)")
-    for words in ("등록으로 받음", "만료 없음", "web-01.example.com", "방금 전", "유효"):
+    for words in ("등록으로 받음", "수집 전용", "만료 없음", "web-01.example.com", "방금 전", "유효"):
         expect(enrolled).to_contain_text(words)
     expect(enrolled.get_by_role("link", name="web-01.example.com", exact=True)).to_have_attribute("href", "#/hosts/web-01")
     installer = row_of(page, "10월 설치")
     expect(installer).to_contain_text("등록 토큰")
     expect(installer).to_contain_text("여러 서버")
     expect(row_of(page, "DB 서버")).to_contain_text("곧 만료")
+    expect(row_of(page, "DB 서버")).to_contain_text("3일 남음")
     expect(row_of(page, "옛 서버").get_by_text("만료", exact=True)).to_be_visible()
     expect(row_of(page, "키를 잃은 서버")).to_contain_text("키 변경으로 무효")
     never = row_of(page, "한 번도 안 쓴 서버")
     for words in ("never-01", "수집 기록 없음", "사용한 적 없음"):
         expect(never).to_contain_text(words)
     expect(row_of(page, "키를 바꾸기 전 서버")).to_contain_text("이전 키")
-    expect(page.locator(".notice")).to_contain_text("이전 서명 키")
-    expect(page.locator(".notice")).to_contain_text("SWINV_JWT_SECRET_PREVIOUS")
+    expect(page.locator(".notice p")).to_have_text([re.compile("^키 변경으로 무효: 서명 키가 바뀌어 .*SWINV_JWT_SECRET_PREVIOUS"),
+                                                    re.compile("^이전 키: 이전 서명 키로 만든 토큰입니다. .*지우면 끊깁니다.")])
     personal = row_of(page, "연동 도구")
     expect(personal).to_contain_text("leaving")
     expect(personal).to_contain_text("조회")
@@ -305,27 +307,75 @@ def test_chosen_tokens_are_revoked_together_across_pages(fleet, make_page):
 
 
 def test_everything_on_the_page_can_be_picked_and_dropped(fleet, make_page):
+    call(fleet.base, "/v1/tokens/revoke", method="POST", body={"ids": [fleet.listed(q="수집 10")[0]["id"]]})
     page = make_page(width=390)
     open_route(page, fleet.base, "#/tokens?q=" + quote("수집 1"))
+    expect(page.locator("tbody tr")).to_have_count(10)
     toolbar = page.get_by_role("group", name="고른 토큰")
     toolbar.get_by_role("button", name="이 쪽 모두 고르기").click()
-    expect(toolbar.get_by_role("status")).to_have_text("10개를 골랐습니다.")
-    expect(page.locator("tbody input:checked")).to_have_count(10)
+    expect(toolbar.get_by_role("status")).to_have_text("9개를 골랐습니다.")       # 이미 회수된 것은 고르지 않는다
+    expect(page.locator("tbody input:checked")).to_have_count(9)
     page.get_by_role("checkbox", name="수집 12 선택", exact=True).uncheck()
     toolbar.get_by_role("button", name="고른 토큰 회수").click()
-    expect(dialog(page)).to_contain_text("외 4개")
+    expect(dialog(page)).to_contain_text("외 3개")
     assert_usable(page)
     page.keyboard.press("Escape")
     toolbar.get_by_role("button", name="고르기 취소").click()
     expect(page.locator("tbody input:checked")).to_have_count(0)
-    assert {row["status"] for row in fleet.listed(q="수집 1")} == {"유효"}
+    assert [row["status"] for row in fleet.listed(q="수집 1")].count("유효") == 9
+
+
+def test_picks_stay_while_other_tokens_are_revoked_and_the_list_is_narrowed(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/tokens")
+    status = page.get_by_role("group", name="고른 토큰").get_by_role("status")
+    for name in ("수집 40", "수집 41"):
+        pick(page, name)
+    row_of(page, "수집 41").get_by_role("button", name="회수", exact=True).click()
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(row_of(page, "수집 41")).to_contain_text("회수됨")
+    expect(status).to_have_text("1개를 골랐습니다.")
+    page.get_by_role("button", name="다음").click()
+    expect(status).to_have_text("1개를 골랐습니다. 이 가운데 1개는 이 쪽에 없습니다.")
+    choose_grid_option(page, "토큰 권한", "수집 전용")
+    expect(status).to_have_text("1개를 골랐습니다.")                          # 조건을 바꾸면 첫 쪽부터 본다
+    assert hash_query(page) == {"role": ["ingest"]}
+
+
+def test_no_more_are_revoked_at_once_than_the_server_takes(fleet, make_page):
+    one = fleet.listed(q="수집 20")[0]
+
+    def answer(route):
+        number = int(parse_qs(urlparse(route.request.url).query)["page"][0])
+        items = [{**one, "id": f"{number}-{n}", "name": f"{number}쪽 {n}"} for n in range(200)]
+        route.fulfill(json={"items": items, "total": 1_200, "page": number})
+    page = make_page()
+    page.route("**/v1/tokens?*", answer)
+    open_route(page, fleet.base, "#/tokens")
+    toolbar = page.get_by_role("group", name="고른 토큰")
+    revoke = toolbar.get_by_role("button", name="고른 토큰 회수")
+    expect(page.locator(".pagination").get_by_role("status")).to_have_text("전체 1,200건 · 1–50건 · 1페이지")
+    for number in range(1, 7):
+        expect(page.get_by_text(f"{number}쪽 0", exact=True)).to_be_visible()
+        toolbar.get_by_role("button", name="이 쪽 모두 고르기").click()
+        if number == 5:
+            expect(toolbar.get_by_role("status")).to_have_text("1,000개를 골랐습니다. 이 가운데 800개는 이 쪽에 없습니다.")
+            expect(revoke).to_be_enabled()
+        if number < 6:
+            page.get_by_role("button", name="다음").click()
+    expect(toolbar.get_by_role("status")).to_have_text(
+        "1,200개를 골랐습니다. 이 가운데 1,000개는 이 쪽에 없습니다. 한 번에 1,000개까지 회수할 수 있습니다.")
+    expect(revoke).to_be_disabled()
 
 
 def test_a_leaked_enrollment_token_is_revoked_with_the_servers_it_enrolled(server, make_page):
     leaked = server.issue("샌 등록 토큰", expires_hours=24)
-    tokens = {host: server.enroll(host, leaked["access_token"]) for host in ("leak-01", "leak-02")}
+    tokens = {host: server.enroll(host, leaked["access_token"]) for host in ("leak-01", "leak-02", "leak-gone")}
+    call(server.base, "/v1/tokens/revoke", method="POST", body={"ids": [server.listed(q="leak-gone")[0]["id"]]})     # 세지 않는다
     page = make_page(width=390)
-    open_route(page, server.base, "#/tokens?q=" + quote("샌 등록 토큰"))
+    open_route(page, server.base, "#/tokens?q=leak-01")
+    pick(page, "leak-01.example.com (자동 등록)")
+    page.get_by_label("토큰 검색", exact=True).fill("샌 등록 토큰")
     row = row_of(page, "샌 등록 토큰")
     revoke = row.get_by_role("button", name="회수", exact=True)
     revoke.click()
@@ -338,6 +388,7 @@ def test_a_leaked_enrollment_token_is_revoked_with_the_servers_it_enrolled(serve
     dialog(page).get_by_role("button", name="회수", exact=True).click()
     expect(feedback(page)).to_contain_text("토큰 3개를 회수했습니다.")
     expect(row).to_contain_text("회수됨")
+    expect(page.get_by_role("group", name="고른 토큰")).to_have_count(0)            # 고른 서버의 토큰도 함께 회수됐다
     assert not any(server.report(host, token) for host, token in tokens.items())
     assert not allowed(server.base, "/v1/enroll", leaked["access_token"], {"host_id": "leak-03", "hostname": "leak-03"})
 
@@ -353,6 +404,35 @@ def test_only_the_enrollment_token_is_revoked_unless_asked(server, make_page):
     expect(feedback(page)).to_contain_text("토큰 1개를 회수했습니다.")
     assert server.report("kept-01", token)
     assert not allowed(server.base, "/v1/enroll", kept["access_token"], {"host_id": "kept-02", "hostname": "kept-02"})
+
+
+def test_a_token_someone_else_revoked_meanwhile_is_not_an_error(server, make_page):
+    token = server.issue("먼저 회수됨", expires_hours=24)
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=" + quote("먼저 회수됨"))
+    with page.expect_response(re.compile("enrolled_with=")):
+        row_of(page, "먼저 회수됨").get_by_role("button", name="회수", exact=True).click()
+    page.wait_for_timeout(100)
+    expect(dialog(page).get_by_role("checkbox")).to_have_count(0)                  # 등록한 서버가 없으면 함께 회수할지 묻지 않는다
+    call(server.base, "/v1/tokens/revoke", method="POST", body={"ids": [token["id"]]})
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_have_text(re.compile("^이미 회수된 토큰입니다."))          # '0개를 회수했습니다'라고 하지 않는다
+    expect(row_of(page, "먼저 회수됨")).to_contain_text("회수됨")
+
+
+STOPS = {"installs": "더 이상 서버를 등록할 수 없습니다.", "programs": "이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.", "servers": "다시 등록할 때까지 수집 결과를 보내지 못합니다.",
+         "nothing": "이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.", "for good": "회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다."}
+
+
+@pytest.mark.parametrize("name, expected", [("DB 서버", {"servers"}), ("10월 설치", {"installs"}), ("옛 서버", {"nothing"}), ("키를 잃은 서버", {"nothing", "for good"}), ("개인 토큰", {"programs"})])
+def test_the_dialog_says_only_what_really_stops(server, make_page, name, expected):
+    if name == "개인 토큰":
+        server.issue(name, "read", user_id=call(server.base, "/v1/auth/me", sign_in(server.base, "tool-owner", "read"))["user_id"], expires_hours=1)
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=" + quote(name))
+    row_of(page, name).get_by_role("button", name="회수", exact=True).click()
+    said = dialog(page).inner_text()
+    assert {effect for effect, words in STOPS.items() if words in said} == expected
 
 
 def test_servers_enrolled_with_the_configured_token_can_be_found_and_revoked(server, make_page):
@@ -433,6 +513,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     expires = form.get_by_label("만료 기간")
     expect(expires.locator("option")).to_have_text(["1일", "7일", "30일", "직접 입력"])
     expect(expires).to_have_value("24")
+    expect(form).to_contain_text("에 만료됩니다.")
     assert_usable(page)
     form.get_by_role("button", name="토큰 발급").click()
     token = issued(page)
@@ -442,6 +523,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     assert not server.report(host, token), "등록 토큰으로는 수집을 보낼 수 없다"
     assert server.enroll(host, token)
     form.get_by_role("button", name="닫기").click()
+    dialog_removed(page)
     row = row_of(page, f"12월 설치 {width}")
     expect(row).to_contain_text("등록 토큰")
     assert token not in page.content() and token not in str(page.evaluate("() => ({...sessionStorage, ...localStorage})"))
@@ -472,7 +554,10 @@ def test_a_token_for_one_host_does_not_expire_unless_asked(server, make_page):
     form.get_by_label("발급 권한").select_option("ingest")
     form.get_by_label("호스트 ID").fill("fixed-02")
     expires.select_option("custom")
+    form.get_by_label("유효 시간(시간)").fill("721")
+    expect(form).to_contain_text("유효 시간은 1~720시간입니다.")
     form.get_by_label("유효 시간(시간)").fill("48")
+    expect(form).to_contain_text("에 만료됩니다.")
     form.get_by_role("button", name="토큰 발급").click()
     issued(page)
     listed = server.listed(q="이틀짜리")[0]
@@ -480,15 +565,16 @@ def test_a_token_for_one_host_does_not_expire_unless_asked(server, make_page):
 
 
 def test_an_api_token_stays_within_what_its_user_may_do(server, make_page):
-    accounts = {name: sign_in(server.base, name, role) for name, role in (("api-admin", "admin"), ("api-reader", "read"), ("api-asker", "request"))}
+    accounts = {name: sign_in(server.base, name, role) for name, role in (("api-admin", "admin"), ("api-reader", "read"), ("api-asker", "request"), ("api-gone", "read"))}
     ids = {name: call(server.base, "/v1/auth/me", token)["user_id"] for name, token in accounts.items()}
+    call(server.base, f"/v1/users/{ids['api-gone']}", method="PATCH", body={"active": False})
     page = make_page()
     form = issue_dialog(page, server.base)
     name = '<img src=x onerror=alert(1)> "따옴표"'
     form.get_by_label("토큰 이름").fill(name)
     owner = form.get_by_label("토큰 사용자")
     offered = owner.locator("option").all_inner_texts()
-    assert {"api-admin", "api-reader"} <= set(offered) and "api-asker" not in offered
+    assert {"api-admin", "api-reader"} <= set(offered) and not {"api-asker", "api-gone"} & set(offered)
     role = form.get_by_label("발급 권한")
     owner.select_option(ids["api-reader"])
     expect(role.locator("option[value=admin]")).to_be_disabled()
@@ -559,9 +645,60 @@ def test_an_unfinished_token_survives_a_visit_elsewhere(server, make_page):
     form.get_by_role("button", name="취소").click()
     page.get_by_role("button", name="API 토큰 발급").click()
     expect(form.get_by_label("토큰 이름")).to_have_value("")
+    form.get_by_label("토큰 이름").fill("발급을 마친 토큰")
+    form.get_by_label("발급 권한").select_option("ingest")
+    form.get_by_role("button", name="토큰 발급").click()
+    issued(page)
+    page.evaluate("() => { location.hash = '#/users'; }")
+    expect(page.get_by_role("heading", name="사용자 관리", exact=True)).to_be_visible()
+    page.evaluate("() => { location.hash = '#/tokens'; }")
+    page.get_by_role("button", name="API 토큰 발급").click()
+    expect(form.get_by_label("토큰 이름")).to_have_value("")
+
+
+def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/tokens")
+    held = []
+    page.route("**/v1/users", held.append)
+    with page.expect_request("**/v1/users"):
+        page.get_by_role("button", name="API 토큰 발급").click()
+    page.evaluate("() => { location.hash = '#/kernels'; }")
+    expect(page.get_by_role("heading", name="커널 버전", exact=True)).to_be_visible()
+    with page.expect_response("**/v1/users"):
+        held.pop().continue_()
+    page.wait_for_timeout(200)
+    expect(dialog(page)).to_have_count(0)
 
 
 # --- 뜻밖의 값과 좁은 화면 ---
+
+@pytest.mark.parametrize("width", [1360, 1280, 390])
+def test_tokens_of_real_servers_take_two_lines_each(server, make_page, width):
+    """실제 서버의 ID 는 Linux 가 32자, Windows 가 36자이고 이름은 도메인까지 길다. 목록의 대부분이 이런 행이다."""
+    mark = f"7{width:04d}"      # 폭만으로 찾으면 이름에 폭을 쓰는 다른 시험의 토큰이 섞인다
+    linux, windows, long_name = f"74bf20f876ffc474c0251908fcd{mark}", f"dd311ca8-7190-2316-d984-1aab4cc{mark}", f"db-primary-{mark}.seoul.datacenter.corp.example.com"
+    server.enroll(linux, hostname=f"web-{mark}.corp.example.com")
+    server.enroll(windows, hostname=f"WIN-{mark}K2L9QX4")
+    server.enroll(f"0123456789abcdef0123456789a{mark}", hostname=long_name)
+    page = make_page(width=width)
+    open_route(page, server.base, f"#/tokens?q={mark}")
+    shown = page.locator("#app tbody tr")
+    expect(shown).to_have_count(3)
+    metrics = page.evaluate(ROW_METRICS_JS)
+    assert rows_over_two_lines(metrics) == []
+    if width >= 1280:
+        assert metrics["fits"], "표가 옆으로 넘치면 오른쪽 끝의 회수 단추가 화면 밖에 있다"
+    if width == 1360:
+        assert sorted(text for cut in cut_lines(shown) for text in cut) == sorted([long_name, f"{long_name} (자동 등록)"])
+    long_row = row_of(page, f"{long_name} (자동 등록)")
+    for text in (long_name, f"{long_name} (자동 등록)"):               # 잘린 이름은 마우스를 올리거나, 회수 창과 서버 화면에서 본다
+        expect(long_row.locator(f'[title="{text}"]')).to_have_text(text)
+    expect(long_row.get_by_role("link", name=long_name)).to_have_css("display", "inline")    # inline-block 은 말줄임표 없이 글자 가운데서 잘린다
+    long_row.get_by_role("button", name="회수", exact=True).click()
+    expect(page.locator(".picked-tokens")).to_contain_text(f"{long_name} (자동 등록) 수집 전용 · {long_name}")
+    assert cut_lines(page.locator(".picked-tokens li")) == [[]]
+
 
 @pytest.mark.parametrize("width, scheme", [(1360, "dark"), (390, "light")])
 def test_hostile_and_long_names_stay_inside_the_table(server, make_page, width, scheme):
@@ -574,6 +711,8 @@ def test_hostile_and_long_names_stay_inside_the_table(server, make_page, width, 
     expect(page.get_by_role("link", name=host, exact=True)).to_be_visible()
     assert page.locator("#app tbody b").count() == 0
     assert spilled_cells(page) == []
+    metrics = page.evaluate(ROW_METRICS_JS)
+    assert rows_over_two_lines(metrics) == [] and (metrics["fits"] or width < 1280)
     assert_usable(page)
     row_of(page, long_name).get_by_role("button", name="회수", exact=True).click()
     assert_usable(page)

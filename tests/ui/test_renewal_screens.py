@@ -35,7 +35,7 @@ def open_page(office, make_page, who: str, route: str):
 
 
 def software(page, name: str):
-    return page.locator(".software-table tbody tr", has=page.get_by_role("link", name=name, exact=True))
+    return page.locator(".software-table tbody tr", has=page.get_by_text(name, exact=True))
 
 
 def ends(office, name: str, host_id: str = "app1") -> datetime:
@@ -87,7 +87,7 @@ def test_a_renewal_is_requested_and_approved_from_the_current_expiry(office, mak
     expect(decision).to_have_count(0)
     expect(admin.locator(".batch-item-table")).to_contain_text(f"{until + timedelta(days=30):%Y-%m-%d %H:%M}까지")
     admin.get_by_role("link", name=request["request_no"]).click()
-    expect(admin.get_by_role("region", name="유효 승인 범위").locator("tbody")).to_contain_text("시작 전")
+    expect(admin.get_by_role("region", name="승인 기록").locator("tbody")).to_contain_text("시작 전")
     assert page.problems == admin.problems == []
 
 

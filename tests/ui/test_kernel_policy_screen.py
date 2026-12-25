@@ -36,11 +36,15 @@ def fleet(tmp_path_factory):
 def settings(fleet, make_page):
     """저장된 규칙을 정하고 설정 화면을 연다."""
     def open_page(*rules, token=ADM, **options):
-        call(fleet, POLICY, method="PUT", body={"rules": [dict(zip(("os", "min_kernel"), rule)) for rule in rules]})
+        put(fleet, *rules)
         page = make_page(token=token, **options)
         open_route(page, fleet, "#/settings")
         return page
     return open_page
+
+
+def put(base: str, *rules: tuple[str, str]) -> None:
+    call(base, POLICY, method="PUT", body={"rules": [dict(zip(("os", "min_kernel"), rule)) for rule in rules]})
 
 
 def field(page, row: int, name: str):
@@ -177,6 +181,45 @@ def test_a_failed_save_keeps_the_rules_and_can_be_repeated(fleet, settings, answ
     save(page)
     expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
     assert saved(fleet) == [("rhel:9", "5.14.0-427")]
+
+
+def test_what_two_admins_changed_at_once_is_shown_together_before_it_is_saved(fleet, settings):
+    """먼저 저장한 관리자의 규칙이 말없이 사라지지 않고, 여기서 고친 것도 다시 입력하지 않는다."""
+    page = settings(("rhel:8", "4.18.0-553"), ("rhel:9", "5.14.0-427"), ("debian", "6.1"))
+    field(page, 1, "최소 커널").fill("4.18.0-560")
+    page.get_by_role("button", name="규칙 3 삭제").click()
+    for row, rule in enumerate([("ubuntu", "22.04", "5.15.0-100"), ("windows", "2022", "10.0.20348.2322")], 3):
+        add(page)
+        fill(page, row, *rule)
+    theirs = [("rhel:8", "4.18.0-553"), ("rhel:9", "5.14.0-500"), ("debian", "6.1"), ("windows:2022", "10.0.20348.2322")]
+    put(fleet, *theirs)
+    save(page)
+    expect(page.get_by_role("alert").filter(has_text="다른 관리자가")).to_be_visible()
+    assert saved(fleet) == theirs
+    assert rows(page) == [("rhel", "9", "5.14.0-500"), ("windows", "2022", "10.0.20348.2322"), ("rhel", "8", "4.18.0-560"), ("ubuntu", "22.04", "5.15.0-100")]
+    save(page)
+    expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
+    assert saved(fleet) == [("rhel:9", "5.14.0-500"), ("windows:2022", "10.0.20348.2322"), ("rhel:8", "4.18.0-560"), ("ubuntu:22.04", "5.15.0-100")]
+
+
+def test_a_target_that_both_admins_changed_is_left_to_choose(fleet, settings):
+    page = settings(("rhel:8", "4.18.0-553"))
+    field(page, 1, "최소 커널").fill("4.18.0-560")
+    put(fleet, ("rhel:8", "4.18.0-555"))
+    page.route(f"**{POLICY}", lambda route: route.abort() if route.request.method == "GET" else route.continue_())
+    save(page)
+    expect(page.get_by_role("alert").filter(has_text="서버에 연결할 수 없습니다")).to_be_visible()      # 최신 규칙을 읽지 못해도 적던 것은 남는다
+    assert rows(page) == [("rhel", "8", "4.18.0-560")]
+    page.unroute(f"**{POLICY}")
+    save(page)
+    expect(page.locator(".rule")).to_have_count(2)
+    assert rows(page) == [("rhel", "8", "4.18.0-555"), ("rhel", "8", "4.18.0-560")]
+    save(page)
+    expect(page.locator(".rule").nth(1).get_by_role("alert")).to_contain_text("대상이 같습니다")
+    page.get_by_role("button", name="규칙 1 삭제").click()
+    save(page)
+    expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
+    assert saved(fleet) == [("rhel:8", "4.18.0-560")]
 
 
 def test_rules_that_were_saved_are_not_reported_as_failed_when_only_the_counts_are_missing(fleet, settings):

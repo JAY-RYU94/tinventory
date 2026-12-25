@@ -14,17 +14,24 @@ from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
 from swinventory.server.repo.base import InventoryRepository
-from swinventory.server.ip_ranges import SETTING_KEY, IpRangeSettings, IpRangeUpdate, annotate_ip_regions, normalize_rules
-from swinventory.server.timeutil import normalize_ts
+from swinventory.server.ip_ranges import IpRangeRules, IpRangeSettings, IpRangeStore, IpRangeUpdate, annotate_ip_regions, normalize_rules
 
 _EXPOSURE = Query(None, pattern="^(any|specific|loopback|exposed)$",
                   description="any=모든 인터페이스 바인딩, specific=특정 주소, loopback=이 호스트만, exposed=loopback 이 아닌 전부")
 _PROTO = Query(None, pattern="^(tcp|udp)$")
+_PORT_SEARCH = Query(None, max_length=200, description="'<포트> <서비스> <프로토콜>' 의 부분 일치(대소문자 무시)")
 _IP_SEARCH = ("ip", "mac", "hostname", "interface", "asset_no", "region")  # 지역명은 대역 설정으로 annotate 된다
+
+
+def _asked_ports(proto: str | None, q: str | None) -> Callable[[dict], bool]:
+    """프로토콜과 검색어에 맞는 포트인지. 서버마다의 수와 그 서버의 목록이 같은 답을 낸다."""
+    needle = (q or "").strip().lower()
+    return lambda row: proto in (None, row["proto"]) and needle in f"{row['port']} {service_name(row['port'])} {row['proto']}".lower()
 
 
 def build_router(repo: InventoryRepository, access: Access, assets: AssetService, clock: Callable[[], datetime]) -> APIRouter:
     router = APIRouter(prefix="/v1/network", dependencies=[Depends(access.read)])
+    ranges = IpRangeStore(repo, clock)
 
     @router.get("/ips", response_model=None)
     def ips(q: str | None = Query(None, max_length=200), tag: list[str] = Query(default=[]),
@@ -44,7 +51,7 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
         if conflicts:
             out = [r for r in out if r["duplicate"]]
         assets.annotate(out)
-        annotate_ip_regions(out, IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY)).rules)
+        annotate_ip_regions(out, ranges.load())
         needle = (q or "").strip().lower()   # 자산번호·지역명은 annotate 로 붙는 열이라 q 는 그 뒤에 거른다.
         if needle:
             out = [r for r in out if any(needle in str(r.get(k) or "").lower() for k in _IP_SEARCH)]
@@ -54,26 +61,20 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
 
     @router.get("/ip-ranges")
     def ip_ranges() -> IpRangeSettings:
-        """IP 대역과 표시할 지역명, 저장 충돌 확인용 버전. 대역이 겹치면 가장 좁은 것을 쓴다."""
-        return IpRangeSettings.from_setting(repo.get_setting(SETTING_KEY))
+        """IP 대역과 표시할 지역명. 대역이 겹치면 가장 좁은 것을 쓴다."""
+        rules, revision = ranges.read()
+        return IpRangeSettings(rules=rules, revision=revision)
 
     @router.put("/ip-ranges", dependencies=[Depends(access.admin)])
     def put_ip_ranges(body: IpRangeUpdate, record: Recorder = Depends(access.audited)) -> IpRangeSettings:
-        conflict = "다른 IP 대역 변경이 저장되었습니다. 최신 목록을 불러온 뒤 다시 편집하세요."
-        raw = repo.get_setting(SETTING_KEY)
-        current = IpRangeSettings.from_setting(raw)
-        if body.expected_revision != current.revision:
-            raise HTTPException(409, conflict)
         try:
             rules = normalize_rules(body.rules)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        updated = IpRangeSettings(rules=rules, revision=current.revision + 1)
         with repo.transaction():
-            if not repo.replace_setting(SETTING_KEY, raw, updated.model_dump_json(), normalize_ts(clock())):
-                raise HTTPException(409, conflict)
-            record("settings.ip_ranges", "setting", "ip_ranges", before=current.model_dump(), after=updated.model_dump())
-        return updated
+            changed = ranges.change(lambda _: rules, body.expected_revision)
+            record("settings.ip_ranges", "setting", "ip_ranges", before=IpRangeRules(rules=changed.before).model_dump(), after=IpRangeRules(rules=rules).model_dump())
+        return IpRangeSettings(rules=rules, revision=changed.revision)
 
     @router.get("/ip-conflicts")
     def conflicts() -> list[dict]:
@@ -90,18 +91,24 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
                for r in repo.port_summary(parse_tags(tag), host_id=host, exposure=exposure) if proto in (None, r["proto"])]
         return sorted(out, key=lambda r: (-r["host_count"], r["port"], r["proto"]))
 
+    @router.get("/port-hosts", response_model=None)
+    def port_hosts(proto: str | None = _PROTO, exposure: str | None = _EXPOSURE, host: str | None = Query(None, max_length=128),
+                   notable: bool = Query(False, description="true 면 주의 포트만. false 는 필터가 아니다"),
+                   tag: list[str] = Query(default=[]), q: str | None = _PORT_SEARCH) -> Response:
+        """서버별 리슨 포트 수(port_count)와 그중 루프백이 아닌 것(exposed_count), 주의 포트(notable_count). 조건은 /listening 과 같고, 맞는 포트가 없는 서버는 빠진다."""
+        tags = parse_tags(tag)
+        ports = [(r["proto"], r["port"]) for r in filter(_asked_ports(proto, q), repo.port_summary(tags, host_id=host))] if proto or q else None
+        return JSONResponse(repo.port_hosts(tags, host_id=host, exposure=exposure, notable=notable, ports=ports))
+
     @router.get("/listening", response_model=None)
     def listening(proto: str | None = _PROTO, port: int | None = Query(None, ge=1, le=65535), exposure: str | None = _EXPOSURE,
                   host: str | None = Query(None, max_length=128),
                   notable: bool | None = None, tag: list[str] = Query(default=[]),
-                  q: str | None = Query(None, max_length=200, description="포트·서비스·프로토콜 부분 일치 — 화면의 포트 검색(\"<포트> <서비스> <프로토콜>\")과 같은 규칙"),
-                  fmt: str = FORMAT) -> Response | list[dict]:
+                  q: str | None = _PORT_SEARCH, fmt: str = FORMAT) -> Response | list[dict]:
         """호스트×리슨 포트 평면 목록(감사·내보내기용)."""
-        needle = (q or "").strip().lower()
         wanted = [("tcp", port), ("udp", port)] if port else NOTABLE_PORTS if notable else None
-        rows = [r for r in map(annotate_port, repo.list_ports(parse_tags(tag), host_id=host, ports=wanted))
-                if proto in (None, r["proto"]) and matches_exposure(r, exposure) and notable in (None, r["notable"])
-                and (not needle or needle in f"{r['port']} {r['service']} {r['proto']}".lower())]
+        rows = [r for r in map(annotate_port, filter(_asked_ports(proto, q), repo.list_ports(parse_tags(tag), host_id=host, ports=wanted)))
+                if matches_exposure(r, exposure) and notable in (None, r["notable"])]
         assets.annotate(rows)
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "proto", "port", "service", "bind", "exposure", "notable", "notable_reason"],

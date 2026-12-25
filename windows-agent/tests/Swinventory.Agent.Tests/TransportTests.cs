@@ -41,7 +41,7 @@ public class HttpsTransportTests
     }
 
     [Theory]
-    [InlineData(400, typeof(PermanentTransportException))] [InlineData(413, typeof(PermanentTransportException))] [InlineData(422, typeof(PermanentTransportException))]
+    [InlineData(413, typeof(PermanentTransportException))] [InlineData(422, typeof(PermanentTransportException))]
     [InlineData(401, typeof(TokenRejectedException))] [InlineData(403, typeof(TokenRejectedException))]
     [InlineData(500, typeof(ServerErrorException))] [InlineData(502, typeof(ServerErrorException))] [InlineData(503, typeof(ServerErrorException))]
     [InlineData(302, typeof(TransportException))] [InlineData(404, typeof(TransportException))] [InlineData(408, typeof(TransportException))] [InlineData(429, typeof(TransportException))]
@@ -50,6 +50,25 @@ public class HttpsTransportTests
         var error = Fails(FakeHttp.Status(status, "nope"));
         Assert.Equal(expected, error.GetType());
         Assert.EndsWith($"(HTTP {status}: nope)", error.Message);
+    }
+
+    [Theory]     // 클라이언트 인증서가 만료되면 nginx 가 400 을 준다. 인증서를 바꾸면 풀리므로 밀린 것까지 버리면 안 된다
+    [InlineData("<html><title>400 The SSL certificate error</title></html>")] [InlineData("{\"message\":\"Bad Request\"}")] [InlineData("{\"detail\":[\"blocked\"]}")] [InlineData("")]
+    public void A_400_from_something_in_front_of_the_server_does_not_throw_the_snapshot_away(string page)
+    {
+        var error = Fails(FakeHttp.Status(400, page));
+        Assert.Equal(typeof(TransportException), error.GetType());
+        Assert.Contains("인증서", error.Message);
+        Assert.IsType<PermanentTransportException>(Fails(FakeHttp.Status(400, "{\"detail\":\"본문을 읽을 수 없습니다.\"}")));
+    }
+
+    [Theory]     // 로그인이나 차단 안내를 200 으로 주는 장비가 있다. 받은 것으로 보면 보관해 둔 것까지 지운다
+    [InlineData("<html>login</html>")] [InlineData("")] [InlineData("{}")] [InlineData("[]")] [InlineData("{\"status\":null}")] [InlineData("{\"status\":1}")]
+    public void A_200_from_something_else_is_not_a_delivery(string page)
+    {
+        var error = Fails(FakeHttp.Status(200, page));
+        Assert.Equal(typeof(TransportException), error.GetType());
+        Assert.Contains("server_url", error.Message);
     }
 
     [Fact]
@@ -80,6 +99,7 @@ public class HttpsTransportTests
         Assert.EndsWith("(HTTP 502: <h1>Bad</h1> gateway)", Fails(FakeHttp.Status(502, "<h1>Bad</h1>\r\n\u001b gateway\u0000")).Message);
         Assert.True(Fails(FakeHttp.Status(500, new string('x', 5000))).Message.Length < 400);
         Assert.EndsWith("(HTTP 500)", Fails(FakeHttp.Status(500)).Message);
+        Assert.IsType<ServerErrorException>(Fails(FakeHttp.Status(500, "{\"detail\":\"\\ud800\"}")));     // 짝 없는 대체 문자는 읽을 수 없다
     }
 
     [Theory]
@@ -255,6 +275,7 @@ public class FileSpoolTests : IDisposable
     {
         File.WriteAllText(Dir, "");                                  // 파일이 있는 자리에는 폴더를 만들 수 없다
         Assert.Contains("스풀을 쓰지 못했습니다", Assert.Throws<SpoolException>(() => new FileSpool(Dir, 3).Put(Fx.Snap(1))).Message);
+        Assert.Contains("스풀을 읽지 못했습니다", Assert.Throws<SpoolException>(() => new FileSpool(Dir, 3).Pending()).Message);
     }
 }
 

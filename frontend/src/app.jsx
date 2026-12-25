@@ -1,4 +1,5 @@
 import { viewMyAccount, viewUsers } from "./account-routes";
+import { viewAudit } from "./audit-routes";
 import { ApiError } from "./api-client";
 import { viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
@@ -13,7 +14,7 @@ import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
 import { claimDrafts, expandedServers, forgetDrafts, inventorySort, leaveScreens, unsavedAsset } from "./screen-state";
-import { api, endSession, loadIdentity, onSessionEnd, session } from "./session";
+import { api, canOpenScreen, endSession, loadIdentity, onSessionEnd, session } from "./session";
 import { viewSettings } from "./settings-routes";
 import { Login, unfinishedSignIn } from "./sign-in";
 import { viewSoftware } from "./software-routes";
@@ -27,11 +28,8 @@ const VIEWS = {
   overview: viewOverview, hosts: viewHosts, assets: viewAssets, software: viewSoftware, kernels: viewKernels,
   containers: viewContainers, network: viewNetwork, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests,
   cves: viewVulnerabilities, events: viewEvents, reports: viewReports, enroll: viewEnroll, users: viewUsers, tokens: viewTokens,
-  settings: viewSettings, accounts: viewMyAccount,
+  audit: viewAudit, settings: viewSettings, accounts: viewMyAccount,
 };
-// 서버가 지정된 호스트로 거르는 화면
-const REQUESTER_VIEWS = new Set(["hosts", "events", "cves", "sw-requests", "accounts"]);
-const REQUESTER_PATHS = new Set(["business-apps/allowlist", "business-apps/expiring"]);
 
 let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한다
 let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
@@ -98,7 +96,7 @@ async function render() {
     claimDrafts(session.userId);
     if (session.pending) return renderUnfinished(kept);
     updateWorkspace({ role: session.role, authKind: session.authKind });
-    if (session.role === "request" && !REQUESTER_VIEWS.has(name) && !REQUESTER_PATHS.has(path)) {
+    if (!canOpenScreen(path)) {
       if (name === "overview") { location.replace("#/hosts"); return; }
       throw new ApiError(403, "요청자 계정으로 볼 수 없는 화면입니다. 메뉴에서 다른 화면을 여세요.");
     }

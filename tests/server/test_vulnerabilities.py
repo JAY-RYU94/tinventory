@@ -63,8 +63,8 @@ def test_kev_nvd_sync_retains_official_metadata_and_exact_install_evidence(repo,
     assert (confirmed["items"][0]["host_count"], confirmed["items"][0]["confirmed_host_count"]) == (1, 1)
     detail = client.get("/v1/vulnerabilities/CVE-2026-4242", headers=RD).json()
     assert detail["configurations"][0]["nodes"][0]["cpeMatch"][0]["versionEndExcluding"] == "1.2.4"
-    assert detail["matches"][0]["installations"][0]["host_id"] == "desk-1"
-    assert detail["matches"][0]["installations"][0]["version"] == "1.2.3"
+    assert detail["matches"][0]["observed_installations"][0]["host_id"] == "desk-1"
+    assert detail["matches"][0]["observed_installations"][0]["version"] == "1.2.3"
     scoped = client.get("/v1/vulnerabilities", headers=RD, params={"host": "desk-1"})
     assert scoped.status_code == 200 and scoped.json()["total"] == 1
     assert scoped.json()["items"][0]["host_count"] == 1

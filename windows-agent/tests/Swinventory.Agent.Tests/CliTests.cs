@@ -163,6 +163,9 @@ public class CliTests : IDisposable
         _host.Http = http;
         Assert.Equal(0, _host.Run("collect", "--config", _host.ServerConfig()));
         Assert.Single(http.Requests);
+        Assert.Contains("스풀을 읽지 못했습니다", _host.Err);                            // 서버가 멈춘 뒤에야 알면 그동안의 수집을 잃는다
+        Assert.Equal(5, _host.Run("flush", "--config", _host.ServerConfig()));
+        Assert.Contains("스풀을 다 비우지 못했습니다", _host.Err);
         _host.Http = new FakeHttp(new HttpRequestException("Connection refused"));
         Assert.Equal(1, _host.Run("collect", "--config", _host.ServerConfig()));      // 보내지도 보관하지도 못했을 때만 실패
         Assert.Contains("Connection refused", _host.Err);
@@ -254,7 +257,7 @@ public class CliTests : IDisposable
     {
         var token = _host.Write("token", "revoked-token");
         _host.Hostname = () => { File.WriteAllText(token, "new-token"); return "WIN-SRV01"; };      // 첫 회차가 도는 동안 다시 등록했다
-        _host.Http = new FakeHttp((Func<SentRequest, HttpResult>)(request => FakeHttp.Status(request.Token == "new-token" ? 200 : 401)));
+        _host.Http = new FakeHttp((Func<SentRequest, HttpResult>)(request => request.Token == "new-token" ? FakeHttp.Ok() : FakeHttp.Status(401)));
         Assert.Equal(6, _host.Run("run", "--max-runs", "2", "--config", _host.Config(new { server_url = "https://inv.example.com", token_file = token, spool_path = _host.Spool })));
         Assert.Empty(_host.Spooled);
         Assert.Equal("new-token", ((FakeHttp)_host.Http).Requests[^1].Token);

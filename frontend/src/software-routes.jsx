@@ -1,5 +1,6 @@
 import { assetCols, hostColumn, softwareHref } from "./cells";
 import { CollectionGrid } from "./collection-grid";
+import { number } from "./labels";
 import { ServerFilter } from "./list-controls";
 import { enc, hashOf, queryOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { api, download } from "./session";
@@ -42,7 +43,7 @@ async function softwareDetail(name, q) {
   if (sources.length < 2) return softwareHosts(name, { ...asked, source: sources[0] || "" }, back);
   const columns = [
     { title: "출처", render: (source) => <a className="record-link" href={softwareHref({ source, name }, { ...asked, source, return: back })}>{source}</a> },
-    { title: "버전 수", align: "right", render: (source) => rows.filter((row) => row.source === source).length.toLocaleString("ko-KR") },
+    { title: "버전 수", align: "right", render: (source) => number(rows.filter((row) => row.source === source).length) },
   ];
   return <div className="list-workspace" data-title={name}>
     {backLink(back)}
@@ -60,7 +61,7 @@ function versionList(name, { base, back, ...collection }) {
         : <span className="muted">버전 미기록</span> },
     { title: "출처", sort: (row) => row.source, render: (row) => row.source },
     { title: "호스트 수", align: "right", sort: (row) => row.host_count,
-      render: (row) => row.host_count.toLocaleString("ko-KR") },
+      render: (row) => number(row.host_count) },
   ];
   return <CollectionGrid {...collection} documentTitle={name} title={name} titleClass="mono" before={backLink(back)}
     summary={<p className="hint">버전을 선택하면 그 버전이 설치된 호스트를 볼 수 있습니다. 1:3.0.11처럼 epoch이 붙은 버전은 3.0.11만 적어도 비교합니다.</p>}

@@ -10,7 +10,9 @@ from sqlalchemy import func, select
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
+from swinventory.server.config import ServerConfig
 from swinventory.server.jobs import JobRunner
+from swinventory.server.main import schedules
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.base import RepositoryBusyError
 from tests.server.access import PASSWORD, STATIC, bearer, create_user, listed_tokens, session
@@ -72,6 +74,28 @@ def test_command_does_not_run_beside_another_cleanup(repo, service, clock, capsy
 def test_impossible_periods_are_refused_before_anything_is_removed(repo, clock, capsys, days):
     assert prune(repo, clock, "--token-days", days) == 2
     assert "0~36500" in capsys.readouterr().err and JobRunner(repo, clock).status() == []
+
+
+def test_scheduled_cleanup_waits_until_silent_hosts_had_time_to_come_back(repo, service, clock):
+    """이 서버가 꺼져 있었거나 닿지 않았으면 모든 호스트가 함께 조용하다. 다시 켜자마자 지우면 태그와 승인까지 모두 잃는다."""
+    (cleanup,) = schedules(ServerConfig.from_env({"SWINV_PRUNE_HOST_DAYS": "30", "SWINV_PRUNE_SNAPSHOT_DAYS": "2"}), repo, clock, None)
+
+    def day(*reporting) -> list[str]:
+        """정리하고, 하루 동안 보고를 받는다. 정리한 뒤에 남은 호스트를 준다."""
+        assert JobRunner(repo, clock).run(cleanup.job, "예약 실행").state == "ok"
+        left = sorted(host["host_id"] for host in repo.list_hosts())
+        clock.advance(hours=12)
+        for host in reporting:
+            service.ingest(make_snapshot(host_id=host, at=clock()))
+        clock.advance(hours=12)
+        return left
+
+    day("retired", "hourly", "slow")
+    day("hourly", "slow")
+    clock.advance(days=40)
+    everyone = ["hourly", "retired", "slow"]
+    assert [day("hourly"), day("hourly"), day("hourly", "slow")] == [everyone] * 3, "모두가 다시 보고할 때까지 기다려야 한다"
+    assert day("hourly") == ["hourly", "slow"], "그 뒤에도 조용한 호스트는 지운다"
 
 
 # --- 끝난 토큰 ----------------------------------------------------------------

@@ -1,11 +1,15 @@
 """감사 기록: 관리자가 무엇을 바꿨는지 변경과 같은 트랜잭션에 남긴다. 고치거나 지우는 길은 두지 않는다."""
 from __future__ import annotations
 
+import ast
 import csv
 import inspect
 import io
 import json
+import re
 from dataclasses import replace
+from pathlib import Path
+from typing import get_args
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,9 +17,11 @@ from fastapi.testclient import TestClient
 from swinventory.server.ai.llm import LlmClient, LlmResult
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.audit import AuditRepository
+from swinventory.server.services.approval import ActionName
 from tests.server.access import PASSWORD, STATIC, Call, Phone, api_routes, bearer, create_user, listed_tokens, session
 from tests.server.conftest import ctr, dpkg, k8s, make_snapshot
 
+ROOT = Path(__file__).resolve().parents[2]
 AT = "2026-11-05T00:00:00.000000Z"
 AI_KEY = "sk-audit-must-not-store-this"
 AI_SETTINGS = {"base_url": "https://api.openai.com/v1", "model": "gpt", "trust_zone": "external", "api_key": AI_KEY,
@@ -92,7 +98,7 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("DELETE", "/v1/hosts/{host_id}"): Call("/v1/hosts/h2", None, "host.delete", "h2"),
         ("PUT", "/v1/settings/kernel-policy"): Call("/v1/settings/kernel-policy", {"rules": [{"os": "debian", "min_kernel": "5.15"}]}, "settings.kernel_policy", "kernel_policy"),
         ("PUT", "/v1/settings/ai"): Call("/v1/settings/ai", AI_SETTINGS, "settings.ai", "ai"),
-        ("PUT", "/v1/network/ip-ranges"): Call("/v1/network/ip-ranges", {"rules": [{"cidr": "10.0.0.0/8", "label": "본사"}], "expected_revision": 0}, "settings.ip_ranges", "ip_ranges"),
+        ("PUT", "/v1/network/ip-ranges"): Call("/v1/network/ip-ranges", {"rules": [{"cidr": "10.0.0.0/8", "label": "본사"}]}, "settings.ip_ranges", "ip_ranges"),
         ("PUT", "/v1/k8s/clusters/{cluster_id}/name"): Call(f"/v1/k8s/clusters/{'a' * 64}/name", {"name": "운영"}, "cluster.rename", "a" * 64),
         ("POST", "/v1/assets"): Call("/v1/assets", {"asset_no": "P-9", "kind": "physical"}, "asset.create"),
         ("PUT", "/v1/assets/{asset_id}"): Call(f"/v1/assets/{w['asset']['id']}", {"asset_no": "P-1", "kind": "physical", "note": "이전 설치", "expected_revision": w["asset"]["revision"]}, "asset.update", str(w["asset"]["id"])),
@@ -114,6 +120,29 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("POST", "/v1/vulnerabilities/matches/revert"): Call("/v1/vulnerabilities/matches/revert", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "corp-app", "arch": "amd64",
             "expected_revision": w["match"]["revision"]}, "vulnerability.match.revert", "CVE-2026-0001 dpkg/corp-app/amd64"),
     }
+
+
+def named_on_screen(table: str) -> set[str]:
+    """화면의 이름표(frontend/src/labels.jsx)에 한국어 이름이 있는 값."""
+    body = re.search(rf"const {table} = \{{\n(.*?)\n\}};", (ROOT / "frontend/src/labels.jsx").read_text(encoding="utf-8"), re.S)[1]
+    return set(re.findall(r'"?([\w.]+)"?: \[', body))
+
+
+def recorded_names() -> set[tuple[str, str]]:
+    """서버 코드가 감사 기록에 남기는 (동작, 대상 종류) 전부."""
+    computed = {"action": [], "f\"request.{plan['action']}\"": [f"request.{name}" for name in get_args(ActionName)]}   # action 은 부르는 쪽이 글자로 넘긴다
+    found = set()
+    for path in (ROOT / "src/swinventory/server").rglob("*.py"):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = getattr(getattr(call, "func", None), "id", getattr(getattr(call, "func", None), "attr", ""))
+            if name in ("record", "AuditedChange") and len(call.args) >= 3:
+                action, target = call.args[:2]
+                actions = [action.value] if isinstance(action, ast.Constant) else computed[ast.unparse(action)]
+                found |= {(value, ast.literal_eval(target)) for value in actions}
+            elif name in ("judged", "_saved"):
+                target = "vulnerability" if name == "judged" else "asset"
+                found |= {(arg.value, target) for arg in call.args if isinstance(arg, ast.Constant) and str(arg.value).startswith(target)}
+    return found
 
 
 def _entries(client, **params):
@@ -167,8 +196,53 @@ def test_change_records_who_what_and_where(client, repo, clock, world, route):
     if call.target:
         assert entry["target_id"] == call.target
     assert entry["detail"], "무엇이 바뀌었는지 남아야 한다"
+    if entry["action"] != "host.tags":      # 태그의 이름은 관리자가 지은 그대로 보여 준다
+        assert {field for side in entry["detail"].values() for field in side} - {"revision"} <= named_on_screen("AUDIT_FIELD")
     raw = json.dumps(entry, ensure_ascii=False)
     assert not [s for s in (PASSWORD, "another-long-password", "replaced-long-password", AI_KEY, "header-secret-value") if s in raw]
+
+
+def test_every_recorded_action_and_target_is_named_on_the_screen():
+    recorded = recorded_names()
+    assert {("user.update", "user"), ("request.approve", "software_request"), ("vulnerability.match.revert", "vulnerability"), ("asset.create", "asset")} <= recorded
+    assert {action for action, _ in recorded} == named_on_screen("AUDIT_ACTION")
+    assert {target for _, target in recorded} == named_on_screen("AUDIT_TARGET")
+
+
+def test_entries_carry_the_name_their_target_has_now(client, world):
+    admin, ids = world["admin"], {name: user["id"] for name, user in world["people"].items()}
+    client.patch(f"/v1/users/{ids['viewer']}", headers=admin, json={"active": False})
+    client.put("/v1/hosts/h1/tags", headers=admin, json={"team": "ops"})
+    client.put(f"/v1/assets/{world['asset']['id']}", headers=admin, json={"asset_no": "P-1-새번호", "kind": "physical", "expected_revision": world["asset"]["revision"]})
+    client.post(f"/v1/software-requests/{world['single']['id']}/actions", headers=admin,
+                json={"action": "withdraw", "expected_revision": world["single"]["revision"]})
+    client.put("/v1/settings/kernel-policy", headers=admin, json={"rules": [{"os": "debian", "min_kernel": "5.15"}]})
+    client.put("/v1/hosts/h2/tags", headers=admin, json={"team": "db"})
+    client.delete("/v1/hosts/h2", headers=admin)
+    batch = next(e["target_id"] for e in _entries(client, action="request.create")["items"])
+    named = {(e["action"], e["target_id"]): e["target_name"] for e in _entries(client, page_size=200)["items"]}
+    assert named["user.update", ids["viewer"]] == "viewer"
+    assert named["token.create", world["token"]["id"]] == "old"
+    assert named["host.tags", "h1"] == "web01"
+    assert named["asset.create", str(world["asset"]["id"])] == "P-1-새번호", "지금 찾을 수 있는 이름이어야 한다"
+    assert named["request.withdraw", str(world["single"]["id"])] == "corp-app 1.0"
+    assert named["request.create", batch] == "web01", "신청은 서버 한 대에 대한 것이다"
+    assert named["settings.kernel_policy", "kernel_policy"] is None
+    assert named["host.tags", "h2"] is None, "지운 서버에는 지금의 이름이 없다"
+    rows = list(csv.DictReader(io.StringIO(client.get("/v1/audit?format=csv&action=user.update", headers=admin).text.lstrip("\ufeff"))))
+    assert [row["target_name"] for row in rows] == ["viewer"]
+
+
+def test_people_in_the_details_are_named(client, world):
+    """기록만 보고 누구에 관한 일인지 알 수 있어야 한다."""
+    client.delete(f"/v1/tokens/{world['token']['id']}", headers=world["admin"])
+    assert _entries(client, action="token.revoke")["items"][0]["detail"]["before"]["username"] == "viewer"
+    assert _entries(client, action="token.create")["items"][0]["detail"]["after"]["username"] == "viewer"
+    assigned = client.post(f"/v1/software-requests/{world['single']['id']}/actions", headers=world["admin"], json={
+        "action": "assign", "assignee_id": world["people"]["admin-b"]["id"], "due_at": "2026-12-01T00:00:00Z", "expected_revision": world["single"]["revision"]})
+    assert assigned.status_code == 200, assigned.text
+    after = _entries(client, action="request.assign")["items"][0]["detail"]["after"]
+    assert after["assignee"] == "admin-b" and world["people"]["admin-b"]["id"] not in json.dumps(after)
 
 
 def test_update_keeps_only_the_values_that_changed(client, world):
@@ -261,6 +335,7 @@ def test_history_can_be_filtered_paged_and_exported(client, world):
         client.put("/v1/hosts/h1/tags", headers=world["admin"], json={"a": value})
     client.put("/v1/hosts/h2/tags", headers=bearer(STATIC["admin"]), json={"a": "9"})
     assert _entries(client, action="host.", target_type="host", target_id="h1")["total"] == 3
+    assert _entries(client, action="host")["total"] == _entries(client, action="host.tag")["total"] == 0, "점으로 끝나지 않으면 그 동작만 찾는다"
     assert _entries(client, actor="ADMIN-A", action="host.tags")["total"] == 3
     assert _entries(client, since="2026-11-05T00:00:01Z")["total"] == 0 and _entries(client, until="2026-11-05T00:00:00Z")["total"] == 0
     page = _entries(client, action="host.tags", page=2, page_size=3)
@@ -270,6 +345,31 @@ def test_history_can_be_filtered_paged_and_exported(client, world):
     exported = client.get("/v1/audit?format=csv&action=host.tags", headers=world["admin"])
     rows = list(csv.DictReader(io.StringIO(exported.text.lstrip("\ufeff"))))
     assert len(rows) == 4 and rows[0]["target_id"] == "h2" and rows[1]["actor_name"] == "admin-a"
+
+
+def test_history_is_found_by_the_names_people_know(client, world):
+    """대상의 번호나 지금 이름, 기록에 남은 값으로 찾는다."""
+    admin, token = world["admin"], world["token"]["id"]
+    client.put("/v1/hosts/h1/tags", headers=admin, json={"path": "C:\\Program Files\\100%", "team": "인프라운영"})
+    client.put(f"/v1/assets/{world['asset']['id']}", headers=admin, json={"asset_no": "Q-7", "kind": "physical", "expected_revision": world["asset"]["revision"]})
+    client.delete("/v1/hosts/h2", headers=admin)
+    request = str(world["single"]["id"])
+    client.post(f"/v1/software-requests/{request}/actions", headers=admin, json={"action": "withdraw", "expected_revision": world["single"]["revision"]})
+    found = lambda q: {(e["action"], e["target_id"]) for e in _entries(client, q=q, page_size=200)["items"]}  # noqa: E731
+    asset = str(world["asset"]["id"])
+    batch = next(e["target_id"] for e in _entries(client, action="request.create")["items"])
+    assert found("WEB01") == {("host.tags", "h1"), ("request.create", batch)}
+    assert found("db01") == {("host.delete", "h2")}, "지운 서버는 기록에 남은 이름으로 찾는다"
+    assert found("q-7") == found("P-1") == {("asset.create", asset), ("asset.update", asset)}
+    about = lambda name: {("user.create", world["people"][name]["id"]), ("user.password_change", world["people"][name]["id"])}  # noqa: E731
+    assert found("viewer") == {*about("viewer"), ("token.create", token)}
+    assert found(token[:12]) == {("token.create", token)}
+    assert found("admin-a") == about("admin-a"), "그 사람이 바꾼 것은 actor 로 찾는다"
+    assert found("corp-app 1.0") == {("request.withdraw", request)}
+    assert found("old-app") == {("preapproval.create", str(world["rule"]["id"]))}
+    assert found("C:\\Program") == found("100%") == found("인프라") == {("host.tags", "h1")}, "역슬래시와 LIKE 기호를 글자 그대로 찾는다"
+    rows = csv.DictReader(io.StringIO(client.get("/v1/audit?format=csv&q=db01", headers=admin).text.lstrip("\ufeff")))
+    assert [row["target_id"] for row in rows] == ["h2"]
 
 
 def test_records_survive_the_deletion_of_their_target(client, world):

@@ -28,6 +28,7 @@ def snap(n: int) -> Snapshot:
 # --- 서버 호출 --------------------------------------------------------------
 
 NOW = datetime(2026, 12, 24, 9, 0, 0, 123456, tzinfo=timezone.utc)
+RECEIVED = b'{"status": "applied"}'
 
 
 def server(*answers, token="secret-token", clock=lambda: NOW):
@@ -69,6 +70,21 @@ def test_failures_are_told_apart(statuses, kind):
     for status in statuses:
         error = failure(status)
         assert type(error) is kind and error.status == status, status
+
+
+def test_a_400_from_something_in_front_of_the_server_does_not_throw_the_snapshot_away():
+    """클라이언트 인증서가 만료되면 nginx 가 400 을 준다. 인증서를 바꾸면 풀리므로 밀린 것까지 버리면 안 된다."""
+    for page in (b"<html><title>400 The SSL certificate error</title></html>", b'{"message": "Bad Request"}', b'{"detail": ["blocked"]}', b""):
+        error = failure(HttpResponse(400, page))
+        assert type(error) is TransportError and "인증서" in str(error), page
+    assert type(failure(HttpResponse(400, '{"detail": "본문을 읽을 수 없습니다."}'.encode()))) is PermanentTransportError
+
+
+@pytest.mark.parametrize("page", [b"<html>login</html>", b"", b"{}", b"[]", b'{"status": null}', b'{"status": 1}'])
+def test_a_200_from_something_else_is_not_a_delivery(page):
+    """로그인이나 차단 안내를 200 으로 주는 장비가 있다. 받은 것으로 보면 보관해 둔 것까지 지운다."""
+    error = failure(HttpResponse(200, page))
+    assert type(error) is TransportError and "server_url" in str(error)
 
 
 @pytest.mark.parametrize("cause", [
@@ -151,7 +167,7 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"ok")
+            self.wfile.write(RECEIVED)
 
     do_GET = do_POST  # noqa: N815
 
@@ -208,13 +224,13 @@ def local_server():
 def test_urllib_client_roundtrip_and_status_passthrough(local_server):
     http = UrllibClient()
     r = http.request("POST", local_server + "/v1/ingest", {"Authorization": "Bearer t"}, b'{"a":1}', 5)
-    assert (r.status, r.body) == (200, b"ok")
+    assert (r.status, r.body) == (200, RECEIVED)
     assert _Handler.seen[0] == ("/v1/ingest", "Bearer t", b'{"a":1}')
     assert http.request("POST", local_server + "/bad", {}, b"{}", 5).status == 422  # 4xx 도 예외가 아니라 응답
 
 
 def test_urllib_client_sends_get_without_a_body(local_server):
-    assert UrllibClient().request("GET", local_server + "/v1/x", {"Authorization": "Bearer t"}).body == b"ok"
+    assert UrllibClient().request("GET", local_server + "/v1/x", {"Authorization": "Bearer t"}).body == RECEIVED
     assert _Handler.seen == [("/v1/x", "Bearer t", b"")]
 
 

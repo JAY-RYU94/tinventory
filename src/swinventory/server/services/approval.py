@@ -222,7 +222,7 @@ class SoftwareApprovalService:
             values.update(assignee_id=command.assignee_id, due_at=due)
             if item["status"] != "needs_changes":  # 보완을 기다리는 신청은 신청자가 다시 내야 검토를 이어 간다
                 values["status"] = "reviewing"
-            detail.update(assignee_id=command.assignee_id, due_at=due)
+            detail.update(assignee=assignee["username"], due_at=due)
         elif action == "resubmit":
             if not command.purpose:
                 raise DecisionConflict("요청 사유를 입력하세요.")

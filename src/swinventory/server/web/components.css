@@ -178,6 +178,7 @@ td.asset-changes { min-width: 20em; }
 /* 긴 IPv6 나 이미지 이름이 변경 내용을 표 밖으로 밀어내지 않게 한다 */
 td.event-subject { min-width: 11em; overflow-wrap: anywhere; }
 td.event-change { min-width: 18em; overflow-wrap: anywhere; }
+td.request-note { min-width: 14em; overflow-wrap: anywhere; }
 .kernel-platform { display: inline-flex; min-width: 4.6em; justify-content: center; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 600; }
 .kernel-platform.is-windows { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--accent); }
 .kernel-platform.is-linux { background: var(--toolbar-bg); color: var(--text); }
@@ -207,11 +208,31 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .recovery-codes li { white-space: nowrap; }
 .badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .cell-note { margin-top: 2px; color: var(--muted); font-size: 12px; }
-.data-grid .token-name { min-width: 18em; overflow-wrap: anywhere; }
-.data-grid .token-owner { min-width: 14em; overflow-wrap: anywhere; }
+.one-line { overflow: hidden; contain: inline-size; text-overflow: ellipsis; white-space: nowrap; } /* 긴 이름이 줄을 늘리거나 열을 넓히지 않는다 */
+.one-line a.long-name { display: inline; } /* inline-block 은 말줄임표 없이 글자 가운데서 잘린다 */
+.one-line a:focus-visible { outline-offset: -2px; }
+.data-grid :is(.token-name, .token-owner) { width: 50%; min-width: 16.5em; } /* 다른 열은 제 너비만 쓰고 남는 자리를 둘이 똑같이 나눈다 */
+.token-owner .mono { font-size: 11px; } /* 36자인 Windows 의 ID 가 1360px 에서 한 줄에 들어간다 */
 .data-grid .token-status { min-width: 9em; }
 .picked-tokens, .effects { margin: 0 0 12px; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .editor-dialog .check { margin-bottom: 12px; }
+.audit-table > .scroll { container-type: inline-size; }
+.audit-table .expanded-detail-content { position: sticky; inset-inline-start: 0; width: 100cqi; } /* 여닫는 단추가 오른쪽 끝에 있어, 표를 옆으로 민 채로 펼친다 */
+.audit-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.audit-summary .row-expand-toggle { flex: none; }
+.audit-changes { margin: 0; }
+.audit-changes > div { display: flex; gap: 8px; }
+.audit-changes :is(dt, dd) { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.audit-changes dt { flex: none; max-width: 50%; color: var(--muted); font-weight: 400; }
+.audit-changes dd { white-space: pre-line; }
+.audit-summary > .audit-changes { flex: 1; contain: inline-size; }
+.audit-summary .audit-changes > div { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-summary :is(dt, dd) { display: inline; white-space: inherit; }
+.audit-summary dt { margin-inline-end: 8px; }
+.data-grid .audit-actor { min-width: 15em; }
+.data-grid .audit-target { min-width: 21.5em; }
+.data-grid .audit-action { min-width: 8em; }
+.data-grid .audit-change { min-width: 25em; }
 .data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
 .data-grid .user-status { min-width: 170px; }
 .data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */
@@ -228,12 +249,15 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .detail-list { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 2fr); gap: 10px 14px; margin: 0; }
 .detail-list dt { color: var(--muted); }
 .detail-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.detail-list time { white-space: nowrap; }
 .scope-list { display: grid; max-height: min(42vh, 440px); gap: 1px; overflow: auto; border: 1px solid var(--line); background: var(--line); }
 .scope-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; gap: 8px; padding: 9px 10px; background: var(--panel); cursor: pointer; }
 .scope-row > span { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .scope-row input { margin-top: 3px; }
 .scope-history { margin-top: 12px; }
-.scope-history > summary, .raw-json > summary { padding: 8px 0; cursor: pointer; }
+.scope-history > summary, .raw-json > summary, .impact-legend > summary { padding: 8px 0; cursor: pointer; }
+.impact-notes { display: grid; gap: 6px; margin: 10px 0 12px; padding: 0; list-style: none; font-size: 13px; }
+.impact-legend .detail-list { grid-template-columns: max-content minmax(0, 1fr); font-size: 13px; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
 .feed-run { margin: 10px 0 8px; }
 .feed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
@@ -244,9 +268,16 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }
-.match-card { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.match-card { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .match-card:first-of-type { border-top: 0; }
-.match-card p { margin: 0; overflow-wrap: anywhere; }
+.match-card .section-heading, .editor-dialog .section-heading { flex-wrap: wrap; margin: 0; }
+.judgement, .judgement-now, .version-chooser { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.judgement { gap: 6px; }
+.judgement p { margin: 0; white-space: pre-line; }
+.judgement-now { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.judgement-feed { padding: 8px 10px; border-left: 3px solid var(--control-line); background: var(--toolbar-bg); }
+.version-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 150px; align-items: center; gap: 4px 10px; padding: 7px 10px; background: var(--panel); }
+.version-row > span:first-child { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; overflow-wrap: anywhere; }
 .json { max-width: 100%; overflow: auto; }
 .raw-json { min-width: 0; }
 .raw-json .json { max-height: 360px; }
@@ -257,7 +288,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .view-tabs a:hover { color: var(--accent); }
 .view-tabs a.active, .view-tabs a[aria-current="page"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 .view-tab-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.asset-context-strip { display: flex; min-width: 0; min-height: 39px; flex-wrap: wrap; align-items: center; gap: 7px 18px; margin: 0 0 12px; padding: 7px 11px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.asset-context-strip { display: flex; min-width: 0; min-height: 39px; flex-wrap: wrap; align-items: center; gap: 7px 18px; margin: 0 0 12px; padding: 7px 11px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; overflow-wrap: anywhere; }
 .asset-context-strip b { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .asset-collection-details { margin: 0 0 12px; border-bottom: 1px solid var(--line); }
 .asset-collection-details > summary { padding: 7px 0; }
@@ -324,18 +355,12 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-item-table .batch-item-installed { width: 7%; }
 .batch-item-table .batch-item-status { width: 9%; }
 .batch-item-table .batch-item-approval { width: 10%; }
-.batch-item-table .batch-item-impact { width: 8%; }
-.batch-item-table .batch-item-cves { width: 11%; }
+.batch-item-table .batch-item-impact { width: 19%; }
 .batch-item-table .batch-item-assignment { width: 10%; }
 .batch-item-table .batch-item-actions { width: 19%; }
 .batch-item-selection { width: 17px; height: 17px; margin: 0; }
-.batch-status, .batch-impact { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
-.batch-impact.is-confirmed { color: var(--err); font-weight: 600; }
+.batch-status { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .batch-installation-missing { color: var(--err); font-weight: 600; }
-.batch-cve-list { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.batch-cve-item { display: inline-flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px; overflow-wrap: anywhere; white-space: normal; }
-.batch-item-cves a { overflow-wrap: anywhere; }
-.batch-kev { color: var(--err); font-size: 12px; font-weight: 600; }
 .batch-item-action-list { display: flex; min-width: 0; flex-wrap: wrap; gap: 4px; }
 .approval-action-reason { flex-basis: 100%; }
 .batch-item-action { min-height: 30px; padding: 3px 7px; font-size: 13px; white-space: nowrap; }
@@ -366,28 +391,28 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-action-form input[type=datetime-local] { max-width: 100%; }
 .batch-action-targets { grid-column: 1 / -1; margin: 0; padding: 8px 10px; border-block: 1px solid var(--line); background: var(--toolbar-bg); }
 .batch-action-dialog { width: min(620px, calc(100vw - 28px)); }
-.batch-history-details { margin-top: 8px; border-top: 1px solid var(--line); }
-.batch-history-details > summary { padding: 5px 0; }
-.vulnerability-table { min-width: 920px; }
-.vulnerability-table .vulnerability-id { width: 14%; }
-.vulnerability-table .vulnerability-severity { width: 10%; }
-.vulnerability-table .vulnerability-kev { width: 8%; }
-.vulnerability-table .vulnerability-confirmed { width: 10%; }
-.vulnerability-table .vulnerability-review { width: 10%; }
-.vulnerability-table .vulnerability-pending { width: 12%; }
-.vulnerability-table .vulnerability-not-affected { width: 12%; }
-.vulnerability-table .vulnerability-unmatched { width: 12%; }
+.vulnerability-table { min-width: 980px; }
+.vulnerability-table:has(.vulnerability-verdict) { min-width: 640px; } /* 호스트 한 대의 목록은 열이 적다 */
+.vulnerability-table .vulnerability-id { width: 15%; }
+.vulnerability-table .vulnerability-severity { width: 9%; }
+.vulnerability-table .vulnerability-kev { width: 10%; }
+.vulnerability-table .vulnerability-hosts { width: 8%; }
+.vulnerability-table .vulnerability-confirmed { width: 8%; }
+.vulnerability-table .vulnerability-needs_review { width: 8%; }
+.vulnerability-table .vulnerability-pending { width: 9%; }
+.vulnerability-table .vulnerability-settled { width: 21%; }
+.vulnerability-table .vulnerability-verdict { width: 14%; }
 .vulnerability-table .vulnerability-sync { width: 12%; }
+.vulnerability-counts { display: flex; flex-wrap: wrap; gap: 0 10px; }
 .vulnerability-drilldown { display: grid; min-width: 0; gap: 7px; }
 .vulnerability-drilldown-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
-.vulnerability-drilldown-heading p { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }
-.vulnerability-drilldown-heading strong { color: var(--err); }
+.vulnerability-drilldown-heading p { display: -webkit-box; flex: 1 1 320px; min-width: 0; max-width: 90ch; margin: 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .vulnerability-drilldown > .hint { margin: 0; }
 .vulnerability-drilldown > .list-dataset { min-width: 0; margin: 0; }
 .vulnerability-drilldown .vulnerability-host-grid { min-width: 720px; }
 .vulnerability-expand-toggle { color: var(--text); }
-.workflow-state, .workflow-impact { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
-.workflow-impact.is-confirmed, .workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
+.workflow-state { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
+.workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
 .workflow-primary-link { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 .workflow-primary-link:hover { color: var(--accent); text-decoration-color: currentColor; }
 .workflow-impact-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
@@ -404,7 +429,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
   .batch-detail-selection-tools, .batch-bulk-toolbar { align-items: flex-start; }
   .batch-detail-selection-tools .batch-selection-count, .batch-bulk-toolbar .batch-selection-count { flex: 1 1 100%; }
   .batch-detail-selection-tools button, .batch-bulk-toolbar button { flex: 1 1 auto; }
-  .batch-item-table-with-actions.batch-item-table .batch-item-cves { width: auto; }
+  .batch-item-table-with-actions.batch-item-table .batch-item-product { width: 165px; } /* 붙박인 작업 칸에 가리지 않는다 */
+  .batch-item-table-with-actions.batch-item-table .batch-item-impact { width: auto; }
   .batch-item-table-with-actions.batch-item-table .batch-item-actions {
     position: sticky;
     inset-inline-end: 0;
@@ -430,6 +456,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
   .ai-header-actions { display: flex; align-items: center; justify-content: space-between; min-width: 0; }
   .ai-header-state { text-align: left; }
   .scope-list { max-height: 36vh; }
+  .version-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .version-row > select { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }

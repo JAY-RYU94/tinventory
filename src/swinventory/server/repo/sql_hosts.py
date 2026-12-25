@@ -6,9 +6,12 @@ from collections import defaultdict
 from time import sleep
 from typing import Any, Collection, Literal
 
-from sqlalchemy import Column, Connection, and_, asc, case, delete, desc, distinct, exists, func, insert, or_, select, true, tuple_, update
+from sqlalchemy import (
+    Column, ColumnElement, Connection, Integer, String, and_, asc, case, delete, desc, distinct, exists, func, insert, or_, select, true, tuple_, update,
+)
 
 from swinventory.common.net import bind_exposure
+from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.common.versioning import version_key
 from swinventory.server.netview import is_internal
 from swinventory.server.repo import schema as S
@@ -16,7 +19,7 @@ from swinventory.server.repo.errors import DeadlockError, retry_once_on
 from swinventory.server.repo.hosts import EventSort, HostRepository
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
-from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, upsert
+from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, table_of, upsert
 
 # 호스트에 딸린 표. 외래 키에서 뽑으므로 표를 더해도 삭제에서 빠지지 않는다. 참조하는 쪽이 앞에 온다.
 _OWNED_BY_HOST = [(table, column) for table in reversed(S.metadata.sorted_tables) for column in table.columns
@@ -72,6 +75,11 @@ class SqlHostMethods(SqlMethods, HostRepository):
         if snapshots_before:
             out["snapshots"] = self._delete_older(S.snapshots.c.received_at, snapshots_before)
         return out
+
+    def received_between(self, since: str, until: str) -> bool:
+        received = S.snapshots.c.received_at
+        with self._conn() as c:
+            return bool(c.scalar(select(exists().where(received > since, received <= until))))
 
     def latest_report(self) -> int:
         with self._conn() as c:
@@ -323,18 +331,43 @@ class SqlHostMethods(SqlMethods, HostRepository):
             rows = as_dicts(c.execute(stmt))
         return sorted(rows, key=lambda r: (r["proto"], r["port"], r["hostname"], bind_sort_key(r["bind"])))
 
+    @staticmethod
+    def _port_reach(c: Connection, exposure: str | None) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+        """루프백인지와 exposure 에 드는지. 노출 범위의 규칙은 bind_exposure 하나고 SQL 에는 그 결과만 준다."""
+        bind_column = S.host_ports.c.bind
+        binds: dict[str, list[str]] = defaultdict(list)
+        for bind in c.scalars(select(bind_column).distinct()):
+            binds[bind_exposure(bind)].append(bind)
+        loopback, every = one_of(bind_column, binds["loopback"]), one_of(bind_column, binds["any"])
+        return loopback, {None: true(), "loopback": loopback, "exposed": ~loopback, "any": every, "specific": ~or_(loopback, every)}[exposure]
+
     def port_summary(self, tags: dict[str, str] | None = None, *, host_id: str | None = None,
                      exposure: str | None = None) -> list[dict[str, Any]]:
         p = S.host_ports
         with self._conn() as c:
-            binds: dict[str, list[str]] = defaultdict(list)  # 노출 범위의 규칙은 bind_exposure 하나다. SQL 에는 그 결과만 준다
-            for bind in c.scalars(select(p.c.bind).distinct()):
-                binds[bind_exposure(bind)].append(bind)
-            loopback, every = one_of(p.c.bind, binds["loopback"]), one_of(p.c.bind, binds["any"])
-            within = {None: true(), "loopback": loopback, "exposed": ~loopback, "any": every, "specific": ~or_(loopback, every)}[exposure]
+            loopback, within = self._port_reach(c, exposure)
             # 먼저 호스트마다 한 줄로 묶는다. 기본키의 순서를 따라가므로 정렬이 없다. count(distinct) 는 PostgreSQL 이 모든 행을 정렬한다
             rows = (select(p.c.proto, p.c.port, func.max(case((loopback, 0), else_=1)).label("exposed"))
                     .where(within, *self._tag_filters(p.c.host_id, tags)).group_by(p.c.host_id, p.c.proto, p.c.port))
             hosts = (rows if host_id is None else rows.where(p.c.host_id == host_id)).subquery()
             return as_dicts(c.execute(select(hosts.c.proto, hosts.c.port, func.count().label("host_count"), func.sum(hosts.c.exposed).label("exposed_count"))
                                       .group_by(hosts.c.proto, hosts.c.port)))
+
+    def port_hosts(self, tags: dict[str, str] | None = None, *, host_id: str | None = None, exposure: str | None = None,
+                   notable: bool = False, ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
+        p, h = S.host_ports, S.hosts
+        with self._conn() as c:
+            loopback, within = self._port_reach(c, exposure)
+            risky = and_(~loopback, tuple_(p.c.proto, p.c.port).in_(list(NOTABLE_PORTS)))
+            counted = (select(p.c.host_id, func.count().label("port_count"), func.sum(case((loopback, 0), else_=1)).label("exposed_count"),
+                              # 주의 포트만 고르면 모두 센 것과 같다. SQLAlchemy 2.0 은 여러 열의 IN 하나를 한 문장의 두 곳에 쓰지 못한다
+                              (func.count() if notable else func.sum(case((risky, 1), else_=0))).label("notable_count"))
+                       .where(within, risky if notable else true(), *self._tag_filters(p.c.host_id, tags)).group_by(p.c.host_id))
+            if host_id is not None:
+                counted = counted.where(p.c.host_id == host_id)
+            if ports is not None:
+                wanted = table_of(c, "wanted", {"proto": String, "port": Integer}, ports)
+                counted = counted.join(wanted, and_(wanted.c.proto == p.c.proto, wanted.c.port == p.c.port))
+            hosts = counted.subquery()
+            rows = as_dicts(c.execute(select(hosts, h.c.hostname).join(h, h.c.host_id == hosts.c.host_id)))
+        return sorted(rows, key=lambda r: (r["hostname"], r["host_id"]))

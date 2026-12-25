@@ -1,20 +1,26 @@
-import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
+import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS, number } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
+import { canOpenScreen } from "./session";
 import { stamp, timeEl } from "./time";
 
-export const link = (text, hash, cls) => <a href={hash} className={cls}>{text}</a>;
-export const hostLink = (row, cls) => link(row.hostname || row.host_id, `#/hosts/${enc(row.host_id)}`, cls);
+const opens = (hash) => canOpenScreen(hash.slice(2).split("?")[0]);
+// 열 수 없는 화면으로 가는 링크는 글자만 적는다. 눌러도 거절만 보인다.
+export const link = (text, hash, cls) => (opens(hash) ? <a href={hash} className={cls}>{text}</a> : text);
+export const hostLink = (row, cls = "", params = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
+  : link(row.hostname || row.host_id, hashOf(`#/hosts/${enc(row.host_id)}`, params), `long-name ${cls}`.trim()));
 export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
 // 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처를 빼면 열린 화면에서 다시 골라야 한다.
 export const softwareHref = ({ source, name }, scope) => hashOf(`#/software/${enc(name)}`, { source, ...scope });
+// Windows 자체는 소프트웨어 목록에 없다.
+export const softwareLink = (text, product, { scope, cls } = {}) => (product.source === "windows_os" ? text : link(text, softwareHref(product, scope), cls));
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
 // 그린 뒤에 검색어 입력으로 주소가 바뀌었을 수 있으므로 돌아올 주소는 누르는 순간의 화면으로 다시 계산한다.
-export const assetLink = (path, text, className = "") => <a href={withReturn(path)} className={`nobreak ${className}`.trim()}
-  onClick={(event) => { event.currentTarget.href = withReturn(path); }}>{text}</a>;
+export const assetLink = (path, text, className = "") => (opens(path) ? <a href={withReturn(path)} className={`nobreak ${className}`.trim()}
+  onClick={(event) => { event.currentTarget.href = withReturn(path); }}>{text}</a> : <span className="nobreak">{text}</span>);
 
 // 호스트를 가진 모든 목록이 같은 두 열을 쓴다. 자산이 없어도 수집된 구분(감지)이 보이고 자산번호만 '미등록'이다.
 // 자산번호 칸은 nowrap 이 아니다: 자산번호와 불일치 묶음은 저마다 끊기지 않고, 묶음은 아래 줄로 내려간다(cls: "asset" 은 칸의 최소 너비).
@@ -66,6 +72,19 @@ export const interfaceName = (name, internal) => <>{name}
   {internal && <> <span className="badge" title="docker0 처럼 서버 안에서만 쓰는 장치입니다. 이 주소는 IP 충돌로 세지 않습니다">내부용</span></>}</>;
 export const interfaceState = (state) => (state === "up" || state === "down" ? badge(state, state === "up" ? "ok" : "")
   : badge("알 수 없음", ""));
+// 쿠버네티스 노드에는 주소가 수천 개인 장치가 있다. 다 적지 않고 찾고 나눠 볼 수 있는 IP 목록으로 잇는다.
+const interfaceAddresses = (hostId, { name, addresses }) => {
+  const shown = addresses.length > 4 ? addresses.slice(0, 3) : addresses;
+  const rest = addresses.length - shown.length;
+  return <>{shown.map((address) => <div key={address}>{address}</div>)}
+    {rest > 0 && link(`외 ${number(rest)}개`, hashOf("#/network", { host: hostId, q: name }))}</>;
+};
+export const interfaceColumns = (hostId) => [
+  { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
+  { title: "MAC", mono: true, sort: (row) => row.mac, render: (row) => row.mac || "-" },
+  { title: "상태", sort: (row) => row.state, render: (row) => interfaceState(row.state) },
+  { title: "주소", mono: true, render: (row) => (row.addresses.length ? interfaceAddresses(hostId, row) : <span className="muted">전역 주소 없음</span>) },
+];
 
 // 대상이 하나뿐인 변경은 서버의 열쇠(running, host_id …) 대신 이름을 적고, 값만으로 뜻을 알 수 없는 변경은 문장으로 적는다.
 const EVENT_SUBJECTS = {
@@ -74,7 +93,7 @@ const EVENT_SUBJECTS = {
 const EVENT_CHANGES = {
   identity_conflict: (e) => `${e.old_value}, ${e.new_value} 이름으로 번갈아 보고함`,
   collector_disabled: () => "수집하지 않게 되어 이전 값을 지움",
-  events_omitted: (e) => `하루 한도를 넘어 ${Number(e.new_value).toLocaleString("ko-KR")}건 생략. 현재 상태는 맞음`,
+  events_omitted: (e) => `하루 한도를 넘어 ${number(Number(e.new_value))}건 생략. 현재 상태는 맞음`,
 };
 // 서버 하나의 화면에서는 withHost 를 끈다. serverSort 는 전체를 서버가 정렬하는 목록에서 쓴다.
 export function eventColumns(withHost = true) {

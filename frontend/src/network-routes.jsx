@@ -4,7 +4,7 @@ import { CollectionGrid } from "./collection-grid";
 import { IpRangesManager } from "./ip-ranges";
 import { exposureCell } from "./labels";
 import { ServerFilter, ViewTabs } from "./list-controls";
-import { enc, replaceQuery, setQuery, withFormat } from "./navigation";
+import { enc, optionFrom, replaceQuery, setQuery, withFormat } from "./navigation";
 import { api, download, isAdmin } from "./session";
 import { GridSelect, GridToggle } from "./ui-table";
 
@@ -85,9 +85,13 @@ function listeningColumns() {
   ];
 }
 
+const protocols = [["", "tcp·udp"], ["tcp", "tcp"], ["udp", "udp"]];
+const exposures = [["", "모든 바인딩"], ["exposed", "외부 바인딩(루프백 제외)"], ["any", "모든 인터페이스(0.0.0.0/::)"], ["specific", "특정 주소"], ["loopback", "로컬 전용"]];
+
 async function portsView(q) {
   const base = "#/network/ports";
-  const initial = { proto: q.get("proto") || "", exposure: q.get("exposure") || "", notable: q.get("notable") || "", q: q.get("q") || "", host: q.get("host") || "" };
+  const initial = { proto: optionFrom(q, "proto", protocols), exposure: optionFrom(q, "exposure", exposures), notable: q.get("notable") ? "1" : "",
+    q: q.get("q") || "", host: q.get("host") || "" };
   const params = (criteria) => {
     const result = new URLSearchParams();
     for (const key of ["proto", "exposure", "host"]) if (criteria[key]) result.set(key, criteria[key]);
@@ -95,21 +99,25 @@ async function portsView(q) {
     if (criteria.q.trim()) result.set("q", criteria.q.trim());
     return result;
   };
-  const load = async (criteria) => ({ rows: await api(`/v1/network/listening?${params(criteria)}`) });
+  // 서버마다의 수만 먼저 받는다. 모든 서버의 포트는 서버 5,000대에서 45MB 다.
+  const load = async (criteria) => {
+    const rows = await api(`/v1/network/port-hosts?${params(criteria)}`);
+    return { rows, count: rows.reduce((sum, row) => sum + row.port_count, 0),
+      itemsOf: (host) => api(`/v1/network/listening?${params({ ...criteria, host })}`) };
+  };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
-  const preview = (items) => items.slice(0, 2).map((row) => `${row.service || row.proto}/${row.port}`).join(", ");
+  const preview = ([row]) => <>{row.notable_count > 0 && <span className="badge err">주의 {row.notable_count}개</span>}{" "}
+    {row.exposed_count > 0 ? `외부 바인딩 ${row.exposed_count}개` : "로컬 전용"}</>;
   return <CollectionGrid title="네트워크" tabs={netTabs("ports")} frame={{ title: "호스트별 열린 포트", icon: "network" }}
     initial={initial} initialResult={initialResult} columns={listeningColumns()}
-    groups={{ label: "열린 포트", previewTitle: "서비스 · 포트", preview }}
+    groups={{ label: "열린 포트", previewTitle: "노출", preview, count: ([row]) => row.port_count }}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     download={(criteria) => download(`/v1/network/listening?${withFormat(params(criteria))}`, "listening-ports.csv")}
     search={{ label: "포트·서비스 검색", placeholder: "포트·서비스 검색 (예: 22, ssh)" }}
     filters={(criteria, go) => <>
       <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />
-      <GridSelect label="프로토콜" ariaLabel="프로토콜 필터" value={criteria.proto} onChange={(proto) => go({ proto })}
-        options={[["", "tcp·udp"], ["tcp", "tcp"], ["udp", "udp"]]} />
-      <GridSelect label="노출" ariaLabel="노출 필터" value={criteria.exposure} onChange={(exposure) => go({ exposure })}
-        options={[["", "모든 바인딩"], ["exposed", "외부 바인딩(루프백 제외)"], ["any", "모든 인터페이스(0.0.0.0/::)"], ["specific", "특정 주소"], ["loopback", "로컬 전용"]]} />
+      <GridSelect label="프로토콜" ariaLabel="프로토콜 필터" value={criteria.proto} onChange={(proto) => go({ proto })} options={protocols} />
+      <GridSelect label="노출" ariaLabel="노출 필터" value={criteria.exposure} onChange={(exposure) => go({ exposure })} options={exposures} />
       <GridToggle label="주의 포트만" checked={!!criteria.notable} onChange={(notable) => go({ notable: notable ? "1" : "" })} />
     </>}
     after={<p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>} />;

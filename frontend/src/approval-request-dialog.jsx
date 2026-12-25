@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { EditorDialog } from "./form-controls";
-import { impactLabel } from "./labels";
+import { impactBadge, number, requestActionLabel } from "./labels";
 import { session } from "./session";
 import { timeEl, utcTime } from "./time";
 
@@ -65,9 +65,7 @@ export function ApprovalRequestDialog({
         <strong>{row.product_name || row.name}</strong> · {row.version}
         <span className="muted"> · {row.source}{row.arch && ` · ${row.arch}`}</span>
         {row.approval_until && <span> · 갱신 · 지금 승인은 {timeEl(row.approval_until)}까지</span>}
-        <span className="batch-request-impact"> · {impactLabel(row.impact_status)}
-          {row.impact_cve_count ? ` · 연결 CVE ${row.impact_cve_count}건` : ""}
-        </span>
+        {" "}{impactBadge(row.impact_status)}{row.impact_cve_count > 0 && ` 연결된 CVE ${number(row.impact_cve_count)}건`}
       </li>)}</ul></div>
       {items.length > 1 && <fieldset className="request-modes full"><legend>신청 방식</legend>
         {[["grouped", "묶어서 신청", "신청 번호 1개"], ["individual", "SW별로 신청", `신청 번호 ${items.length}개`]].map(([value, label, hint]) =>
@@ -138,12 +136,13 @@ function DeadlineField({ id, label, name, initial, days, hint, from, busy }) {
   </>;
 }
 
-export function ApprovalActionDialog({ action, label, admins, items, batch, opener, submit, onClose }) {
+export function ApprovalActionDialog({ action, admins, items, purpose, opener, submit, onClose }) {
   const id = useId();
   const assignee = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const oneItem = items.length === 1;
+  const label = requestActionLabel(action);
   const reason = reasonLabels[action];
   const assignedId = commonValue(items, "assignee_id");
   const canAssignSelf = admins.some((user) => user.id === session.userId);
@@ -177,6 +176,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
             assignee.current.value = session.userId;
             assignee.current.focus();
           }}>나에게 배정</button>}
+          {!admins.length && <div className="error" role="alert">관리자 목록을 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도하세요.</div>}
         </div>
         <DeadlineField id={`${id}-due`} label="처리 기한" name="due_at" initial={commonValue(items, "due_at")}
           days={[1, 3, 7]} busy={busy} hint="선택한 기한은 지역 시각으로 표시되며 직접 수정할 수 있습니다." />
@@ -193,7 +193,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
         <div><textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={3}
-          defaultValue={(oneItem ? items[0].purpose : null) || batch.purpose || ""} />
+          defaultValue={oneItem ? items[0].purpose : purpose} />
           <div className="hint">{oneItem ? "이 요청의 보완 내용을 확인하고 사유를 수정하세요." : "선택한 요청 모두에 같은 사유가 적용됩니다."}</div>
         </div>
       </>}

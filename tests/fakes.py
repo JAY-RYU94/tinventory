@@ -139,7 +139,7 @@ class SentRequest:
 
 
 class FakeHttpClient(HttpClient):
-    """준비한 답을 차례로 준다. 상태 코드만 적어도 되고, 예외는 던지며, 마지막 답은 되풀이한다."""
+    """준비한 답을 차례로 준다. 예외는 던지며, 마지막 답은 되풀이한다. 상태 코드만 적으면 swinventory 서버가 그 코드로 답한 것이다."""
 
     def __init__(self, *answers: int | HttpResponse | Exception):
         self.answers = list(answers)
@@ -151,7 +151,9 @@ class FakeHttpClient(HttpClient):
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
-        return HttpResponse(answer, b"{}") if isinstance(answer, int) else answer
+        if isinstance(answer, HttpResponse):
+            return answer
+        return HttpResponse(answer, b'{"status": "applied", "event_count": 0}' if answer == 200 else b'{"detail": "refused"}')
 
 
 class FakeSpool(Spool):

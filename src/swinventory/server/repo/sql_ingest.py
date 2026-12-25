@@ -270,11 +270,13 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             if c.execute(update(t).where(t.c.host_id == host_id).values(**values)).rowcount == 0:
                 c.execute(insert(t).values(host_id=host_id, **values))
 
-    def list_containers(self) -> list[dict[str, Any]]:
+    def list_containers(self, host_id: str | None = None) -> list[dict[str, Any]]:
         t, h = S.host_containers, S.hosts
+        stmt = select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
+        if host_id is not None:
+            stmt = stmt.where(t.c.host_id == host_id)
         with self._conn() as c:
-            return as_dicts(c.execute(select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
-                                      .order_by(h.c.hostname, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)))
+            return as_dicts(c.execute(stmt.order_by(h.c.hostname, t.c.host_id, t.c.namespace, t.c.pod, t.c.name, t.c.container_id)))
 
     def list_k8s_nodes(self) -> list[dict[str, Any]]:
         t, h = S.host_k8s, S.hosts

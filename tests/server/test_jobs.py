@@ -107,6 +107,24 @@ def test_a_replaced_run_stops_even_inside_a_job_that_handles_errors(repo, clock)
     assert runner.run(_Job(body), "a") is None and went_on == []
 
 
+def test_a_replaced_run_that_never_reports_progress_has_no_result(repo, clock):
+    """정리처럼 진행 상황을 알리지 않는 작업은 다 끝내고서야 다른 실행이 넘겨받은 것을 안다."""
+    runner = JobRunner(repo, clock, lease=timedelta(minutes=5))
+
+    def body(progress):
+        clock.advance(minutes=6)
+        return runner.run(_Job(), "b")
+
+    assert runner.run(_Job(body), "a") is None and _only(runner)["actor_name"] == "b"
+
+
+def test_long_names_and_errors_are_cut_to_fit(runner):
+    """칸보다 길어 저장하지 못하면 끝난 작업이 신호가 끊긴 것으로 남는다."""
+    assert runner.run(_Job(lambda p: JobResult("failed", error="가" * 600)), "이름" * 200).state == "failed"
+    row = _only(runner)
+    assert (row["state"], len(row["actor_name"]), len(row["error"])) == ("failed", 200, 500)
+
+
 def test_status_does_not_show_the_execution_key(runner):
     runner.run(_Job(), "a")
     assert "owner" not in _only(runner)
@@ -130,6 +148,23 @@ def test_run_whose_process_died_is_taken_over_and_can_no_longer_write(repo, cloc
     assert states == [("running", None), ("interrupted", "ok")]
     row = _only(runner)
     assert (row["state"], row["actor_name"], row["detail"]) == ("ok", "b", {"by": "b"}), "늦게 끝난 실행이 새 결과를 덮지 않는다"
+
+
+def test_run_left_by_a_clock_that_was_ahead_does_not_block_the_next(repo, clock):
+    """시계가 앞선 채 켜진 서버가 작업 도중에 죽었다. 남은 신호의 시각이 될 때까지 기다리면 그동안 아무도 작업을 시작하지 못한다."""
+    dies, runner = JobRunner(repo, clock, spawn=lambda work: None), JobRunner(repo, clock)
+    clock.advance(hours=9)
+    assert dies.start(_Job(), "a")
+    clock.advance(hours=-9)
+    assert _only(runner)["state"] == "interrupted" and runner.run(_Job(), "b").state == "ok"
+
+
+def test_clocks_of_two_servers_may_differ_a_little(repo, clock):
+    runner = JobRunner(repo, clock, lease=timedelta(minutes=5), spawn=lambda work: None)
+    clock.advance(minutes=4)
+    assert runner.start(_Job(), "a")
+    clock.advance(minutes=-4)
+    assert _only(runner)["state"] == "running" and not runner.start(_Job(), "b")
 
 
 def test_replaced_run_cannot_write_while_the_new_one_is_running(repo):
@@ -186,14 +221,14 @@ def test_a_long_run_keeps_signalling_even_after_one_signal_fails(shared, clock, 
 
     def body(progress):
         clock.advance(minutes=1)
-        for _ in range(500):
+        for _ in range(100):  # 2초. 신호는 lease 안에 여러 번 와야 한 번 놓쳐도 빼앗기지 않는다
             if (row := _only(runner))["heartbeat_at"] == "2026-11-05T00:01:00.000000Z":
                 return JobResult("ok", {"seen": row["state"]})
             threading.Event().wait(0.02)
         raise AssertionError("신호가 남지 않았다")
 
     monkeypatch.setattr(shared, "touch_job", flaky)
-    runner = JobRunner(shared, clock, lease=timedelta(milliseconds=100))
+    runner = JobRunner(shared, clock, lease=timedelta(seconds=2))
     with caplog.at_level(logging.WARNING, logger="swinventory.jobs"):
         assert runner.run(_Job(body), "a") == JobResult("ok", {"seen": "running"})
     assert [record.levelname for record in caplog.records if "실행 신호를 남기지 못했다" in record.message] == ["WARNING"]

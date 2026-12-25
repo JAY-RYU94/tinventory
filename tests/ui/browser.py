@@ -133,6 +133,11 @@ SPILLED_CELLS_JS = """() => {
 }"""
 
 
+def dialog_removed(page) -> None:
+    """창이 문서에서 지워질 때까지 기다린다. 닫힌 창은 바로 보이지 않게 되지만 다음 프레임까지 문서에 남는다."""
+    expect(page.locator("dialog.editor-dialog")).to_have_count(0)
+
+
 def log_in(page, username: str, password: str) -> None:
     page.get_by_label("ID", exact=True).fill(username)
     page.get_by_label("비밀번호", exact=True).fill(password)
@@ -142,6 +147,15 @@ def log_in(page, username: str, password: str) -> None:
 def spilled_cells(page) -> list[list]:
     """글자가 옆 칸과 겹치거나 날짜 중간에서 줄이 바뀐 표 칸: [글자, 칸의 너비, 넘친 폭]"""
     return page.evaluate(SPILLED_CELLS_JS)
+
+
+CUT_LINES_JS = """(rows) => rows.map((row) => [...row.querySelectorAll('*')]
+  .filter((line) => getComputedStyle(line).overflowX !== 'visible' && line.scrollWidth > line.clientWidth).map((line) => line.textContent))"""
+
+
+def cut_lines(rows) -> list[list[str]]:
+    """표의 행마다, 자리가 모자라 말줄임으로 잘린 글자들."""
+    return rows.evaluate_all(CUT_LINES_JS)
 
 
 def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:

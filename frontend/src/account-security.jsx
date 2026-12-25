@@ -23,7 +23,6 @@ function ConfirmForm({ submit, label, wrong, danger, onCancel, className, childr
   }, [state]);
   return <form ref={form} className={className} onSubmit={async (event) => {
     event.preventDefault();
-    if (state.busy) return;
     setState({ busy: true });
     try {
       await submit(Object.fromEntries(new FormData(form.current)));

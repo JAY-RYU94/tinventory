@@ -30,13 +30,14 @@ REQUESTER = {
 APPROVAL = {r for r in REQUESTER if "software-request" in r[1]}
 READ = {
     ("GET", "/v1/overview"), ("GET", "/v1/kernels"), ("GET", "/v1/kernels/hosts"), ("GET", "/v1/settings/kernel-policy"),
-    ("GET", "/v1/software"), ("GET", "/v1/software-hosts"), ("GET", "/v1/software/{name:path}"), ("GET", "/v1/software-catalog"),
+    ("GET", "/v1/software"), ("GET", "/v1/software-hosts"), ("GET", "/v1/software/{name}"), ("GET", "/v1/software-catalog"),
     ("GET", "/v1/software-versions"), ("GET", "/v1/software-installations"), ("GET", "/v1/software-products"),
     ("GET", "/v1/software-approvals/unapproved"), ("GET", "/v1/software-approvals/unapproved/hosts"),
     ("GET", "/v1/software-products/classification"),
     ("GET", "/v1/software-classification-history"), ("GET", "/v1/network/ips"), ("GET", "/v1/network/ip-ranges"),
-    ("GET", "/v1/network/ip-conflicts"), ("GET", "/v1/network/ports"), ("GET", "/v1/network/listening"),
-    ("GET", "/v1/containers"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name:path}"), ("GET", "/v1/k8s/clusters"),
+    ("GET", "/v1/network/ip-conflicts"), ("GET", "/v1/network/ports"), ("GET", "/v1/network/port-hosts"),
+    ("GET", "/v1/network/listening"),
+    ("GET", "/v1/containers"), ("GET", "/v1/container-hosts"), ("GET", "/v1/images"), ("GET", "/v1/images/{repo_name}"), ("GET", "/v1/k8s/clusters"),
     ("GET", "/v1/k8s/clusters/{cluster_id}"), ("GET", "/v1/assets"), ("GET", "/v1/assets/summary"), ("GET", "/v1/assets/{asset_id}"),
     ("GET", "/v1/reports"), ("GET", "/v1/reports/facts"), ("GET", "/v1/reports/{report_id}"), ("GET", "/v1/vulnerability-feeds"),
     ("GET", "/v1/vulnerability-products"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"), ("GET", "/metrics"),
@@ -55,7 +56,7 @@ ADMIN = {
     ("POST", "/v1/vulnerabilities/matches/revert"),
 }
 _SAMPLE = {"host_id": "h1", "user_id": "u", "token_id": "t", "session_id": "s", "cluster_id": "a" * 64, "asset_id": "1", "report_id": "1", "rule_id": "1",
-           "batch_id": "1", "request_id": "1", "cve_id": "CVE-2026-0001", "name": "bash", "name:path": "bash", "repo_name:path": "nginx"}
+           "batch_id": "1", "request_id": "1", "cve_id": "CVE-2026-0001", "name": "bash", "repo_name": "nginx"}
 
 
 def _client(repo, clock):

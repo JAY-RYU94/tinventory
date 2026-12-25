@@ -99,8 +99,8 @@ class InventoryApp(FastAPI):
     def _template_of(self, scope: Scope) -> str | None:
         """라우트까지 가지 못하고 거절된 요청(토큰 없는 수집 등)은 scope 에 라우트가 없어 찾아본다."""
         if found := scope.get("route"):
-            return found.path
-        return next((route.path for route in [*self._included, *self.routes] if isinstance(route, Route)
+            return found.path_format
+        return next((route.path_format for route in [*self._included, *self.routes] if isinstance(route, Route)
                      and (not route.methods or scope["method"] in route.methods) and route.path_regex.match(scope["path"])), None)
 
 
@@ -218,7 +218,6 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours), *summaries], clock)
     reports = ReportService(repo, ai_store, ReportFacts(repo, policy_store.load, summaries, clock, settings.stale_after_hours), llm_factory, clock)
     include_router(metrics_api.build_router(FleetMetrics(overview, clock), requests, access))
-    include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_inventory_api.build_router(repo, access, asset_service))
     include_router(containers_api.build_router(repo, asset_service, access, clock))
     include_router(assets_api.build_router(asset_service, AssetLedgerService(repo, clock), access))
@@ -229,6 +228,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(reports_api.build_router(repo, access, reports))
     include_router(software_requests_api.build_router(repo, accounts, asset_service, access, clock,
                                                       allow_self_approval=settings.allow_self_approval))
+    # '/' 가 든 host_id 도 여는 호스트 상세의 경로는 /v1/hosts/{host_id}/software-summary 에도 맞는다. 그 라우트보다 뒤에 둔다
+    include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
     include_router(software_approvals_api.build_router(repo, access, asset_service, clock))
     include_router(audit_api.build_router(repo, access))
     include_router(vulnerabilities_api.build_router(repo, accounts, jobs, feed_sync or FeedSyncJob(repo, clock, settings), schedules, access, clock))

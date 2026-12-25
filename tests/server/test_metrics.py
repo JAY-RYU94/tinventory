@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.jobs import Job, JobResult, JobRunner
-from swinventory.server.metrics import RequestMetrics
+from swinventory.server.metrics import FleetMetrics, RequestMetrics
 from swinventory.server.observe import Served
 from tests.server.access import bearer
 from tests.server.conftest import T0, dpkg, make_snapshot
@@ -109,6 +112,40 @@ def test_fleet_values_are_those_of_the_overview(client, service, repo, clock):
     assert seen['swinventory_job_last_success_timestamp_seconds{job="prune"}'] == (T0 + timedelta(days=10)).timestamp()
 
 
+COUNTS = {"hosts": "host_count", "hosts_stale": "stale_count", "hosts_failing": "error_count", "hosts_reboot_required": "reboot_required_count",
+          "hosts_reboot_unknown": "reboot_unknown_count", "hosts_noncompliant": "noncompliant_count", "hosts_clock_skewed": "clock_skew_count",
+          "hosts_identity_conflict": "identity_conflict_count", "refused_agents": "refused_agent_count"}
+
+
+def test_every_count_goes_out_under_its_own_name(client, clock):
+    overview = client.get("/v1/overview", headers=READ).json()
+    assert set(COUNTS.values()) <= overview.keys()
+    numbered = overview | {key: n for n, key in enumerate(COUNTS.values(), 1)}
+    seen = parsed("\n".join(FleetMetrics(SimpleNamespace(build=lambda: numbered), clock).render()))
+    assert {name: seen[f"swinventory_{name}"] for name in COUNTS} == {name: numbered[key] for name, key in COUNTS.items()}
+
+
+def test_readers_that_arrive_together_share_one_count(client, clock):
+    """서버가 많으면 세는 데 몇 초가 걸린다. 그동안 온 것마다 따로 세면 DB 연결과 스레드가 바닥난다."""
+    overview, counting, go_on, counted = client.get("/v1/overview", headers=READ).json(), threading.Event(), threading.Event(), []
+
+    def build():
+        counted.append(True)
+        counting.set()
+        go_on.wait(10)
+        return overview
+
+    metrics, texts = FleetMetrics(SimpleNamespace(build=build), clock), []
+    first, *others = [threading.Thread(target=lambda: texts.append("\n".join(metrics.render()))) for _ in range(4)]
+    first.start()
+    assert counting.wait(10)
+    [reader.start() for reader in others]
+    time.sleep(0.2)  # 기다리지 않는 코드라면 그 사이에 저마다 세기 시작한다
+    go_on.set()
+    [reader.join(10) for reader in (first, *others)]
+    assert len(counted) == 1 and len(texts) == 4 and len(set(texts)) == 1
+
+
 def requests_of(seen: dict[str, float]) -> dict[str, float]:
     return {key.removeprefix("swinventory_http_requests_total"): value for key, value in seen.items() if key.startswith("swinventory_http_requests_total")}
 
@@ -129,12 +166,12 @@ def test_requests_are_counted_by_route_template_even_if_refused_before_routing(c
     client.request("PROPFIND", "/v1/hosts", headers=READ)
     seen = scrape(client)
     assert requests_of(seen) == {
-        '{method="GET",route="/v1/hosts/{host_id}",status="404"}': 2,
+        '{method="GET",route="/v1/hosts/{host_id}",status="404"}': 3,
         '{method="GET",route="/v1/hosts",status="200"}': 1, '{method="GET",route="/v1/hosts",status="401"}': 1,
         '{method="POST",route="/v1/ingest",status="401"}': 2,
         '{method="PUT",route="/v1/hosts/{host_id}/tags",status="403"}': 1, '{method="PUT",route="/v1/hosts/{host_id}/tags",status="401"}': 1,
         '{method="POST",route="/mcp",status="401"}': 1,
-        '{method="GET",route="other",status="200"}': 2, '{method="GET",route="other",status="404"}': 2,
+        '{method="GET",route="other",status="200"}': 2, '{method="GET",route="other",status="404"}': 1,
         '{method="other",route="other",status="405"}': 1,
     }
     spent = 'swinventory_http_request_duration_seconds_{}{{method="POST",route="/v1/ingest"}}'

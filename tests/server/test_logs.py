@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 import re
+import socket
+import threading
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -76,10 +78,22 @@ def test_cause_of_an_error_is_indented_below_its_record():
     ("postgresql+psycopg://swinv:p%40ss/word@db:5432/swinv", "postgresql+psycopg://swinv:***@db:5432/swinv"),
     ("connect failed: host=db user=swinv password=hunter2 sslmode=prefer", "connect failed: host=db user=swinv password=*** sslmode=prefer"),
     ("{'Password': 'hunter2', 'apiKey': 'k-1'}", "{'Password': '***', 'apiKey': '***'}"),
+    ("input_value={'new_password': 'correct horse, battery', 'code': '1'}", "input_value={'new_password': '***', 'code': '1'}"),
+    ('{"current_password": "say \\"it\\" aloud", "code": 1}', '{"current_password": "***", "code": 1}'),
+    ("SWINV_ADMIN_PASSWORD=hunter2 SWINV_SECRET_KEY: 'abc", "SWINV_ADMIN_PASSWORD=*** SWINV_SECRET_KEY: '***'"),
     ("bearer 토큰이 없습니다. basic auth 는 받지 않습니다. password 를 확인하세요", "bearer 토큰이 없습니다. basic auth 는 받지 않습니다. password 를 확인하세요"),
 ])
 def test_secrets_inside_error_text_are_masked(text, shown):
     assert LineFormatter().format(record("%s", text)).endswith(f"swinventory.x {shown}")
+
+
+@pytest.mark.parametrize("part", ["://a:", "eyJ-", "eyJa.", "a.b.", "bearer ", "basic", "password= ", "secret'", "secret='", "password=\"\\", "api_key", "secret_"])
+def test_long_address_does_not_hold_up_the_server(part):
+    """접근 로그는 이벤트 루프에서 쓴다. 토큰 없이 보낸 주소 하나가 오래 걸리면 그동안 모든 요청이 멈춘다."""
+    longest = record("GET /%s 404", part * (64_000 // len(part)))
+    started = time.process_time()
+    LineFormatter().format(longest)
+    assert time.process_time() - started < 0.5
 
 
 # --- 접근 로그 ------------------------------------------------------------------
@@ -189,6 +203,15 @@ def test_answer_that_breaks_off_is_cut_and_its_cause_is_logged_once(client, capl
         with pytest.raises(IncompleteRead):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/half", timeout=10).read()
     assert sum("RuntimeError: 도중에 실패" in LineFormatter().format(r) for r in caplog.records) == 1
+    assert [without_time(line) for line in lines_of(caplog)] == ["GET /v1/half 200 127.0.0.1 -"]
+
+
+def test_request_the_client_gave_up_is_not_shown_as_answered(client, caplog):
+    with live_server(client.app, access_log=False) as port, socket.create_connection(("127.0.0.1", port), timeout=10) as sender:
+        sender.sendall(b"POST /v1/ingest HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ing\r\nContent-Length: 1000\r\n\r\n{")
+        sender.close()
+        wait_until(lambda: lines_of(caplog), {})
+    assert [without_time(line) for line in lines_of(caplog)] == ['POST /v1/ingest 499 127.0.0.1 "환경변수 수집 토큰"']
 
 
 # --- 프록시 설정을 빠뜨린 배포 ------------------------------------------------------
@@ -220,11 +243,12 @@ def test_trusted_proxy_is_not_pointed_out(repo, clock, caplog):
 def newly_started_process():
     """처리기가 없는 로그 설정. pytest 가 시험 본문 앞에서 자기 처리기를 붙이므로 본문 안에서 비운다."""
     root, http = logging.getLogger(), logging.getLogger("httpx")
-    handlers, levels = root.handlers[:], (root.level, http.level)
+    handlers, levels, hook = root.handlers[:], (root.level, http.level), threading.excepthook
     root.handlers.clear()
     try:
         yield root, http
     finally:
+        threading.excepthook = hook
         root.handlers[:] = handlers
         root.setLevel(levels[0])
         http.setLevel(levels[1])
@@ -236,6 +260,21 @@ def test_every_logger_writes_one_format_at_the_chosen_level():
         handler, = root.handlers
         assert isinstance(handler.formatter, LineFormatter) and root.level == logging.DEBUG
         assert not http.isEnabledFor(logging.INFO), "보내는 요청의 주소는 쿼리까지 적혀 비밀이 섞일 수 있다"
+
+
+def test_failure_of_a_background_thread_is_written_in_the_same_format(capsys):
+    """배경 작업이 끝나는 순간 DB 가 끊기면 그 예외를 받을 곳이 없다. 파이썬이 그대로 찍으면 형식도 가림도 거치지 않는다."""
+    def work():
+        raise RuntimeError("postgresql://swinv:hunter2@db/swinv 에 닿지 않는다\n지어낸 줄")
+
+    with newly_started_process():
+        configure()
+        thread = threading.Thread(target=work, name="swinventory-job")
+        thread.start()
+        thread.join()
+    first, *cause = capsys.readouterr().err.splitlines()
+    assert "ERROR" in first and "swinventory-job" in first and all(line.startswith("  | ") for line in cause)
+    assert cause[-1] == "  | 지어낸 줄" and "hunter2" not in "".join(cause)
 
 
 def test_logging_already_set_up_by_the_caller_is_left_alone():

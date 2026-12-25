@@ -10,9 +10,9 @@ const menus = [
     ["hosts", "호스트", "all"], ["assets", "자산"], ["software", "소프트웨어"], ["kernels", "커널"],
     ["containers", "컨테이너"], ["network", "네트워크"],
   ]],
-  ["보안·승인", [["business-apps", "업무용 앱"], ["sw-requests", "SW 사용 승인", "request"], ["cves", "취약점"]]],
+  ["보안·승인", [["business-apps", "업무용 앱"], ["sw-requests", "SW 사용 승인", "request"], ["cves", "취약점", "all"]]],
   ["운영", [["events", "변경 이력", "all"], ["reports", "AI 리포트"], ["enroll", "서버 등록"]]],
-  ["관리", [["users", "사용자 관리", "admin"], ["tokens", "API 토큰", "admin"], ["settings", "설정"]]],
+  ["관리", [["users", "사용자 관리", "admin"], ["tokens", "API 토큰", "admin"], ["audit", "감사 기록", "admin"], ["settings", "설정"]]],
   ["계정", [["accounts", "내 계정", "all"]]],
 ];
 

@@ -1611,7 +1611,7 @@ def test_ai_actions_report_failures_in_an_alert_and_do_not_stay_disabled(site, m
     open_route(page, site.base, "#/reports")
     generate = page.get_by_role("button", name="AI 리포트 생성")
     generate.click()
-    expect(page.get_by_role("alert").filter(has_text="설정 화면에서 AI 연결을 입력하세요")).to_be_visible()
+    expect(page.get_by_role("alert").filter(has_text="AI 연결이 설정되지 않았습니다")).to_be_visible()
     expect(generate).to_be_enabled()                                               # 실패했다고 영구히 꺼지지 않는다
     assert [p for p in page.problems if "409" not in p] == [], page.problems          # 409(AI 미설정)로 인한 리소스 로드 오류만 허용한다
 
@@ -1968,7 +1968,7 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         with second.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as conflict:
             second.get_by_role("button", name="대역 등록", exact=True).click()
         assert conflict.value.status == 409
-        expect(second.get_by_role("alert").filter(has_text="최신 목록")).to_be_visible()
+        expect(second.get_by_role("alert").filter(has_text="다른 관리자가")).to_be_visible()
         expect(second.get_by_label("지역명", exact=True)).to_have_value("다른 지점")
         second.get_by_role("button", name="최신 목록 불러오기", exact=True).click()
         expect(second.get_by_text("연구망", exact=True)).to_be_visible()

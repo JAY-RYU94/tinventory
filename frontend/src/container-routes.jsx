@@ -2,9 +2,9 @@ import { useState } from "react";
 import { assetCols, hostColumn, imageLink, link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { AdminNote } from "./form-controls";
-import { badge, containerStateBadge, containerStateLabel } from "./labels";
+import { badge, CONTAINER_STATE, containerStateBadge, containerStateLabel, labelOptions, number } from "./labels";
 import { FilterChip, ServerFilter, ViewTabs } from "./list-controls";
-import { enc, hashOf, replaceQuery, setQuery, withFormat } from "./navigation";
+import { enc, hashOf, optionFrom, replaceQuery, setQuery, withFormat } from "./navigation";
 import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 
@@ -15,6 +15,10 @@ const imageContainers = (image, { cluster, all }) => containerListHash({ image, 
 const tagBadges = (repo, tags, scope) => tags.map((tag) => <a className="badge neutral" key={tag.tag}
   title={`호스트 ${tag.host_count}대 · 컨테이너 ${tag.container_count}개 — 이 이미지를 쓰는 컨테이너 보기`}
   href={imageContainers(imageRef(repo, tag.tag), scope)}>{tag.tag || "(태그 없음)"} ×{tag.host_count}</a>);
+// 컨테이너 수와 그 컨테이너들의 목록으로 가는 링크
+const containerCount = (href) => ({ title: "컨테이너", desc: true, sort: (row) => row.container_count,
+  render: (row) => row.container_count > 0
+    ? <a href={href(row)} aria-label={`컨테이너 ${row.container_count}개 보기`}>{row.container_count}</a> : 0 });
 const clusterLabel = (id) => (id === "unknown" ? "미확인" : String(id).slice(0, 8));
 const containerTabs = (active) => <ViewTabs label="컨테이너 보기" active={active} links={[
   ["clusters", "클러스터", "#/containers"], ["images", "이미지", "#/containers/images"],
@@ -34,11 +38,11 @@ async function clustersView() {
   const stats = [
     ["클러스터", summary.cluster_count, "노드의 CA 인증서로 구분"],
     ["쿠버네티스 노드", summary.node_count, "에이전트가 설치된 노드"],
-    ["실행 중 컨테이너", summary.running_container_count, "서버 위 도커 포함", "#/containers/list?active=1"],
-    ["이미지", summary.image_count, "실행 중인 이미지 종류", "#/containers/images"],
+    ["실행 중 컨테이너", summary.running_container_count, "서버 위 도커 포함", "#/containers/list?state=running"],
+    ["이미지", summary.image_count, "종료된 컨테이너의 이미지 제외", "#/containers/images"],
   ];
   const columns = [
-    { title: "클러스터", icon: "containers", sort: (x) => x.name,
+    { title: "클러스터", icon: "containers", cls: "long-name", sort: (x) => x.name,
       render: (x) => <a href={`#/containers/clusters/${enc(x.cluster_id || "unknown")}`}>{x.name}</a> },
     { title: "API 서버", mono: true, sort: (x) => x.api_servers[0] || null, render: (x) => x.api_servers.join(", ") || "-" },
     { title: "버전", mono: true, sort: (x) => x.versions[0] || null, render: (x) => <>
@@ -47,7 +51,7 @@ async function clustersView() {
     { title: "노드", desc: true, sort: (x) => x.node_count, render: (x) => x.node_count },
     { title: "파드", desc: true, sort: (x) => x.pod_count, render: (x) => x.pod_count },
     { title: "네임스페이스", desc: true, sort: (x) => x.namespace_count, render: (x) => x.namespace_count },
-    { title: "컨테이너", desc: true, sort: (x) => x.container_count, render: (x) => x.container_count },
+    containerCount((x) => containerListHash({ cluster: x.cluster_id || "unknown", active: "1" })),
     { title: "이미지", desc: true, sort: (x) => x.image_count, render: (x) => x.image_count },
   ];
   return <CollectionGrid title="컨테이너·쿠버네티스" tabs={containerTabs("clusters")}
@@ -60,56 +64,63 @@ async function clustersView() {
       클러스터를 알아내지 못한 노드가 있습니다(클러스터 CA 인증서를 읽지 못함). 노드 설치를 다시 실행하면 식별됩니다.
     </div>}</>}
     emptyMessage="쿠버네티스 노드가 없습니다. 노드에 에이전트를 설치하세요(crictl 이 있으면 컨테이너 헬퍼가 함께 설치됩니다)."
-    after={<p className="hint">파드·컨테이너는 에이전트가 설치된 노드만 보입니다. 쿠버네티스 API 는 사용하지 않아 Deployment 같은 워크로드 단위는 알 수 없습니다.</p>} />;
+    after={<p className="hint">파드·컨테이너는 에이전트가 설치된 노드의 것만 세고, 종료된 것은 뺍니다. 쿠버네티스 API 는 사용하지 않아 Deployment 같은 워크로드 단위는 알 수 없습니다.</p>} />;
 }
 
-function ClusterNameForm({ cluster, save }) {
+function ClusterName({ cluster }) {
+  const [name, setName] = useState(cluster.name);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({});
-  return <form className="toolbar" onSubmit={async (event) => {
+  async function save(event) {
     event.preventDefault();
-    const name = new FormData(event.currentTarget).get("name").trim();
+    const body = JSON.stringify({ name: new FormData(event.currentTarget).get("name").trim() });
     setSaving(true);
-    try { await save(name); setMessage({ ok: "저장했습니다." }); }
-    catch (err) { setMessage({ error: errMsg(err) }); }
+    try {
+      setName((await api(`/v1/k8s/clusters/${enc(cluster.cluster_id)}/name`, { method: "PUT", body })).name);
+      setMessage({ ok: "저장했습니다." });
+    } catch (err) { setMessage({ error: errMsg(err) }); }
     finally { setSaving(false); }
-  }}>
-    <label htmlFor="cluster-name">이름</label>
-    <input id="cluster-name" name="name" type="text" defaultValue={cluster.name} maxLength={64}
-      placeholder={cluster.name} size={28} disabled={!isAdmin()} title={adminOnlyReason()} />
-    <button className="primary" type="submit" disabled={!isAdmin() || saving} title={adminOnlyReason()}>저장</button>
-    <span role="status">{message.ok}</span><span className="error" role="alert" hidden={!message.error}>{message.error}</span>
-  </form>;
+  }
+  return <>
+    <h1>{name}</h1>
+    {cluster.cluster_id && <>
+      <AdminNote />
+      <form className="toolbar" onSubmit={save}>
+        <label htmlFor="cluster-name">이름</label>
+        <input id="cluster-name" name="name" type="text" defaultValue={cluster.name} maxLength={64}
+          placeholder={name} size={28} disabled={!isAdmin()} title={adminOnlyReason()} />
+        <button className="primary" type="submit" disabled={!isAdmin() || saving} title={adminOnlyReason()}>저장</button>
+        <span role="status">{message.ok}</span><span className="error" role="alert" hidden={!message.error}>{message.error}</span>
+      </form>
+    </>}
+  </>;
 }
 
 async function clusterDetail(id) {
   const d = await api(`/v1/k8s/clusters/${enc(id)}`);
   const target = (namespace) => containerListHash({ cluster: id, namespace, active: "1" });
+  const outside = d.container_count - d.namespaces.reduce((sum, n) => sum + n.container_count, 0);
   const nodeColumns = [
     { ...hostColumn, title: "노드", icon: "hosts" }, ...assetCols,
     { title: "버전", mono: true, sort: (n) => n.version, render: (n) => n.version || "-" },
     { title: "런타임", sort: (n) => n.runtime, render: (n) => n.runtime || "-" },
     { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => n.pod_count },
-    { title: "컨테이너", desc: true, sort: (n) => n.container_count, render: (n) => n.container_count },
+    containerCount((n) => containerListHash({ host: n.host_id, active: "1" })),
   ];
   const namespaceColumns = [
     { title: "네임스페이스", mono: true, sort: (n) => n.namespace, render: (n) => <a href={target(n.namespace)}>{n.namespace}</a> },
     { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => n.pod_count },
-    { title: "컨테이너", desc: true, sort: (n) => n.container_count, render: (n) => n.container_count },
+    containerCount((n) => target(n.namespace)),
   ];
   return <div className="list-workspace grid-stack" data-title={d.name}>
     <a className="back-link" href="#/containers">← 클러스터</a>
-    <h1>{d.name}</h1>
-    {d.cluster_id && <>
-      <AdminNote />
-      <ClusterNameForm cluster={d} save={(name) => api(`/v1/k8s/clusters/${enc(id)}/name`,
-        { method: "PUT", body: JSON.stringify({ name }) })} />
-    </>}
+    <ClusterName cluster={d} />
     <p className="hint mono">{d.cluster_id ? `CA 해시 ${d.cluster_id}` : "CA 인증서를 읽지 못한 노드들입니다."}</p>
     <SortableGrid columns={nodeColumns} rows={d.nodes} frame={{ title: "노드", icon: "hosts",
-      actions: <a className="button-link" href={target()}>컨테이너 {d.containers.length}개 보기 →</a> }} />
+      actions: <a className="button-link" href={target()}>컨테이너 {d.container_count}개 보기 →</a> }} />
     <SortableGrid columns={namespaceColumns} rows={d.namespaces} frame={{ title: "네임스페이스", icon: "containers" }}
       emptyMessage="실행 중인 파드가 없습니다." />
+    {outside > 0 && <p className="hint">쿠버네티스 밖에서 띄운 컨테이너 {outside}개는 네임스페이스가 없어 이 표에 없습니다.</p>}
     <SortableGrid columns={imageColumns({ cluster: id })} rows={d.images} frame={{ title: "이미지", icon: "containers" }}
       emptyMessage="이미지가 없습니다." />
   </div>;
@@ -119,7 +130,7 @@ async function clusterDetail(id) {
 function imageColumns(scope) {
   return [
     { title: "이미지", mono: true, sort: (i) => i.repo, render: (i) => imageLink(i.repo, i.repo, scope) },
-    { title: "호스트", desc: true, sort: (i) => i.host_count, render: (i) => i.host_count }, { title: "컨테이너", desc: true, sort: (i) => i.container_count, render: (i) => i.container_count },
+    { title: "호스트", desc: true, sort: (i) => i.host_count, render: (i) => i.host_count }, containerCount((i) => imageContainers(i.repo, scope)),
     { title: "태그(호스트 수)", sort: (i) => i.tag_count, render: (i) => <>{tagBadges(i.repo, i.tags, scope)}{i.tag_count > 1 && badge("버전 혼재", "warn")}</> },
   ];
 }
@@ -158,7 +169,8 @@ async function imageDetail(repo, q) {
     frame={{ title: "이 이미지를 쓰는 컨테이너", icon: "containers", actions: detail.containers.length > 0 &&
       <a className="button-link" href={imageContainers(detail.repo, scope)}>목록에서 검색·CSV 내보내기 →</a> }}
     initial={scope} initialResult={{ rows: detail.containers }} columns={containerColumns()}
-    groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }} navigate={(criteria) => setQuery(base, criteria)}
+    groups={{ label: "컨테이너", previewTitle: "이미지", preview: (items) => imagePreview(items[0].image, new Set(items.map((item) => item.image)).size) }}
+    navigate={(criteria) => setQuery(base, criteria)}
     filters={(criteria, go) => <>
       <GridToggle label="종료된 컨테이너 포함" checked={!!all} onChange={(checked) => go({ all: checked ? "1" : "" })} />
       {cluster && <FilterChip text={`클러스터: ${clusterLabel(cluster)}`} label="클러스터" onRemove={() => go({ cluster: "" })} />}
@@ -193,14 +205,22 @@ function containerColumns() {
   ];
 }
 
-const containerPreview = (items) => items[0].image || "—";
+const imagePreview = (image, count) => `${image || "—"}${count > 1 ? ` 외 ${number(count - 1)}종` : ""}`;
+const runtimes = [["", "모든 런타임"], ["docker", "docker"], ["containerd", "containerd"], ["cri-o", "cri-o"]];
+const states = [["", "모든 상태"], ...labelOptions(CONTAINER_STATE)];
 
 async function containersList(q) {
   const base = "#/containers/list";
   const fields = ["cluster", "namespace", "runtime", "state", "active", "host", "image", "q"];
-  const initial = Object.fromEntries(fields.map((key) => [key, q.get(key) || ""]));
+  const initial = { ...Object.fromEntries(fields.map((key) => [key, q.get(key) || ""])),
+    runtime: optionFrom(q, "runtime", runtimes), state: optionFrom(q, "state", states), active: q.get("active") ? "1" : "" };
   const params = (criteria) => new URLSearchParams(fields.map((key) => [key, criteria[key].trim()]).filter(([, value]) => value));
-  const load = async (criteria) => ({ rows: await api(`/v1/containers?${params(criteria)}`) });
+  // 서버마다의 수만 먼저 받는다. 모든 서버의 컨테이너는 서버 5,000대에서 70MB 다.
+  const load = async (criteria) => {
+    const rows = await api(`/v1/container-hosts?${params(criteria)}`);
+    return { rows, count: rows.reduce((sum, row) => sum + row.container_count, 0),
+      itemsOf: (host) => api(`/v1/containers?${params({ ...criteria, host })}`) };
+  };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
   const scopes = [
     ["cluster", "클러스터", clusterLabel(initial.cluster)], ["namespace", "네임스페이스", initial.namespace],
@@ -209,16 +229,15 @@ async function containersList(q) {
   ];
   return <CollectionGrid title="컨테이너·쿠버네티스" tabs={containerTabs("list")}
     frame={{ title: "호스트별 컨테이너", icon: "containers" }} initial={initial} initialResult={initialResult}
-    columns={containerColumns()} groups={{ label: "컨테이너", previewTitle: "이미지", preview: containerPreview }}
+    columns={containerColumns()}
+    groups={{ label: "컨테이너", previewTitle: "이미지", preview: ([row]) => imagePreview(row.image, row.image_count), count: ([row]) => row.container_count }}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     download={(criteria) => download(`/v1/containers?${withFormat(params(criteria))}`, "containers.csv")}
     search={{ label: "컨테이너 검색", placeholder: "컨테이너·이미지·파드 검색" }}
     filters={(criteria, go) => <>
       <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />
-      <GridSelect label="런타임" ariaLabel="런타임 필터" value={criteria.runtime} onChange={(runtime) => go({ runtime })}
-        options={[["", "모든 런타임"], ["docker", "docker"], ["containerd", "containerd"], ["cri-o", "cri-o"]]} />
-      <GridSelect label="상태" ariaLabel="상태 필터" value={criteria.state} onChange={(state) => go({ state })}
-        options={[["", "모든 상태"], ["running", "실행 중"], ["exited", "종료"], ["created", "생성됨"], ["paused", "일시정지"]]} />
+      <GridSelect label="런타임" ariaLabel="런타임 필터" value={criteria.runtime} onChange={(runtime) => go({ runtime })} options={runtimes} />
+      <GridSelect label="상태" ariaLabel="상태 필터" value={criteria.state} onChange={(state) => go({ state })} options={states} />
       <GridToggle label="종료된 컨테이너 제외" checked={!!criteria.active} onChange={(active) => go({ active: active ? "1" : "" })} />
       {scopes.filter(([key]) => criteria[key]).map(([key, label, value]) => <FilterChip key={key}
         text={`${label}: ${value}`} label={label} onRemove={() => go({ [key]: "" })} />)}

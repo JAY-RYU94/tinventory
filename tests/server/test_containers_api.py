@@ -2,8 +2,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.server.api.containers import NAMES_KEY
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.cluster_names import ClusterNames
 from tests.server.conftest import T0, ctr, k8s, make_snapshot
 
 ING, RD, AD = {"Authorization": "Bearer ing-tok"}, {"Authorization": "Bearer read-tok"}, {"Authorization": "Bearer adm-tok"}
@@ -238,12 +238,12 @@ def test_cluster_detail_has_nodes_namespaces_and_images(client):
 def test_cluster_names_are_set_by_admins_only(client):
     seed(client)
     assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "운영"}, headers=RD).status_code == 403
-    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "운영\x00 클러스터"}, headers=AD).status_code == 200
+    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "운영\x00 클러스터"}, headers=AD).json() == {"cluster_id": CA, "name": "운영 클러스터"}
     assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA] == "운영 클러스터"
     assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "x" * 65}, headers=AD).status_code == 422
     assert client.put("/v1/k8s/clusters/" + "f" * 64 + "/name", json={"name": "x"}, headers=AD).status_code == 404
-    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": ""}, headers=AD).status_code == 200            # 비우면 기본 이름으로
-    assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA].startswith("aaaaaaaa")
+    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": ""}, headers=AD).json() == {"cluster_id": CA, "name": "aaaaaaaa (10.0.0.1)"}     # 비우면 기본 이름으로
+    assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA] == "aaaaaaaa (10.0.0.1)"
 
 
 def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch):
@@ -251,7 +251,7 @@ def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch)
     seed(client)
     rename = lambda cluster, name: client.put(f"/v1/k8s/clusters/{cluster}/name", json={"name": name}, headers=AD)
     for theirs, mine in (("개발", "운영"), ("개발 2", "운영 2")):  # 처음 저장할 때와 고쳐 저장할 때
-        before = repo.get_setting(NAMES_KEY)
+        before = repo.get_setting(ClusterNames.key)
         assert rename(CB, theirs).status_code == 200
         with monkeypatch.context() as patch:
             patch.setattr(repo, "get_setting", lambda key: before)
@@ -263,7 +263,7 @@ def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch)
 
 
 def test_read_endpoints_need_a_read_token(client):
-    for path in ("/v1/containers", "/v1/images", "/v1/k8s/clusters"):
+    for path in ("/v1/containers", "/v1/container-hosts", "/v1/images", "/v1/k8s/clusters"):
         assert client.get(path).status_code == 401 and client.get(path, headers=ING).status_code == 403
         assert client.get(path, headers=RD).status_code == 200
 
@@ -305,7 +305,7 @@ def test_overview_numbers_open_lists_of_the_same_size(mixed):
 def test_numbers_of_a_cluster_open_lists_of_the_same_size(mixed, key, containers, pods, namespaces):
     scope = {"cluster": key, "active": True}
     listed, detail = get(mixed, "/v1/containers", **scope), get(mixed, f"/v1/k8s/clusters/{key}")
-    assert _ids(listed) == _ids(detail["containers"]) == containers
+    assert _ids(listed) == containers and "containers" not in detail                 # 큰 클러스터에서는 컨테이너가 수만 개다. 필요한 것만 목록에서 받는다
     assert (detail["container_count"], detail["pod_count"], _pods(listed)) == (len(containers), pods, pods)
     assert [n["namespace"] for n in detail["namespaces"]] == namespaces and detail["namespace_count"] == len(namespaces)
     assert detail["image_count"] == len(detail["images"])
@@ -314,6 +314,27 @@ def test_numbers_of_a_cluster_open_lists_of_the_same_size(mixed, key, containers
         assert opened and (row["container_count"], row["pod_count"]) == (len(opened), _pods(opened)), where
     (row,) = [c for c in get(mixed, "/v1/k8s/clusters") if c["cluster_id"] == detail["cluster_id"]]
     assert row == {k: detail[k] for k in row}                                       # 목록과 상세의 숫자도 같다
+
+
+@pytest.mark.parametrize("asked", [
+    {}, {"active": True}, {"state": "paused"}, {"cluster": CA}, {"cluster": "unknown", "active": True}, {"namespace": "prod"}, {"host": "n1"}, {"runtime": "docker"},
+    {"image": "nginx:1.2"}, {"q": "WEB"}, {"q": "docker01"}, {"q": "없는 이름"}])
+def test_the_count_of_each_server_is_the_size_of_its_own_list(mixed, asked):
+    """화면은 서버마다의 수를 먼저 보이고 펼친 서버의 것만 받는다."""
+    listed, servers = get(mixed, "/v1/containers", **asked), get(mixed, "/v1/container-hosts", **asked)
+    assert [(s["host_id"], s["hostname"]) for s in servers] == list(dict.fromkeys((r["host_id"], r["hostname"]) for r in listed))
+    for server in servers:
+        mine = get(mixed, "/v1/containers", **{**asked, "host": server["host_id"]})
+        assert mine == [r for r in listed if r["host_id"] == server["host_id"]]
+        assert (server["container_count"], server["image"], server["image_count"]) == (len(mine), mine[0]["image"], len({r["image"] for r in mine}))
+
+
+def test_servers_with_the_same_name_keep_their_own_containers(client):
+    for host in ("t1", "t2"):
+        push(client, make_snapshot(host_id=host, hostname="twin", containers=[
+            ctr("web", "nginx:1.2", pod=f"web-{n}", namespace="prod", cid=str(n) * 12) for n in (1, 2)]))
+    assert [(r["host_id"], r["pod"]) for r in get(client, "/v1/containers")] == [("t1", "web-1"), ("t1", "web-2"), ("t2", "web-1"), ("t2", "web-2")]
+    assert [(s["host_id"], s["container_count"], s["image_count"]) for s in get(client, "/v1/container-hosts")] == [("t1", 2, 1), ("t2", 2, 1)]
 
 
 @pytest.mark.parametrize("path, scope, repos", [

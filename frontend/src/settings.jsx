@@ -16,12 +16,12 @@ function VulnerabilityFeedSettings({ initial }) {
   </div>;
 }
 
-export function Settings({ rules, ai, initialFeed, savePolicy, saveAi, testAi }) {
+export function Settings({ policy, ai, initialFeed }) {
   return <div className="settings-page"><div className="page-heading"><h1>설정</h1></div>
     <AdminNote />
-    <KernelPolicy initial={rules} save={savePolicy} />
+    <KernelPolicy {...policy} />
     <VulnerabilityFeedSettings initial={initialFeed} />
-    {ai ? <AiSettings config={ai} save={saveAi} test={testAi} />
+    {ai ? <AiSettings {...ai} />
       : <div><h2>AI 연결</h2><div className="notice">AI 연결 설정을 보려면 {adminOnlyReason()}.</div></div>}
   </div>;
 }

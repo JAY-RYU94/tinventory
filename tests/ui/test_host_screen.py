@@ -6,9 +6,10 @@ from datetime import timedelta
 
 import pytest
 from swinventory.common.models import PackageRecord
-from tests.server.conftest import ctr, dpkg, hw, iface
+from swinventory.server.services.ingest import IngestService
+from tests.server.conftest import ctr, dpkg, hw, iface, make_snapshot, port
 from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
-from tests.ui.fleet import WINDOWS, running_fleet
+from tests.ui.fleet import WINDOWS, assert_usable, running_fleet
 from tests.ui.site import RD
 
 SHORTENED = "vEthernet (Intel(R) Ethernet 10G 2P X550-t Adapter - Vi~0A1B2C3D"
@@ -266,4 +267,70 @@ def test_a_linked_asset_shows_the_same_collection_problems(fleet, make_page):
     expect(notice(page, "일부만 수집했습니다.")).to_contain_text("못 읽은 폴더 2개")
     open_route(page, fleet.base, f"#/assets/{asset['id']}?tab=software")
     assert collectors(page) == {"software.dpkg": ["일부만 수집", "못 읽은 폴더 2개; 길이나 형식이 맞지 않는 항목 1건을 버렸습니다."]}
+    for tab in ("software", "cves", "network", "history"):    # 이유는 접혀 있거나 다른 탭에 있다
+        open_route(page, fleet.base, f"#/assets/{asset['id']}?tab={tab}")
+        expect(page.get_by_label("자산 요약 정보")).to_contain_text("일부만 수집")
     assert page.problems == []
+
+
+@pytest.mark.parametrize("host_id", ["site/web01", "a?b=c#d&e=%2F", "100% 서버\\1", "\"'><img src=x onerror=alert(1)>"])
+def test_a_host_with_an_awkward_id_can_be_opened_changed_and_deleted(tmp_path, make_page, host_id):
+    """'/' 가 든 ID 는 이제 받지 않는다. 그 전에 저장된 서버를 정리하려면 화면에서 열려야 한다."""
+    with running_fleet(tmp_path) as fleet:
+        IngestService(fleet.repo, fleet.clock).ingest(make_snapshot(
+            at=fleet.clock(), host_id=host_id, hostname="awkward", packages=[dpkg("bash", "5.1")], ports=[port("tcp", 22, "0.0.0.0")]))
+        page = make_page()
+        page.on("dialog", lambda dialog: dialog.accept())
+        open_route(page, fleet.base, "#/hosts")
+        page.get_by_role("link", name="awkward", exact=True).click()
+        settle(page)
+        expect(page.get_by_role("heading", level=1)).to_contain_text("awkward")
+        expect(page.locator("dt:text-is('host_id') + dd")).to_have_text(host_id)
+        page.locator("details[data-kind=software] summary").click()
+        expect(page.locator("details[data-kind=software]").get_by_text("bash", exact=True).first).to_be_visible()
+        page.get_by_text("받은 기록", exact=False).first.click()
+        expect(page.get_by_role("region", name="받은 기록").locator("tbody tr")).to_have_count(1)
+        page.locator("details[data-kind=ports] summary").click()
+        page.get_by_role("link", name="tcp/22").click()
+        settle(page)
+        expect(page.locator("details.server-group")).to_have_count(1)
+        page.go_back()
+        settle(page)
+        page.locator("textarea[name=tags]").fill("team=ops")
+        page.get_by_role("button", name="저장", exact=True).click()
+        expect(page.get_by_role("status").filter(has_text="저장했습니다.")).to_be_visible()
+        assert fleet.call("/v1/hosts")[0]["tags"] == {"team": "ops"}
+        page.get_by_role("link", name="이 호스트의 전체 이력").click()
+        settle(page)
+        assert hash_query(page) == {"host": [host_id]}
+        page.go_back()
+        settle(page)
+        page.get_by_role("button", name="호스트 삭제").click()
+        expect(page).to_have_url(re.compile("#/hosts$"))
+        assert fleet.call("/v1/hosts") == []
+        assert page.problems == []
+
+
+def test_an_interface_with_thousands_of_addresses_is_summed_up(tmp_path, make_page):
+    """IPVS 를 쓰는 쿠버네티스 노드는 장치 하나에 서비스마다 주소가 붙는다. 다 적으면 그 아래의 포트와 태그까지 갈 수 없다."""
+    services = [f"10.96.{i // 250}.{i % 250 + 1}/32" for i in range(10_100)]
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("node", interfaces=[iface("eth0", addresses=("192.0.2.1/24", "2001:db8::1/64")), iface("br0", "", ()),
+                                         iface("four", "", [f"192.0.2.{n}/32" for n in range(11, 15)]), iface("kube-ipvs0", "", services)])
+        asset = fleet.call("/v1/assets", "POST", {"asset_no": "P-1", "kind": "physical", "host_id": "node"})
+        page = make_page(width=390)
+        for route in ("#/hosts/node", f"#/assets/{asset['id']}?tab=network"):
+            open_route(page, fleet.base, route)
+            assert collectors(page)["network.interfaces"] == ["일부만 수집", "한 번에 받는 상한을 넘은 106건을 버렸습니다."]
+            page.evaluate("() => document.querySelectorAll('details.inventory-section').forEach((node) => { node.open = true; })")
+            table = page.get_by_role("region", name=re.compile("인터페이스")).locator("tbody")
+            shown = {row.locator("td").first.inner_text().split()[0]: row.locator("td").last.inner_text().split("\n") for row in table.locator("tr").all()}
+            assert shown == {"eth0": ["192.0.2.1/24", "2001:db8::1/64"], "kube-ipvs0": ["10.96.0.1/32", "10.96.0.2/32", "10.96.0.3/32", "외 9,991개"],
+                             "br0": ["전역 주소 없음"], "four": [f"192.0.2.{n}/32" for n in range(11, 15)]}
+            assert_usable(page)
+            page.get_by_role("link", name="외 9,991개").click()
+            settle(page)
+            assert hash_query(page) == {"host": ["node"], "q": ["kube-ipvs0"]}
+            expect(page.locator(".grid-toolbar-count")).to_have_text("9,994개")
+            expect(page.locator(".server-count")).to_have_text("네트워크 주소 9,994개")
+        assert page.problems == []

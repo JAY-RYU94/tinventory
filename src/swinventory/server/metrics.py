@@ -27,7 +27,10 @@ _COUNTS = (
     ("hosts_stale", "stale_count", "수집이 끊긴 서버"),
     ("hosts_failing", "error_count", "마지막 수집에서 실패한 수집기가 있는 서버"),
     ("hosts_reboot_required", "reboot_required_count", "재부팅이 필요한 서버"),
+    ("hosts_reboot_unknown", "reboot_unknown_count", "재부팅이 필요한지 판정할 수 없는 서버"),
     ("hosts_noncompliant", "noncompliant_count", "커널 하한선에 못 미치는 서버"),
+    ("hosts_clock_skewed", "clock_skew_count", "시계가 어긋난 서버"),
+    ("hosts_identity_conflict", "identity_conflict_count", "식별자가 겹친 서버"),
     ("refused_agents", "refused_agent_count", "수집을 거절당하고 있는 에이전트(이 프로세스가 받은 요청만)"),
 )
 _TOKENS = (
