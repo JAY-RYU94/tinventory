@@ -162,7 +162,7 @@ def test_secrets_are_hashed_and_validation_errors_do_not_reflect_passwords(clien
     assert client.post('/v1/tokens',headers=RD,json={'name':'bad','role':'ingest'}).status_code==403
 
 
-@pytest.mark.parametrize('variant',['valid','signature','none','issuer','audience','expiry','future','missing-exp'])
+@pytest.mark.parametrize('variant',['valid','signature','none','issuer','audience','expiry','future','missing-exp','scope','kind','owner'])
 def test_jwt_verification_even_when_token_registry_contains_the_token(client,repo,clock,variant):
     import hashlib,secrets
     u=account(client)
@@ -173,6 +173,10 @@ def test_jwt_verification_even_when_token_registry_contains_the_token(client,rep
     if variant=='expiry': claims['exp']=now-1
     if variant=='future': claims['nbf']=now+3600
     if variant=='missing-exp': del claims['exp']
+    # DB 의 행만 고쳐서는 서명할 때보다 높은 권한을 얻지 못한다
+    if variant=='scope': claims['scope']='ingest'
+    if variant=='kind': claims['kind']='session'
+    if variant=='owner': claims['sub']='service'
     key='bad-signature-key-'+'x'*40 if variant=='signature' else KEY
     token=jwt.encode(claims,key if variant!='none' else '',algorithm='HS256' if variant!='none' else 'none')
     with repo.auth_lock():
