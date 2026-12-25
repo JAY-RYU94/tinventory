@@ -76,7 +76,7 @@ function Logins({ rows, refresh }) {
 
 const TOKEN_LOGINS = {
   api: "발급받은 API 토큰으로 접속했습니다. 로그아웃하면 이 토큰이 회수되어, 같은 토큰을 쓰는 다른 프로그램도 접속할 수 없게 됩니다.",
-  legacy: "서버에 설정된 공용 토큰으로 접속했습니다. 누가 했는지 남겨야 하는 승인·판정·계정 변경은 할 수 없습니다.",
+  legacy: "서버에 설정된 공용 토큰으로 접속했습니다. 승인·사전 허용·취약점 판정처럼 누가 했는지 남겨야 하는 일은 할 수 없습니다.",
 };
 
 export function MyAccount({ initial }) {

@@ -296,7 +296,8 @@ def test_a_token_login_says_what_logging_out_does(server, make_page):
     sign_in(server.base, "issuer", "admin")
     admin = another_login(server, "issuer")
     issued = call(server.base, "/v1/tokens", admin, "POST", {"name": "script", "role": "read", "user_id": owner, "expires_hours": 1})
-    for token, words in ((issued["access_token"], "로그아웃하면 이 토큰이 회수되어"), (ADM, "서버에 설정된 공용 토큰")):
+    call(server.base, f"/v1/users/{owner}/sessions", ADM, "DELETE")      # 공용 관리자 토큰으로 계정은 바꿀 수 있다
+    for token, words in ((issued["access_token"], "로그아웃하면 이 토큰이 회수되어"), (ADM, "승인·사전 허용·취약점 판정처럼 누가 했는지 남겨야 하는 일은 할 수 없습니다.")):
         page = make_page(token=token, width=390)
         open_account(page, server)
         expect(page.locator("#app")).to_contain_text(words)
