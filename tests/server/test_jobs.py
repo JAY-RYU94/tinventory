@@ -118,6 +118,13 @@ def test_a_replaced_run_that_never_reports_progress_has_no_result(repo, clock):
     assert runner.run(_Job(body), "a") is None and _only(runner)["actor_name"] == "b"
 
 
+def test_long_names_and_errors_are_cut_to_fit(runner):
+    """칸보다 길어 저장하지 못하면 끝난 작업이 신호가 끊긴 것으로 남는다."""
+    assert runner.run(_Job(lambda p: JobResult("failed", error="가" * 600)), "이름" * 200).state == "failed"
+    row = _only(runner)
+    assert (row["state"], len(row["actor_name"]), len(row["error"])) == ("failed", 200, 500)
+
+
 def test_status_does_not_show_the_execution_key(runner):
     runner.run(_Job(), "a")
     assert "owner" not in _only(runner)
