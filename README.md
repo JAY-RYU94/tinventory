@@ -92,7 +92,7 @@ sh install.sh --help                                    # 모든 옵션
 - **권한**: 수집은 로그인할 수 없는 전용 계정(`swinventory`, `--user` 로 변경)이 한다. 토큰과 설정은 `0640 root:swinventory`, 스풀은 `0600` 이다. systemd 는 capability 를 비우고 쓰기를 `/var/lib/swinventory` 로 제한한다. 이미 있는 계정은 홈·셸·기본 그룹이 전용 계정의 조건과 같을 때만 쓴다.
 - **주기**: 기본은 1시간마다(`hourly`)이고 `--interval` 로 바꾼다. systemd 의 `OnCalendar` 표기다(예: `*:0/30`, `*-*-* 02:00:00`).
 - **컨테이너 수집**은 `crictl` 이나 `docker` 가 있으면 켜지고 root 로 도는 조회 헬퍼가 함께 설치된다. 끄려면 `--no-containers` 를 준다. 다시 설치해도 꺼진 채로 있고 `--containers` 로 다시 켠다.
-- systemd 가 없으면 정기 수집을 등록하지 않고 cron 에 넣을 명령을 알려 준다.
+- systemd 가 없으면(또는 `--no-systemd` 를 주면) 정기 수집을 등록하지 않고 cron 에 넣을 명령을 알려 준다. 컨테이너를 수집하는 서버이면 root 로 15분마다 실행할 조회 명령도 함께 알려 준다. `--no-systemd` 는 기억하지 않으므로 다시 설치할 때도 준다.
 
 | 종료 코드 | 뜻 |
 |---|---|
@@ -225,9 +225,35 @@ Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 정책을 켠 서
 
 ## 화면
 
-ID·비밀번호 또는 기존 토큰으로 `/`에서 접속한다. 인증 토큰은 탭의 세션 저장소에 둔다.
+`/` 에 ID·비밀번호나 토큰으로 로그인한다. 권한에 따라 보이는 메뉴가 다르고, 할 수 없는 단추는 까닭과 함께 꺼져 있다. 요청자는 지정된 서버의 호스트·취약점·변경 이력과 자기 신청만 본다.
 
-화면 소스는 `frontend/src/` 의 React 코드다.
+| 메뉴 | 내용 |
+|---|---|
+| 개요 | 먼저 확인할 것과 건수: 수집 끊김·오류, 거절한 수집, IP 충돌, 주의 포트, 커널 하한선 미달, 재부팅 필요, 끝나 가는 승인과 토큰, 멈춘 작업, 아직 판정하지 못한 것. 수집 정상률, 자산 연결 현황, 취약점 분포, 최근 변경 |
+| 호스트 | 서버 목록과 상세. 상세에서 커널·IP·열린 포트·소프트웨어와 승인 상태·컨테이너·변경 이력·수집기마다의 결과를 본다. 관리자는 태그를 고치고 폐기한 서버를 삭제한다 |
+| 자산 | 자산 대장과 수집된 서버의 연결. 담당자(정/부)·상위 호스트를 적고 CSV 로 내보내거나 가져온다 |
+| 소프트웨어 | 이름과 출처마다 버전 분포와 설치된 서버. "이 버전 미만"은 출처를 고른 뒤 쓴다 |
+| 커널 | 실행 중인 커널의 분포, 서버마다 적용된 하한선과 준수 여부, 재부팅 필요 |
+| 컨테이너 | 쿠버네티스 클러스터, 쓰는 이미지, 컨테이너 |
+| 네트워크 | 서버마다의 IP·MAC, 열린 포트와 노출 범위, IP 충돌. 볼 IP 대역을 정해 둘 수 있다 |
+| 업무용 앱 | 제품 분류, 승인 없이 쓰는 소프트웨어, 곧 끝나는 승인, 중앙 허용 목록 |
+| SW 사용 승인 | 서버마다 소프트웨어를 묶어 신청하고, 관리자가 검토·승인·반려한다. 관리자는 내 담당만 모아 볼 수 있다 |
+| 취약점 | CVE 마다 영향받는 제품·버전·서버와 담당자, 판정의 근거 |
+| 변경 이력 | 설치·제거·버전·커널·IP·포트의 변경. 유형·서버·기간으로 찾는다 |
+| AI 리포트 | 조치할 일을 정리한 보고서와 그 근거로 쓴 수. 마크다운으로 저장하거나 인쇄한다 |
+| 서버 등록 | 에이전트 설치 명령과 방금 등록된 서버 |
+| 사용자 관리 · API 토큰 | 계정·권한·다중 인증, 토큰의 발급과 회수(관리자) |
+| 감사 기록 | 누가 언제 어디서 무엇을 바꿨는지(관리자) |
+| 설정 | 커널 하한선, 취약점 피드, AI 연결 |
+| 내 계정 | 비밀번호, 다중 인증, 로그인한 곳 |
+
+- 목록의 검색·필터·정렬은 주소에 남아 그대로 공유할 수 있고, **CSV 는 화면에 보이는 조건 그대로** 받는다. 엑셀이 수식으로 읽는 셀(`=`, `+`, `-`, `@` 로 시작)에는 `'` 를 붙인다.
+- 소유팀·환경은 수집하지 않는다. 호스트 화면에서 **태그**(`team=infra`)로 붙인다.
+- 두 관리자가 같은 설정을 함께 고치면 나중에 저장한 쪽에 알리고, 먼저 저장한 것을 덮어쓰지 않는다.
+
+### 화면 소스
+
+`frontend/src/` 의 React 코드다. 수집된 값은 언제나 글자로만 그리고, 서버가 CSP 헤더를 붙인다.
 
 | 파일 | 맡는 일 |
 |---|---|
@@ -240,23 +266,6 @@ ID·비밀번호 또는 기존 토큰으로 `/`에서 접속한다. 인증 토�
 소스를 바꾸면 `make web` 으로 번들(`server/web/frontend.js`)을 다시 만들어 함께 커밋한다. Node.js 버전은 `.nvmrc`, 라이브러리 버전은 `frontend/package-lock.json` 에 고정돼 있다. 이 명령과 CI 의 `npm --prefix frontend run check` 는 정의하지 않은 이름이나 쓰지 않는 변수가 있으면 멈춘다. 그 검사만 하려면 `make web-lint` 를 쓴다.
 
 서버를 실행하는 데는 Node.js 가 필요 없고, 화면은 외부에서 아무것도 내려받지 않는다. AdminLTE CSS 는 자체 호스팅하며 라이선스와 출처는 `src/swinventory/server/web/vendor/` 의 `LICENSE`·`SOURCES.md` 에 있다.
-
-| 화면 | 내용 |
-|---|---|
-| 개요 | 호스트 수, 수집 정상률, 재부팅 필요, 수집 오류, 수집 끊김, **커널 하한선 미달**, **IP 충돌**, **주의 포트 노출**, 수집 범위 차트, 실행 중 커널 분포 차트, 최근 변경 |
-| 커널 | 버전별 분포(클릭 = 필터), 호스트별 실행 중/설치된 최신 커널, 하한선·준수/미달, 재부팅 필요, 태그 필터, CSV |
-| 소프트웨어 | 패키지 검색 → 버전 분포 + 설치 호스트 목록, CSV |
-| 호스트 | IP 열·IP 검색, 상태(정상/수집 오류/수집 끊김) 필터, 상세(커널·**인터페이스·열린 포트**·SW 목록·변경 이력), 태그 편집, 폐기 호스트 삭제 |
-| 네트워크 | IP·MAC 인벤토리(검색·충돌 표시·CSV), 열린 포트 요약(프로토콜·노출 범위·주의 포트 필터)과 포트별 호스트 목록(CSV) |
-| 변경 이력 | 유형·호스트·기간 필터, CSV |
-| AI 리포트 | 조치 중심 문서형 보고서 생성·조회·마크다운 저장·인쇄/PDF 저장·삭제, 근거 집계(facts) 확인 |
-| 업무용 앱·승인 | source/name/arch 기준 분류, 실제 설치 대상·버전 기준 승인 상태와 요청 흐름 |
-| SW 사용 승인 | 호스트에서 설치된 업무용 앱을 골라 묶음 또는 SW별로 신청. 관리자가 중앙 사전 허용한 출처·패키지명·아키텍처·버전은 일치하는 모든 호스트의 허용 목록에 자동 반영 |
-| 취약점 | CISA KEV·NVD 자료, exact 제품·버전 필터, 호스트별 설치·자산 담당자 근거와 영향 판정 |
-| 설정 | 커널 하한선 편집, 취약점 피드 상태와 수동 동기화, AI 연결(엔드포인트·모델·키·추가 헤더·신뢰 영역·TLS) 설정과 연결 테스트 |
-
-호스트명·패키지명처럼 수집된 값은 React가 텍스트로 렌더링한다. 서버는 CSP 헤더를 제공한다.
-CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는다. 소유팀·환경은 수집이 아니라 **태그**(`team=infra`)로 서버에서 관리한다.
 
 ## 커널 하한선
 
@@ -648,7 +657,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체) / 상세와 설치된 서버. 요청자는 지정된 서버를 `host` 로 골라야 한다 |
-| GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품 찾기 |
+| GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품과 설치된 버전 찾기 |
 | PUT, POST | `/v1/vulnerabilities/matches` , `/v1/vulnerabilities/matches/revert` | 제품의 영향 판정과 근거 저장 / 사람이 고친 판정을 지우고 자동 판정으로 되돌리기. 로그인한 관리자 |
 | GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업, 자동 동기화 간격 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
 
@@ -680,7 +689,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패, 409 설정 없음, 429 생성 중) / 삭제(관리자) |
 | GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
-| GET | `/v1/audit?actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. 관리자 |
+| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 번호·이름과 바뀐 내용에서 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
 커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다.
 
@@ -706,6 +715,9 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 켜면 바로 한 번 돌고, 그 뒤로는 서버를 다시 띄워도 간격이 이어진다. 실패하면 10분부터 시간을 늘려 가며 다시 한다. 서버를 여러 대 띄워도 하나만 돈다. 실패하거나 밀린 작업은 개요에 보인다.
 
+- 예약 정리는 최근 사흘 동안 날마다 수집을 받았을 때만 서버를 지운다. 오래 꺼 두었던 관리 서버를 켜자마자 멀쩡한 서버를 지우지 않기 위해서다. `prune` 명령은 바로 지운다.
+- `prune` 을 cron 에 걸어 두었다면 지운다. 둘을 함께 두면 cron 이 간격을 채워 예약 정리가 돌지 않는다.
+
 ### 감시
 
 - **개요**가 수집 끊김, 거절당하는 에이전트, 곧 끊길 토큰, 멈춘 예약 작업, 오래된 취약점 자료를 알린다.
@@ -723,6 +735,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   |---|---|
   | `swinventory_hosts_stale > 0` | 수집이 끊긴 서버 |
   | `swinventory_refused_agents > 0` | 토큰이 틀리거나 회수돼 거절당하는 에이전트 |
+  | `swinventory_hosts_identity_conflict > 0` , `swinventory_hosts_clock_skewed > 0` | 같은 식별자로 서로의 값을 덮어쓰는 서버, 시계가 어긋난 서버 |
   | `swinventory_tokens_expiring + swinventory_tokens_expired > 0` | 7일 안에 만료되거나 이미 만료된 토큰 |
   | `swinventory_job_problem == 1` , `swinventory_feed_problem == 1` | 멈춘 예약 작업, 오래된 취약점 자료 |
   | `rate(swinventory_http_requests_total{status=~"5.."}[5m]) > 0` | 서버 오류 |
