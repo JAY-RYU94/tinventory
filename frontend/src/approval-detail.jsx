@@ -6,7 +6,7 @@ import {
   approvalLabel, approvalPeriodBadge, badge, impactBadge, impactLabel, REQUEST_ACTION, requestActionLabel, requestLabel,
 } from "./labels";
 import { enc, hashOf } from "./navigation";
-import { api } from "./session";
+import { api, errMsg, session } from "./session";
 import { deadlineEl, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
@@ -59,17 +59,28 @@ function backLabel(back) {
 function useDecisions(initial, path, admins, onDecided) {
   const [subject, setSubject] = useState(initial);
   const [dialog, setDialog] = useState(null);
-  const [decided, setDecided] = useState(null);
+  const [left, setLeft] = useState(null); // 방금 닫은 창
   const [notify, feedback] = useFeedback();
   const heading = useRef(null);
   // 처리하면 누른 단추가 사라지거나 꺼지기도 한다. 그때는 그 줄의 링크로, 그것도 없으면 제목으로 초점을 옮긴다.
   useEffect(() => {
-    if (decided) [...decided, heading.current].some((target) => { target?.focus({ preventScroll: true }); return document.activeElement === target; });
-  }, [decided]);
+    if (left && document.activeElement === document.body) {
+      [left.opener, left.link, heading.current].some((target) => { target?.focus({ preventScroll: true }); return document.activeElement === target; });
+    }
+  }, [left]);
   const pick = (from, ids) => (from.items || [from]).filter((item) => ids.includes(item.id));
+  async function reread() {
+    const latest = await api(path);
+    setSubject(latest);
+    return latest;
+  }
+  function leave() {
+    setDialog(null);
+    setLeft(dialog);
+  }
 
   async function submit(payload) {
-    const { action, ids, opener } = dialog;
+    const { action, ids } = dialog;
     const chosen = pick(subject, ids);
     const revisions = subject.items ? { items: chosen.map((item) => ({ request_id: item.id, expected_revision: item.revision })) }
       : { expected_revision: subject.revision };
@@ -77,22 +88,28 @@ function useDecisions(initial, path, admins, onDecided) {
       setSubject(await api(`${path}/actions`, { method: "POST", body: JSON.stringify({ action, ...revisions, ...payload }) }));
     } catch (failure) {
       if (failure.status !== 409 && !failure.unanswered) throw failure;
-      const latest = await api(path).catch(() => { throw failure; });
-      setSubject(latest);
-      if (pick(latest, ids).every((item, index) => item.revision === chosen[index].revision)) throw failure;
-      throw new Error(failure.unanswered ? "답을 받지 못했지만 요청은 처리됐습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 창을 닫으세요."
-        : "그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.");
+      const latest = pick(await reread().catch(() => { throw failure; }), ids);
+      if (latest.every((item, index) => item.revision === chosen[index].revision)) throw failure;
+      // 처리됐고 답만 잃었으면 이력에 내 것으로 남아 있다
+      if (!latest.every((item, index) => item.history.some((entry) =>
+        entry.revision === chosen[index].revision + 1 && entry.action === action && entry.actor_id === session.userId))) {
+        throw new Error("그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.");
+      }
     }
-    setDialog(null);
-    setDecided([opener, opener.closest("tr")?.querySelector("a")]);
+    leave();
     onDecided?.(ids);
     notify(success(action, ids.length));
   }
 
-  return { subject, heading, open: (action, ids) => (event) => setDialog({ action, ids, opener: event.currentTarget }), overlay: <>
+  return { subject, heading, open: (action, ids) => ({ currentTarget: opener }) =>
+    setDialog({ action, ids, opener, link: opener.closest("tr")?.querySelector("a") }), overlay: <>
     {feedback}
     {dialog && <ApprovalActionDialog action={dialog.action} opener={dialog.opener} items={pick(subject, dialog.ids)} purpose={subject.purpose}
-      admins={admins} submit={submit} onClose={() => setDialog(null)} />}
+      admins={admins} submit={submit} onClose={(failed) => {
+        leave();
+        // 처리됐는데 답만 잃었으면 뒤에 보이는 것이 서버와 다르다
+        if (failed) reread().then(() => setLeft({ ...dialog }), (failure) => notify(`화면을 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert"));
+      }} />}
   </> };
 }
 

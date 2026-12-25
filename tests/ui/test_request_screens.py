@@ -309,15 +309,28 @@ def test_what_cannot_be_done_now_says_why(desk, make_page):
             expect(admin.get_by_text("본인이 신청한 요청은 승인할 수 없습니다. 다른 관리자에게 승인을 요청하세요.")).to_be_visible()
 
 
-@pytest.mark.parametrize("screen", ["batch", "request"])
-def test_a_request_handled_meanwhile_is_shown_and_the_reason_is_kept(desk, make_page, screen):
-    route = batch_route(desk, desk.single) if screen == "batch" else f"#/sw-requests/{desk.single}"
-    page = opened(desk, make_page, "alice", route)
+def screen_of(site, screen: str) -> str:
+    return batch_route(site, site.single) if screen == "batch" else f"#/sw-requests/{site.single}"
+
+
+def reject(page):
+    """하나뿐인 요청의 반려 창에 사유를 적고 누른다."""
     page.get_by_role("button", name=re.compile("반려$")).click()
     dialog = dialog_of(page)
     dialog.get_by_label("반려 사유").fill("다른 제품으로 표준화했습니다.")
-    desk.assign(desk.single, "bob")                                            # 그사이 다른 관리자가 배정했다
     dialog.get_by_role("button", name="반려").click()
+    return dialog
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+@pytest.mark.parametrize("screen", ["batch", "request"])
+def test_a_request_handled_meanwhile_is_shown_and_the_reason_is_kept(desk, make_page, screen, arrives):
+    """내 처리가 서버에 닿지도 못한 때에는 답을 잃은 것과 구별하지 못해, 남이 한 처리를 두고 '요청은 처리됐습니다' 라고 했다."""
+    page = opened(desk, make_page, "alice", screen_of(desk, screen))
+    desk.assign(desk.single, "bob")                                            # 그사이 다른 관리자가 배정했다
+    if not arrives:
+        page.route("**/actions", lambda route: route.abort(), times=1)
+    dialog = reject(page)
     expect(dialog.get_by_role("alert")).to_have_text("그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.")
     expect(dialog.get_by_label("반려 사유")).to_have_value("다른 제품으로 표준화했습니다.")
     expect(page.locator("#app")).to_contain_text("검토 중")
@@ -326,17 +339,74 @@ def test_a_request_handled_meanwhile_is_shown_and_the_reason_is_kept(desk, make_
     assert desk.request(desk.single)["status"] == "rejected"
 
 
+def test_an_earlier_decision_of_the_same_kind_is_not_taken_for_this_one(desk, make_page):
+    """이력에 남은 내 처리로 답만 잃은 것을 알아본다. 전에 한 배정을 이번 것으로 알면 바뀌지 않은 담당자를 바꿨다고 한다."""
+    desk.assign(desk.single, "bob")                                            # alice 가 배정했다
+    page = opened(desk, make_page, "alice", screen_of(desk, "request"))
+    page.get_by_role("button", name="담당 배정").click()
+    dialog = dialog_of(page)
+    dialog.get_by_role("button", name="나에게 배정").click()
+    dialog.get_by_role("button", name="7일 후").click()
+    assert desk.act("bob", desk.single, "request_changes", reason="어느 부서에서 쓰는지 적어 주세요.").status_code == 200
+    page.route("**/actions", lambda route: route.abort(), times=1)
+    dialog.get_by_role("button", name="담당 배정").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("그사이 다른 곳에서 요청을 처리했습니다.")
+
+
 @pytest.mark.parametrize("screen", ["batch", "request"])
-def test_a_decision_whose_answer_was_lost_is_not_blamed_on_someone_else(desk, make_page, screen):
-    """처리됐는데 답만 잃으면 창에는 실패로 보인다. 뒤의 화면까지 그대로면 이미 반려한 요청을 다시 처리하려 한다."""
-    page = opened(desk, make_page, "alice", batch_route(desk, desk.single) if screen == "batch" else f"#/sw-requests/{desk.single}")
+def test_a_decision_whose_answer_was_lost_is_finished_as_usual(desk, make_page, screen):
+    """처리됐는데 답만 잃으면 창에는 실패로 보인다. 이미 반려한 요청을 다시 처리하려 하고, 닫을 때는 보낸 사유를 지울지 묻는다."""
+    page = opened(desk, make_page, "alice", screen_of(desk, screen))
     page.route("**/actions", lambda route: (route.fetch(), route.abort()))
-    page.get_by_role("button", name=re.compile("반려$")).click()
-    dialog_of(page).get_by_label("반려 사유").fill("다른 제품으로 표준화했습니다.")
-    dialog_of(page).get_by_role("button", name="반려").click()
-    expect(dialog_of(page).get_by_role("alert")).to_have_text("답을 받지 못했지만 요청은 처리됐습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 창을 닫으세요.")
-    expect(page.locator("#app")).to_contain_text("반려")
+    reject(page)
+    expect(dialog_of(page)).to_have_count(0)
+    expect(page.locator(".feedback")).to_contain_text("요청 1건을 반려했습니다.")
+    expect(page.locator("tbody").get_by_role("link") if screen == "batch" else page.get_by_role("heading", level=1)).to_be_focused()
     assert desk.request(desk.single)["status"] == "rejected"
+
+
+@pytest.mark.parametrize("ending", ["다시 누름", "닫음"])
+def test_a_decision_is_found_once_the_connection_is_back(desk, make_page, ending):
+    """끊긴 동안에는 지금 상태도 읽지 못한다. 다시 누르면 내가 한 처리를 남이 했다고 했고, 창을 닫으면 반려한 요청이 처리 전으로 보였다."""
+    page = opened(desk, make_page, "alice", screen_of(desk, "request"))
+    page.on("dialog", lambda question: question.accept())
+    address = re.compile(rf"/v1/software-requests/{desk.single}(/actions)?$")
+    page.route(address, lambda route: (route.request.method == "POST" and route.fetch(), route.abort()))
+    dialog = reject(page)
+    expect(dialog.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(address)
+    if ending == "닫음":
+        page.keyboard.press("Escape")
+    else:
+        dialog.get_by_role("button", name="반려").click()
+        expect(page.locator(".feedback")).to_contain_text("요청 1건을 반려했습니다.")
+    expect(dialog).to_have_count(0)
+    expect(page.locator(".action-bar")).to_have_text("반려")                    # 상태만 남고 처리할 단추는 없다
+    expect(page.get_by_role("heading", level=1)).to_be_focused()
+
+
+def test_the_screen_that_could_not_be_read_again_says_so(desk, make_page):
+    page = opened(desk, make_page, "alice", screen_of(desk, "request"))
+    page.on("dialog", lambda question: question.accept())
+    page.route(re.compile(rf"/v1/software-requests/{desk.single}(/actions)?$"), lambda route: route.abort())
+    expect(reject(page).get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다")
+    page.keyboard.press("Escape")
+    expect(page.locator(".feedback")).to_contain_text("화면을 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
+    expect(page.get_by_role("button", name="반려")).to_be_focused()
+
+
+@pytest.mark.parametrize("screen", ["batch", "request"])
+def test_closing_the_window_does_not_lose_the_place(desk, make_page, screen):
+    """그사이 다른 관리자가 처리해 누른 단추가 사라졌으면, 창을 닫을 때 초점이 화면 처음으로 돌아갔다."""
+    page = opened(desk, make_page, "alice", screen_of(desk, screen))
+    page.on("dialog", lambda question: question.accept())
+    assert desk.act("bob", desk.single, "reject", reason="업무와 관련이 없습니다.").status_code == 200
+    dialog = reject(page)
+    expect(dialog.get_by_role("alert")).to_contain_text("그사이 다른 곳에서 요청을 처리했습니다.")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile("반려$"))).to_have_count(0)
+    expect(page.locator("tbody").get_by_role("link") if screen == "batch" else page.get_by_role("heading", level=1)).to_be_focused()
 
 
 def test_a_request_that_is_not_accepted_says_why_and_keeps_the_purpose(desk, make_page):
