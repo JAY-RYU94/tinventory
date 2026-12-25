@@ -5,6 +5,7 @@ import {
 import { HostRequestChoices } from "./business-dialogs";
 import { assetCols, hostLink, ownerLines, softwareHref } from "./cells";
 import { CollectionGrid, ExportButton } from "./collection-grid";
+import { PersonalLoginNote } from "./form-controls";
 import { number, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
 import { LazyCollectionGrid } from "./lazy-grid";
 import { ServerFilter, ViewTabs } from "./list-controls";
@@ -48,9 +49,22 @@ const versionText = (row) => row.version || "버전 미기록";
 
 const allCategories = [["", "모든 분류"], ...Object.entries(PRODUCT_CATEGORIES)];
 
-async function viewProducts(q, alive) {
+// 이 제품이 설치된 호스트와 버전. 버전을 모르는 설치는 신청할 수 없어 뺀다.
+async function installedHosts(product) {
+  const { hosts } = await api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`);
+  const found = new Map();
+  for (const { host_id, hostname, asset_no, arch, version } of hosts) {
+    if (arch !== product.arch || !version?.trim()) continue;
+    if (!found.has(host_id)) found.set(host_id, { host_id, hostname, asset_no, href: requestHref(host_id, product.name), versions: [] });
+    found.get(host_id).versions.push(version);
+  }
+  return [...found.values()].sort((a, b) => collator.compare(a.hostname, b.hostname))
+    .map((host) => ({ ...host, versions: host.versions.sort(collator.compare).join(", ") }));
+}
+
+async function viewProducts(q) {
   const columns = [
-    { title: "제품", icon: "software", serverSort: "name", render: (p) => <>
+    { title: "제품", cls: "long-name", icon: "software", serverSort: "name", render: (p) => <>
       <a className="record-link" href={softwareHref(p)}>{p.product_name || p.name}</a>{alias(p)}
     </> },
     { title: "출처 / 아키텍처", render: (p) => `${p.source} · ${p.arch || "-"}` },
@@ -68,37 +82,13 @@ async function viewProducts(q, alive) {
       <button type="button" onClick={(event) => showClassificationHistory(p, event.currentTarget, notify)}>분류 이력</button>
     </>}
     {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
-      onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
+      onClick={(event) => showDialog(<HostRequestChoices product={p} load={() => installedHosts(p)} opener={event.currentTarget} onClose={closeDialog} />)}>
+      사용 승인 요청</button>}
     {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
     {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
   </span> });
   const load = loader("/v1/software-products");
   const initial = { q: q.get("q") || "", category: optionFrom(q, "category", allCategories), ...sortFrom(q, columns), page: pageNumber(q) };
-  async function requestProduct(product, opener) {
-    if (!canSubmitSoftware()) return;
-    try {
-      const [detail, hostRows] = await Promise.all([
-        api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`), api("/v1/hosts"),
-      ]);
-      const installs = detail.hosts.filter((item) => item.arch === product.arch && String(item.version || "").trim());
-      const hostsById = new Map(hostRows.map((host) => [host.host_id, host]));
-      const grouped = new Map();
-      installs.forEach((item) => {
-        if (!grouped.has(item.host_id)) grouped.set(item.host_id, new Set());
-        grouped.get(item.host_id).add(item.version);
-      });
-      const choices = [...grouped].map(([hostId, versions]) => {
-        const host = hostsById.get(hostId) || { host_id: hostId, hostname: hostId, asset_no: "" };
-        return { host, href: requestHref(hostId, product.name), versions: [...versions].sort(collator.compare) };
-      });
-      if (!alive() || !opener.isConnected) return;
-      if (!choices.length) {
-        alert("버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.");
-        return;
-      }
-      showDialog(<HostRequestChoices product={product} choices={choices} opener={opener} onClose={closeDialog} />);
-    } catch (err) { if (alive()) alert(`요청 대상 호스트를 불러오지 못했습니다: ${errMsg(err)}`); }
-  }
   return <BusinessAppList tab={productTab} frame={{ title: "제품 목록", countUnit: "건",
     actions: canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a> }}
     before={<SubmitAccessNote />}
@@ -107,8 +97,11 @@ async function viewProducts(q, alive) {
     search={{ label: "업무용 앱 검색", placeholder: "패키지 이름 검색" }}
     filters={(criteria, go) => <GridSelect label="분류" ariaLabel="업무용 앱 분류" value={criteria.category}
       options={allCategories} onChange={(category) => go({ category, page: 1 })} />}
-    emptyMessage="검색 결과가 없습니다."
-    after={<p className="hint">OS 패키지와 개발 의존성은 인벤토리 조회와 CVE 분석에 포함됩니다.</p>} />;
+    emptyMessage="조건에 맞는 제품이 없습니다."
+    after={<>
+      <p className="hint">OS 패키지와 개발 의존성은 인벤토리 조회와 CVE 분석에 포함됩니다.</p>
+      <PersonalLoginNote work="제품 분류는" />
+    </>} />;
 }
 
 const unapprovedPath = "/v1/software-approvals/unapproved";
@@ -116,7 +109,7 @@ const requestableCategories = allCategories.filter(([category]) => ["", "busines
 
 async function viewUnapproved(q) {
   const columns = [
-    { title: "소프트웨어", cls: "pkg-name", icon: "software", serverSort: "name", render: expandCell(productName) },
+    { title: "소프트웨어", icon: "software", serverSort: "name", render: expandCell(productName) },
     { title: "버전", mono: true, cls: "version-value", render: versionText },
     { title: "출처", render: origin },
     { title: "게시자", render: (row) => row.publisher || <span className="muted">미기록</span> },
@@ -141,7 +134,7 @@ async function viewUnapproved(q) {
     summary={<>
       <p className="hint">승인이나 중앙 허용 없이 설치된 업무용 앱과 아직 분류하지 않은 앱입니다. 행을 펼치면 설치된 호스트가 {
         canSubmitSoftware() ? "나오고, 거기서 승인을 신청할 수 있습니다." : "나옵니다."}</p>
-      {session.role === "admin" && !isAdminSession() && <p className="hint">사전 허용과 분류는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.</p>}
+      <PersonalLoginNote work="사전 허용과 분류는" />
     </>}
     frame={{ title: "승인 없이 쓰는 소프트웨어", actions: ({ criteria: { q: term, category, host } }) => <ExportButton label="호스트별 CSV"
       run={() => exporter(`${unapprovedPath}/hosts`, "unapproved-software-hosts.csv")({ q: term, category, host })} /> }}
@@ -156,7 +149,7 @@ async function viewUnapproved(q) {
     </>}
     options={{ ariaLabel: "승인 없이 쓰는 소프트웨어 집계", rowKey: (row) => JSON.stringify([row.source, row.name, row.arch, row.version]),
       renderExpanded: (row) => <UnapprovedHosts software={row} host={initial.host} /> }}
-    emptyMessage="조건에 맞는 소프트웨어가 없습니다." />;
+    emptyMessage={({ q: term, category, host }) => term || category || host ? "조건에 맞는 소프트웨어가 없습니다." : "승인 없이 쓰는 소프트웨어가 없습니다."} />;
 }
 
 function UnapprovedHosts({ software, host }) {
@@ -188,7 +181,7 @@ const periods = [RENEWAL_DAYS, 14, 7].map((days) => [String(days), `${days}일 �
 async function viewExpiring(q) {
   const columns = [
     { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, "record-link") },
-    { title: "소프트웨어", icon: "software", serverSort: "name", render: (row) => <>{productName(row)}<span className="batch-item-sub">{origin(row)}</span></> },
+    { title: "소프트웨어", cls: "long-name", icon: "software", serverSort: "name", render: (row) => <>{productName(row)}<span className="batch-item-sub">{origin(row)}</span></> },
     { title: "버전", mono: true, cls: "version-value", render: versionText },
     { title: "승인 만료", icon: "events", serverSort: "until",
       render: (row) => <>{timeEl(row.approval_until)}<span className="batch-item-sub">{remaining(row.approval_until)}</span></> },
@@ -219,8 +212,8 @@ const renewalActions = (row) => <span className="row-actions">
 async function viewPreapprovals(q, alive) {
   const [, , path] = allowlistTab;
   const columns = [
-    { title: "패키지명", icon: "software", serverSort: "name", render: (row) => <strong>{row.name}</strong> },
-    { title: "버전", mono: true, render: (row) => row.version },
+    { title: "패키지명", cls: "long-name", icon: "software", serverSort: "name", render: (row) => <strong>{row.name}</strong> },
+    { title: "버전", mono: true, cls: "version-value", render: (row) => row.version },
     { title: "출처", serverSort: "source", render: (row) => row.source },
     { title: "아키텍처", serverSort: "arch", render: (row) => row.arch || "미기록" },
     { title: "등록자", icon: "accounts", serverSort: "registered_by", render: (row) => row.registered_by_name },
@@ -261,9 +254,9 @@ async function viewPreapprovals(q, alive) {
     initial={initial} initialResult={initialResult} load={load} sortControl={serverSortControl(columns)}
     columns={(refresh, notify) => isAdminSession() ? [...columns, actionColumn(refresh, notify)] : columns}
     search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색" }}
-    emptyMessage="조건에 맞는 중앙 사전 허용 항목이 없습니다."
+    emptyMessage={(criteria) => criteria.q ? "조건에 맞는 중앙 사전 허용 항목이 없습니다." : "중앙에서 허용한 소프트웨어가 없습니다."}
     after={<>
       <p className="hint">등록한 버전이 설치되면 해당 호스트의 허용 목록에 자동으로 표시됩니다.</p>
-      {session.role === "admin" && !isAdminSession() && <p className="hint">등록·해제는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.</p>}
+      <PersonalLoginNote work="등록·해제는" />
     </>} />;
 }

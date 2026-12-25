@@ -10,7 +10,7 @@ from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
 from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
 DESK, NOTES = product("CorpDesk"), product("CorpNotes", "2.0")
@@ -260,6 +260,28 @@ def test_an_approval_that_was_withdrawn_says_when_and_why(desk, make_page):
     expect(requester.locator("dt:text-is('승인 유효 기한') + dd .badge")).to_have_text("취소됨")    # 기한만 적으면 아직 쓸 수 있는 줄 안다
 
 
+def expect_login_hint(site, page, request_id: int, count: int) -> None:
+    """묶음과 신청 하나의 화면에 개인 로그인을 하라는 안내가 count 번 있다."""
+    for route in (batch_route(site, request_id), f"#/sw-requests/{request_id}"):
+        open_route(page, site.base, route)
+        expect(page.get_by_text("승인 처리는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")).to_have_count(count)
+
+
+@pytest.mark.parametrize("who, hinted", [("admin", 1), ("alice", 0), ("kim", 0)])
+def test_an_administrator_without_a_personal_login_is_told_why_there_is_nothing_to_press(office, make_page, who, hinted):
+    """공용 토큰으로는 승인할 수 없다. 단추만 없으면 이미 끝난 신청으로 읽는다."""
+    page = make_page(token(office, who))
+    for request_id in (office.waiting, office.desk):
+        expect_login_hint(office, page, request_id, hinted)
+
+
+def test_nothing_is_said_about_logging_in_when_nothing_is_left_to_do(desk, make_page):
+    page = make_page(token(desk, "admin"))
+    expect_login_hint(desk, page, desk.gone, 0)
+    assert desk.act("alice", desk.desk, "revoke_approval", reason="보안 문제가 확인됐습니다.").status_code == 200
+    expect_login_hint(desk, page, desk.desk, 0)
+
+
 @pytest.mark.parametrize("who, said", [("kim", "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다."),
                                        *((who, "이 호스트에서 해당 버전의 요청을 처리하고 있습니다.") for who in ("alice", "admin"))])
 def test_only_the_requester_is_told_the_request_is_their_own(office, make_page, who, said):
@@ -490,6 +512,8 @@ def test_requests_are_readable_with_hostile_names(office, make_page, width, sche
         open_route(page, office.base, route)
         assert page.locator("#app img").count() == 0
         assert_usable(page)
+        beyond = page.locator("#app .table-wrap > .scroll").evaluate_all("(boxes) => boxes.map((box) => box.scrollWidth - box.clientWidth)")
+        assert width == 390 or not any(beyond), f"넓은 화면에서는 표를 옆으로 밀지 않아도 다 보인다: {route} {beyond}"
     page.get_by_role("button", name="승인 취소").click()
     assert_usable(page)
 

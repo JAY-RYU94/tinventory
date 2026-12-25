@@ -11,8 +11,7 @@ from swinventory.common.models import OsInfo
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.policy import KernelPolicy, KernelPolicyStore, PolicyError
 from swinventory.server.repo.migrations.m0300_kernel_policy_targets import KernelPolicyTargets
-from swinventory.server.timeutil import normalize_ts
-from tests.server.conftest import make_snapshot
+from tests.server.conftest import make_snapshot, put_setting
 
 ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
 
@@ -168,7 +167,7 @@ def test_the_same_release_written_differently_is_one_target():
                                     '{"rules": [{"os": "debian", "min_kernel": "v5"}]}', '{"rules": [{"os": null, "min_kernel": 5}]}', None])
 def test_a_damaged_stored_policy_is_no_policy(repo, clock, stored):
     if stored is not None:
-        repo.set_setting(KernelPolicyStore.key, stored, normalize_ts(clock()))
+        put_setting(repo, KernelPolicyStore.key, stored)
     assert not KernelPolicyStore(repo, clock).load().active
 
 
@@ -291,7 +290,7 @@ def test_policy_change_applies_immediately_without_new_snapshots(fleet):
 def test_a_policy_saved_before_targets_had_versions_keeps_working(repo, client, stored, rules):
     """앞에 v 가 붙은 하한선은 저장은 됐지만 아무도 미달로 판정하지 못했다. 적은 뜻대로 되살린다."""
     if stored is not None:
-        repo.set_setting("kernel_policy", stored if isinstance(stored, str) else json.dumps(stored), "2026-11-05T00:00:00.000000Z")
+        put_setting(repo, "kernel_policy", stored if isinstance(stored, str) else json.dumps(stored))
     for _ in range(2):
         with repo._engine.begin() as conn:
             KernelPolicyTargets().apply(conn)

@@ -9,7 +9,8 @@ import pytest
 
 from tests.server.conftest import hw, iface
 from tests.ui.browser import expect, hash_query, open_route
-from tests.ui.fleet import assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import running_fleet
 
 NOTE = "서울 3층\n랙 A3, 위에서 둘째"
 NOTHING = "대장과 다른 값이 없어 저장할 것이 없습니다."

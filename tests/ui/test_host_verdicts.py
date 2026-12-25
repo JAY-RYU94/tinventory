@@ -6,7 +6,7 @@ import re
 import pytest
 
 from tests.ui.browser import choose_grid_option, expect, hash_query, open_route, settle
-from tests.ui.fleet import assert_usable
+from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.site import RD
 from tests.ui.test_vulnerability_list import HTML, LONG, STATUSES

@@ -1,6 +1,6 @@
 import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formDrafts } from "./screen-state";
-import { ADMIN_ONLY, errMsg, isAdmin } from "./session";
+import { ADMIN_ONLY, errMsg, isAdmin, isAdminSession } from "./session";
 import { closeDialog } from "./workspace";
 
 export function FormField({ label, hint, error, children }) {
@@ -20,6 +20,10 @@ export function FormField({ label, hint, error, children }) {
 
 // 조회 전용이면 관리자 전용 컨트롤을 끄고 이유를 먼저 알린다 — 폼을 채우고 눌러 본 뒤에야 403 을 만나지 않게.
 export const AdminNote = () => isAdmin() ? null : <p className="hint admin-note">변경·삭제·생성은 {ADMIN_ONLY}.</p>;
+
+// 누가 했는지 남겨야 하는 일은 관리자라도 토큰으로 할 수 없다. 단추가 없는 까닭을 적는다.
+export const PersonalLoginNote = ({ work }) => isAdmin() && !isAdminSession()
+  ? <p className="hint">{work} 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.</p> : null;
 
 export function FormMessage({ message = {} }) {
   return <span className="msg">

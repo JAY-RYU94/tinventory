@@ -5,6 +5,7 @@ import csv
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -60,6 +61,22 @@ def expiring(page):
 
 def total(page):
     return page.locator(".grid-toolbar-count").first
+
+
+def rewrite(page, path: str, **fields) -> None:
+    """목록의 행마다 이 값을 넣어 보낸다."""
+    def answer(route):
+        response = route.fetch()
+        found = response.json()
+        route.fulfill(response=response, json={**found, "items": [{**item, **fields} for item in found["items"]]})
+
+    page.route(f"**/v1/{path}?*", answer)
+
+
+def host_chooser(page):
+    """제품 목록에 하나만 남은 제품의 '사용 승인 요청'을 눌러 연, 신청할 호스트를 고르는 창"""
+    page.get_by_role("button", name="사용 승인 요청", exact=True).click()
+    return page.get_by_role("dialog", name="호스트별 사용 승인 요청")
 
 
 def expand(page, name: str, version: str = "1.0"):
@@ -186,10 +203,9 @@ def test_software_without_a_version_says_why_it_cannot_be_requested(tmp_path, ma
         hosts = expand(page, "Portable", "버전 미기록")
         expect(hosts.locator("td:last-child")).to_have_text("버전을 알아야 신청할 수 있습니다")
         open_route(page, base, "#/business-apps?q=Portable")
-        with page.expect_event("dialog") as told:
-            page.on("dialog", lambda dialog: dialog.accept())
-            page.get_by_role("button", name="사용 승인 요청", exact=True).click()
-        assert told.value.message == "버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다."
+        chooser = host_chooser(page)
+        expect(chooser).to_contain_text("버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.")
+        expect(chooser.get_by_role("listitem")).to_have_count(0)
 
 
 def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
@@ -254,9 +270,10 @@ def test_an_unclassified_app_is_classified_in_place(office, make_page):
 
 def test_a_shared_administrator_token_is_told_why_it_cannot_preapprove(office, make_page):
     page = make_page(token(office, "admin"))
-    open_route(page, office.base, f"{UNAPPROVED}?q=CorpDesk")
-    expect(page.locator("#app").get_by_role("button", name=re.compile("사전 허용|분류 편집"))).to_have_count(0)
-    expect(page.locator("#app")).to_contain_text("사전 허용과 분류는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")
+    for address, work in (("#/business-apps", "제품 분류는"), ("#/business-apps/allowlist", "등록·해제는"), (f"{UNAPPROVED}?q=CorpDesk", "사전 허용과 분류는")):
+        open_route(page, office.base, address)
+        expect(page.locator("#app").get_by_role("button", name=re.compile("사전 허용|허용 해제|분류 편집"))).to_have_count(0)
+        expect(page.locator("#app")).to_contain_text(f"{work} 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")
     expect(expand(page, "CorpDesk").get_by_role("link", name=re.compile("승인 신청$"))).to_have_count(1)          # 신청은 공용 토큰으로도 할 수 있다
 
 
@@ -268,6 +285,7 @@ def test_a_requester_opens_only_the_two_lists_limited_to_assigned_hosts(office, 
     tabs = page.get_by_role("navigation", name="업무용 앱 보기")
     expect(tabs.get_by_role("link")).to_have_text(["곧 끝나는 승인", "중앙 허용 목록"])
     expect(tabs.locator("[aria-current=page]")).to_have_text("곧 끝나는 승인")
+    expect(page.get_by_label("현재 위치")).to_have_text("보안·승인/업무용 앱")             # 요청자의 메뉴에는 없는 화면이다
     expect(page.get_by_role("link", name="← SW 사용 승인")).to_have_attribute("href", "#/sw-requests")
     page.goto(fresh_url(office.base, UNAPPROVED))
     expect(page.locator("#app").get_by_role("alert")).to_contain_text("요청자 계정으로 볼 수 없는 화면입니다")
@@ -363,13 +381,36 @@ def test_a_period_in_which_no_approval_ends_says_so(site, make_page):
     expect(page.locator(".empty")).to_have_text("이 기간에 끝나는 승인이 없습니다.")
 
 
-def test_hosts_with_the_same_name_are_told_apart_when_choosing_one(office, make_page):
-    hosts = [{**host, "hostname": "web01"} for host in office.get("alice", "/v1/hosts") if host["host_id"] != "app3"]
+def test_hosts_to_choose_from_come_by_name_and_those_with_the_same_name_are_told_apart(office, make_page):
+    def same_name(route):
+        response = route.fetch()
+        detail = response.json()
+        route.fulfill(response=response, json={**detail, "hosts": [{**row, "hostname": "web02" if row["host_id"] == "app1" else "web01"} for row in detail["hosts"]]})
+
     page = make_page(token(office, "alice"))
-    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    page.route("**/v1/software/CorpDesk?*", same_name)
     open_route(page, office.base, "#/business-apps?q=CorpDesk")
-    page.get_by_role("button", name="사용 승인 요청", exact=True).click()
-    expect(page.get_by_role("dialog", name="호스트별 사용 승인 요청").get_by_role("link")).to_have_text(["web01 (app1)", "web01 (app2)", "app3"])
+    expect(host_chooser(page).get_by_role("link")).to_have_text(["web01 (app2)", "web01 (app3)", "web02"])         # 받은 순서는 기계 ID 순이다
+
+
+def test_choosing_a_host_shows_progress_and_can_be_tried_again(office, make_page):
+    """많은 호스트에 설치된 제품은 답이 늦다. 아무 표시가 없으면 단추가 듣지 않는 줄 알고 다시 누른다."""
+    page, waiting, asked = make_page(token(office, "alice")), [], []
+    open_route(page, office.base, "#/business-apps?q=CorpDesk")
+    page.on("request", lambda request: asked.append(urlparse(request.url).path))
+    page.route("**/v1/software/CorpDesk?*", waiting.append)
+    chooser = host_chooser(page)
+    expect(chooser.get_by_role("status")).to_have_text("설치된 호스트를 불러오는 중…")
+    waiting.pop().fulfill(status=503, json={"detail": "잠시 뒤 다시 시도하세요."})
+    expect(chooser.get_by_role("alert")).to_contain_text("설치된 호스트를 불러오지 못했습니다: 잠시 뒤 다시 시도하세요.")
+    page.unroute("**/v1/software/CorpDesk?*")
+    chooser.get_by_role("button", name="다시 시도").click()
+    expect(chooser.get_by_role("listitem")).to_have_text(["app1.example · 자산 미등록 · 설치 버전 1.0", "app2.example · 자산 미등록 · 설치 버전 1.0",
+                                                          "app3.example · IT-0003 · 설치 버전 1.0"])
+    assert "/v1/hosts" not in asked                                          # 서버가 많으면 몇 MB 다
+    chooser.get_by_role("link", name="app3.example").click()
+    expect(page.get_by_role("heading", name="app3.example")).to_be_visible()
+    expect(page.get_by_role("checkbox", name="CorpDesk 1.0 선택", exact=True)).to_be_enabled()
 
 
 def test_blanks_are_not_taken_for_values(office, make_page):
@@ -397,6 +438,19 @@ def test_hostile_names_stay_inside_their_cells(office, make_page, width):
     assert page.locator("#app img").count() == 0 and page.problems == []
 
 
+@pytest.mark.parametrize(("address", "path"), [
+    ("#/business-apps", "software-products"), (EXPIRING, "software-approvals/expiring"), ("#/business-apps/allowlist", "software-preapprovals"),
+], ids=["products", "expiring", "allowlist"])
+def test_one_long_name_does_not_push_the_other_columns_away(office, make_page, address, path):
+    """이름과 버전은 호스트가 보낸 대로 512자, 256자까지 온다. 띄어쓰기가 없으면 줄을 바꿀 자리도 없다."""
+    page = make_page(token(office, "alice"))
+    rewrite(page, path, name="n" * 512, version="9" * 256, product_name="")
+    open_route(page, office.base, address)
+    expect(page.locator("#app tbody").first).to_contain_text("n" * 512)
+    assert page.locator("#app .table-wrap > .scroll").evaluate("(box) => box.scrollWidth - box.clientWidth") == 0
+    assert spilled_cells(page) == []
+
+
 @pytest.mark.parametrize("route, path, title", [(UNAPPROVED, "**/software-approvals/unapproved?*", "승인 없이 쓰는 소프트웨어"),
                                                 (EXPIRING, "**/software-approvals/expiring?*", "곧 끝나는 승인")])
 def test_a_list_that_fails_while_refreshing_says_so_and_keeps_the_controls(office, make_page, route, path, title):
@@ -419,16 +473,11 @@ def test_hosts_that_cannot_be_read_do_not_look_like_no_hosts(office, make_page):
 
 
 @pytest.mark.parametrize(("address", "path", "row", "said"), [
-    ("#/business-apps", "**/v1/software-products?*", {"install_count": 12_345, "host_count": 2_345, "version_count": 1_234}, "12,345설치 · 2,345대 · 1,234개 버전"),
-    (UNAPPROVED, "**/v1/software-approvals/unapproved?*", {"host_count": 12_345}, "12,345"),
+    ("#/business-apps", "software-products", {"install_count": 12_345, "host_count": 2_345, "version_count": 1_234}, "12,345설치 · 2,345대 · 1,234개 버전"),
+    (UNAPPROVED, "software-approvals/unapproved", {"host_count": 12_345}, "12,345"),
 ], ids=["products", "unapproved"])
 def test_large_counts_are_written_so_they_can_be_read(office, make_page, address, path, row, said):
-    def many(route):
-        answer = route.fetch()
-        found = answer.json()
-        route.fulfill(response=answer, json={**found, "items": [{**item, **row} for item in found["items"]]})
-
     page = make_page(token(office, "read"))
-    page.route(path, many)
+    rewrite(page, path, **row)
     open_route(page, office.base, address)
     expect(page.locator("#app tbody").first).to_contain_text(said)

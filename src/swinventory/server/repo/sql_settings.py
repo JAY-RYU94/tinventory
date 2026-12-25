@@ -18,12 +18,6 @@ class SqlSettingMethods(SqlMethods, SettingRepository):
             row = c.execute(select(S.app_settings.c.value).where(S.app_settings.c.key == key)).first()
         return row[0] if row else None
 
-    def set_setting(self, key: str, value: str, at: str) -> None:
-        t = S.app_settings
-        with self._conn(write=True) as c:
-            if c.execute(update(t).where(t.c.key == key).values(value=value, updated_at=at)).rowcount == 0:
-                c.execute(insert(t).values(key=key, value=value, updated_at=at))
-
     def replace_setting(self, key: str, expected: str | None, value: str, at: str) -> bool:
         table = S.app_settings
         with self._conn(write=True) as connection:

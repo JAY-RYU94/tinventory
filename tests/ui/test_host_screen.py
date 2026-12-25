@@ -9,7 +9,8 @@ from swinventory.common.models import PackageRecord
 from swinventory.server.services.ingest import IngestService
 from tests.server.conftest import ctr, dpkg, hw, iface, make_snapshot, port
 from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
-from tests.ui.fleet import WINDOWS, assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import WINDOWS, running_fleet
 from tests.ui.site import RD
 
 SHORTENED = "vEthernet (Intel(R) Ethernet 10G 2P X550-t Adapter - Vi~0A1B2C3D"

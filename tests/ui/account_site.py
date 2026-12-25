@@ -15,7 +15,6 @@ from swinventory.server.secrets import SecretBox
 from tests.server.access import PASSWORD, TEMPORARY, Phone
 from tests.ui.browser import expect
 from tests.ui.site import ADM, ING, RD, call, serving
-from tests.ui.test_ui_ux import CONTRAST_JS, NAME_CHECK_JS
 
 
 def now() -> datetime:
@@ -51,15 +50,6 @@ def turn_on_mfa(page, password: str = PASSWORD) -> tuple[str, list[str]]:
 def keep_recovery_codes(page) -> None:
     page.get_by_label("복구 코드를 안전한 곳에 적어 두었습니다").check()
     page.get_by_role("button", name="계속").click()
-
-
-def assert_usable(page) -> None:
-    """지금 보이는 화면이 가로로 넘치지 않고, 모든 칸과 단추에 이름이 있고, 글자가 읽힌다."""
-    widths = page.evaluate("() => [document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth]")
-    assert max(widths[:2]) <= widths[2], widths
-    names = page.evaluate(NAME_CHECK_JS)
-    assert names["bad"] == [] and names["skips"] == [], names
-    assert page.evaluate(CONTRAST_JS)["bad"] == []
 
 
 @dataclass

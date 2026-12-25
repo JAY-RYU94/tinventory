@@ -4,8 +4,7 @@ from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.ip_ranges import IpRangeRuleIn, IpRangeStore, annotate_ip_regions, normalize_rules
-from swinventory.server.timeutil import normalize_ts
-from tests.server.conftest import T0, iface, make_snapshot
+from tests.server.conftest import iface, make_snapshot, put_setting
 
 ING, RD, AD = ({"Authorization": f"Bearer {token}"} for token in ("ing", "rd", "adm"))
 PATH = "/v1/network/ip-ranges"
@@ -81,7 +80,7 @@ def test_the_same_network_written_twice_is_refused_with_both_places(client):
 
 @pytest.mark.parametrize("damaged", ["{", "[]", '{"revision": 3, "rules": [{"cidr": "10.0.0.0/33", "label": "본사"}]}'])
 def test_a_damaged_setting_shows_no_region_and_can_be_saved_again(client, repo, damaged):
-    repo.set_setting(IpRangeStore.key, damaged, normalize_ts(T0))
+    put_setting(repo, IpRangeStore.key, damaged)
     assert client.post("/v1/ingest", headers=ING, json=make_snapshot(interfaces=[iface(addresses=("10.20.6.1/24",))]).to_dict()).status_code == 200
     assert [row["region"] for row in client.get("/v1/network/ips", headers=RD).json()] == [None]
     assert client.get(PATH, headers=RD).json()["rules"] == []

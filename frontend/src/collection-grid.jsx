@@ -33,11 +33,12 @@ function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, e
   </GridFrame>;
 }
 
-export function Pagination({ page, size, total, navigate }) {
+// shown 은 지금 보이는 행의 쪽이다. 조건을 바꾸고 답이 오기 전까지는 요청한 쪽(page)과 다르다.
+export function Pagination({ page, shown = page, size, total, navigate }) {
   const last = Math.max(1, Math.ceil(total / size));
   return <div className="pagination" role="group" aria-label="페이지 이동">
     <span className="muted" role="status">
-      전체 {number(total)}건{page <= last && total > 0 && ` · ${number((page - 1) * size + 1)}–${number(Math.min(total, page * size))}건`}{total > 0 && ` · ${page}페이지`}
+      전체 {number(total)}건{shown <= last && total > 0 && ` · ${number((shown - 1) * size + 1)}–${number(Math.min(total, shown * size))}건`}{total > 0 && ` · ${shown}페이지`}
     </span>
     <button type="button" disabled={page <= 1} onClick={() => navigate({ page: Math.min(page - 1, last) })}>이전</button>
     <button type="button" disabled={page >= last} onClick={() => navigate({ page: page + 1 })}>다음</button>
@@ -118,8 +119,8 @@ export function CollectionGrid({
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
   const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
-  const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria) : emptyMessage;
-  const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
+  const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria, result) : emptyMessage;
+  const pager = pageSize && <Pagination page={criteria.page} shown={lastLoaded.current.criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
     {typeof before === "function" ? before(result) : before}
     {title && <div className="page-heading"><h1 className={titleClass}><Icon name={frame.icon} />{title}</h1></div>}

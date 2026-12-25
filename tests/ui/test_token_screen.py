@@ -14,10 +14,10 @@ import pytest
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
-from tests.ui.account_site import assert_usable, now, running_accounts
+from tests.ui.account_site import now, running_accounts
 from tests.ui.browser import choose_grid_option, cut_lines, dialog_removed, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.checks import ROW_METRICS_JS, assert_usable, rows_over_two_lines
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
-from tests.ui.test_ui_ux import ROW_METRICS_JS, rows_over_two_lines
 
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
 CURRENT, PREVIOUS, LOST = (f"ui-{name}-signing-key-" + "x" * 40 for name in ("current", "previous", "lost"))

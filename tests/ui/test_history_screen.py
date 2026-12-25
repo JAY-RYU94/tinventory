@@ -11,7 +11,8 @@ from swinventory.server.domain import EventType
 from swinventory.server.services import ingest
 from tests.server.conftest import dpkg, iface
 from tests.ui.browser import choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, open_route, settle
-from tests.ui.fleet import ROCKY, UBUNTU, assert_usable, running_fleet
+from tests.ui.checks import assert_usable
+from tests.ui.fleet import ROCKY, UBUNTU, running_fleet
 
 MINUTE, SPREE = timedelta(minutes=1), 120                              # 한 쪽(50·100건)을 넘는 변경
 NIGHTS = {"evening": "2026-11-05T14:30", "midnight": "2026-11-05T15:30",  # 서울의 11-05 23:30, 11-06 00:30
@@ -194,6 +195,20 @@ def test_sorting_orders_every_page_not_only_the_one_on_screen(history, make_page
     assert (hash_query(page)["sort"], hash_query(page)["direction"]) == (["subject_key"], ["asc"])
     page.go_back()
     expect(shown_page(page)).to_contain_text("1페이지")
+    assert cells(page, "대상")[0] == ("pkg001",)
+
+
+def test_the_page_shown_stays_with_the_rows_until_the_answer_comes(history, make_page):
+    """답이 늦으면 아직 앞의 행이 보이는데 1쪽의 1–50건이라고 하고, 화면을 읽어 주는 프로그램도 그렇게 읽었다."""
+    page, waiting = make_page(), []
+    open_route(page, history.base, "#/events?host=spree&page_size=50&page=2")
+    page.route("**/v1/events?*", waiting.append)
+    with page.expect_request("**/v1/events?*"):
+        choose_grid_option(page, "표 정렬 기준", "대상 ↑")
+    expect(shown_page(page)).to_have_text(f"전체 {SPREE - 1}건 · 51–100건 · 2페이지")
+    assert cells(page, "대상")[0] == ("pkg069",)
+    waiting.pop().continue_()
+    expect(shown_page(page)).to_contain_text("1–50건 · 1페이지")
     assert cells(page, "대상")[0] == ("pkg001",)
 
 

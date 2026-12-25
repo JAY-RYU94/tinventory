@@ -24,6 +24,7 @@ from tests.ui.browser import (
     choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_and_stop_timers, open_route,
     press_and_wait_for_rerender, settle,
 )
+from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, rows_over_two_lines
 from tests.ui.site import ADM, BIG_HOST, CLUSTER_A, ING, RD, REPO_ROOT, Site, call, host_snapshot, host_tags, serving
 
 from swinventory.common.models import PackageRecord
@@ -541,28 +542,6 @@ def test_long_table_scrolls_with_the_page_on_phones_and_inside_its_box_on_deskto
 # 칸 하나가 글자 단위로 찌그러져 행이 4~5줄이 되던 결함(호스트 표 — 390px 에서 79~122px, 1360px 에서 65~80px)의 회귀 가드.
 # 원인: 자산번호 칸을 통째로 nowrap 으로 둬 자산번호와 불일치 배지까지 한 줄로 묶여 열이 200px 가 되고, auto 레이아웃이 OS 칸을 66px(min-content)로 줄여
 # 'Rocky Linux 9.4 (Blue Onyx)' 가 3~5줄로 쌓였다. 태그 칩도 좁은 칸에서 한 줄에 하나씩 쌓였다. 반대로 배지가 저마다 줄을 바꾸면 자산번호 칸이 세 줄이 된다.
-ROW_METRICS_JS = """() => {
-  const td = document.querySelector('#app tbody td');
-  const cs = getComputedStyle(td);
-  const box = document.querySelector('#app .scroll');
-  const flagged = [...document.querySelectorAll('#app td.asset')].find((c) => c.querySelectorAll('.badge').length >= 2);
-  return {
-    lineHeight: parseFloat(cs.lineHeight),
-    gutter: parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderBottomWidth),     // 행의 세로 여백: 칸 위아래 패딩 + 아래 선
-    fits: box.scrollWidth <= box.clientWidth,
-    flagged: flagged ? { cell: getComputedStyle(flagged).whiteSpace, link: getComputedStyle(flagged.querySelector('a')).whiteSpace } : null,
-    rows: [...document.querySelectorAll('#app tbody tr')].map((tr) => ({ host: tr.children[1].textContent.trim(), height: tr.getBoundingClientRect().height })),
-  };
-}"""
-
-
-def rows_over_two_lines(metrics) -> list[tuple[str, float]]:
-    line = metrics["lineHeight"]
-    assert isinstance(line, (int, float)) and line > 0, line        # 'normal' 이면 NaN 이라 비교가 모두 거짓이 되어 빈 단언이 된다
-    limit = metrics["gutter"] + 2.5 * line                          # 인라인 배지·칩 상자가 줄을 조금 키우므로 반 줄의 여유. 세 줄은 넘는다
-    return sorted(((r["host"], r["height"]) for r in metrics["rows"] if r["height"] > limit), key=lambda t: -t[1])
-
-
 @pytest.mark.parametrize("width", [390, 1360])
 @pytest.mark.parametrize("tags", [None, {"env": "pre-prod", "team": "web-platform"}], ids=["seed", "hyphenated-tags"])
 def test_hosts_table_rows_never_need_more_than_two_text_lines(site, make_page, width, tags):
@@ -795,31 +774,6 @@ def test_cluster_scope_without_a_match_shows_a_clear_way_out(site, make_page):
 
 # --------------------------------------------------------------------------- F. 접근성
 
-NAME_CHECK_JS = """() => {
-  const bad = [];
-  const nameOf = (el) => {
-    const aria = (el.getAttribute('aria-label') || '').trim(); if (aria) return aria;
-    const by = el.getAttribute('aria-labelledby');
-    if (by) { const t = by.split(/\\s+/).map((id) => (document.getElementById(id) || {}).textContent || '').join(' ').trim(); if (t) return t; }
-    if (el.labels && el.labels.length) { const t = [...el.labels].map((l) => l.textContent).join(' ').trim(); if (t) return t; }
-    return '';
-  };
-  let inputs = 0;
-  for (const el of document.querySelectorAll('input, select, textarea')) {
-    if (el.type === 'hidden') continue;
-    inputs += 1;
-    if (!nameOf(el)) bad.push(el.outerHTML.slice(0, 140));
-  }
-  let buttons = 0;
-  for (const el of document.querySelectorAll('button, a[href]')) {
-    buttons += 1;
-    if (!((el.getAttribute('aria-label') || el.textContent || '').trim())) bad.push(el.outerHTML.slice(0, 140));
-  }
-  const levels = [...document.querySelectorAll('#app h1, #app h2, #app h3, #app h4')].map((h) => Number(h.tagName[1]));
-  const skips = levels.filter((l, i) => i > 0 && l > levels[i - 1] + 1);
-  return { bad, inputs, buttons, skips };
-}"""
-
 
 def test_every_input_select_textarea_and_button_has_an_accessible_name(site, make_page):
     page = make_page()
@@ -1047,42 +1001,6 @@ def test_result_messages_are_live_regions(site, make_page):
 
 
 # --------------------------------------------------------------------------- G. 대비(WCAG AA)
-
-CONTRAST_JS = """() => {
-  const parse = (c) => { const m = c.match(/rgba?\\(([^)]+)\\)/); if (!m) return null; const p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number);
-    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
-  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-  const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-  const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
-  const bgOf = (el) => { const stack = [];
-    for (let n = el; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor); if (c && c.a > 0) { stack.push(c); if (c.a === 1) break; } }
-    let base = { r: 255, g: 255, b: 255, a: 1 }; for (const c of stack.reverse()) base = over(c, base); return base; };
-  const ratio = (f, b) => { const x = lum(over(f, b)), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const seen = { 'badge.ok': 0, 'badge.warn': 0, 'badge.err': 0, badge: 0, notice: 0, th: 0, primary: 0, link: 0, muted: 0, placeholder: 0, error: 0 };
-  const bad = [];
-  const kindOf = (el) => el.matches('.badge.ok') ? 'badge.ok' : el.matches('.badge.warn') ? 'badge.warn' : el.matches('.badge.err') ? 'badge.err'
-    : el.matches('.badge') ? 'badge' : el.closest('.notice') ? 'notice' : el.closest('th') ? 'th' : el.matches('button.primary') ? 'primary'
-    : el.closest('.error') ? 'error' : el.matches('a') ? 'link' : el.matches('.muted, .hint') ? 'muted' : null;
-  for (const el of document.querySelectorAll('body *')) {
-    if (['SCRIPT', 'STYLE', 'OPTION', 'OPTGROUP'].includes(el.tagName)) continue;
-    if (el.closest(':disabled') || el.closest('[hidden]')) continue;       // 비활성 컨트롤은 대비 요구에서 제외(WCAG 1.4.3)
-    const cs = getComputedStyle(el);
-    if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-    const direct = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-    if (!direct) continue;
-    const fg = parse(cs.color); if (!fg) continue;
-    const bg = bgOf(el); const r = ratio(fg, bg);
-    const kind = kindOf(el); if (kind) seen[kind] += 1;
-    if (r < 4.5) bad.push({ text: el.textContent.trim().slice(0, 30), cls: el.className, ratio: Math.round(r * 100) / 100, fg: cs.color, bg: `rgb(${bg.r|0},${bg.g|0},${bg.b|0})` });
-  }
-  for (const el of document.querySelectorAll('input[placeholder], textarea[placeholder]')) {
-    if (el.disabled) continue;
-    const fg = parse(getComputedStyle(el, '::placeholder').color); if (!fg) continue;
-    const r = ratio(fg, bgOf(el)); seen.placeholder += 1;
-    if (r < 4.5) bad.push({ text: 'placeholder:' + el.placeholder, ratio: Math.round(r * 100) / 100 });
-  }
-  return { bad, seen };
-}"""
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
@@ -1792,7 +1710,6 @@ def test_ai_custom_headers_desktop_screenshot(ai_header_site, make_page, tmp_pat
     page.screenshot(path=str(screenshot), full_page=True)
     assert screenshot.is_file() and screenshot.stat().st_size > 10_000
     assert page.problems == [], page.problems
-
 
 
 def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(site, make_page):

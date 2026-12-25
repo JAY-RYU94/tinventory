@@ -6,6 +6,7 @@ from cryptography.fernet import Fernet
 
 from swinventory.server.secrets import SecretBox
 from tests.server.ai import AD, GOOD, KEY, FakeLlm, configure, make_client, save
+from tests.server.conftest import put_setting
 
 HOSTS = ("llm.corp.example", "Other.corp.example.", "[::1]", "10.0.0.5", "xn--vv4b11d.corp.example", "xn--fa-hia.example", "xn--a.example",
          "169.254.169.254", "[fe80::1]", "[::ffff:169.254.169.254]", "metadata.google.internal", "999.1.1.1", "2852039166", "0xa9fea9fe")
@@ -211,7 +212,7 @@ def test_omitted_header_settings_stay_as_they_are(client, llm):
 def overwrite(repo, **change):
     """저장된 문서를 DB 에서 직접 바꾼다. 값이 ... 이면 그 항목을 지운다."""
     stored = {**json.loads(repo.get_setting("ai_config")), **change}
-    repo.set_setting("ai_config", json.dumps({name: value for name, value in stored.items() if value is not ...}), "2026-01-01T00:00:00Z")
+    put_setting(repo, "ai_config", json.dumps({name: value for name, value in stored.items() if value is not ...}))
 
 
 def test_correcting_an_old_full_address_keeps_the_key(client, repo, llm):
@@ -246,7 +247,7 @@ def test_a_damaged_setting_counts_as_not_configured_and_can_be_saved_again(clien
     if isinstance(change, dict):
         overwrite(repo, **change)
     else:
-        repo.set_setting("ai_config", change, "2026-01-01T00:00:00Z")
+        put_setting(repo, "ai_config", change)
     assert client.get("/v1/settings/ai", headers=AD).json()["configured"] is False
     refused = client.post("/v1/reports", headers=AD)
     assert refused.status_code == 409 and "설정되지 않았습니다" in refused.json()["detail"]

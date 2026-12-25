@@ -7,8 +7,9 @@ from urllib.error import HTTPError
 
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
-from tests.ui.account_site import assert_usable, heading, phone, running_accounts
+from tests.ui.account_site import heading, phone, running_accounts
 from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, log_in, open_route
+from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, call, sign_in
 
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
