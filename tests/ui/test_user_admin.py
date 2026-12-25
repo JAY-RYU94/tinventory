@@ -254,6 +254,9 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     dialog(page).get_by_role("button", name="요청 호스트 범위 지정").click()
     expect(dialog(page).get_by_role("heading", name="future-requester · 요청 호스트 범위")).to_be_visible()
     host = call(site.base, "/v1/hosts")[0]
+    dialog(page).get_by_label("호스트 범위 검색").fill("없는 서버")
+    page.keyboard.press("Escape")                                          # 검색칸의 글자만 지운다
+    expect(dialog(page).get_by_label("호스트 범위 검색")).to_have_value("")
     dialog(page).get_by_label("호스트 범위 검색").fill(host["host_id"])
     dialog(page).get_by_role("checkbox").check()
     dialog(page).get_by_role("button", name="범위 저장").click()
