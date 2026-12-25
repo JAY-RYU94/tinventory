@@ -12,9 +12,8 @@ from swinventory.server.ai.endpoint import AiConfigError, Endpoint, Origin, cano
 from swinventory.server.ai.llm import AiConfig
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.secrets import SecretBox, SecretError
-from swinventory.server.timeutil import normalize_ts
+from swinventory.server.setting_store import Changed, SettingStore, SettingUpdate
 
-SETTING_KEY = "ai_config"
 BLOCKED_HOSTS = {"metadata.google.internal"}        # 클라우드 메타데이터는 어떤 설정으로도 호출하지 않는다
 _API_KEY = re.compile(r"[!-~]*")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
@@ -79,7 +78,7 @@ class AiConnection(BaseModel):
         return value
 
 
-class AiSettingsIn(AiConnection):
+class AiSettingsIn(SettingUpdate, AiConnection):
     api_key: Trimmed | None = Field(default=None, max_length=500, description="쓰기 전용. 비우면 기존 값 유지. base_url 의 scheme·호스트·포트가 바뀌면 다시 입력해야 한다")
     clear_api_key: bool = False
     extra_headers: list[AiHeaderIn] | None = Field(default=None, max_length=32)
@@ -155,26 +154,30 @@ def _reject_two_credentials(key: str | None, headers: Iterable[str]) -> None:
         raise AiConfigError("추가 Authorization 헤더는 API 키와 함께 쓸 수 없습니다. 저장된 API 키나 서버의 환경변수 OPENAI_API_KEY 를 지우거나 다른 헤더 이름을 사용하세요.")
 
 
-class AiConfigStore:
+class AiConfigStore(SettingStore[_Saved | None]):
+    key, title = "ai_config", "AI 연결"
+
     def __init__(self, repo: InventoryRepository, box: Callable[[], SecretBox], env: Mapping[str, str],
                  allowlist: tuple[str, ...] = (), clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
-        self._repo, self._box, self._env, self._allowlist, self._clock = repo, box, env, allowlist, clock
+        super().__init__(repo, clock)
+        self._box, self._env, self._allowlist = box, env, allowlist
 
-    def _load(self) -> _Saved | None:
+    def _parse(self, raw: str | None) -> _Saved | None:
         """손상된 설정은 없는 것으로 본다. 화면에서 다시 저장하면 된다."""
-        raw = self._repo.get_setting(SETTING_KEY)
         try:
             return _Saved.model_validate_json(raw) if raw else None
         except ValidationError:
             return None
 
+    def _dump(self, value: _Saved) -> str:
+        return value.model_dump_json()
+
     def _env_key(self, origin: Origin | None) -> str:
         """OPENAI_API_KEY 는 OpenAI 의 키다. 다른 서버로는 보내지 않는다."""
         return self._env.get("OPENAI_API_KEY", "").strip() if origin and origin.official else ""
 
-    def public(self) -> dict:
+    def public(self, saved: _Saved | None) -> dict:
         """API 응답용. 키 자체는 절대 싣지 않고 존재 여부와 출처만 알려준다."""
-        saved = self._load()
         if saved is None:
             return {"configured": False, "has_api_key": False, "api_key_source": None, "extra_headers": [], "auth_header": None}
         source = "settings" if saved.api_key_enc else "env" if self._env_key(Origin.of(saved.base_url)) else None
@@ -182,9 +185,12 @@ class AiConfigStore:
                 **saved.model_dump(include=set(AiConnection.model_fields)),
                 "extra_headers": [{"name": h.name, "has_value": True} for h in saved.extra_headers], "auth_header": saved.auth_header}
 
-    def update(self, s: AiSettingsIn) -> dict:
+    def update(self, s: AiSettingsIn) -> Changed[_Saved | None]:
+        return self.change(lambda saved: self._merged(s, saved), s.expected_revision)
+
+    def _merged(self, s: AiSettingsIn, saved: _Saved | None) -> _Saved:
+        """새로 받은 값에, 받지 않은 비밀값은 저장된 것을 붙인다."""
         endpoint = allowed_endpoint(s, self._allowlist)
-        saved = self._load()
         kept = []  # 새로 받지 않아 저장된 값을 그대로 쓰는 비밀값의 이름
         enc = None
         if s.api_key:
@@ -221,14 +227,12 @@ class AiConfigStore:
             auth_header = names[auth_header.casefold()]
         _reject_two_credentials(enc or self._env_key(endpoint.origin), names)
 
-        doc = _Saved(**{**s.model_dump(include=set(AiConnection.model_fields)), "base_url": str(endpoint), "ca_file": s.ca_file or None},
-                     api_key_enc=enc, extra_headers=headers, auth_header=auth_header)
-        self._repo.set_setting(SETTING_KEY, doc.model_dump_json(), normalize_ts(self._clock()))
-        return self.public()
+        return _Saved(**{**s.model_dump(include=set(AiConnection.model_fields)), "base_url": str(endpoint), "ca_file": s.ca_file or None},
+                      api_key_enc=enc, extra_headers=headers, auth_header=auth_header)
 
     def resolve(self) -> AiConfig:
         """실행용 설정(복호화된 키 포함). 쓸 수 있는 설정이 없으면 AiNotConfigured."""
-        saved = self._load()
+        saved = self.load()
         if saved is None:
             raise AiNotConfigured("AI 연결이 설정되지 않았습니다. 설정 화면에서 엔드포인트와 모델을 입력하세요.")
         # 저장된 값도 다시 검사한다. 저장한 뒤에 허용 목록이나 환경변수가 바뀌었을 수 있다.

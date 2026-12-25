@@ -97,14 +97,15 @@ function HeaderRow({ row, index, invalid, busy, autoFocus, update, remove }) {
 const TestResult = ({ model, latency_ms, warning }) => <>연결 성공 — 모델 {model}, {(latency_ms / 1000).toFixed(1)}초
   {warning && <span className="notice ai-test-warning">{warning}</span>}</>;
 
-export function AiSettings({ config, save, test }) {
-  const [saved, setSaved] = useState(config);
-  const [values, setValues] = useState(() => toValues(config));
-  const [rows, setRows] = useState(() => toRows(config));
+export function AiSettings({ initial, load, save, test }) {
+  const [saved, setSaved] = useState(initial);
+  const [values, setValues] = useState(() => toValues(initial));
+  const [rows, setRows] = useState(() => toRows(initial));
   const [added, setAdded] = useState();
   const [invalid, setInvalid] = useState(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [outdated, setOutdated] = useState(false);
   const [message, setMessage] = useState({});
   const nextId = useRef(rows.length);
 
@@ -113,6 +114,14 @@ export function AiSettings({ config, save, test }) {
   const authHeader = names.get(normalized(values.auth_header)) || "";
   const retype = leftBehind(saved, values, rows);
 
+  function show(config) {
+    const next = toRows(config);
+    setSaved(config);
+    setValues(toValues(config));
+    setRows(next);
+    nextId.current = next.length;
+    setOutdated(false);
+  }
   // 서버가 거절한 까닭과 기다리는 일은 고치는 동안에도 남겨 둔다
   function touched() {
     setMessage(({ error, pending }) => (invalid ? {} : { error, pending }));
@@ -138,17 +147,26 @@ export function AiSettings({ config, save, test }) {
     try {
       const { verify, ...rest } = values;
       const result = await save({
-        ...rest, verify_ssl: verify === "off" ? false : null, timeout: Number(values.timeout), max_tokens: Number(values.max_tokens),
+        ...rest, expected_revision: saved.revision, verify_ssl: verify === "off" ? false : null, timeout: Number(values.timeout), max_tokens: Number(values.max_tokens),
         auth_header: authHeader || null,
         extra_headers: rows.map((row) => ({ name: row.name, value: row.value || (row.saved ? null : "") })),
       });
-      setSaved(result);
-      setValues(toValues(result));
-      setRows(toRows(result));
-      nextId.current = result.extra_headers.length;
+      show(result);
       setMessage({ success: "저장했습니다. 비밀 입력란은 비웠습니다. 연결 테스트는 저장된 설정을 사용합니다." });
+    } catch (failure) {
+      setMessage({ error: errMsg(failure) });
+      setOutdated(failure.code === "setting_changed");
+    } finally { setBusy(false); }
+  }
+
+  // 주소와 비밀값이 섞이면 엉뚱한 곳으로 키가 나가므로, 다른 관리자가 저장한 것에 여기 적은 것을 합치지 않는다
+  async function reload({ currentTarget: { form } }) {
+    try {
+      show(await load());
+      setInvalid(null);
+      setMessage({ success: "저장된 설정을 불러왔습니다. 고칠 것을 다시 적으세요." });
+      form.elements.base_url.focus();
     } catch (failure) { setMessage({ error: errMsg(failure) }); }
-    finally { setBusy(false); }
   }
 
   async function testConnection() {
@@ -216,6 +234,7 @@ export function AiSettings({ config, save, test }) {
     <div className="toolbar">
       <button className="primary" type="submit" disabled={busy || testing}>저장</button>
       <button type="button" disabled={busy || testing} onClick={testConnection}>연결 테스트</button>
+      {outdated && <button type="button" disabled={busy || testing} onClick={reload}>저장된 설정 불러오기</button>}
       <FormMessage message={message} />
     </div>
   </form></div>;

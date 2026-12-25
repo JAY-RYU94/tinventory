@@ -444,7 +444,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **기준선**: 인터페이스와 포트는 각각 처음 수집된 회차가 기준선이다. 이미 등록된 호스트의 에이전트를 올려 네트워크 데이터가 처음 도착해도 이벤트가 쏟아지지 않는다. 수집기가 실패한 회차는 이전 상태를 그대로 둔다.
 - **Windows** 는 .NET 의 관리형 API 로 같은 값을 모은다. UDP 동적 포트(49152 이상)는 뺀다. Hyper-V·WSL·VPN 의 가상 어댑터는 이 서버가 실제로 쓰는 주소를 가지므로 그대로 둔다. 64자를 넘는 어댑터 이름은 앞 55자와 해시로 줄여 보낸다.
 - **필요 조건**: 인터페이스 수집에는 iproute2(`ip`)가 필요하다(없으면 `network.interfaces` 만 실패하고 나머지는 계속 수집). 서버는 구버전 에이전트(네트워크 수집 없음)도 계속 받는다.
-- AI 리포트에도 반영된다: IP 충돌, 노출된 주의 포트, 네트워크 정보를 보고하지 않는 호스트.
+- AI 리포트에도 반영된다: IP 충돌, 노출된 주의 포트, 주소나 포트를 받지 못한 호스트.
 
 ## AI 종합 분석 리포트
 
@@ -456,7 +456,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 리포트는 관리자가 한 번에 하나씩 만들고(수십 초~수 분), 조회 권한이 있으면 볼 수 있다. 마크다운이나 PDF 로 저장한다. 집계한 전체 자료와 AI 에 보낸 항목이 리포트에 함께 남아 내용을 대조할 수 있다.
 
-> ⚠️ **리포트를 만들면 조치할 서버의 호스트명, 태그, 커널·패키지 정보가 설정한 AI 서버로 간다.** 신뢰 영역이 external 이면 사내 정보가 회사 밖으로 나간다.
+> ⚠️ **리포트를 만들면 조치할 서버의 호스트명과 팀(`team` 태그), OS·커널·패키지 버전, IP·포트, 오류 문구가 설정한 AI 서버로 간다.** 신뢰 영역이 external 이면 사내 정보가 회사 밖으로 나간다.
 > 호스트명과 오류 문구는 에이전트가 보낸 값이라 누군가 AI 에 내리는 지시를 섞을 수 있다. 서버가 걸러 내고 AI 에도 따르지 말라고 하지만, 조치하기 전에 근거와 대조한다.
 
 ### 연결 설정
@@ -658,7 +658,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 |---|---|---|
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록(`internal` 은 서버 안에서만 쓰는 주소) / 서로 다른 서버가 쓰는 같은 IP |
 | GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
-| GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 저장(관리자) |
+| GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 전체 교체(관리자) |
 | GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` | 컨테이너 목록 |
 | GET | `/v1/images?q=&active=` , `/v1/images/{repo}?cluster=&active=` | 이미지 목록 / 태그 분포와 쓰는 컨테이너 |
 | GET, PUT | `/v1/k8s/clusters` , `/v1/k8s/clusters/{id}` , `/v1/k8s/clusters/{id}/name` | 클러스터 목록 / 상세 / 이름 저장(관리자) |
@@ -675,12 +675,14 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET, PUT | `/v1/settings/kernel-policy` | 커널 하한선 / 저장(관리자) |
+| GET, PUT | `/v1/settings/kernel-policy` | 커널 하한선 / 전체 교체(관리자) |
 | GET, PUT, POST | `/v1/settings/ai` , `/v1/settings/ai/test` | AI 연결 설정 / 저장 / 연결 시험. 관리자 |
 | GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패, 409 설정 없음, 429 생성 중) / 삭제(관리자) |
-| GET | `/v1/reports/facts` | AI 에 보내는 집계 |
+| GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
 | GET | `/v1/audit?actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. 관리자 |
+
+커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다.
 
 로그인·계정·토큰의 API 는 [위](#로그인계정토큰)에 있다.
 

@@ -6,7 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-SETTING_KEY = "network_ip_ranges"
+from swinventory.server.setting_store import SettingStore, SettingUpdate
+
 _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
@@ -15,24 +16,30 @@ class IpRangeRuleIn(BaseModel):
     label: str = Field(min_length=1, max_length=80)
 
 
-class IpRangeUpdate(BaseModel):
-    expected_revision: int = Field(ge=0, le=2**31 - 1)
+class IpRangeRules(BaseModel):
     rules: list[IpRangeRuleIn] = Field(max_length=100)
 
 
-class IpRangeSettings(BaseModel):
-    revision: int = Field(default=0, ge=0)
-    rules: list[IpRangeRuleIn] = Field(default_factory=list, max_length=100)
+class IpRangeUpdate(SettingUpdate, IpRangeRules):
+    pass
 
-    @classmethod
-    def from_setting(cls, raw: str | None) -> IpRangeSettings:
-        if raw:
-            try:
-                stored = cls.model_validate_json(raw)
-                return cls(revision=stored.revision, rules=normalize_rules(stored.rules))
-            except ValueError:
-                pass  # 저장값이 손상되면 지역 미지정으로 표시한다.
-        return cls()
+
+class IpRangeSettings(IpRangeRules):
+    revision: str
+
+
+class IpRangeStore(SettingStore[list[IpRangeRuleIn]]):
+    key, title = "network_ip_ranges", "IP 대역"
+
+    def _parse(self, raw: str | None) -> list[IpRangeRuleIn]:
+        """손상된 저장값은 대역이 없는 것으로 본다. 모든 주소가 지역 미지정으로 보인다."""
+        try:
+            return normalize_rules(IpRangeRules.model_validate_json(raw).rules) if raw else []
+        except ValueError:
+            return []
+
+    def _dump(self, value: list[IpRangeRuleIn]) -> str:
+        return IpRangeRules(rules=value).model_dump_json()
 
 
 def normalize_rules(items: list[IpRangeRuleIn]) -> list[IpRangeRuleIn]:
