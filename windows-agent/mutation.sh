@@ -276,6 +276,7 @@ mutate "폴더: 한도보다 큰 파일을 읽음" $DIRECTORIES 'if (stream.Leng
 # --- 프로젝트 의존성: 잠금 파일
 mutate "잠금 파일: 고정되지 않은 버전을 보냄" $LOCKFILES ' && ExactVersion().IsMatch(version)' ''
 mutate "잠금 파일: 형식이 틀린 이름을 보냄" $LOCKFILES 'PackageName().IsMatch(name) && ' ''
+mutate "잠금 파일: 서버가 값으로 세는 글자가 든 이름을 보냄" $LOCKFILES "A-Za-z0-9@/:._~!*'()-" '!#-\[\]-~'
 mutate "잠금 파일: 너무 긴 버전을 보냄" $LOCKFILES 'version is { Length: <= MaxVersion }' 'version is not null'
 mutate "잠금 파일: ASCII 가 아닌 버전을 보냄" $LOCKFILES 'Ascii.IsValid(version) && ' ''
 mutate "잠금 파일: 항목 수 한도가 없음" $LOCKFILES 'if (count++ == maxEntries)' 'if (count++ < 0)'

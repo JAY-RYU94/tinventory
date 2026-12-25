@@ -46,9 +46,9 @@ internal static partial class Lockfiles
     // 바쁜 서버가 정상인 파일을 버리지 않도록 넉넉히 둔다.
     private const int Timeout = 10_000;
 
-    // 공백·제어문자·비ASCII 문자와 따옴표·역슬래시는 어느 저장소도 이름에 쓰지 않는다. 뒤의 둘은 JSON 에서 두 배로 늘어나, 그것으로 채운
-    // 이름들이 스냅샷을 서버의 본문 한도 밖으로 밀어낸다. 길이도 서버가 받는 범위 안으로 묶는다.
-    [GeneratedRegex(@"\A[!#-\[\]-~]{1,256}\z", RegexOptions.None, Timeout)] private static partial Regex PackageName();
+    // 저장소들이 이름에 쓰는 글자만 받는다. 다른 글자로 채운 이름 수만 개는 스냅샷을 서버의 한도 밖으로 밀어내 그 서버의 수집 전체를 막는다.
+    // 따옴표와 역슬래시는 JSON 에서 두 배로 늘어나고, 쉼표와 여는 괄호는 서버가 값의 수로 센다. 길이도 서버가 받는 범위 안으로 묶는다.
+    [GeneratedRegex(@"\A[A-Za-z0-9@/:._~!*'()-]{1,256}\z", RegexOptions.None, Timeout)] private static partial Regex PackageName();
     [GeneratedRegex(@"\Av?[0-9]+(?:(?:a|b|rc|alpha|beta|post|dev)[0-9]*|[-+._][0-9a-z][0-9a-z.+_-]*)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Timeout)]
     private static partial Regex ExactVersion();
     [GeneratedRegex("[-_.]+", RegexOptions.None, Timeout)] private static partial Regex Separators();
