@@ -13,7 +13,8 @@ internal sealed record ScanLimits
     public int FileBytes { get; init; } = 8 * 1024 * 1024;
     public int Packages { get; init; } = 50_000;
     public TimeSpan Time { get; init; } = TimeSpan.FromSeconds(60);
-    // 구역 하나가 이만큼 쓰면 나머지가 끝난 뒤에 이어서 훑는다
+    // 구역 하나가 이만큼 쓰면 나머지가 끝난 뒤에 이어서 훑는다. 시간으로 미루면 순서가 회차마다 달라지므로 보통은 개수에 먼저 걸리게 둔다
+    public int AreaDirectories { get; init; } = 5_000;
     public int AreaLockfiles { get; init; } = 200;
     public TimeSpan AreaTime { get; init; } = TimeSpan.FromSeconds(10);
 }
@@ -75,8 +76,10 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
     private sealed class Area(string root, DirectoryEntry start, int depth)
     {
         public string Root => root;
+        public string Path => start.Path;
         public Queue<(DirectoryEntry Entry, int Depth)> Pending { get; } = new([(start, depth)]);   // 열어 볼 폴더와 읽을 잠금 파일. 얕은 것부터
         public HashSet<Dependency> Found { get; } = new();
+        public int Directories { get; set; }
         public int Lockfiles { get; set; }
         public TimeSpan Time { get; set; }
     }
@@ -85,7 +88,8 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
     private readonly Dictionary<Dependency, string> _scopes = new();
     private readonly Skipped _skipped = new(MissingRoot, UnreadableDirectory, TooDeep, TooManyEntries, UnreadableFile, TooLarge, Unparsable, Unverified);
     private bool _readable;
-    private bool _timedOut;
+    private bool _truncated;
+    private readonly HashSet<Area> _postponed = new();   // 시간 때문에 남보다 뒤로 미룬 구역
 
     public Parsed<List<(Dependency Package, string Scope)>> Run(IReadOnlyList<string> roots, bool configured)
     {
@@ -94,7 +98,7 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
             throw new InvalidOperationException($"프로젝트 폴더를 하나도 읽지 못했습니다({reason}). 에이전트 계정의 읽기 권한이나 SWINV_PROJECT_SCAN_ROOTS 의 경로를 확인하세요.");
         var tooMany = _scopes.Count > limits.Packages;
         if (tooMany) _skipped.Stop($"의존성 수 한도({limits.Packages}개)");
-        return new((tooMany ? FairShare() : _scopes.Keys).Order().Select(package => (package, _scopes[package])).ToList(), _skipped.Summary(), _timedOut);
+        return new((tooMany ? FairShare() : _scopes.Keys).Order().Select(package => (package, _scopes[package])).ToList(), _skipped.Summary(), _truncated);
     }
 
     private void Skip(string reason, string where, int count = 1)
@@ -117,53 +121,74 @@ internal sealed class ProjectScan(IDirectoryScanner scanner, Func<TimeSpan> cloc
     }
 
     /// <summary>경로끼리, 한 경로 안에서는 구역끼리 번갈아 폴더 하나를 열거나 파일 하나를 읽는다.
-    /// 이름순이라 시간이 아닌 한도에 걸리면 회차마다 결과가 같다. 그래서 시간 한도만 이전 회차와 비교할 수 없다고 알린다.
-    /// 다른 한도까지 그렇게 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끌 수 있다.</summary>
+    /// 이름순이라 개수 한도에 걸리면 회차마다 같은 것이 빠진다. 시간 때문에 멈추거나 순서를 바꾸면 달라지므로 그때만 이전 회차와 비교할 수
+    /// 없다고 알린다. 다른 한도까지 그렇게 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끌 수 있다.</summary>
     private void Walk(HashSet<string> roots)
     {
         var now = clock();
         var deadline = now + limits.Time;
         int opened = 0, read = 0;
         var turns = new Queue<Queue<Area>>(roots.Select(root => new Queue<Area>([NewArea(root, new DirectoryEntry(root, root, true), 0)])));
-        var late = new Queue<Queue<Area>>();
+        var late = new List<Area>();
         while (turns.Count > 0 || late.Count > 0)
         {
+            if (turns.Count == 0)   // 미룬 차례는 시간에 따라 다를 수 있다. 이름순으로 다시 세운다
+            {
+                foreach (var waiting in late.OrderBy(area => area.Path, StringComparer.Ordinal)) turns.Enqueue(new Queue<Area>([waiting]));
+                late.Clear();
+            }
             if (now >= deadline)
             {
-                _timedOut = true;
+                _truncated = true;
                 _skipped.Stop($"시간 한도({limits.Time.TotalSeconds}초)");
                 return;
             }
-            var queue = turns.Count > 0 ? turns : late;
-            var areas = queue.Dequeue();
+            var areas = turns.Dequeue();
             var area = areas.Dequeue();
             var (entry, depth) = area.Pending.Dequeue();
             if (!entry.IsDirectory)
             {
                 if (read++ == limits.Lockfiles)
                 {
-                    _skipped.Stop($"잠금 파일 수 한도({limits.Lockfiles}개)");
+                    Cut($"잠금 파일 수 한도({limits.Lockfiles}개)");
                     return;
                 }
                 area.Lockfiles++;
                 Read(area, entry);
             }
-            else if (opened == limits.Directories) _skipped.Stop($"폴더 수 한도({limits.Directories}개)");   // 이미 찾은 잠금 파일은 마저 읽는다
-            else
+            else if (++opened <= limits.Directories)
             {
-                opened++;
+                area.Directories++;
                 foreach (var child in Open(area, entry.Path, depth, roots)) areas.Enqueue(child);
             }
+            else if (opened == limits.Directories + 1) Cut($"폴더 수 한도({limits.Directories}개)");   // 이미 찾은 잠금 파일은 마저 읽으므로 이 뒤의 순서는 결과를 바꾸지 않는다
             var started = now;
             now = clock();
             area.Time += now - started;
             if (area.Pending.Count > 0 && area.Found.Count <= limits.Packages)   // 이 구역만으로 한도를 넘었으면 더 볼 것이 없다
             {
-                if (area.Lockfiles > limits.AreaLockfiles || area.Time > limits.AreaTime) late.Enqueue(new Queue<Area>([area]));
+                if (area.Directories > limits.AreaDirectories || area.Lockfiles > limits.AreaLockfiles) late.Add(area);
+                else if (area.Time > limits.AreaTime)
+                {
+                    if (areas.Count + turns.Count + late.Count > 0) _postponed.Add(area);
+                    late.Add(area);
+                }
                 else areas.Enqueue(area);
             }
-            if (areas.Count > 0) queue.Enqueue(areas);
+            else _postponed.Remove(area);
+            if (areas.Count > 0) turns.Enqueue(areas);
         }
+    }
+
+    /// <summary>개수 한도에 걸렸다. 시간 때문에 미룬 구역이 남아 있으면 빠지는 것이 회차마다 다르므로 그 까닭도 적는다.</summary>
+    private void Cut(string limit)
+    {
+        if (_postponed.Count > 0)
+        {
+            _truncated = true;
+            _skipped.Stop($"폴더 하나의 시간 한도({limits.AreaTime.TotalSeconds}초)");
+        }
+        _skipped.Stop(limit);
     }
 
     private Area NewArea(string root, DirectoryEntry start, int depth)

@@ -345,9 +345,16 @@ def test_key_file_warning_mentions_tokens_only_when_they_depend_on_it(start, tmp
     assert "SWINV_SECRET_KEY_PREVIOUS" in warned and "로그인" not in warned
 
 
-def test_server_with_accounts_refuses_to_start_without_a_usable_key(start, tmp_path):
+@pytest.mark.parametrize("accounts", [{}, {"SWINV_ADMIN_USERNAME": "", "SWINV_ADMIN_PASSWORD": ""}], ids=["계정이 있다", "아직 없다"])
+def test_server_refuses_to_start_with_a_key_file_it_cannot_use(start, tmp_path, accounts):
     """그대로 띄우면 상태 확인은 통과하는데 아무도 로그인하지 못한다."""
     (tmp_path / "secret.key").write_text("")
     with pytest.raises(SystemExit, match="secret.key"):
-        start()
-    assert start(SWINV_JWT_SECRET=JWT_NEW)[1] == "", "그 키를 쓰지 않는 서버는 뜬다"
+        start(**accounts)
+    assert start(**accounts, SWINV_JWT_SECRET=JWT_NEW)[1] == "", "그 키를 쓰지 않는 서버는 뜬다"
+
+
+def test_no_key_is_made_before_it_is_needed(start, tmp_path):
+    """환경변수 토큰만 쓰는 서버는 키 파일을 쓸 곳이 없어도 뜬다."""
+    start(SWINV_ADMIN_USERNAME="", SWINV_ADMIN_PASSWORD="")
+    assert not (tmp_path / "secret.key").exists()

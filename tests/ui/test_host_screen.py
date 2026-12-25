@@ -158,11 +158,13 @@ def test_the_senders_clock_is_shown_next_to_ours(fleet, make_page):
 
 
 @pytest.mark.parametrize("role", ["read", "request"])
-def test_others_are_not_offered_the_senders(fleet, make_page, role):
+def test_others_see_who_may_change_the_tags_but_not_who_sent(fleet, make_page, role):
+    """요청자도 이 화면을 연다. 조회 권한으로 접속했다고 하면 승인을 신청할 수 없는 계정으로 읽힌다."""
     page = make_page(RD if role == "read" else fleet.requester("cloned"))
     open_route(page, fleet.base, "#/hosts/cloned")
     expect(notice(page, "여러 서버가 같은 식별자로 보고하는 것으로 의심됩니다.")).to_be_visible()
     expect(page.get_by_text("받은 기록")).to_have_count(0)
+    expect(page.locator(".admin-note")).to_have_text("변경·삭제·생성은 관리자 권한으로 로그인해야 합니다.")
     assert page.problems == []
 
 

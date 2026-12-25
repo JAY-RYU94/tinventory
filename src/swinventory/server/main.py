@@ -24,7 +24,7 @@ from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.retention import PruneJob
 from swinventory.server.scheduler import Schedule
-from swinventory.server.secrets import SecretBox, SecretError, unlisted_key_file
+from swinventory.server.secrets import SecretBox, SecretError, key_file, unlisted_key_file
 
 log = logging.getLogger("swinventory.server")
 
@@ -74,7 +74,7 @@ def _check_keys(env: Mapping[str, str], repo: SqlInventoryRepository) -> None:
         log.warning("키 파일 %s 에 SWINV_SECRET_KEY 와 다른 키가 있습니다. 그 파일의 키를 써 왔다면 %s. 파일의 내용을 SWINV_SECRET_KEY_PREVIOUS 에 적고 "
                     "다시 시작한 뒤 rotate-secrets 명령을 실행하세요. 더 쓰지 않는 파일이면 지우세요.", path, lost)
     tokens = repo.list_tokens()
-    if not tokens and not repo.list_users():
+    if not tokens and not repo.list_users() and not key_file(env).exists():
         return  # 발급한 것이 없으면 키를 아직 만들지 않는다
     keys = SigningKeys(env, lambda: SecretBox.from_env(env))
     log.info("토큰 서명 키 %s, 함께 받는 이전 키 %d개. 서버를 여러 대 띄우면 이 값이 모두 같아야 합니다.", keys.current_id, len(keys.accepted) - 1)
