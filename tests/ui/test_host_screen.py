@@ -233,6 +233,16 @@ def test_installed_software_can_be_searched_and_asked_again_when_the_states_cann
         expect(search).to_have_value("nginx")
 
 
+def test_a_host_without_software_does_not_blame_a_condition(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts/off?section=software")
+    empty, search = page.locator("#host-software .empty"), page.get_by_role("searchbox", name="설치된 소프트웨어 검색")
+    expect(empty).to_have_text("수집된 소프트웨어가 없습니다.")
+    open_route(page, fleet.base, "#/hosts/healthy?section=software")
+    search.fill("없는 이름")
+    expect(empty).to_have_text("조건에 맞는 소프트웨어가 없습니다.")
+
+
 # --- 재부팅·인터페이스 ---
 
 def test_the_reboot_state_has_three_values(fleet, make_page):

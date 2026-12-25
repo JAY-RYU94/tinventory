@@ -256,6 +256,18 @@ def test_an_approval_that_was_withdrawn_says_when_and_why(desk, make_page):
     expect(record.locator("tbody tr")).to_contain_text("취소 · 보안 문제가 확인됐습니다.")
     expect(record.locator(".badge")).to_have_text("취소됨")
     assert history_rows(page)[-1][1] == "승인 취소"
+    requester = opened(desk, make_page, "kim", f"#/sw-requests/{desk.desk}")
+    expect(requester.locator("dt:text-is('승인 유효 기한') + dd .badge")).to_have_text("취소됨")    # 기한만 적으면 아직 쓸 수 있는 줄 안다
+
+
+@pytest.mark.parametrize("who, said", [("kim", "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다."),
+                                       *((who, "이 호스트에서 해당 버전의 요청을 처리하고 있습니다.") for who in ("alice", "admin"))])
+def test_only_the_requester_is_told_the_request_is_their_own(office, make_page, who, said):
+    """admin 은 공용 관리자 토큰이다. 남의 신청까지 보이지만 보완하거나 철회할 수는 없다."""
+    page = opened(office, make_page, who, "#/hosts/app2?section=software")
+    chosen = page.get_by_role("checkbox", name="CorpDesk 1.0 선택", exact=True)
+    expect(chosen).to_be_disabled()
+    expect(chosen).to_have_attribute("title", said)
 
 
 def test_what_cannot_be_done_now_says_why(desk, make_page):

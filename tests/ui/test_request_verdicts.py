@@ -85,7 +85,7 @@ def test_an_item_lists_the_urgent_vulnerabilities_and_leads_to_the_rest(site, pa
     expect(item(page, "bash").locator(".batch-item-impact")).to_have_text("확정 일치 없음")
     expect(item(page, "perl").locator(".batch-item-impact")).to_have_text(f"확인 필요{CVES[0]} · 모두 보기")
     expect(item(page, "nginx").locator(".batch-item-impact")).to_have_text(f"영향 없음 판정{CVES[0]}")
-    for link, number in (("모두 보기", 5), ("영향 확인, 연결된 CVE 4건", 4)):
+    for link, number in (("모두 보기", 5), ("영향 확인 CVE 4건", 4)):
         open_route(page, site.base, route)
         item(page, "openssl").get_by_role("link", name=link).click()
         settle(page)
@@ -122,7 +122,7 @@ def open_single(page, site, name: str):
 
 def test_a_single_request_shows_what_is_known_before_it_is_decided(site, page):
     facts = open_single(page, site, "openssl")
-    expect(facts.get_by_role("link", name="영향 확인, 연결된 CVE 4건")).to_be_visible()
+    expect(facts.get_by_role("link", name="영향 확인 CVE 4건")).to_be_visible()
     expect(facts.locator(".cve-links").get_by_role("link")).to_have_text([KEV, CVES[0], CVES[1], "모두 보기"])
     expect(open_single(page, site, "perl").locator(".cve-links")).to_have_text(f"{CVES[0]} · {CVES[1]}(영향 없음 판정)")      # 제품의 판정과 다른 것에만 적는다
     expect(open_single(page, site, "left-out")).to_contain_text(re.compile("미평가.*OSV 에서 답을 얻지 못했습니다"))
@@ -144,7 +144,7 @@ def test_the_dialog_shows_what_is_being_requested(site, make_page):
     page.get_by_role("button", name="선택 항목 승인 요청").click()
     dialog = page.get_by_role("dialog")
     expect(dialog.locator(".batch-request-summary .badge")).to_have_text("영향 확인")
-    expect(dialog.locator(".batch-request-summary")).to_contain_text("연결된 CVE 1건")
+    expect(dialog.locator(".batch-request-summary")).to_contain_text("영향 확인 CVE 1건")
 
 
 @pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])

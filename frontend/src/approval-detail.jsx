@@ -237,6 +237,7 @@ export function RequestDetail({ initial, path, admins, back }) {
   const { subject, heading, open, overlay } = useDecisions(initial, path, admins);
   const item = withImpact(subject);
   const [host] = item.hosts;
+  const [approval] = item.approvals;
   return <div className="grid-stack">
     <div className="page-heading"><div><h1 ref={heading} tabIndex={-1}>{item.request_no}</h1>
       <p className="muted">{item.product_name || item.name} · {item.version || "버전 미기록"}</p></div>
@@ -258,7 +259,7 @@ export function RequestDetail({ initial, path, admins, back }) {
           <div className="cell-note">{impactNote(item)}</div></dd></>}
         <dt>요청 사유</dt><dd>{item.purpose}</dd>
         <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {deadlineEl(item.due_at)}</dd>
-        <dt>승인 유효 기한</dt><dd>{timeEl(item.approval_until)}</dd>
+        <dt>승인 유효 기한</dt><dd>{timeEl(item.approval_until)} {approval && approvalPeriodBadge(approval.effective_state)}</dd>
         <dt>최근 처리 사유</dt><dd>{item.decision_reason || "-"}</dd>
         <dt>생성 / 갱신</dt><dd>{timeEl(item.created_at)} · {timeEl(item.updated_at)}</dd>
       </dl></section>
