@@ -81,7 +81,8 @@ export function EditUserDialog({ user, initial, remember, submit, assignScope, .
     <FormField label="계정 활성"><input type="checkbox" checked={draft.active} onChange={(event) => change({ active: event.target.checked })} /></FormField>
     {!mine && <FormField label="비밀번호 초기화"><input type="checkbox" checked={reset} onChange={(event) => setReset(event.target.checked)} /></FormField>}
     {reset && <TemporaryPassword />}
-    {user.locked_until && <p className="hint full">비밀번호나 인증 코드를 여러 번 틀려 {fmtClock(user.locked_until * 1000)}까지 로그인이 막혀 있습니다. 비밀번호를 초기화하면 바로 풀립니다.</p>}
+    {user.locked_until && <p className="hint full">비밀번호나 인증 코드를 여러 번 틀려 {fmtClock(user.locked_until * 1000)}까지 로그인하거나 비밀번호를 바꾸지 못할 수 있습니다.{
+      !mine && " 비밀번호를 초기화하면 바로 풀립니다."}</p>}
     <p className="hint full">{mine ? <>본인 계정입니다. 변경하면 지금 로그인도 끝나 다시 로그인해야 합니다. 비밀번호는 <a href="#/accounts">내 계정</a>에서 바꾸세요.</>
       : "변경하면 이 사용자의 기존 로그인과 API 토큰이 해제됩니다."}
     {user.role === "request" && draft.role !== "request" && " 지정한 호스트 범위도 비워집니다."}</p>
