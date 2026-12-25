@@ -338,6 +338,35 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     assert page.problems == []
 
 
+def test_a_scope_window_left_open_does_not_undo_another_admins_change(site, make_page):
+    other = sign_in(site.base, "quicker-admin", "admin")
+    requester = call(site.base, "/v1/users", method="POST", body={"username": "shared-scope", "password": TEMPORARY, "role": "request"})
+    path = f"/v1/software-request-scopes/{requester['id']}"
+    removed, wanted = [host["host_id"] for host in call(site.base, "/v1/hosts")][:2]
+    call(site.base, path, other, "PUT", {"host_ids": [removed]})
+    page = make_page(token=sign_in(site.base, "slower-admin", "admin"))
+    open_route(page, site.base, "#/users?q=shared-scope")
+
+    def add_wanted() -> None:
+        dialog(page).get_by_label("호스트 범위 검색").fill(wanted)
+        dialog(page).get_by_role("checkbox").check()
+        dialog(page).get_by_role("button", name="범위 저장").click()
+
+    scope = row_of(page, "shared-scope").get_by_role("button", name="요청 호스트 범위")
+    scope.click()
+    expect(dialog(page)).to_contain_text("선택 1대")
+    call(site.base, path, other, "PUT", {"host_ids": []})
+    add_wanted()
+    expect(dialog(page).get_by_role("alert")).to_contain_text("그사이 다른 관리자가")
+    assert call(site.base, path, other)["host_ids"] == []
+    dialog(page).get_by_role("button", name="취소").click()
+    scope.click()
+    expect(dialog(page)).to_contain_text("선택 0대")
+    add_wanted()
+    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    assert call(site.base, path, other)["host_ids"] == [wanted]
+
+
 def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
     page = make_page()
     open_route(page, server.base, "#/users")

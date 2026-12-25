@@ -72,7 +72,7 @@ export function UserList({ initialRows, initial }) {
     if (!from.isConnected) return;
     if (from !== opener) closeDialog();
     open(ScopeDialog, opener, { user, hosts, initialIds: scope.host_ids, history, submit: async (host_ids) => {
-      await api(path, { method: "PUT", body: JSON.stringify({ host_ids }) });
+      await api(path, { method: "PUT", body: JSON.stringify({ host_ids, expected_host_ids: scope.host_ids }) });
       notify(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
     } });
   }
