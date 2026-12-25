@@ -226,6 +226,22 @@ def test_large_numbers_are_grouped_by_thousands(healthy, make_page):
     assert listed(page) == [("수집 끊김", "12,345대", "#/hosts?status=stale")]
 
 
+def test_an_unexpected_server_error_shows_the_number_to_report(healthy, make_page, monkeypatch):
+    def broken():
+        raise RuntimeError("안쪽 문구")
+
+    monkeypatch.setattr(healthy.repo, "vulnerability_overview", broken)
+    page = make_page(READER)
+    with page.expect_response("**/v1/overview") as failed:
+        page.goto(f"{healthy.base}/#/overview")
+    assert failed.value.status == 500
+    expect(page.get_by_role("alert")).to_contain_text(failed.value.json()["error_id"])
+    expect(page.locator("#app")).not_to_contain_text("안쪽 문구")
+    monkeypatch.undo()
+    page.get_by_role("button", name="다시 시도", exact=True).click()
+    expect(page.get_by_role("region", name="우선 확인", exact=True)).to_be_visible()
+
+
 # --------------------------------------------------------------------------- 서버의 작업과 취약점 자료
 
 @pytest.mark.parametrize("state, mark, reason", [
