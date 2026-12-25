@@ -124,7 +124,7 @@ def _expiring(at: str, until: str) -> Select:
 _Complete = Callable[[Connection, Iterable[dict[str, Any]]], Iterable[dict[str, Any]]]
 
 
-class _SqlRows(Rows):
+class SqlRows(Rows):
     """unique 는 순서를 하나로 정하는 열이고, complete 는 읽은 행에 다른 표의 값을 더한다."""
 
     def __init__(self, connect: Callable[[], ContextManager[Connection]], stmt: Select, key: Any, direction: Direction, unique: Sequence[Any],
@@ -170,7 +170,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
                 stmt = stmt.where(column == value)
         if q:
             stmt = stmt.where(found_in(q, u.c.name, u.c.product_name, u.c.publisher))
-        return _SqlRows(self._conn, stmt, {"name": func.lower(u.c.name), "hosts": hosts}[sort], direction,
+        return SqlRows(self._conn, stmt, {"name": func.lower(u.c.name), "hosts": hosts}[sort], direction,
                         [func.lower(u.c.name), u.c.name, u.c.source, u.c.arch, u.c.version])
 
     def unapproved_installations(self, at: str, *, category: RequestableCategory | None, product: Mapping[str, str], host: str | None, q: str,
@@ -183,7 +183,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
             stmt = stmt.where(u.c.host_id == host)
         if q:
             stmt = stmt.where(found_in(q, h.c.hostname, u.c.name, u.c.product_name, u.c.publisher, number=u.c.host_id))
-        return _SqlRows(self._conn, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
+        return SqlRows(self._conn, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
                         [h.c.hostname, u.c.host_id, func.lower(u.c.name), *_versions(u)])
 
     def expiring_approvals(self, at: str, until: str, *, host_ids: Collection[str] | None, host: str | None, q: str,
@@ -199,8 +199,8 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         key = {"until": e.c.approval_until, "hostname": func.lower(e.c.hostname), "name": func.lower(e.c.name)}[sort]
         unique = [e.c.approval_until, e.c.hostname, e.c.host_id, *_versions(e)]
         if not include_request_state:
-            return _SqlRows(self._conn, stmt, key, direction, unique)
-        return _SqlRows(self._conn, stmt, key, direction, unique, lambda c, rows: _with_requests(c, rows, requester_id))
+            return SqlRows(self._conn, stmt, key, direction, unique)
+        return SqlRows(self._conn, stmt, key, direction, unique, lambda c, rows: _with_requests(c, rows, requester_id))
 
     def approval_counts(self, at: str, until: str) -> dict[str, Any]:
         u = _unapproved(at).cte("unapproved")

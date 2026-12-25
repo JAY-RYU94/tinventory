@@ -304,14 +304,18 @@ class SqlHostMethods(SqlMethods, HostRepository):
 
     def package_version_spread(self, min_versions: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         p = S.installed_packages
-        version_count = func.count(distinct(p.c.version))
-        stmt = (select(p.c.source, p.c.name, version_count.label("version_count"), func.count(distinct(p.c.host_id)).label("host_count"),
-                       func.count().over().label("total"))
-                .group_by(p.c.source, p.c.name).having(version_count >= min_versions)
-                .order_by(version_count.desc(), p.c.name, p.c.source).limit(limit))
+        found = select(p.c.source, p.c.name, p.c.version).distinct().subquery("found")
+        versions = func.count()
+        shown = (select(found.c.source, found.c.name, versions.label("version_count"), func.count().over().label("total"))
+                 .group_by(found.c.source, found.c.name).having(versions >= min_versions)
+                 .order_by(versions.desc(), found.c.name, found.c.source).limit(limit).subquery("shown"))
+        # 서버는 고른 것만 센다. 모든 패키지의 서버와 버전을 한꺼번에 세면 설치를 모두 정렬해야 한다.
+        hosts = select(func.count(distinct(p.c.host_id))).where(p.c.source == shown.c.source, p.c.name == shown.c.name).scalar_subquery()
+        stmt = (select(shown.c.source, shown.c.name, shown.c.version_count, hosts.label("host_count"), shown.c.total)
+                .order_by(shown.c.version_count.desc(), shown.c.name, shown.c.source))
         with self._conn() as c:
-            rows = c.execute(stmt).all()
-        return rows[0].total if rows else 0, [dict(zip(("source", "name", "version_count", "host_count"), row)) for row in rows]
+            rows = [dict(row) for row in c.execute(stmt).mappings()]
+        return max((row.pop("total") for row in rows), default=0), rows
 
     def count_events_by_type(self, since: str) -> dict[str, int]:
         e = S.change_events

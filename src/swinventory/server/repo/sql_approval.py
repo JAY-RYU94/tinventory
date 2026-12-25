@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from sqlalchemy import Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, update
 
@@ -14,9 +14,9 @@ from swinventory.server.repo.approval import (OPEN_STATUSES, ApprovalTarget, Pre
                                               SoftwareApprovalRepository)
 from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.software import Direction
-from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KEY, approved, approved_until, centrally_allowed,
-                                                         effective_category, matches, reported_category, request_no, shown_requests,
-                                                         unexpired, with_classification)
+from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KEY, SqlRows, approved, approved_until,
+                                                         centrally_allowed, effective_category, matches, reported_category, request_no,
+                                                         shown_requests, unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_impact import Impacts, batch_impact
 from swinventory.server.repo.sql_query import escape_like, table_of
@@ -24,6 +24,8 @@ from swinventory.server.repo.sql_query import escape_like, table_of
 HOST_DELETED = "대상 서버가 삭제되었습니다."
 SERVER_ACTOR = "서버"  # 사람이 아니라 서버가 바꾼 이력의 행위자 이름
 _MAX_ID = 2**31 - 1
+_REPORTED_KEY = (*PRODUCT_KEY, "package_type")  # 서버마다 유형을 다르게 보고한 제품은 유형마다 한 행이다
+_REPORTED_EVIDENCE = {"os": "에이전트 수집: OS 패키지", "library": "에이전트 수집: 프로젝트 의존성", "application": "에이전트 수집: 설치형 애플리케이션"}
 
 
 def _hostname(host: Any) -> Any:
@@ -35,6 +37,19 @@ def _numbered(needle: str, prefix: str) -> int:
     """SW-000123 처럼 화면에 보이는 번호가 가리키는 행. 번호가 아니거나 있을 수 없는 번호면 어느 행도 아니다."""
     number = re.fullmatch(rf"{prefix}-([0-9]{{1,20}})", needle)
     return int(number[1]) if number and int(number[1]) <= _MAX_ID else -1
+
+
+def _with_spread(c: Connection, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """제품마다 설치된 서버와 버전의 수를 더한다. 중복을 빼고 세려면 설치를 모두 정렬해야 해서, 보여 줄 제품만 센다."""
+    rows, p = list(rows), S.installed_packages
+    listed = table_of(c, "listed", dict.fromkeys(_REPORTED_KEY, String), [[row[key] for key in _REPORTED_KEY] for row in rows])
+    kind = [p.c[key] for key in _REPORTED_KEY]
+    counted = {tuple(found[:-2]): found[-2:] for found in c.execute(
+        select(*kind, func.count(distinct(p.c.host_id)), func.count(distinct(p.c.version)))
+        .select_from(listed.join(p, matches(p, listed.c, _REPORTED_KEY))).group_by(*kind))} if rows else {}
+    for row in rows:
+        row["host_count"], row["version_count"] = counted[tuple(row[key] for key in _REPORTED_KEY)]
+    return rows
 
 
 class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
@@ -75,35 +90,23 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def list_software_products(self, q: str, category: str | None, *, sort: ProductSort, direction: Direction,
                                offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         p, m = S.installed_packages, S.software_classifications
-        cat = effective_category(p)
-        detected_evidence = case((p.c.package_type == "os", "에이전트 수집: OS 패키지"),
-                                 (p.c.package_type == "library", "에이전트 수집: 프로젝트 의존성"),
-                                 (p.c.package_type == "application", "에이전트 수집: 설치형 애플리케이션"),
-                                 else_="")
-        stmt = (select(p.c.source, p.c.name, p.c.arch, cat.label("category"),
-                       func.coalesce(m.c.product_name, "").label("product_name"),
-                       func.coalesce(m.c.publisher, "").label("publisher"),
-                       func.coalesce(m.c.evidence, detected_evidence).label("classification_evidence"),
-                       func.max(p.c.package_type).label("package_type"),
-                       m.c.updated_by, m.c.updated_at, m.c.revision,
-                       func.count().label("install_count"), func.count(distinct(p.c.host_id)).label("host_count"),
-                       func.count(distinct(p.c.version)).label("version_count"))
-                .select_from(with_classification(p)).group_by(p.c.source, p.c.name, p.c.arch, cat, m.c.product_name,
-                                           m.c.publisher, m.c.evidence, detected_evidence, m.c.updated_by, m.c.updated_at, m.c.revision))
+        kind = [p.c[key] for key in _REPORTED_KEY]
+        reported = select(*kind, func.count().label("installs")).group_by(*kind)
         if q:
-            pattern = f"%{escape_like(q.lower())}%"
-            stmt = stmt.where(func.lower(p.c.name).like(pattern, escape="\\"))
+            reported = reported.where(func.lower(p.c.name).like(f"%{escape_like(q.lower())}%", escape="\\"))
+        r = reported.subquery("reported")
+        cat = effective_category(r)
+        evidence = case(_REPORTED_EVIDENCE, value=r.c.package_type, else_="")
+        stmt = select(r.c.source, r.c.name, r.c.arch, r.c.package_type, cat.label("category"),
+                      func.coalesce(m.c.product_name, "").label("product_name"), func.coalesce(m.c.publisher, "").label("publisher"),
+                      func.coalesce(m.c.evidence, evidence).label("classification_evidence"),
+                      m.c.updated_by, m.c.updated_at, m.c.revision, r.c.installs.label("install_count")).select_from(with_classification(r))
         if category:
             stmt = stmt.where(cat == category)
-        subquery = stmt.subquery()
-        shown = func.lower(func.coalesce(func.nullif(m.c.product_name, ""), p.c.name))
-        key = {"name": shown, "category": cat, "installs": func.count()}[sort]
-        # 유형을 다르게 보고한 서버가 있으면 한 제품이 여러 행이다. 뒤의 두 열까지 견줘야 쪽을 넘길 때 겹치거나 빠지지 않는다.
-        order = [key.desc() if direction == "desc" else key.asc(), shown, p.c.name, p.c.source, p.c.arch, cat, detected_evidence]
-        with self._conn() as c:
-            total = int(c.execute(select(func.count()).select_from(subquery)).scalar_one())
-            rows = c.execute(stmt.order_by(*order).offset(offset).limit(limit)).mappings().all()
-            return total, [dict(r) for r in rows]
+        shown = func.lower(func.coalesce(func.nullif(m.c.product_name, ""), r.c.name))
+        key = {"name": shown, "category": cat, "installs": r.c.installs}[sort]
+        return SqlRows(self._snapshot, stmt, key, direction, [shown, r.c.name, r.c.source, r.c.arch, r.c.package_type],
+                       _with_spread).page(offset, limit)
 
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
                               include_request_state: bool = False) -> list[dict[str, Any]]:

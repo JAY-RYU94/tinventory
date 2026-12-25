@@ -343,9 +343,11 @@ def test_two_servers_with_one_name_are_two(client, collect):
 
 def test_version_spread_does_not_mix_packages_that_only_share_a_name(client, collect):
     """dpkg 의 redis 는 서버이고 npm 의 redis 는 클라이언트 라이브러리다."""
-    for n, (server, library) in enumerate([("5:7.0.15-1", "4.6.13"), ("5:7.0.15-1", "4.7.0"), ("5:6.0.16-1", "5.0.0")]):
-        collect(f"h{n}", packages=[dpkg("redis", server), PackageRecord("npm", "redis", library, "")], sources=("dpkg", "project_dependencies"))
-    assert facts_of(client)["version_spread"]["items"] == [{"source": "npm", "name": "redis", "version_count": 3, "host_count": 3}]
+    for n, (server, libraries) in enumerate([("5:7.0.15-1", ["4.6.13", "5.0.0"]), ("5:7.0.15-1", ["4.7.0", "4.8.0"]), ("5:6.0.16-1", ["5.0.0"]), ("5:6.0.16-1", [])]):
+        collect(f"h{n}", packages=[dpkg("redis", server), *(PackageRecord("npm", "redis", version, "") for version in libraries)],
+                sources=("dpkg", "project_dependencies"))
+    assert facts_of(client)["version_spread"] == {
+        "count": 1, "items": [{"source": "npm", "name": "redis", "version_count": 4, "host_count": 3}], "truncated": False}
 
 
 def test_teams_are_ordered_by_what_they_have_to_do(client, collect, repo, clock):
