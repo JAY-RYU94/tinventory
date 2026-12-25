@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -14,10 +15,24 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.server.conftest import Clock, make_snapshot
 from tests.ui.site import ADM, ING, RD, call, serving, sign_in
+from tests.ui.test_ui_ux import CONTRAST_JS, NAME_CHECK_JS
 
 UBUNTU = OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04")
 ROCKY = OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4")
 WINDOWS = OsInfo("windows", "Windows Server 2022 Datacenter", "21H2")
+
+
+def assert_usable(page) -> None:
+    """지금 보이는 화면이 가로로 넘치지 않고, 모든 칸과 단추에 이름이 있고, 글자가 읽히고, 빈 값이 글자로 새지 않는다."""
+    widths = page.evaluate("() => [document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth]")
+    assert max(widths[:2]) <= widths[2], widths
+    names = page.evaluate(NAME_CHECK_JS)
+    assert names["bad"] == [] and names["skips"] == [], names
+    faint = page.evaluate(CONTRAST_JS)["bad"]
+    assert faint == [], faint
+    leaked = re.findall(r".*\b(?:null|undefined|NaN)\b.*", page.locator("body").inner_text())
+    assert leaked == [], leaked
+    assert page.problems == []
 
 
 @dataclass

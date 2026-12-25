@@ -4,10 +4,15 @@ import { CollectionGrid } from "./collection-grid";
 import { hostOptions } from "./host-groups";
 import { EVENT_LABELS, labelOptions } from "./labels";
 import { DateFilter } from "./list-controls";
-import { pageNumber, setQuery, withFormat } from "./navigation";
+import { pageNumber, replaceQuery, setQuery, withFormat } from "./navigation";
+import { serverSortControl, sortFrom } from "./server-sort";
 import { api, download } from "./session";
 import { localMidnightUtc } from "./time";
 import { GridSelect } from "./ui-table";
+
+const base = "#/events";
+const columns = eventColumns();
+const sizes = ["50", "100", "200"];
 
 function EventHostFilter({ hosts, selected, apply }) {
   const id = useId();
@@ -40,30 +45,39 @@ function EventHostFilter({ hosts, selected, apply }) {
   </>;
 }
 
+// 화면과 CSV 가 함께 쓰는 조건. 종료일은 그날이 다 들어가도록 다음 날 0시 전까지로 보낸다.
+const conditions = ({ type, host, since, until, sort, direction }) => new URLSearchParams(Object.entries({
+  type, host, since: since && localMidnightUtc(since), until: until && localMidnightUtc(until, 1), sort, direction,
+}).filter(([, value]) => value));
+
+async function load(criteria) {
+  const params = new URLSearchParams([...conditions(criteria), ["page", criteria.page], ["page_size", criteria.page_size]]);
+  const { items, total } = await api(`/v1/events?${params}`);
+  return { rows: items, total };
+}
+const replace = (criteria) => replaceQuery(base, criteria);
+
 export async function viewEvents(_, q) {
-  const base = "#/events";
-  const state = { type: q.get("type") || "", host: q.get("host") || "", since: q.get("since") || "",
-    page: pageNumber(q), page_size: q.get("page_size") || q.get("limit") || "200" };
-  const sizes = ["50", "100", "200"];
-  if (!sizes.includes(state.page_size)) state.page_size = "200";
-  const filters = new URLSearchParams();
-  if (state.type) filters.set("type", state.type);
-  if (state.host) filters.set("host", state.host);
-  if (state.since) filters.set("since", localMidnightUtc(state.since));
-  const params = new URLSearchParams([...filters, ["page", String(state.page)], ["page_size", state.page_size]]);
-  const [result, hosts] = await Promise.all([api(`/v1/events?${params}`), api("/v1/hosts").catch(() => [])]);
-  const navigate = (criteria) => setQuery(base, criteria);
+  const size = q.get("page_size") || q.get("limit");
+  const initial = {
+    type: q.get("type") || "", host: q.get("host") || "", since: q.get("since") || "", until: q.get("until") || "",
+    ...sortFrom(q, columns), page: pageNumber(q), page_size: sizes.includes(size) ? size : "200",
+  };
+  const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts").catch(() => [])]);
+  const reversed = initial.since && initial.until && initial.until < initial.since;
   return <CollectionGrid frame={{ title: "변경 이력", icon: "events", countUnit: "건" }}
-    initial={state} initialResult={{ rows: result.items, total: result.total }} pageSize={Number(state.page_size)}
-    navigate={navigate} columns={eventColumns()} emptyMessage="변경 이력이 없습니다."
-    download={() => download(`/v1/events?${withFormat(filters)}`, "events.csv")}
+    initial={initial} initialResult={initialResult} load={load} replace={replace} navigate={(criteria) => setQuery(base, criteria)}
+    columns={columns} sortControl={serverSortControl(columns)} pageSize={Number(initial.page_size)}
+    emptyMessage={reversed ? "종료일이 시작일보다 빠릅니다. 날짜를 확인하세요." : "조건에 맞는 변경 이력이 없습니다."}
+    download={(criteria) => download(`/v1/events?${withFormat(conditions(criteria))}`, "events.csv")}
     filters={(criteria, go) => {
       const apply = (patch) => go({ ...patch, page: 1 });
       return <>
         <GridSelect label="유형" ariaLabel="이벤트 유형" value={criteria.type} onChange={(type) => apply({ type })}
           options={[["", "모든 유형"], ...labelOptions(EVENT_LABELS)]} />
         <EventHostFilter hosts={hosts} selected={criteria.host} apply={apply} />
-        <DateFilter label="이후" value={criteria.since} onChange={(since) => apply({ since })} />
+        <DateFilter label="시작일" value={criteria.since} onChange={(since) => apply({ since })} />
+        <DateFilter label="종료일" value={criteria.until} onChange={(until) => apply({ until })} />
         <GridSelect label="페이지 크기" value={criteria.page_size} onChange={(page_size) => apply({ page_size })}
           options={sizes.map((size) => [size, `${size}건`])} />
       </>;

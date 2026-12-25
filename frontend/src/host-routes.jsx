@@ -179,7 +179,7 @@ async function hostDetail(hostId, q) {
       <p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>
     </details>
     <HostTags initial={data.tags} save={(tags) => api(`/v1/hosts/${enc(hostId)}/tags`, { method: "PUT", body: JSON.stringify(tags) })} />
-    <SortableGrid frame={{ title: "변경 이력", icon: "events",
+    <SortableGrid frame={{ title: "최근 변경 이력", icon: "events",
       actions: <a className="button-link" href={`#/events?host=${enc(host.host_id)}`}>이 호스트의 전체 이력 →</a> }}
       columns={eventColumns(false)} rows={data.events} emptyMessage="변경 이력이 없습니다." />
   </div>;

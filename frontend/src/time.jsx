@@ -17,9 +17,12 @@ export function utcTime(value) {
 }
 // 날짜 입력(YYYY-MM-DD)은 '브라우저 로컬 자정'이다 — 표의 시각(fmtTime)도 로컬로 보인다. 시간대 없이 보내면 서버가 UTC 로 읽어(한국은 9시간 어긋남)
 // 로컬 자정~UTC 자정 사이의 이벤트가 빠진다. 그래서 그 순간을 UTC 시각(Z)으로 바꿔 보낸다. 형식이 틀린 값은 그대로 보내 서버가 422 로 알리게 한다.
-export function localMidnightUtc(ymd) {
+// days 는 그날부터 며칠 뒤의 자정인지다. 서머타임이 바뀌는 날은 24시간이 아니므로 시간을 더하지 않고 날짜를 옮긴다.
+export function localMidnightUtc(ymd, days = 0) {
   const midnight = `${ymd}T00:00:00`; // 오프셋 없는 날짜-시각 문자열은 로컬 시각으로 해석된다(ES 명세)
-  return utcTime(midnight) || midnight;
+  const date = new Date(midnight);
+  date.setDate(date.getDate() + days);
+  return utcTime(date) || midnight;
 }
 export const timeEl = (iso) => iso ? <time dateTime={iso} title={fmtFull(iso)}>{fmtTime(iso)}</time> : "-";
 export const deadlineEl = (iso) => iso ? timeEl(iso) : <span className="muted">미지정</span>;
