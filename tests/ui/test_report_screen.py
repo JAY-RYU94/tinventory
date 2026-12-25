@@ -80,6 +80,26 @@ def test_a_line_that_repeats_itself_does_not_freeze_the_screen(site, make_page, 
     assert busy < 1, busy
 
 
+def test_a_long_table_does_not_run_into_the_text_after_it_on_paper(site, make_page):
+    """화면에서는 긴 표를 그 자리에서 스크롤한다. 종이에서 표의 높이를 막으면 넘친 행 위에 다음 글이 겹쳐 찍힌다."""
+    page = make_page()
+    body = open_report(page, site, "| 호스트 |\n|---|\n" + "| web01 |\n" * 60 + "\n표 다음의 글")
+    after = body.get_by_text("표 다음의 글")
+    expect(after).to_be_visible()
+    page.emulate_media(media="print")
+    table, text = body.locator("table").bounding_box(), after.bounding_box()
+    assert table["y"] + table["height"] <= text["y"]
+
+
+def test_a_long_command_is_not_cut_off_on_paper(site, make_page):
+    """화면에서는 옆으로 밀어 보지만 종이에서는 잘린 뒷부분을 볼 길이 없다."""
+    page = make_page()
+    code = open_report(page, site, f"```\n{'sudo apt-get install --only-upgrade openssl ' * 8}\n```").locator("pre")
+    expect(code).to_be_visible()
+    page.emulate_media(media="print")
+    assert code.evaluate("(pre) => pre.scrollWidth <= pre.clientWidth")
+
+
 def test_the_list_tells_how_much_was_sent_and_received(site, make_page):
     """AI 를 부르지 않은 리포트에는 토큰 수가 없고, 받은 토큰을 세지 않는 AI 서버도 있다."""
     page = make_page()
