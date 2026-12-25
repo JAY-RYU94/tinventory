@@ -283,6 +283,18 @@ def test_a_search_that_is_cut_says_how_many_there_are(site, opened):
     expect(dialog.get_by_text("130개 가운데 처음 100개만 표시합니다. 이름을 더 입력해 좁히세요.")).to_be_visible()
 
 
+def test_a_long_name_pasted_into_the_search_is_found(site, opened):
+    """서버는 검색어를 200자까지 받는다. 넘겨 보내면 까닭을 알 수 없는 오류만 남고 제품을 고를 수 없다."""
+    name = "긴이름" * 80
+    site.install("long-name", "Debian:12", deb(name, "1"))
+    page = opened()
+    page.get_by_role("button", name="제품 영향 판정 추가").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("searchbox", name="제품 검색").focus()
+    page.evaluate("(text) => document.execCommand('insertText', false, text)", name)
+    expect(dialog.get_by_label("설치 제품").locator("option")).to_have_text(["제품을 선택하세요", f"{name} · dpkg · amd64"])
+
+
 # --------------------------------------------------------------------------- 그사이 바뀐 것과 실패
 
 def test_a_change_made_meanwhile_is_shown_and_the_input_is_kept(site, opened, product):
