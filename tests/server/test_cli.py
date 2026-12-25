@@ -59,7 +59,7 @@ def test_serve_defaults_to_loopback_and_passes_tls(monkeypatch):
     assert main(["serve", "--host", "0.0.0.0", "--port", "9000", "--ssl-certfile", "c.pem", "--ssl-keyfile", "k.pem"],
                 env=ENV, run=run) == 0
     assert calls[-1] == {"host": "0.0.0.0", "port": 9000, "ssl_certfile": "c.pem", "ssl_keyfile": "k.pem",
-                         "proxy_headers": False, "log_level": "info", "log_config": None, "access_log": False}
+                         "proxy_headers": False, "http": "h11", "log_level": "info", "log_config": None, "access_log": False}
 
 
 def test_serve_env_defaults_and_half_configured_tls(monkeypatch, capsys):

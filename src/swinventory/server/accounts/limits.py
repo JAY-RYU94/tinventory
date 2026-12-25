@@ -14,6 +14,7 @@ from typing import Callable, Iterable
 
 from fastapi import HTTPException
 
+from swinventory.common.net import parse_ip
 from swinventory.server.accounts.base import AccountPart
 
 WINDOW_SECONDS = 900
@@ -45,12 +46,10 @@ def _digest(*parts: str) -> str:
 def place_of(address: str) -> str:
     """한 사람이 마음대로 바꿀 수 있는 주소는 한 곳으로 센다. IPv6 는 가입자마다 /64 를 준다."""
     try:
-        ip = ipaddress.ip_address(address)
+        ip = parse_ip(address)
     except ValueError:
         return address
-    if isinstance(ip, ipaddress.IPv4Address):
-        return str(ip)
-    return str(ip.ipv4_mapped or ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip if ip.version == 4 else ipaddress.ip_network((ip, 64), strict=False))
 
 
 def too_many(reason: str, wait: int) -> HTTPException:

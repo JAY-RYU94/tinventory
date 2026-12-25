@@ -3,6 +3,7 @@ import { registerPreapproval, requestHostPredicate, SubmitAccessNote } from "./a
 import { BatchDetail, RequestDetail } from "./approval-detail";
 import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices } from "./business-dialogs";
+import { softwareHref } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { PRODUCT_CATEGORIES, productLabel } from "./labels";
 import { currentReturn, enc, hashOf, pageNumber, replaceQuery, returnHash, setQuery } from "./navigation";
@@ -79,7 +80,7 @@ export async function viewBusinessSoftware(rest, q, alive) {
   };
   const columns = (refresh, notice) => [
     { title: "제품", icon: "software", sort: (p) => p.product_name || p.name, render: (p) => <>
-      <a className="record-link" href={`#/software/${enc(p.name)}`}>{p.product_name || p.name}</a>
+      <a className="record-link" href={softwareHref(p)}>{p.product_name || p.name}</a>
       {p.product_name && p.product_name !== p.name && <span className="muted"> · {p.name}</span>}
     </> },
     { title: "출처 / 아키텍처", render: (p) => `${p.source} · ${p.arch || "-"}` },
@@ -130,11 +131,11 @@ export async function viewBusinessSoftware(rest, q, alive) {
     if (!canSubmitSoftware()) return;
     try {
       const [detail, hostRows, scope] = await Promise.all([
-        api(`/v1/software/${enc(product.name)}`), api("/v1/hosts"), api("/v1/software-request-scopes/me"),
+        api(`/v1/software/${enc(product.name)}?${new URLSearchParams({ source: product.source })}`),
+        api("/v1/hosts"), api("/v1/software-request-scopes/me"),
       ]);
       const permitted = requestHostPredicate(scope);
-      const installs = detail.hosts.filter((item) => item.source === product.source && item.arch === product.arch
-        && permitted(item.host_id) && String(item.version || "").trim());
+      const installs = detail.hosts.filter((item) => item.arch === product.arch && permitted(item.host_id) && String(item.version || "").trim());
       const hostsById = new Map(hostRows.map((host) => [host.host_id, host]));
       const grouped = new Map();
       installs.forEach((item) => {

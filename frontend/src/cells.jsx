@@ -1,4 +1,4 @@
-import { eventBadge, eventLabel, flagBadges, kindBadge, kindLabel } from "./labels";
+import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
 import { stamp, timeEl } from "./time";
 
@@ -7,6 +7,8 @@ export const hostLink = (row, cls) => link(row.hostname || row.host_id, `#/hosts
 export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
+// 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처를 빼면 열린 화면에서 다시 골라야 한다.
+export const softwareHref = ({ source, name }, scope) => hashOf(`#/software/${enc(name)}`, { source, ...scope });
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
@@ -37,13 +39,40 @@ export const ownerLines = (asset) => <span className="asset-owner-cell">
 export const assetOwnerCell = (asset) => assetOwnerValue(asset?.primary_owner) || assetOwnerValue(asset?.secondary_owner)
   ? ownerLines(asset) : <span className="muted">미지정</span>;
 
-export function eventColumns(withAsset = true) {
+// 재부팅과 커널 하한선은 필요·준수 말고도 '알 수 없음'이 있다. 빈칸이나 아님으로 두면 확인한 것으로 읽힌다.
+export const rebootOrder = (required) => (required === null ? null : Number(required));
+export const rebootState = (required) => (required ? badge("필요", "warn")
+  : <span className={`nobreak${required === false ? "" : " muted"}`}>{required === false ? "필요 없음" : "확인하지 못함"}</span>);
+export const ruleName = (rule) => (rule === "*" ? "* (나머지 모든 OS)" : rule);
+export function complianceState(compliant, rule, family) {
+  if (compliant !== null) return compliant ? badge("준수", "ok") : badge("미달", "err");
+  if (!rule) return <span className="muted nobreak">적용할 기준 없음</span>;
+  return <span className="muted"><span className="nobreak">판정할 수 없음</span> <span className="nobreak">({family === "windows" ? "수정 번호를" : "커널 버전을"} 모름)</span></span>;
+}
+
+// 에이전트는 64자를 넘는 어댑터 이름을 앞부분과 '~', 구분용 16진수 8자리로 줄여 보낸다.
+export const interfaceName = (name, internal) => <>{name}
+  {/^.{55}~[0-9A-F]{8}$/.test(name) && <span className="muted nobreak" title="64자를 넘는 이름을 줄였습니다. 끝의 8자리는 같은 이름으로 시작하는 어댑터를 구분하는 값입니다"> (줄인 이름)</span>}
+  {internal && <> <span className="badge" title="docker0 처럼 서버 안에서만 쓰는 장치입니다. 이 주소는 IP 충돌로 세지 않습니다">내부용</span></>}</>;
+export const interfaceState = (state) => (state === "up" || state === "down" ? badge(state, state === "up" ? "ok" : "")
+  : badge("알 수 없음", ""));
+
+// 대상이 하나뿐인 변경은 서버의 열쇠(running, host_id …) 대신 이름을 적고, 값만으로 뜻을 알 수 없는 변경은 문장으로 적는다.
+const EVENT_SUBJECTS = {
+  kernel_changed: "실행 중 커널", os_changed: "OS", hostname_changed: "호스트명", identity_conflict: "식별자(host_id)", events_omitted: "변경 이력",
+};
+const EVENT_CHANGES = {
+  identity_conflict: (e) => `${e.old_value}, ${e.new_value} 이름으로 번갈아 보고함`,
+  collector_disabled: () => "수집하지 않게 되어 이전 값을 지움",
+  events_omitted: (e) => `하루 한도를 넘어 ${Number(e.new_value).toLocaleString("ko-KR")}건 생략. 현재 상태는 맞음`,
+};
+// 서버 하나의 화면에서는 withHost 를 끈다. serverSort 는 전체를 서버가 정렬하는 목록에서 쓴다.
+export function eventColumns(withHost = true) {
   return [
-    { title: "시각", desc: true, sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-    hostColumn,
-    ...(withAsset ? assetCols : []),
-    { title: "유형", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
-    { title: "대상", mono: true, sort: (e) => e.subject_key, render: (e) => e.subject_key },
-    { title: "변경", mono: true, render: (e) => `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },
+    { title: "시각", desc: true, serverSort: "occurred_at", sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
+    ...(withHost ? [{ ...hostColumn, serverSort: "hostname" }, ...assetCols] : []),
+    { title: "유형", serverSort: "event_type", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
+    { title: "대상", mono: true, cls: "event-subject", serverSort: "subject_key", sort: (e) => e.subject_key, render: (e) => EVENT_SUBJECTS[e.event_type] ?? e.subject_key },
+    { title: "변경", mono: true, cls: "event-change", render: (e) => EVENT_CHANGES[e.event_type]?.(e) ?? `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },
   ];
 }

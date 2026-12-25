@@ -14,7 +14,7 @@ from swinventory.agent.transport.http import HttpClient, HttpResponse
 from swinventory.common.models import Snapshot
 
 INGEST_PATH = "/v1/ingest"
-_EXCERPT = 200  # 오류에 옮겨 적는 서버 설명의 글자 수
+_EXCERPT = 200  # 오류에 옮겨 적는 글자 수
 
 
 class ServerApi:
@@ -39,7 +39,7 @@ class ServerApi:
         try:
             response = self._client.request(method, self._base + path, headers, body, self._timeout)
         except (OSError, http.client.HTTPException) as exc:
-            raise TransportError(self._mask(f"서버에 연결하지 못했거나 응답이 끊겼습니다({type(exc).__name__}: {exc})")) from exc
+            raise TransportError(f"서버에 연결하지 못했거나 응답이 끊겼습니다({type(exc).__name__}: {self._quote(str(exc))})") from exc
         if 200 <= response.status < 300:
             return response
         raise self._failure(response, len(body or b""))
@@ -65,10 +65,12 @@ class ServerApi:
         return kind(f"{problem} (HTTP {status}{explanation and f': {explanation}'})", status)
 
     def _explanation(self, body: bytes) -> str:
-        text = body.decode("utf-8", errors="replace")
         detail = parse_object(body).get("detail")
-        text = self._mask(detail if isinstance(detail, str) else text)
-        return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())[:_EXCERPT]
+        return self._quote(detail if isinstance(detail, str) else body.decode("utf-8", errors="replace"))
+
+    def _quote(self, text: str) -> str:
+        """서버나 중간 장비가 적은 글을 짧은 한 줄로 옮긴다. 상태 줄이나 프록시의 거절처럼 예외에 담겨 오는 글도 있다."""
+        return " ".join("".join(ch if ch.isprintable() else " " for ch in self._mask(text)).split())[:_EXCERPT]
 
 
 def parse_object(body: bytes) -> dict[str, Any]:

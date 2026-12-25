@@ -2,7 +2,8 @@
  "_comment": [
   "수집할 네트워크 인터페이스를 이름으로 가르는 기준. 두 에이전트가 같은 원칙을 쓴다.",
   "skipped: 컨테이너나 가상 머신이 뜨고 질 때마다 생겼다 사라지는 호스트 쪽 장치. MAC 이나 주소가 있어도 보내지 않는다.",
-  "collected: 실제 NIC 과 이 호스트의 주소를 담는 브리지·VPN·터널. 모든 서버에서 같은 주소를 쓰는 브리지(docker0 등)도 보내고, 주소 충돌로 셀지는 서버가 정한다."
+  "collected: 실제 NIC 과 이 호스트의 주소를 담는 브리지·VPN·터널. 모든 서버에서 같은 주소를 쓰는 브리지(docker0 등)도 보내고, 주소 충돌로 셀지는 서버가 정한다.",
+  "shortened: 서버가 받는 64자보다 긴 이름과 대신 보내는 이름. 앞 55자 뒤에 이름 전체(UTF-8)의 SHA-256 앞 8자를 붙인다."
  ],
  "linux": {
   "skipped": ["veth1a2b3c4", "vethwepl0a1b2c3", "cali0123456789a", "lxc1a2b3c4d5e6f", "lxc_health", "eni0a1b2c3d4e5", "tap0", "tap1a2b3c4d-5e", "tap100i0", "vnet0", "vnet17",
@@ -11,6 +12,10 @@
  },
  "windows": {
   "skipped": [],
-  "collected": ["Ethernet", "Ethernet0", "이더넷 2", "Wi-Fi", "NIC Team 1", "vEthernet (External)", "vEthernet (nat)", "vEthernet (Default Switch)"]
+  "collected": ["Ethernet", "Ethernet0", "이더넷 2", "Wi-Fi", "NIC Team 1", "vEthernet (External)", "vEthernet (nat)", "vEthernet (Default Switch)"],
+  "shortened": {
+   "vEthernet (Broadcom NetXtreme E-Series Advanced Dual-port 10GBASE-T Ethernet Network Daughter Card - Virtual Switch)": "vEthernet (Broadcom NetXtreme E-Series Advanced Dual-po~08FD6136",
+   "vEthernet (전산실 2층 백업망 스위치에 연결한 인텔 이더넷 네트워크 어댑터 X710 두 번째 포트로 만든 외부 가상 스위치)": "vEthernet (전산실 2층 백업망 스위치에 연결한 인텔 이더넷 네트워크 어댑터 X710 두 번~50F64777"
+  }
  }
 }

@@ -41,6 +41,7 @@ def test_registry_software_filters_and_tags_arch():
     got = sorted((p.name, p.version, p.arch) for p in res.value)
     # 같은 이름이라도 64/32비트 arch 가 다르면 별개 항목
     assert got == [("Git", "2.45.0", "x64"), ("Git", "2.45.0", "x86"), ("Legacy Tool", "1.0", "x86")]
+    assert {(p.source, p.package_type) for p in res.value} == {("win_registry", "application")}   # 서버는 이 종류로 승인 대상을 가린다
 
 
 def _programs(*denied: str, **entries: dict) -> FakeRegistry:
@@ -62,6 +63,24 @@ def test_entries_with_unusable_names_or_versions_are_dropped_alone(bad):
     longest = {"DisplayName": "x" * 512, "DisplayVersion": 7}   # 정수로 적힌 버전은 쓴다
     result = WinRegistrySoftware(_programs(Bad=bad, Ok=longest)).collect()
     assert ([(p.name, p.version) for p in result.value], result.warning) == ([("x" * 512, "7")], "이름이나 버전이 올바르지 않은 설치 항목 1개")
+
+
+def test_versions_installed_side_by_side_are_all_sent():
+    result = WinRegistrySoftware(_programs(A={"DisplayName": "JDK", "DisplayVersion": "17"}, B={"DisplayName": "JDK", "DisplayVersion": "21"},
+                                           C={"DisplayName": "JDK", "DisplayVersion": "21"})).collect()
+    assert [(p.name, p.version) for p in result.value] == [("JDK", "17"), ("JDK", "21")]
+
+
+def test_updates_are_recognized_by_either_their_type_or_their_key():
+    programs = _programs(A={"DisplayName": "Update for Office", "ReleaseType": "UPDATE"}, kb2999226={"DisplayName": "Universal C Runtime"},
+                         KBTool={"DisplayName": "KB Tool", "ReleaseType": "Release"})
+    assert [p.name for p in WinRegistrySoftware(programs).collect().value] == ["KB Tool"]
+
+
+def test_registry_value_names_are_case_insensitive():
+    """설치 프로그램마다 값 이름을 다르게 적는다. Windows 의 프로그램 목록은 대소문자를 가리지 않는다."""
+    result = WinRegistrySoftware(_programs(Git={"displayname": "Git", "DISPLAYVERSION": "2.45.0"}, Hidden={"DisplayName": "Part", "systemcomponent": 1})).collect()
+    assert [(p.name, p.version) for p in result.value] == [("Git", "2.45.0")]
 
 
 def test_programs_that_cannot_be_read_at_all_are_a_failure_not_an_empty_list():
@@ -97,7 +116,7 @@ def test_hotfix_single_object_json():
     out = '{"HotFixID":"KB5034441","InstalledOn":null}'
     res = WinHotfixSoftware(FakeCommandRunner({HOTFIX_CMD: CommandResult(0, out)})).collect()
     assert res.ok
-    assert [(p.source, p.name) for p in res.value] == [("win_hotfix", "KB5034441")]
+    assert [(p.source, p.name, p.package_type) for p in res.value] == [("win_hotfix", "KB5034441", "os")]
 
 
 def test_hotfix_array_json_and_empty_output():
@@ -130,6 +149,12 @@ def test_version_vectors(case):
         assert (kernel.value.installed, kernel.value.reboot_required, os_.value.family) == ((case["kernel"],), False, "windows")
     else:
         assert "Windows 버전을 읽지 못했습니다" in kernel.error and CURRENT_VERSION_KEY in kernel.error
+
+
+def test_os_values_that_are_not_text_are_treated_as_missing():
+    values = {"ProductName": b"\x01\x02", "DisplayVersion": ["a", "b"], "ReleaseId": "2009", "CurrentBuildNumber": "19045"}
+    os_ = WinOs(_version_registry(values)).collect().value
+    assert (os_.name, os_.version) == ("Windows", "2009")
 
 
 @pytest.mark.parametrize("missing", ["CurrentMajorVersionNumber", "CurrentMinorVersionNumber", "CurrentBuildNumber"])

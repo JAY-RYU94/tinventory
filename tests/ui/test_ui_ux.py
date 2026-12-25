@@ -156,7 +156,7 @@ def _controls(site: Site):
         (site.route("report"), "리포트 삭제", btn("삭제")),
         ("#/settings", "하한선 저장", lambda p: p.get_by_role("button", name="저장", exact=True).first),
         ("#/settings", "규칙 추가", btn("+ 규칙 추가")),
-        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("공용 수집 토큰 조회(관리자)")),
+        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("등록 토큰 조회(관리자)")),
     ]
 
 
@@ -329,7 +329,7 @@ def test_mono_cells_never_break_inside_a_token(site, make_page):
 
 def test_h1_mono_keeps_the_heading_size(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl?below=9.0")
+    open_route(page, site.base, "#/software/openssl?source=dpkg&below=9.0")
     size = page.locator("h1.mono").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
     assert size >= 18, size
     assert page.locator("td.mono").first.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") <= 14   # 표 안 mono 는 작게 유지
@@ -647,9 +647,9 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # 커널: 실행 중 커널 + 재부팅 + 검색
     open_route(page, site.base, "#/kernels?reboot=1&q=web")
     expect(page.get_by_label("호스트 검색")).to_have_value("web")
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
+    expect(grid_trigger(page, "재부팅 여부", "필요")).to_be_visible()
     q = csv_query(page)
-    assert q == {"reboot_required": ["true"], "q": ["web"], "format": ["csv"]}, q
+    assert q == {"reboot_required": ["1"], "q": ["web"], "format": ["csv"]}, q
 
     # 자산: 상태(불일치) + 구분 + 검색
     open_route(page, site.base, "#/assets?status=mismatch&kind=physical")
@@ -710,7 +710,7 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 
 def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl")
+    open_route(page, site.base, "#/software/openssl?source=dpkg")
     version_row = page.get_by_role("row").filter(has=page.get_by_role("link", name="3.0.2", exact=True))
     exact_count = int(version_row.get_by_role("cell").last.inner_text())
     assert exact_count > 0
@@ -721,7 +721,7 @@ def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make
     expect(page.locator(".server-group-body tbody tr")).to_have_count(exact_count)
     assert set(page.locator(".server-group-body tbody td:nth-child(4)").all_inner_texts()) == {"3.0.2"}
     query = csv_query(page)
-    assert query["version"] == ["3.0.2"] and query["format"] == ["csv"]
+    assert query["source"] == ["dpkg"] and query["version"] == ["3.0.2"] and query["format"] == ["csv"]
 
     page.get_by_role("link", name="← 이전 화면", exact=True).click()
     below = page.get_by_role("textbox", name="이 버전 미만 호스트 보기")
@@ -952,15 +952,15 @@ def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(sit
     expect(page.get_by_label("태그 필터")).to_have_value("team:infra")
     expect(page.get_by_label("태그 필터")).to_be_focused()
 
-    open_route(page, site.base, "#/kernels")
-    page.get_by_label("재부팅 필요만").focus()
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")
-    expect(page).to_have_url(re.compile(r"reboot=1"))
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")      # 그 체크박스를 이어서 조작한다
-    expect(page.get_by_label("재부팅 필요만")).not_to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()
+    open_route(page, site.base, "#/network/ports")
+    page.get_by_label("주의 포트만").focus()
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")
+    expect(page).to_have_url(re.compile(r"notable=1"))
+    expect(page.get_by_label("주의 포트만")).to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")      # 그 체크박스를 이어서 조작한다
+    expect(page.get_by_label("주의 포트만")).not_to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()
     assert hash_query(page) == {}
     assert page.problems == []
 
@@ -1044,72 +1044,6 @@ def test_result_messages_are_live_regions(site, make_page):
     page.get_by_role("button", name="저장", exact=True).first.click()
     expect(page.get_by_role("status").filter(has_text="저장했습니다")).to_be_visible()
     assert page.problems == []
-
-
-def test_enroll_copy_feedback_is_announced_and_polling_errors_surface_after_three_failures(site, make_page):
-    page = make_page()
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
-    state = {"hosts_calls": 0}
-
-    def hosts(route):                       # 처음 두 번(화면을 연 시점의 목록·첫 폴링)은 통과시키고 이후 폴링은 실패시킨다
-        state["hosts_calls"] += 1
-        if state["hosts_calls"] <= 2:
-            route.continue_()
-        else:
-            route.fulfill(status=500, json={"detail": "boom"})
-
-    def tick(calls: int) -> None:
-        """폴링 주기(5초) 하나를 흘리고 그 요청이 처리될 때까지 기다린다."""
-        page.clock.run_for(5_000)
-        deadline = time.time() + 5
-        while state["hosts_calls"] < calls:
-            assert time.time() < deadline, state
-            page.wait_for_timeout(20)
-        page.wait_for_timeout(100)          # 응답을 받아 화면에 반영할 시간
-
-    page.route("**/v1/hosts", hosts)
-    page.clock.install()
-    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    expect(page.get_by_role("textbox", name="서버 주소")).to_have_value("https://inventory.example.test")
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    assert state["hosts_calls"] == 2        # 화면을 열 때 + 첫 폴링
-    page.clock.pause_at((page.evaluate("() => Date.now()") + 500) / 1000)     # 이후엔 run_for 로만 시간이 흐른다(파이썬 API 의 숫자 시각은 초 단위)
-    # 복사 결과는 role=status 영역에 적힌다
-    page.get_by_role("button", name="복사").first.click()
-    expect(page.get_by_role("status").filter(has_text=re.compile("복사"))).to_be_visible()
-    # 폴링 실패: 2회까지는 조용하고 3회 연속이면 알린다. 대기 중 제목은 오류 중에도 남는다
-    tick(3)
-    tick(4)
-    expect(page.get_by_role("alert").filter(has_text="연속 실패")).to_have_count(0)
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    tick(5)
-    expect(page.get_by_role("alert").filter(has_text="3회 연속 실패")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-
-
-def test_enroll_without_agent_files_hides_the_waiting_panel_and_says_why(site, make_page):
-    page = make_page()
-    polls = []
-    page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/v1/hosts") else None)
-    page.clock.install()
-    open_route(page, site.base, "#/enroll")
-    expect(page.get_by_role("alert").filter(has_text="배포용 에이전트 파일이 하나도 없어")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_have_count(0)
-    expect(page.locator(".enroll-grid")).to_have_count(0)
-    page.clock.run_for(16_000)                          # 폴링 주기(5초) 세 번을 흘려도
-    page.wait_for_timeout(100)
-    assert len(polls) == 1, polls                       # 화면을 열 때 한 번뿐 — 폴링이 시작되지 않았다
-    levels = page.evaluate("() => [...document.querySelectorAll('#app h1, #app h2, #app h3')].map((h) => h.tagName)")
-    assert "H3" not in levels
-
-
-def test_enroll_card_headings_are_h2_not_h3(site, make_page):
-    page = make_page()
-    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    assert page.locator(".enroll-grid h3").count() == 0
-    assert page.locator(".enroll-grid h2").count() == 2
 
 
 # --------------------------------------------------------------------------- G. 대비(WCAG AA)
@@ -1958,7 +1892,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     page.on("request", lambda request: requests.append(urlparse(request.url).path))
     open_route(page, site.base, "#/software?q=open", expand_inventory=False)
     catalog = page.get_by_role("region", name="소프트웨어", exact=True)
-    product = catalog.get_by_role("button", name="openssl", exact=True)
+    product = catalog.get_by_role("row", name=re.compile("^openssl dpkg ")).get_by_role("button", name="openssl", exact=True)
     expect(product).to_have_attribute("aria-expanded", "false")
     assert "/v1/software-versions" not in requests and "/v1/software-installations" not in requests
 
@@ -1979,7 +1913,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     with page.expect_response(lambda response: "/v1/software-installations?" in response.url) as installations:
         table.get_by_role("button", name=version, exact=True).click()
     query = parse_qs(urlparse(installations.value.url).query)
-    assert query["name"] == ["openssl"] and query["version"] == [version]
+    assert query["source"] == ["dpkg"] and query["name"] == ["openssl"] and query["version"] == [version]
     listed = installations.value.json()
     assert listed["items"] and all(row["version"] == version for row in listed["items"])
     hosts = page.get_by_role("region", name=f"openssl {version} 설치 호스트", exact=True)

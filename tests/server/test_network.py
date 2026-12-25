@@ -9,7 +9,6 @@ from itertools import product
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.common.models import ListeningPort, NetworkInterface
 from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.diff import NetworkDiffer

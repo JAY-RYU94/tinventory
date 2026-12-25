@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
+import { softwareHref } from "./cells";
 import { impactLabel, requestLabel } from "./labels";
 import { enc } from "./navigation";
 import { deadlineEl, timeEl } from "./time";
@@ -212,7 +213,7 @@ export function RequestDetail({ initial, back, admins, submit }) {
     </div>
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
-        <dt>제품</dt><dd><a href={`#/software/${enc(item.name)}`}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
+        <dt>제품</dt><dd><a href={softwareHref(item)}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
         <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
         <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <a key={host.host_id} href={`#/hosts/${enc(host.host_id)}`}>{host.hostname}</a>)}</dd>
         <dt>요청 사유</dt><dd>{item.purpose}</dd>

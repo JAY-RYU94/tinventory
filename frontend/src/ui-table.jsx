@@ -300,14 +300,16 @@ export function SortableGrid({ columns, rows, options, emptyMessage = "데이터
     const reverse = `${column}:${-first}`;
     update(sort === initial ? reverse : sort === reverse ? "" : initial);
   };
+  // 서버가 전체를 정렬하는 표에서 화면에 온 것만 정렬할 수 있는 열은 정렬하지 않는다. 화면에서 정렬하는 표는 그 반대다.
+  const sortable = columns.map((column) => ({ ...column, [sortControl ? "sort" : "serverSort"]: undefined }));
   const controls = <>
-    {columns.some((column) => column.sort || column.serverSort) &&
-      <SortSelect label={sortLabel} value={sort} columns={columns} onChange={update} />
+    {sortable.some((column) => column.sort || column.serverSort) &&
+      <SortSelect label={sortLabel} value={sort} columns={sortable} onChange={update} />
     }
     {toolbar}
   </>;
   const ordered = sortControl || sortIndex < 0 ? rows : orderedRows(rows, columns[sortIndex], Number(direction));
-  const body = status || <GridBody key={pageKey} columns={columns} rows={ordered} options={options} emptyMessage={emptyMessage}
+  const body = status || <GridBody key={pageKey} columns={sortable} rows={ordered} options={options} emptyMessage={emptyMessage}
     sortIndex={sortIndex} direction={direction === "-1" ? "desc" : "asc"} toggle={toggle} footer={footer} beforeRows={beforeRows} />;
   return frame
     ? <GridFrame count={rows.length} {...frame} toolbar={controls}>{body}</GridFrame>

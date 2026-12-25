@@ -13,6 +13,7 @@ from swinventory.common.hardware import clean_serial, domain_of
 from swinventory.common.models import (
     ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot,
 )
+from swinventory.common.net import parse_ip
 from swinventory.server.api.intake import (
     MAX_COLLECTORS, MAX_COLLECTOR_NAME, MAX_REASON, Intake, Item, Mend, Tally, Text, Trimmed, clean_text, collector_names, collector_reasons,
     has_control, strip_controls, usable,
@@ -119,10 +120,9 @@ def _bind(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     try:
-        ip = ipaddress.ip_address("0.0.0.0" if value == "*" else value)
+        return str(parse_ip("0.0.0.0" if value == "*" else value))
     except ValueError:
         return None
-    return str(getattr(ip, "ipv4_mapped", None) or ip)  # IPv4 에는 ipv4_mapped 가 없다
 
 
 class InterfaceIn(Item):

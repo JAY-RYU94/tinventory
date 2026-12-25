@@ -130,6 +130,7 @@ input[type=search] { padding-inline: 12px; }
   --kernel-plot-height: 142px; --kernel-plot-top: 23px;
   display: grid; grid-template-columns: minmax(28px, max-content) minmax(0, 1fr); column-gap: 8px;
 }
+.list-workspace > .kernel-chart { margin-bottom: 16px; }
 .kernel-chart-axis { position: relative; padding-top: var(--kernel-plot-top); text-align: right; font-size: 11px; color: var(--muted); }
 .kernel-chart-axis > span { position: absolute; inset: 0 0 auto; }
 .kernel-chart-axis > div {

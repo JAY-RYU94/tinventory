@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from swinventory.server.api.containers import NAMES_KEY
 from swinventory.server.app import ApiSettings, create_app
-from tests.server.conftest import T0, ctr, dpkg, hw, k8s, make_snapshot
+from tests.server.conftest import T0, ctr, k8s, make_snapshot
 
 ING, RD, AD = {"Authorization": "Bearer ing-tok"}, {"Authorization": "Bearer read-tok"}, {"Authorization": "Bearer adm-tok"}
 CA, CB = "a" * 64, "b" * 64

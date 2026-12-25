@@ -52,18 +52,16 @@ _LINUX_BOOTSTRAP = "; ".join((
 ))
 
 
-def linux_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
+def linux_command(info: dict, base_url: str, ca: bool) -> str:
     args = ["--token-file", "/path/to/ingest-token", "--server-url", base_url, "--agent-url", info["url"], "--sha256", info["sha256"]]
     args += ["--ca-file", "/path/to/ca.pem"] if ca else []
-    args += ["--allow-insecure-http"] if insecure else []
     return shlex.join(["python3", "-I", "-c", _LINUX_BOOTSTRAP, info["installer_url"], info["installer_sha256"], *args])
 
 
-def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
+def windows_command(info: dict, base_url: str, ca: bool) -> str:
     args = f"-ServerUrl {ps_quote(base_url)} -AgentUrl {ps_quote(info['url'])} -Sha256 {ps_quote(info['sha256'])}"
     args += " -TokenFile 'C:\\path\\to\\ingest-token'"
     args += f" -CaFile {ps_quote(r'C:\path\to\ca.pem')}" if ca else ""
-    args += " -AllowInsecureHttp" if insecure else ""
     return ("& { $ErrorActionPreference = 'Stop'; "
             # Windows Server 2016 까지는 기본값에 TLS 1.2 가 없다. 0 은 운영체제 설정을 따른다는 뜻이라 그대로 둔다
             "$p = [Net.ServicePointManager]::SecurityProtocol; if ([int]$p) { [Net.ServicePointManager]::SecurityProtocol = $p -bor [Net.SecurityProtocolType]::Tls12 }; "
@@ -108,7 +106,6 @@ def build_router(catalog: AgentCatalog, hosts: HostEnrollment, settings: ApiSett
         if include_token and "admin" not in caller.roles:
             raise HTTPException(403, "insufficient role")
         base = validate_base_url(base_url or settings.public_url or str(request.base_url))
-        insecure = False
         token = settings.ingest_tokens[0] if include_token and settings.ingest_tokens else None
         if token:  # 바꾸는 것은 없지만 비밀값이 나가므로 남긴다
             record("enrollment.token_view", "token", "SWINV_INGEST_TOKENS")
@@ -122,12 +119,12 @@ def build_router(catalog: AgentCatalog, hosts: HostEnrollment, settings: ApiSett
         commands: dict[str, str | None] = {}
         for platform, build in (("linux", linux_command), ("windows", windows_command)):
             if agents[platform]["available"]:
-                commands[platform] = build(agents[platform], base, ca, insecure)
+                commands[platform] = build(agents[platform], base, ca)
             else:
                 commands[platform] = None
                 label = "Linux" if platform == "linux" else "Windows"
                 notes.append(f"{label} 에이전트가 이 서버에 포함되어 있지 않습니다(SWINV_AGENT_DIR 의 {DOWNLOADS[platform]}·{INSTALLERS[INSTALLER_OF_NAME[platform]]} 확인).")
-        return {"base_url": base, "insecure": insecure, "token_included": False,
+        return {"base_url": base, "token_included": False,
                 "ingest_token": token, "agents": agents, "commands": commands, "notes": notes}
 
     @router.get("/v1/enrollment/hosts", dependencies=[Depends(access.read)])
