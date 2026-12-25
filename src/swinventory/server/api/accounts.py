@@ -97,10 +97,15 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None, "pending": None, "mfa": None}
 
     @router.post("/auth/logout")
-    def logout(caller: Caller = Depends(access.entering)):
+    def logout(caller: Caller = Depends(access.entering), record: Recorder = Depends(access.audited)):
+        """지금 쓰는 로그인을 끝낸다. 발급한 API 토큰이면 그 토큰을 회수하고 감사 기록에 남긴다."""
         if caller.principal:
+            ids = [caller.principal["id"]]
             with accounts.repo.auth_lock():
-                accounts.repo.revoke_tokens(accounts.at(), ids=[caller.principal["id"]])
+                if caller.kind == "api":
+                    accounts.tokens.revoke(record, ids=ids)
+                else:
+                    accounts.repo.revoke_tokens(accounts.at(), ids=ids)
         return {"ok": True}
 
     @router.post("/auth/password", dependencies=[Depends(access.changing_password)])

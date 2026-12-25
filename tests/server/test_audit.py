@@ -32,7 +32,7 @@ EXEMPT = {
     ("POST", "/v1/ingest"): "에이전트 수집. 보낸 토큰과 주소는 스냅샷에 남는다",
     ("POST", "/v1/enroll"): "수집 토큰으로만 부른다. 기록은 test_host_tokens.py 가 확인한다",
     ("POST", "/v1/auth/login"): "로그인 자체는 관리 변경이 아니다",
-    ("POST", "/v1/auth/logout"): "자기 세션 종료",
+    ("POST", "/v1/auth/logout"): "본인의 로그인을 끝내는 것은 관리 변경이 아니다. 발급한 토큰이 회수되는 경우는 아래에서 확인한다",
     ("POST", "/v1/auth/mfa/setup"): "켜기 전에는 로그인에 영향이 없다. 켠 사실은 user.mfa_enable 로 남는다",
     ("POST", "/v1/settings/ai/test"): "연결만 시험하고 저장하지 않는다",
     ("POST", "/v1/reports"): "LLM 호출이 필요해 아래에서 따로 확인한다",
@@ -320,6 +320,19 @@ def test_change_is_rolled_back_when_the_record_cannot_be_written(app, client, re
     assert client.get("/v1/settings/kernel-policy", headers=world["admin"]).json()["rules"] == []
     assert client.get(f"/v1/assets/{world['spare']['id']}", headers=world["admin"]).status_code == 200
     assert "agent" not in [t["name"] for t in listed_tokens(client)]
+
+
+def test_logging_out_with_an_issued_token_is_recorded_as_its_revocation(client, world):
+    issued = client.post("/v1/tokens", headers=world["admin"], json={"name": "backup", "role": "admin", "user_id": world["people"]["admin-b"]["id"]}).json()
+    before = _entries(client)["total"]
+    assert client.post("/v1/auth/logout", headers=bearer(issued["access_token"])).status_code == 200
+    page = _entries(client)
+    entry = page["items"][0]
+    assert page["total"] == before + 1
+    assert (entry["action"], entry["target_id"], entry["actor_name"], entry["actor_kind"]) == ("token.revoke", issued["id"], "admin-b (backup)", "api")
+    assert entry["detail"]["before"]["name"] == "backup"
+    client.post("/v1/auth/logout", headers=world["admin"])
+    assert _entries(client)["total"] == before + 1
 
 
 def test_static_and_api_tokens_are_named(client, world):

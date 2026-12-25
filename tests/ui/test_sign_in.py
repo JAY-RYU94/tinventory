@@ -182,6 +182,53 @@ def test_recovery_codes_stay_until_the_person_says_they_are_kept(strict, make_pa
     assert not any(code in page.evaluate("() => JSON.stringify([{...sessionStorage}, {...localStorage}])") for code in codes)
 
 
+def test_going_back_keeps_the_step_and_what_was_typed(strict, make_page):
+    """로그인과 그 뒤에 남은 일의 화면은 주소와 상관없이 같다. 휴대전화에서는 뒤로 가기가 손가락에 자주 걸린다."""
+    strict.invite("swiper")
+    page = make_page(token=None, width=390)
+    page.goto(strict.base + "/#/kernels")
+    for route in ("#/hosts", "#/events", "#/network"):
+        page.evaluate("(route) => { location.hash = route; }", route)
+    username = page.get_by_label("ID", exact=True)
+    username.fill("swiper")
+    page.go_back()
+    page.wait_for_url("**/#/events")
+    page.wait_for_timeout(200)
+    expect(username).to_have_value("swiper")
+    log_in(page, "swiper", TEMPORARY)
+    page.get_by_label("현재 비밀번호").fill(TEMPORARY)
+    page.go_back()
+    page.wait_for_url("**/#/hosts")
+    page.wait_for_timeout(200)
+    expect(page.get_by_label("현재 비밀번호")).to_have_value(TEMPORARY)
+    change_password(page)
+    _, codes = turn_on_mfa(page)
+    page.go_back()
+    page.wait_for_url("**/#/kernels")
+    page.wait_for_timeout(200)
+    assert page.get_by_role("list", name="복구 코드").get_by_role("listitem").all_inner_texts() == codes
+    keep_recovery_codes(page)
+    expect(heading(page, "커널 버전")).to_be_visible()
+    page.go_forward()
+    expect(heading(page, "호스트 (0)")).to_be_visible()
+
+
+def test_leaving_a_step_twice_does_not_reach_the_next_login(relaxed, make_page):
+    relaxed.invite("impatient")
+    page = make_page(token=None)
+    page.goto(relaxed.base + "/")
+    log_in(page, "impatient", TEMPORARY)
+    held = []
+    page.route("**/v1/auth/logout", held.append)
+    leave = page.get_by_role("button", name="로그아웃")
+    leave.dblclick()
+    page.wait_for_timeout(200)
+    assert len(held) == 1
+    expect(leave).to_be_disabled()
+    held.pop().continue_()
+    expect(page.get_by_label("ID", exact=True)).to_be_focused()
+
+
 def test_the_code_question_stays_until_the_id_changes(relaxed, make_page):
     page = make_page(token=None)
     page.goto(relaxed.base + "/")
