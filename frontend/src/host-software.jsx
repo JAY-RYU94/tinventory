@@ -21,7 +21,7 @@ const dependencyScopes = { runtime: "실행", development: "개발", unknown: "�
 
 const nameLink = (hostId, row, cls) => softwareLink(row.product_name || row.name, row, { cls, scope: { version: row.version, host: hostId, return: location.hash } });
 
-function softwareColumns(hostId, refresh) {
+function softwareColumns(hostId, preapprove) {
   const statusAccess = session.role === "admin" || session.role === "request";
   const canPreapprove = isAdminSession();
   return [
@@ -42,8 +42,7 @@ function softwareColumns(hostId, refresh) {
         {row.approval_until && <span className="batch-item-sub">{timeEl(row.approval_until)}까지</span>}
         {canPreapprove && row.version && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
-          onClick={({ currentTarget }) => registerPreapproval(currentTarget, {
-            onSaved: () => refresh(currentTarget), reread: () => refresh(currentTarget, () => {}) }, row)}>사전 허용</button>}
+          onClick={(event) => preapprove(event.currentTarget, row)}>사전 허용</button>}
       </> },
     { title: "요청 상태", cls: "software-request-state", sort: (row) => row.request_status,
       render: (row) => {
@@ -93,12 +92,11 @@ export function HostSoftware({
   }
   // 사전 허용이 바꾸는 것은 이 목록뿐이다. 화면을 다시 그리면 고른 항목과 정렬, 다른 칸에 쓰던 글이 사라진다.
   // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 등록하지 못한 창을 닫을 때는 그대로 둔다.
-  async function refresh(opener, onFail = reload) {
-    const name = opener.closest("tr").querySelector("a"), table = opener.closest("[role=region]");
+  async function refresh(name, table, onFail) {
     let items;
     try { ({ items } = await api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
     catch {
-      if (opener.isConnected) onFail();
+      if (table.isConnected) onFail();
       return;
     }
     const requestable = new Map(items.filter(requestableSoftware).map((row) => [tupleKey(row), row]));
@@ -108,6 +106,11 @@ export function HostSoftware({
     });
     // 누른 단추는 사라졌고, 거른 목록에서는 그 행도 사라졌을 수 있다.
     if (document.activeElement === document.body) (name.isConnected ? name : table).focus({ preventScroll: true });
+  }
+  function preapprove(opener, row) {
+    // 앞의 답이 늦게 오면 창이 열린 사이에도 단추가 사라진다. 초점이 돌아갈 곳은 누를 때 찾아 둔다.
+    const name = opener.closest("tr").querySelector("a"), table = opener.closest("[role=region]");
+    registerPreapproval(opener, { onSaved: () => refresh(name, table, reload), reread: () => refresh(name, table, () => {}) }, row);
   }
   function toggle(row, checked) {
     setSelected((previous) => {
@@ -129,7 +132,7 @@ export function HostSoftware({
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
-  const columns = summary ? softwareColumns(hostId, refresh) : [
+  const columns = summary ? softwareColumns(hostId, preapprove) : [
     { title: "패키지", sort: (row) => row.name, render: (row) => nameLink(hostId, row) },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version || "-" },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },

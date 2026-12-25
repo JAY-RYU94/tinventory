@@ -268,6 +268,32 @@ def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(office, 
     expect(allow).to_have_count(0)
 
 
+def test_a_button_that_went_away_behind_the_window_does_not_break_what_follows(office, make_page):
+    """답을 잃고 닫은 뒤 목록이 오기 전에 같은 단추를 다시 누르면, 창이 열린 사이에 그 단추가 사라진다. 이어서 창을 닫으면 오류로 멈추고 초점을 잃었다."""
+    def refused(why: str) -> None:
+        page.get_by_role("dialog").get_by_role("button", name="사전 허용 등록").click()
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text(why)
+        with page.expect_request("**/software-summary"):
+            page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+
+    page, waiting = make_page(token(office, "alice")), []
+    page.route("**/v1/software-preapprovals", lambda route: (route.fetch(), route.abort()), times=1)
+    office.install("lost3", unclassified("CorpModel"), sources=("win_registry",))
+    open_route(page, office.base, "#/hosts/lost3?section=software")
+    row = page.locator("tbody tr", has_text="CorpModel")
+    allow = row.get_by_role("button", name=re.compile("중앙 사전 허용$"))
+    page.route("**/software-summary", waiting.append)
+    allow.click()
+    refused("서버에 연결할 수 없습니다")
+    allow.click()
+    waiting.pop().continue_()                                         # 앞의 창을 닫을 때 물은 답이 이제야 왔다
+    expect(row).to_contain_text("중앙 사전 허용")
+    refused("이미 중앙 허용 목록에 등록된 소프트웨어입니다.")
+    waiting.pop().continue_()
+    expect(row.get_by_role("link", name="CorpModel")).to_be_focused()
+
+
 def test_a_classification_whose_answer_was_lost_is_finished_by_another_try(office, make_page):
     """저장은 됐고 답만 잃었다. 다시 누르면 다른 관리자가 바꿨다고 해, 창을 닫고 다시 써야 하는 줄 알았다."""
     page = make_page(token(office, "alice"))
