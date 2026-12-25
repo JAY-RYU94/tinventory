@@ -56,10 +56,11 @@ def test_declared_minimums_are_the_versions_ci_really_runs():
         assert Version(locked[canonicalize_name(requirement.name)][0]) == minimum, requirement
 
 
-def test_server_image_installs_only_locked_packages():
-    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    installs = re.findall(r"pip install [^&\n\\]+", text)
-    assert installs and all("--require-hashes" in line or ("--no-deps" in line and "--no-build-isolation" in line) for line in installs)
+def test_the_server_image_and_ci_install_only_locked_packages():
+    installs = {path.name: re.findall(r"pip install [^&\n\\]+", path.read_text(encoding="utf-8")) for path in (ROOT / "Dockerfile", *WORKFLOWS)}
+    assert installs["Dockerfile"] and len(installs) > 1
+    assert [f"{name}: {line}" for name, lines in installs.items() for line in lines
+            if "--require-hashes" not in line and not ("--no-deps" in line and "--no-build-isolation" in line)] == []
     assert all(hashes for _, hashes in _locked("build.txt").values())
 
 
