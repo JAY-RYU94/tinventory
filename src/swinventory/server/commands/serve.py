@@ -36,5 +36,11 @@ class ServeCommand(BaseCommand):
                    "proxy_headers": False, "log_level": args.log_level, "log_config": None, "access_log": False}
         if args.ssl_certfile:
             options.update(ssl_certfile=args.ssl_certfile, ssl_keyfile=args.ssl_keyfile)
-        context.run_server(app, **options)
+        try:
+            context.run_server(app, **options)
+        except OSError as exc:  # ssl.SSLError 도 OSError 다. uvicorn 은 어느 파일인지 알리지 않는다
+            if not args.ssl_certfile:
+                raise
+            raise CommandError(f"TLS 인증서({args.ssl_certfile})와 개인키({args.ssl_keyfile})를 쓸 수 없습니다: {exc}. "
+                               "경로와 PEM 형식, 두 파일이 서로 짝인지 확인하세요.") from None
         return OK
