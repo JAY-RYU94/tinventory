@@ -1,11 +1,12 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
 import { softwareLink } from "./cells";
 import {
   APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, number, PRODUCT_CATEGORIES, productLabel, requestLabel,
 } from "./labels";
 import { enc } from "./navigation";
-import { isAdmin, isAdminSession, session } from "./session";
+import { api, isAdmin, isAdminSession, session } from "./session";
 import { fmtTime, remaining, timeEl } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
@@ -20,7 +21,7 @@ const dependencyScopes = { runtime: "실행", development: "개발", unknown: "�
 
 const nameLink = (hostId, row, cls) => softwareLink(row.product_name || row.name, row, { cls, scope: { version: row.version, host: hostId, return: location.hash } });
 
-function softwareColumns(hostId, reload) {
+function softwareColumns(hostId, refresh) {
   const statusAccess = session.role === "admin" || session.role === "request";
   const canPreapprove = isAdminSession();
   return [
@@ -41,7 +42,7 @@ function softwareColumns(hostId, reload) {
         {row.approval_until && <span className="batch-item-sub">{timeEl(row.approval_until)}까지</span>}
         {canPreapprove && row.version && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
-          onClick={(event) => registerPreapproval(event.currentTarget, reload, row)}>사전 허용</button>}
+          onClick={({ currentTarget }) => registerPreapproval(currentTarget, () => refresh(currentTarget), row)}>사전 허용</button>}
       </> },
     { title: "요청 상태", cls: "software-request-state", sort: (row) => row.request_status,
       render: (row) => {
@@ -60,9 +61,10 @@ function softwareColumns(hostId, reload) {
 }
 
 export function HostSoftware({
-  summary, summaryError, fallback, hostId, host, assetNo, requester, allowed, scopeMessage, scopeUnread,
+  summary: initialSummary, summaryError, fallback, hostId, host, assetNo, requester, allowed, scopeMessage, scopeUnread,
   initialQuery, initialFilter, setLocation, reload, searchRef, assetView,
 }) {
+  const [summary, setSummary] = useState(initialSummary);
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState(initialFilter);
   const [facets, setFacets] = useState(assetView?.initial || {});
@@ -88,6 +90,23 @@ export function HostSoftware({
     setSelected(new Map());
     setLimitMessage("");
   }
+  // 사전 허용이 바꾸는 것은 이 목록뿐이다. 화면을 다시 그리면 고른 항목과 정렬, 다른 칸에 쓰던 글이 사라진다.
+  async function refresh(opener) {
+    const name = opener.closest("tr").querySelector("a"), table = opener.closest("[role=region]");
+    let items;
+    try { ({ items } = await api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
+    catch {
+      if (opener.isConnected) reload();
+      return;
+    }
+    const requestable = new Map(items.filter(requestableSoftware).map((row) => [tupleKey(row), row]));
+    flushSync(() => {
+      setSummary(items);
+      setSelected((previous) => new Map([...previous.keys()].filter((key) => requestable.has(key)).map((key) => [key, requestable.get(key)])));
+    });
+    // 누른 단추는 사라졌고, 거른 목록에서는 그 행도 사라졌을 수 있다.
+    if (document.activeElement === document.body) (name.isConnected ? name : table).focus({ preventScroll: true });
+  }
   function toggle(row, checked) {
     setSelected((previous) => {
       const next = new Map(previous);
@@ -108,7 +127,7 @@ export function HostSoftware({
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
-  const columns = summary ? softwareColumns(hostId, reload) : [
+  const columns = summary ? softwareColumns(hostId, refresh) : [
     { title: "패키지", sort: (row) => row.name, render: (row) => nameLink(hostId, row) },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version || "-" },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },
