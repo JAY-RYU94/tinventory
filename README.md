@@ -266,7 +266,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 |---|---|---|
 | 계열 | `debian`, `rhel`, `windows` | 그 계열 전체. `debian` 은 Ubuntu 를, `rhel` 은 Rocky·Alma·Oracle·Amazon·Fedora 를 포함한다 |
 | 배포판 | `ubuntu`, `centos`, `rocky`, `almalinux`, `oracle`, `fedora`, `amazon` | 그 배포판만 |
-| 버전까지 | `rhel:8`, `rhel:9`, `ubuntu:22.04`, `windows:2022` | 그 버전만. `rhel:8` 은 8.10 도 포함한다 |
+| 버전까지 | `rhel:8`, `rhel:9`, `ubuntu:22.04`, `windows:2022`, `windows:2012r2` | 그 버전만. `rhel:8` 은 8.10 도 포함한다. `windows:2012` 는 2012 R2 를 포함하지 않는다 |
 | 나머지 | `*` | 위 규칙에 걸리지 않는 모든 서버 |
 
 - 여러 규칙이 맞으면 더 자세한 것을 쓴다(버전 → 배포판 → 계열 → `*`). RHEL 8 과 9 를 함께 쓰면 `rhel:8` 에 `4.18.0-553`, `rhel:9` 에 `5.14.0-427` 처럼 나눠 적는다.
@@ -310,6 +310,13 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | Windows 7 이상과 Windows Server 의 OS | NVD 에 적힌 빌드 범위 |
 
 **RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 센다.
+
+배포판마다 공지를 읽는 법이 다르다.
+
+- **Rocky Linux·AlmaLinux 의 모듈**(`nodejs:20`, `postgresql:15` 등): 설치한 스트림의 공지로만 확정한다. 다른 스트림에서만 고친 취약점은 이 스트림에 해당하지 않는지, 지원이 끝나 고치지 않았는지 공지로는 알 수 없어 "확인 필요"로 남긴다.
+- **Ubuntu 장기 지원판**: Ubuntu Pro(ESM)의 공지까지 본다. 표준 지원이 끝난 18.04·20.04 의 취약점과 ESM 으로 고친 버전이 거기에 있다.
+- **지원이 끝난 Debian(11 이하)과 Ubuntu 중간판**: 공지가 더 나오지 않으므로, 걸린 취약점이 없는 패키지는 "확정 일치 없음"이 아니라 "평가하지 않음"이다.
+- **Debian 백포트**(`~bpo`): 버전을 옮겨 온 다음 릴리스의 공지로 판정한다.
 
 ### 판정
 
@@ -476,7 +483,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | `collect`(기본) | 한 번 수집해 보낸다. 서버에 닿지 못하면 보관하고 다음에 보낸다. `--require-delivery` 를 주면 보관만 했을 때 5 로 끝난다 |
 | `print` · `collect --json-dir <폴더>` | 서버로 보내지 않고 화면이나 파일로 낸다(토큰이 없어도 된다) |
 | `flush` | 보관한 것을 모두 보낸다 |
-| `run --interval 3600` | 계속 돌며 주기적으로 수집한다. 운영에서는 설치 스크립트가 등록하는 systemd timer 를 권장한다 |
+| `run --interval 3600` | 계속 돌며 주기적으로 수집한다(1초~7일). 운영에서는 설치 스크립트가 등록하는 systemd timer 를 권장한다 |
 | `enroll --token-stdin` | 표준 입력으로 받은 등록 토큰을 이 서버에만 쓰는 토큰으로 바꿔 표준 출력에 낸다(설치 스크립트가 쓴다) |
 
 설정은 `agent.json` < 환경변수 `SWINV_<KEY>` < 명령 옵션 순으로 뒤의 것이 이긴다.
@@ -598,7 +605,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/hosts/{id}/snapshots?limit=` | 이 서버의 수집을 언제 어느 토큰·주소로 받았는지. 관리자 |
 | PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제(신청·승인 이력은 남는다). 관리자 |
 | GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정 |
-| GET | `/v1/events?host=&type=&since=&limit=&page=&page_size=&format=csv` | 변경 이력. 요청자 가능 |
+| GET | `/v1/events?host=&type=&since=&until=&sort=&direction=&page=&page_size=&format=csv` | 변경 이력(`until` 은 그 시각 전까지). 요청자 가능 |
 
 ### 소프트웨어
 
@@ -635,7 +642,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체) / 상세와 설치된 서버. 요청자는 지정된 서버를 `host` 로 골라야 한다 |
 | GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품 찾기 |
 | PUT, POST | `/v1/vulnerabilities/matches` , `/v1/vulnerabilities/matches/revert` | 제품의 영향 판정과 근거 저장 / 사람이 고친 판정을 지우고 자동 판정으로 되돌리기. 로그인한 관리자 |
-| GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태와 진행 중인 작업 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
+| GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업, 자동 동기화 간격 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
 
 ### 네트워크·컨테이너
 
@@ -782,7 +789,7 @@ make web-lint               # 화면 소스 검사
 | `make k8s-e2e` | k3s 노드에 설치해 클러스터·파드 수집과 권한 분리 |
 | `make windows-e2e` | Windows 에이전트를 Linux 용으로 빌드해 실제 서버와 등록·전송·진단 |
 
-GitHub Actions(`.github/workflows/check.yml`)는 푸시와 PR 마다 이 시험들과 함께 선언한 최소 버전, Python 3.9 의 에이전트, 실제 Windows Server 2022·2025 의 설치부터 제거까지를 돌린다.
+GitHub Actions(`.github/workflows/check.yml`)는 푸시와 PR 마다 이 시험들과 함께 선언한 최소 버전, 배포판에 기본으로 든 Python(3.9~3.13)마다의 Linux 에이전트, 실제 Windows Server 2022·2025 의 설치부터 제거까지를 돌린다.
 
 ### 외부 의존성 올리기
 
