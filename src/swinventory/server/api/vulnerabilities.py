@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Annotated, Any, Callable, Iterator, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
@@ -177,10 +178,10 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
             raise HTTPException(404, _NOT_FOUND["vulnerability"])
         book = AssetService(repo).book()
         for match in row["matches"]:
-            for installation in (*match["installations"], *match["observed_installations"]):
+            for installation in match["observed_installations"]:
                 asset = book.host_view(installation["host_id"])
                 installation.update({key: asset[key] for key in _OWNERSHIP})
-        return {**row, "feed_status": feeds(scope)}
+        return JSONResponse({**row, "feed_status": feeds(scope)})  # 커널 취약점은 설치가 수만 줄이다
 
     @router.put("/vulnerabilities/matches", dependencies=admin)
     def set_match(body: ProductMatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):

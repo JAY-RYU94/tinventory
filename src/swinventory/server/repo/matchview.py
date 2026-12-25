@@ -18,7 +18,6 @@ def match_view(cve_id: str, product: tuple[str, str, str], rows: Sequence[Mappin
     source, name, arch = product
     feed = _feed_view(source, rows)
     manual = person is not None and person["match_source"] == "manual"
-    installations = [{**{key: row[key] for key in _HOST}, "impact_status": IMPACTS[row["rank"]]} for row in rows]
     text = person or feed
     judged = person if manual else feed
     return {
@@ -32,9 +31,7 @@ def match_view(cve_id: str, product: tuple[str, str, str], rows: Sequence[Mappin
         "updated_at": person["updated_at"] if person else feed["checked_at"],
         "revision": _revision(cve_id, product, feed, person), "feed": feed,
         "feed_differs": manual and any(row["feed_rank"] in _ANSWERS and _affected(row["feed_rank"]) != _affected(row["rank"]) for row in rows),
-        "observed_installations": installations,
-        "installations": [row for row in installations if row["impact_status"] == IMPACTS[CONFIRMED]]
-        if judged["status"] == "affected_confirmed" else installations,
+        "observed_installations": [{**{key: row[key] for key in _HOST}, "impact_status": IMPACTS[row["rank"]]} for row in rows],
     }
 
 
