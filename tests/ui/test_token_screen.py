@@ -1,0 +1,587 @@
+"""API 토큰: 상태가 다른 토큰을 알아보고, 서버가 찾고 나눠 주는 목록에서 골라 회수하고, 등록 토큰과 서버 전용 토큰을 발급한다."""
+from __future__ import annotations
+
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Iterator
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, quote, urlparse
+
+import pytest
+
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.repo.sql import SqlInventoryRepository
+from tests.ui.account_site import assert_usable, now, running_accounts
+from tests.ui.browser import choose_grid_option, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
+
+NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
+CURRENT, PREVIOUS, LOST = (f"ui-{name}-signing-key-" + "x" * 40 for name in ("current", "previous", "lost"))
+FLEET = 60          # 한 쪽(50개)을 넘긴다
+
+
+@dataclass
+class TokenSite:
+    base: str
+    installer: dict[str, str]       # 서버 셋을 등록한 등록 토큰(발급한 응답)
+
+    def issue(self, name: str, role: str = "ingest", **values) -> dict:
+        return call(self.base, "/v1/tokens", method="POST", body={"name": name, "role": role, **values})
+
+    def enroll(self, host_id: str, token: str = ING, hostname: str | None = None) -> str:
+        """등록해서 받은 그 서버의 수집 토큰. 첫 수집까지 마친다."""
+        hostname = hostname or f"{host_id}.example.com"
+        issued = call(self.base, "/v1/enroll", token, "POST", {"host_id": host_id, "hostname": hostname})["token"]
+        assert self.report(host_id, issued, hostname)
+        return issued
+
+    def report(self, host_id: str, token: str, hostname: str | None = None) -> bool:
+        """이 토큰으로 이 서버의 수집을 보낼 수 있는가."""
+        return allowed(self.base, "/v1/ingest", token, host_snapshot(host_id, hostname or f"{host_id}.example.com", now()).to_dict())
+
+    def listed(self, **query) -> list[dict]:
+        return call(self.base, "/v1/tokens?" + "&".join(f"{key}={quote(str(value))}" for key, value in query.items()))["items"]
+
+
+def allowed(base: str, path: str, token: str, body=None) -> bool:
+    try:
+        call(base, path, token, "POST" if body else "GET", body)
+        return True
+    except HTTPError as refused:
+        assert refused.code in (401, 403), refused
+        return False
+
+
+@contextmanager
+def running_tokens(root: Path) -> Iterator[TokenSite]:
+    agents = root / "agents"
+    agents.mkdir()
+
+    def server(key: str = CURRENT, days_ago: int = 0):
+        """같은 DB 를 다른 서명 키나 지난 시각으로 여는 서버."""
+        return serving(create_app(SqlInventoryRepository.from_url(f"sqlite:///{root / 'tokens.db'}"),
+                                  ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,), require_scoped_ingest=True), lambda: now() - timedelta(days=days_ago),
+                                  env={"SWINV_JWT_SECRET": key, "SWINV_JWT_SECRET_PREVIOUS": PREVIOUS}, agent_dir=agents))
+
+    with server(days_ago=26) as base:
+        TokenSite(base, {}).issue("DB 서버", host_id="db-01", expires_hours=720)
+    with server(days_ago=10) as base:
+        TokenSite(base, {}).issue("옛 서버", host_id="old-01", expires_hours=24)
+    with server(LOST) as base:
+        TokenSite(base, {}).issue("키를 잃은 서버", host_id="lost-01")
+    with server(PREVIOUS) as base:
+        TokenSite(base, {}).issue("키를 바꾸기 전 서버", host_id="before-01")
+    with server() as base:
+        site = TokenSite(base, {})
+        site.installer = site.issue("10월 설치", expires_hours=24)
+        for number in (1, 2, 3):
+            site.enroll(f"web-0{number}", site.installer["access_token"])
+        site.enroll("env-01")
+        yield site
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with running_tokens(tmp_path_factory.mktemp("tokens")) as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def fleet(tmp_path_factory):
+    """한 쪽에 다 들어가지 않는 수의 토큰만 있는 서버."""
+    with running_accounts(tmp_path_factory.mktemp("fleet")) as accounts:
+        running = TokenSite(accounts.base, {})
+        for number in range(FLEET):
+            running.issue(f"수집 {number:02d}", host_id=f"node-{number:02d}")
+        yield running
+
+
+def row_of(page, name: str):
+    return page.locator("tbody tr").filter(has=page.get_by_text(name, exact=True))
+
+
+def dialog(page):
+    return page.get_by_role("dialog")
+
+
+def feedback(page):
+    return page.locator(".feedback")
+
+
+def pick(page, name: str) -> None:
+    page.get_by_role("checkbox", name=f"{name} 선택", exact=True).check()
+
+
+# --- 목록 ---
+
+def test_each_row_says_whose_token_it_is_and_whether_it_works(server, make_page):
+    viewer = sign_in(server.base, "leaving", "read")
+    owner = call(server.base, "/v1/auth/me", viewer)["user_id"]
+    server.issue("연동 도구", "read", user_id=owner, expires_hours=720)
+    server.issue("한 번도 안 쓴 서버", host_id="never-01")
+    page = make_page()
+    open_route(page, server.base, "#/tokens")
+    enrolled = row_of(page, "web-01.example.com (자동 등록)")
+    for words in ("등록으로 받음", "만료 없음", "web-01.example.com", "방금 전", "유효"):
+        expect(enrolled).to_contain_text(words)
+    expect(enrolled.get_by_role("link", name="web-01.example.com", exact=True)).to_have_attribute("href", "#/hosts/web-01")
+    installer = row_of(page, "10월 설치")
+    expect(installer).to_contain_text("등록 토큰")
+    expect(installer).to_contain_text("여러 서버")
+    expect(row_of(page, "DB 서버")).to_contain_text("곧 만료")
+    expect(row_of(page, "옛 서버").get_by_text("만료", exact=True)).to_be_visible()
+    expect(row_of(page, "키를 잃은 서버")).to_contain_text("키 변경으로 무효")
+    never = row_of(page, "한 번도 안 쓴 서버")
+    for words in ("never-01", "수집 기록 없음", "사용한 적 없음"):
+        expect(never).to_contain_text(words)
+    expect(row_of(page, "키를 바꾸기 전 서버")).to_contain_text("이전 키")
+    expect(page.locator(".notice")).to_contain_text("이전 서명 키")
+    expect(page.locator(".notice")).to_contain_text("SWINV_JWT_SECRET_PREVIOUS")
+    personal = row_of(page, "연동 도구")
+    expect(personal).to_contain_text("leaving")
+    expect(personal).to_contain_text("조회")
+    call(server.base, f"/v1/users/{owner}", method="PATCH", body={"active": False})
+    page.reload()
+    expect(personal).to_contain_text("계정 변경으로 무효")
+    assert page.problems == []
+
+
+def test_a_token_that_cannot_be_used_explains_what_to_do(server, make_page):
+    """요청자 토큰과 화면이 모르는 상태. 지금은 발급되지 않으므로 응답을 바꿔 끼운다."""
+    def answer(route):
+        reply = route.fetch()
+        body = reply.json()
+        body["items"] = body["items"][:2]
+        body["items"][0] |= {"name": "예전 토큰", "role": "request", "username": "asker", "status": "유효", "notice": "회수하고 로그인해서 신청하세요."}
+        body["items"][1] |= {"name": "내일 생길 상태", "role": "auditor", "status": "잠시 멈춤", "alert": "paused"}
+        route.fulfill(response=reply, json=body)
+    page = make_page()
+    page.route("**/v1/tokens?*", answer)
+    open_route(page, server.base, "#/tokens")
+    expect(row_of(page, "예전 토큰")).to_contain_text("회수하고 로그인해서 신청하세요.")
+    unknown = row_of(page, "내일 생길 상태")
+    expect(unknown).to_contain_text("알 수 없음(잠시 멈춤)")
+    expect(unknown).to_contain_text("알 수 없음(auditor)")
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("alert, option, name, advice", [
+    ("expiring", "7일 안에 만료", "DB 서버", "만료 없는"),
+    ("expired", "만료 뒤 회수하지 않음", "옛 서버", "회수하면 이 목록에서 빠집니다"),
+    ("key_changed", "키 변경으로 무효", "키를 잃은 서버", "SWINV_JWT_SECRET_PREVIOUS"),
+])
+def test_tokens_that_need_attention_come_with_advice(server, make_page, alert, option, name, advice):
+    page = make_page(width=390)
+    open_route(page, server.base, f"#/tokens?alert={alert}")
+    expect(row_of(page, name)).to_be_visible()
+    expect(row_of(page, "10월 설치")).to_have_count(0)
+    expect(grid_trigger(page, "살펴볼 토큰", option)).to_be_visible()
+    expect(page.locator(".notice")).to_contain_text(advice)
+    assert_usable(page)
+    choose_grid_option(page, "살펴볼 토큰", "모두")
+    expect(row_of(page, "10월 설치")).to_be_visible()
+    assert hash_query(page) == {}
+
+
+def test_the_server_searches_sorts_and_pages(fleet, make_page):
+    page = make_page()
+    asked = []
+    page.on("request", lambda request: asked.append(parse_qs(urlparse(request.url).query)) if urlparse(request.url).path == "/v1/tokens" else None)
+    open_route(page, fleet.base, "#/tokens")
+    names = page.locator("tbody .token-name > div:first-child")
+    expect(names).to_have_count(50)
+    assert names.first.inner_text() == f"수집 {FLEET - 1:02d}"                      # 나중에 발급한 것이 먼저
+    expect(page.locator(".grid-toolbar-count")).to_have_text(f"{FLEET}개")
+    first = names.all_inner_texts()
+    page.get_by_role("button", name="다음").click()
+    expect(names).to_have_count(FLEET - 50)
+    assert sorted(first + names.all_inner_texts()) == [f"수집 {number:02d}" for number in range(FLEET)]
+    assert hash_query(page) == {"page": ["2"]}
+    page.reload()
+    settle(page)
+    expect(names).to_have_count(FLEET - 50)
+
+    page.get_by_role("button", name="이름 정렬").click()
+    expect(names.first).to_have_text("수집 00")
+    assert hash_query(page) == {"sort": ["name"], "direction": ["asc"]}             # 정렬을 바꾸면 첫 쪽부터 본다
+    page.get_by_label("토큰 검색", exact=True).fill("node-07")
+    expect(names).to_have_text(["수집 07"])
+    assert hash_query(page) == {"q": ["node-07"], "sort": ["name"], "direction": ["asc"]}
+    assert asked[-1] == {"q": ["node-07"], "sort": ["name"], "direction": ["asc"], "page": ["1"], "page_size": ["50"]}
+    page.get_by_label("토큰 검색", exact=True).fill("없는 토큰")
+    expect(page.locator("#app .empty")).to_have_text("조건에 맞는 API 토큰이 없습니다.")
+    assert page.problems == []
+
+
+def test_filters_stay_after_a_revocation_and_a_reload(server, make_page):
+    server.issue("거른 토큰", host_id="filter-01")
+    page = make_page()
+    open_route(page, server.base, "#/tokens")
+    page.get_by_label("토큰 검색", exact=True).fill("거른 토큰")
+    choose_grid_option(page, "토큰 상태", "유효")
+    choose_grid_option(page, "토큰 권한", "수집 전용")
+    row = row_of(page, "거른 토큰")
+    row.get_by_role("button", name="회수", exact=True).click()
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(dialog(page)).to_have_count(0)
+    expect(row).to_have_count(0)
+    assert hash_query(page) == {"q": ["거른 토큰"], "status": ["유효"], "role": ["ingest"]}
+    page.reload()
+    expect(page.get_by_label("토큰 검색", exact=True)).to_have_value("거른 토큰")
+    expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
+    choose_grid_option(page, "토큰 상태", "모든 상태")
+    expect(row).to_contain_text("회수됨")
+    expect(row.get_by_role("button", name="회수", exact=True)).to_have_count(0)
+
+
+def test_a_search_that_fails_can_be_tried_again(server, make_page):
+    page = make_page()
+    open_route(page, server.base, "#/tokens")
+    page.route("**/v1/tokens?*", lambda route: route.abort())
+    page.get_by_label("토큰 검색", exact=True).fill("db-01")
+    alert = page.locator("#app .error")
+    expect(alert).to_contain_text(NET_DOWN)
+    page.unroute("**/v1/tokens?*")
+    alert.get_by_role("button", name="다시 시도").click()
+    expect(row_of(page, "DB 서버")).to_be_visible()
+    expect(page.get_by_label("토큰 검색", exact=True)).to_have_value("db-01")
+
+
+# --- 회수 ---
+
+def test_revoking_the_token_of_a_server_tells_what_happens_to_it(server, make_page):
+    """서버 화면에서 넘어온 주소로 그 서버의 토큰만 본다."""
+    token = server.enroll("shop-01")
+    page = make_page(width=390)
+    open_route(page, server.base, "#/tokens?host_id=shop-01")
+    expect(page.locator("tbody tr")).to_have_count(1)
+    expect(page.locator(".chip")).to_contain_text("shop-01")
+    revoke = row_of(page, "shop-01.example.com (자동 등록)").get_by_role("button", name="회수", exact=True)
+    revoke.click()
+    expect(dialog(page)).to_contain_text("shop-01.example.com")
+    expect(dialog(page)).to_contain_text("다시 등록할 때까지 수집 결과를 보내지 못합니다.")
+    expect(dialog(page).get_by_role("link", name="서버 등록")).to_have_attribute("href", "#/enroll")
+    assert_usable(page)
+    dialog(page).get_by_role("button", name="취소").click()
+    expect(revoke).to_be_focused()
+    assert server.report("shop-01", token)
+    revoke.click()
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_contain_text("토큰 1개를 회수했습니다.")
+    expect(row_of(page, "shop-01.example.com (자동 등록)")).to_contain_text("회수됨")
+    assert not server.report("shop-01", token)
+    assert server.enroll("shop-01")
+    page.get_by_role("button", name="서버 shop-01 필터 해제").click()
+    expect(row_of(page, "10월 설치")).to_be_visible()
+    assert hash_query(page) == {} and page.problems == []
+
+
+def test_chosen_tokens_are_revoked_together_across_pages(fleet, make_page):
+    chosen = ["수집 58", "수집 57", "수집 03"]
+    page = make_page()
+    open_route(page, fleet.base, "#/tokens")
+    toolbar = page.get_by_role("group", name="고른 토큰")
+    expect(toolbar.get_by_role("button", name="고른 토큰 회수")).to_be_disabled()
+    for name in chosen[:2]:
+        pick(page, name)
+    page.get_by_role("button", name="다음").click()
+    pick(page, chosen[2])
+    expect(toolbar.get_by_role("status")).to_have_text("3개를 골랐습니다. 이 가운데 2개는 이 쪽에 없습니다.")
+    toolbar.get_by_role("button", name="고른 토큰 회수").click()
+    for name in chosen:
+        expect(dialog(page)).to_contain_text(name)
+    expect(dialog(page)).to_contain_text("3대")
+    already = fleet.listed(q=chosen[0])[0]["id"]
+    call(fleet.base, "/v1/tokens/revoke", method="POST", body={"ids": [already]})     # 그 사이 다른 관리자가 회수했다
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_have_text(re.compile("^토큰 2개를 회수했습니다. 나머지 1개는 이미 회수된 토큰입니다."))
+    expect(toolbar.get_by_role("status")).to_have_text("고른 토큰이 없습니다.")
+    expect(row_of(page, chosen[2])).to_contain_text("회수됨")
+    assert {row["status"] for name in chosen for row in fleet.listed(q=name)} == {"회수됨"}
+    expect(page.get_by_role("checkbox", name=f"{chosen[2]} 선택", exact=True)).to_have_count(0)
+
+
+def test_everything_on_the_page_can_be_picked_and_dropped(fleet, make_page):
+    page = make_page(width=390)
+    open_route(page, fleet.base, "#/tokens?q=" + quote("수집 1"))
+    toolbar = page.get_by_role("group", name="고른 토큰")
+    toolbar.get_by_role("button", name="이 쪽 모두 고르기").click()
+    expect(toolbar.get_by_role("status")).to_have_text("10개를 골랐습니다.")
+    expect(page.locator("tbody input:checked")).to_have_count(10)
+    page.get_by_role("checkbox", name="수집 12 선택", exact=True).uncheck()
+    toolbar.get_by_role("button", name="고른 토큰 회수").click()
+    expect(dialog(page)).to_contain_text("외 4개")
+    assert_usable(page)
+    page.keyboard.press("Escape")
+    toolbar.get_by_role("button", name="고르기 취소").click()
+    expect(page.locator("tbody input:checked")).to_have_count(0)
+    assert {row["status"] for row in fleet.listed(q="수집 1")} == {"유효"}
+
+
+def test_a_leaked_enrollment_token_is_revoked_with_the_servers_it_enrolled(server, make_page):
+    leaked = server.issue("샌 등록 토큰", expires_hours=24)
+    tokens = {host: server.enroll(host, leaked["access_token"]) for host in ("leak-01", "leak-02")}
+    page = make_page(width=390)
+    open_route(page, server.base, "#/tokens?q=" + quote("샌 등록 토큰"))
+    row = row_of(page, "샌 등록 토큰")
+    revoke = row.get_by_role("button", name="회수", exact=True)
+    revoke.click()
+    expect(dialog(page)).to_contain_text("이미 등록한 서버는 계속 보고합니다.")
+    together = dialog(page).get_by_label("이 토큰으로 등록한 서버 2대의 토큰도 함께 회수")
+    expect(together).not_to_be_checked()
+    together.check()
+    expect(dialog(page)).to_contain_text("다시 등록할 때까지 수집 결과를 보내지 못합니다.")
+    assert_usable(page)
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_contain_text("토큰 3개를 회수했습니다.")
+    expect(row).to_contain_text("회수됨")
+    assert not any(server.report(host, token) for host, token in tokens.items())
+    assert not allowed(server.base, "/v1/enroll", leaked["access_token"], {"host_id": "leak-03", "hostname": "leak-03"})
+
+
+def test_only_the_enrollment_token_is_revoked_unless_asked(server, make_page):
+    kept = server.issue("끝난 설치", expires_hours=24)
+    token = server.enroll("kept-01", kept["access_token"])
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=" + quote("끝난 설치"))
+    row_of(page, "끝난 설치").get_by_role("button", name="회수", exact=True).click()
+    expect(dialog(page).get_by_label("이 토큰으로 등록한 서버 1대의 토큰도 함께 회수")).to_be_visible()
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_contain_text("토큰 1개를 회수했습니다.")
+    assert server.report("kept-01", token)
+    assert not allowed(server.base, "/v1/enroll", kept["access_token"], {"host_id": "kept-02", "hostname": "kept-02"})
+
+
+def test_servers_enrolled_with_the_configured_token_can_be_found_and_revoked(server, make_page):
+    """설정에 적은 등록 토큰은 목록에 없다. 그 토큰으로 등록한 서버에서 찾아간다."""
+    token = server.enroll("env-02")
+    enrolled = server.listed(enrolled_with="env", page_size=200)
+    working = [row for row in enrolled if row["status"] == "유효"]
+    assert len(working) >= 2
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=env-02")
+    row_of(page, "env-02.example.com (자동 등록)").get_by_role("link", name="등록으로 받음").click()
+    expect(row_of(page, "env-01.example.com (자동 등록)")).to_be_visible()
+    expect(page.locator("tbody tr")).to_have_count(len(enrolled))
+    assert hash_query(page) == {"enrolled_with": ["env"]}
+    notice = page.locator(".notice")
+    expect(notice).to_contain_text("SWINV_INGEST_TOKENS")
+    notice.get_by_role("button", name="모두 회수").click()
+    expect(dialog(page)).to_contain_text(f"서버 {len(working)}대")
+    expect(dialog(page)).to_contain_text("설정에 적은 토큰은 그대로입니다.")
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(feedback(page)).to_contain_text(f"토큰 {len(working)}개를 회수했습니다.")
+    assert not server.report("env-02", token)
+
+
+def test_servers_enrolled_with_an_issued_token_lead_back_to_it(server, make_page):
+    page = make_page()
+    open_route(page, server.base, f"#/tokens?enrolled_with={server.installer['id']}")
+    expect(page.locator("tbody tr")).to_have_count(3)
+    page.locator(".notice").get_by_role("link", name="등록 토큰 보기").click()
+    expect(row_of(page, "10월 설치")).to_be_visible()
+    expect(page.locator("tbody tr")).to_have_count(1)
+
+
+@pytest.mark.parametrize("refuse, words", [
+    (lambda route: route.fulfill(status=503, json={"detail": "지금은 회수할 수 없습니다. 잠시 뒤 다시 시도하세요."}), "잠시 뒤 다시 시도하세요."),
+    (lambda route: route.abort(), NET_DOWN),
+], ids=["unavailable", "unreachable"])
+def test_a_failed_revocation_can_be_tried_again(server, make_page, request, refuse, words):
+    name = f"다시 회수 {request.node.callspec.id}"
+    server.issue(name, host_id=f"retry-{request.node.callspec.id}")
+    page = make_page()
+    open_route(page, server.base, "#/tokens?q=" + quote(name))
+    page.route("**/v1/tokens/revoke", refuse)
+    row_of(page, name).get_by_role("button", name="회수", exact=True).click()
+    revoke = dialog(page).get_by_role("button", name="회수", exact=True)
+    revoke.click()
+    expect(dialog(page).get_by_role("alert")).to_contain_text(words)
+    expect(revoke).to_be_enabled()
+    page.unroute("**/v1/tokens/revoke")
+    revoke.click()
+    expect(row_of(page, name)).to_contain_text("회수됨")
+
+
+# --- 발급 ---
+
+def issue_dialog(page, base: str, route: str = "#/tokens"):
+    open_route(page, base, route)
+    page.get_by_role("button", name="API 토큰 발급").click()
+    return dialog(page)
+
+
+def issued(page) -> str:
+    """창에 한 번 보이는 새 토큰."""
+    expect(dialog(page)).to_contain_text("토큰은 지금만 볼 수 있습니다.")
+    return dialog(page).get_by_label("발급한 토큰").input_value()
+
+
+@pytest.mark.parametrize("width, scheme", [(1360, "light"), (390, "dark")])
+def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, width, scheme):
+    host = f"new-{width}"
+    page = make_page(width=width, scheme=scheme)
+    form = issue_dialog(page, server.base)
+    form.get_by_label("토큰 이름").fill(f"12월 설치 {width}")
+    form.get_by_label("발급 권한").select_option("ingest")
+    expect(form.get_by_label("토큰 사용자")).to_have_count(0)
+    expect(form).to_contain_text("비우면 여러 서버를 등록하는 등록 토큰이 됩니다.")
+    expect(form).to_contain_text("이 토큰으로 수집 정보를 보내지는 않습니다.")
+    expires = form.get_by_label("만료 기간")
+    expect(expires.locator("option")).to_have_text(["1일", "7일", "30일", "직접 입력"])
+    expect(expires).to_have_value("24")
+    assert_usable(page)
+    form.get_by_role("button", name="토큰 발급").click()
+    token = issued(page)
+    expect(form.get_by_role("button", name="토큰 복사")).to_be_focused()
+    expect(form.get_by_role("link", name="서버 등록")).to_have_attribute("href", "#/enroll")
+    assert_usable(page)
+    assert not server.report(host, token), "등록 토큰으로는 수집을 보낼 수 없다"
+    assert server.enroll(host, token)
+    form.get_by_role("button", name="닫기").click()
+    row = row_of(page, f"12월 설치 {width}")
+    expect(row).to_contain_text("등록 토큰")
+    assert token not in page.content() and token not in str(page.evaluate("() => ({...sessionStorage, ...localStorage})"))
+    assert page.problems == []
+
+
+def test_a_token_for_one_host_does_not_expire_unless_asked(server, make_page):
+    page = make_page()
+    form = issue_dialog(page, server.base)
+    form.get_by_label("토큰 이름").fill("전용 토큰")
+    form.get_by_label("발급 권한").select_option("ingest")
+    form.get_by_label("호스트 ID").fill("fixed-01")
+    expires = form.get_by_label("만료 기간")
+    expect(expires.locator("option")).to_have_text(["만료 없음", "1일", "7일", "30일", "직접 입력"])
+    expect(expires).to_have_value("")
+    expect(form).to_contain_text("이 호스트의 수집 정보만 보낼 수 있습니다.")
+    form.get_by_role("button", name="토큰 발급").click()
+    token = issued(page)
+    assert server.report("fixed-01", token) and not server.report("fixed-02", token)
+    form.get_by_role("button", name="닫기").click()
+    row = row_of(page, "전용 토큰")
+    expect(row).to_contain_text("fixed-01")
+    expect(row).to_contain_text("만료 없음")
+    assert server.listed(q="전용 토큰")[0]["expires_at"] is None
+
+    page.get_by_role("button", name="API 토큰 발급").click()
+    form.get_by_label("토큰 이름").fill("이틀짜리")
+    form.get_by_label("발급 권한").select_option("ingest")
+    form.get_by_label("호스트 ID").fill("fixed-02")
+    expires.select_option("custom")
+    form.get_by_label("유효 시간(시간)").fill("48")
+    form.get_by_role("button", name="토큰 발급").click()
+    issued(page)
+    listed = server.listed(q="이틀짜리")[0]
+    assert abs(listed["expires_at"] - now().timestamp() - 48 * 3600) < 60
+
+
+def test_an_api_token_stays_within_what_its_user_may_do(server, make_page):
+    accounts = {name: sign_in(server.base, name, role) for name, role in (("api-admin", "admin"), ("api-reader", "read"), ("api-asker", "request"))}
+    ids = {name: call(server.base, "/v1/auth/me", token)["user_id"] for name, token in accounts.items()}
+    page = make_page()
+    form = issue_dialog(page, server.base)
+    name = '<img src=x onerror=alert(1)> "따옴표"'
+    form.get_by_label("토큰 이름").fill(name)
+    owner = form.get_by_label("토큰 사용자")
+    offered = owner.locator("option").all_inner_texts()
+    assert {"api-admin", "api-reader"} <= set(offered) and "api-asker" not in offered
+    role = form.get_by_label("발급 권한")
+    owner.select_option(ids["api-reader"])
+    expect(role.locator("option[value=admin]")).to_be_disabled()
+    owner.select_option(ids["api-admin"])
+    role.select_option("admin")
+    expect(form).to_contain_text("계정을 바꾸는 일은 이 토큰으로 할 수 없습니다.")
+    owner.select_option(ids["api-reader"])
+    expect(role).to_have_value("read")
+    form.get_by_role("button", name="토큰 발급").click()
+    token = issued(page)
+    assert allowed(server.base, "/v1/hosts", token)
+    form.get_by_role("button", name="닫기").click()
+    row_of(page, name).get_by_role("button", name="회수", exact=True).click()
+    expect(dialog(page)).to_contain_text("이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.")
+    dialog(page).get_by_role("button", name="회수", exact=True).click()
+    expect(row_of(page, name)).to_contain_text("회수됨")
+    assert not allowed(server.base, "/v1/hosts", token)
+    assert page.locator("#app img").count() == 0 and page.problems == []
+
+
+def test_an_admin_api_token_issues_only_collection_tokens(server, make_page):
+    owner = call(server.base, "/v1/auth/me", sign_in(server.base, "robot-owner", "admin"))["user_id"]
+    page = make_page(token=server.issue("자동화", "admin", user_id=owner, expires_hours=1)["access_token"])
+    form = issue_dialog(page, server.base)
+    role = form.get_by_label("발급 권한")
+    expect(role).to_have_value("ingest")
+    for value in ("read", "admin"):
+        expect(role.locator(f"option[value={value}]")).to_be_disabled()
+    expect(form).to_contain_text("API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요.")
+    form.get_by_label("토큰 이름").fill("자동화가 만든 등록 토큰")
+    form.get_by_role("button", name="토큰 발급").click()
+    assert issued(page)
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("refuse, words", [
+    (lambda route: route.fulfill(status=422, json={"detail": "토큰 이름에 제어문자를 넣을 수 없습니다."}), "제어문자를 넣을 수 없습니다."),
+    (lambda route: route.fulfill(status=503, json={"detail": "지금은 저장할 수 없습니다. 잠시 뒤 다시 시도하세요."}), "잠시 뒤 다시 시도하세요."),
+    (lambda route: route.abort(), NET_DOWN),
+], ids=["invalid", "unavailable", "unreachable"])
+def test_a_refused_issue_keeps_what_was_typed(server, make_page, request, refuse, words):
+    page = make_page()
+    form = issue_dialog(page, server.base)
+    form.get_by_label("토큰 이름").fill("다시 발급")
+    form.get_by_label("발급 권한").select_option("ingest")
+    form.get_by_label("호스트 ID").fill(f"again-{request.node.callspec.id}")
+    page.route("**/v1/tokens", lambda route: refuse(route) if route.request.method == "POST" else route.fallback())
+    form.get_by_role("button", name="토큰 발급").click()
+    expect(form.get_by_role("alert")).to_contain_text(words)
+    expect(form.get_by_label("토큰 이름")).to_have_value("다시 발급")
+    page.unroute("**/v1/tokens")
+    form.get_by_role("button", name="토큰 발급").click()
+    assert issued(page)
+
+
+def test_an_unfinished_token_survives_a_visit_elsewhere(server, make_page):
+    page = make_page()
+    form = issue_dialog(page, server.base)
+    form.get_by_label("토큰 이름").fill("쓰다 만 토큰")
+    form.get_by_label("발급 권한").select_option("ingest")
+    form.get_by_label("호스트 ID").fill("draft-01")
+    page.evaluate("() => { location.hash = '#/users'; }")
+    expect(page.get_by_role("heading", name="사용자 관리", exact=True)).to_be_visible()
+    page.evaluate("() => { location.hash = '#/tokens'; }")
+    page.get_by_role("button", name="API 토큰 발급").click()
+    expect(form.get_by_label("토큰 이름")).to_have_value("쓰다 만 토큰")
+    expect(form.get_by_label("호스트 ID")).to_have_value("draft-01")
+    form.get_by_role("button", name="취소").click()
+    page.get_by_role("button", name="API 토큰 발급").click()
+    expect(form.get_by_label("토큰 이름")).to_have_value("")
+
+
+# --- 뜻밖의 값과 좁은 화면 ---
+
+@pytest.mark.parametrize("width, scheme", [(1360, "dark"), (390, "light")])
+def test_hostile_and_long_names_stay_inside_the_table(server, make_page, width, scheme):
+    host = f"<b>x</b>'\"-{width}"
+    long_name = f"{width}" + "긴" * 90
+    server.enroll(f"odd-{width}", hostname=host)
+    server.issue(long_name, host_id="h" * 100 + str(width))
+    page = make_page(width=width, scheme=scheme)
+    open_route(page, server.base, "#/tokens")
+    expect(page.get_by_role("link", name=host, exact=True)).to_be_visible()
+    assert page.locator("#app tbody b").count() == 0
+    assert spilled_cells(page) == []
+    assert_usable(page)
+    row_of(page, long_name).get_by_role("button", name="회수", exact=True).click()
+    assert_usable(page)
+    assert page.problems == []
+
+
+def test_the_screen_is_for_admins(server, make_page):
+    page = make_page(token=RD)
+    open_route(page, server.base, "#/tokens")
+    expect(page.locator("#app")).to_contain_text("관리자 권한으로 로그인해야 합니다")
+    assert page.problems == []

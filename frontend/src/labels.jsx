@@ -39,6 +39,11 @@ export const IMPACT_STATUS = {
   no_observed_match: ["확정 일치 없음", "neutral"], not_assessed: ["미평가", ""],
   not_affected: ["영향 없음 판정", "ok"],
 };
+// 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).
+export const TOKEN_STATUS = {
+  "유효": ["유효", "ok"], "회수됨": ["회수됨", ""], "만료": ["만료", "warn"], "계정 변경으로 무효": ["계정 변경으로 무효", "warn"], "키 변경으로 무효": ["키 변경으로 무효", "err"],
+};
+export const TOKEN_ALERT = { expiring: ["7일 안에 만료"], expired: ["만료 뒤 회수하지 않음"], key_changed: ["키 변경으로 무효"] };
 
 // 표에 없는 값은 모른다고 적는다.
 const entryOf = (labels, value) => (Object.hasOwn(labels, value) ? labels[value] : [value ? `알 수 없음(${value})` : "알 수 없음", ""]);
@@ -65,6 +70,7 @@ export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0]
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
+export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => value ? entryOf(REQUEST_STATUS, value)[0] : "요청 없음";
 export const approvalLabel = (value) => entryOf(APPROVAL_STATUS, value)[0];

@@ -1978,86 +1978,6 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         call(site.base, path, method="PUT", body={"rules": original, "expected_revision": saved["revision"]})
 
 
-def test_admin_issues_host_scoped_ingest_token(site, make_page):
-    page = make_page()
-    open_route(page, site.base, "#/tokens")
-    page.get_by_role("button", name="API 토큰 발급", exact=True).click()
-    page.get_by_label("토큰 이름").fill("에이전트 검증")
-    page.get_by_label("발급 권한").select_option("ingest")
-    page.get_by_label("호스트 ID").fill("ui-scoped-agent")
-    page.get_by_role("button", name="JWT 발급", exact=True).click()
-    expect(page.get_by_label("발급된 JWT")).to_be_visible()
-    page.get_by_role("button", name="닫기", exact=True).click()
-    row = page.get_by_role("row").filter(has_text="에이전트 검증")
-    expect(row.get_by_role("cell", name="ui-scoped-agent", exact=True)).to_be_visible()
-
-
-@pytest.mark.parametrize('width',[390,1360])
-def test_admin_assigns_permissions_and_issues_and_revokes_jwt(site,make_page,width):
-    username=f'ui-managed-{width}'
-    password='ui-river-lamp-1234'
-    page=make_page(width=width)
-    open_route(page,site.base,'#/users')
-    page.get_by_role('button',name='사용자 추가',exact=True).click()
-    page.get_by_label('새 사용자 ID',exact=True).fill(username)
-    page.get_by_label('임시 비밀번호',exact=True).fill(password)
-    page.get_by_role('button',name='사용자 생성',exact=True).click()
-    page.get_by_role('button',name='닫기',exact=True).click()
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name=username,exact=True)).first
-    expect(row).to_be_visible()
-    row.get_by_role('button',name='권한·계정 변경').click()
-    page.get_by_label('사용자 권한',exact=True).select_option('admin')
-    page.get_by_role('button',name='변경 적용',exact=True).click()
-    expect(row.get_by_role('cell',name='관리자',exact=True)).to_be_visible()
-    user=next(u for u in call(site.base,'/v1/users') if u['username']==username)
-    open_route(page,site.base,'#/tokens')
-    page.get_by_role('button',name='API 토큰 발급',exact=True).click()
-    name='<img src=x onerror=alert(1)> '+str(width)
-    page.get_by_label('토큰 이름',exact=True).fill(name)
-    page.get_by_label('토큰 사용자',exact=True).select_option(user['id'])
-    page.get_by_label('만료 기간',exact=True).select_option('custom')
-    page.get_by_label('유효 시간(시간)',exact=True).fill('1')
-    page.get_by_role('button',name='JWT 발급',exact=True).click()
-    jwt_box=page.get_by_label('발급된 JWT',exact=True)
-    expect(jwt_box).to_be_visible()
-    token=jwt_box.input_value()
-    assert token.count('.')==2
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+token}).status==200
-    page.get_by_role('button',name='닫기',exact=True).click()
-    token_row=page.locator('tr').filter(has=page.get_by_role('cell',name=name,exact=True)).first
-    expect(token_row).to_be_visible()
-    token_row.get_by_role('button',name='회수',exact=True).click()
-    page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True).click()
-    expect(token_row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+token}).status==401
-    assert page.locator('#app img').count()==0
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    page.reload()
-    expect(page.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
-    expect(page.get_by_label('발급된 JWT',exact=True)).to_have_count(0)
-    assert token not in page.locator('#app').inner_text()
-    assert page.problems==[]
-
-
-def test_jwt_revocation_failure_can_be_retried(site,make_page):
-    created=call(site.base,'/v1/tokens',method='POST',body={'name':'ui-retry','role':'ingest','expires_hours':1})
-    page=make_page()
-    open_route(page,site.base,'#/tokens')
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ui-retry',exact=True)).first
-    button=row.get_by_role('button',name='회수',exact=True)
-    pattern='**/v1/tokens/'+created['id']
-    page.route(pattern,lambda route:route.fulfill(status=503,json={'detail':'일시적 실패'}))
-    button.click()
-    retry=page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True)
-    retry.click()
-    expect(page.get_by_role('alert').filter(has_text='일시적 실패')).to_be_visible()
-    expect(retry).to_be_enabled()
-    page.unroute(pattern)
-    retry.click()
-    expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-    assert not any(p.startswith('pageerror:') for p in page.problems)
-
-
 def test_console_navigation_groups_and_mobile_menu(site,make_page):
     desktop=make_page(width=1024)
     open_route(desktop,site.base,'#/overview',expand_inventory=False)
@@ -2127,31 +2047,6 @@ def test_overview_collection_counts_match_the_host_lists_they_open(site, make_pa
         expect(page.get_by_role("heading", name=f"호스트 ({count})", exact=True)).to_be_visible()
 
 
-def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site,make_page):
-    call(site.base,'/v1/tokens',method='POST',body={'name':'ux-protected','role':'ingest','expires_hours':1})
-    page=make_page();open_route(page,site.base,'#/tokens')
-    requests=[];page.on('request',lambda r:requests.append(r.method+' '+urlparse(r.url).path))
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ux-protected',exact=True))
-    row.get_by_role('button',name='회수',exact=True).click()
-    dialog=page.get_by_role('dialog')
-    expect(dialog).to_contain_text('ux-protected')
-    expect(dialog).to_contain_text('수집')
-    assert not any(r.startswith('DELETE ') for r in requests)
-    dialog.get_by_role('button',name='취소',exact=True).click()
-    assert not any(r.startswith('DELETE ') for r in requests)
-    row.get_by_role('button',name='회수',exact=True).click()
-    dialog.get_by_role('button',name='토큰 회수',exact=True).click()
-    expect(dialog).to_have_count(0)
-    expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-    page.get_by_role('button',name='API 토큰 발급',exact=True).click()
-    dialog=page.get_by_role('dialog');dialog.get_by_label('토큰 이름',exact=True).fill('unfinished-token')
-    page.goto(page.url.split('#')[0]+'#/users')
-    expect(page.get_by_role('heading',name='사용자 관리',exact=True)).to_be_visible()
-    page.goto(page.url.split('#')[0]+'#/tokens')
-    page.get_by_role('button',name='API 토큰 발급',exact=True).click()
-    expect(page.get_by_role('dialog').get_by_label('토큰 이름',exact=True)).to_have_value('unfinished-token')
-
-
 def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/users")
@@ -2170,20 +2065,3 @@ def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):
     create.click()
     expect(page.get_by_role("dialog").get_by_label("새 사용자 ID", exact=True)).to_have_value("")
 
-
-def test_console_token_filter_stays_after_revoke_and_reload(site,make_page):
-    call(site.base,'/v1/tokens',method='POST',body={'name':'filter-preserved','role':'ingest','expires_hours':1})
-    page=make_page();open_route(page,site.base,'#/tokens')
-    page.get_by_label('토큰 검색',exact=True).fill('filter-preserved')
-    choose_grid_option(page, "토큰 상태", "유효")
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='filter-preserved',exact=True))
-    row.get_by_role('button',name='회수',exact=True).click()
-    page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True).click()
-    expect(page.get_by_role('dialog')).to_have_count(0)
-    expect(row).to_have_count(0)
-    expect(page.get_by_label('토큰 검색',exact=True)).to_have_value('filter-preserved')
-    expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
-    assert hash_query(page)=={'q':['filter-preserved'],'status':['유효']}
-    page.reload();expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
-    choose_grid_option(page, "토큰 상태", "전체")
-    expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
