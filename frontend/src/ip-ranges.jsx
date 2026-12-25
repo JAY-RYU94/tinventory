@@ -4,6 +4,7 @@ import { EditorDialog, FormField, FormMessage } from "./form-controls";
 import { api, errMsg } from "./session";
 
 const rangesPath = "/v1/network/ip-ranges";
+const MAX_RANGES = 100;
 
 export function IpRangesManager({ refresh, notify }) {
   const [settings, setSettings] = useState(null);
@@ -17,7 +18,8 @@ export function IpRangesManager({ refresh, notify }) {
   const cidrInput = useRef(null);
   const preview = cidrRange(draft.cidr);
   const same = preview && settings?.rules.find((rule) => rule.cidr === preview.cidr && rule.cidr !== editing);
-  const ready = !!preview && !same && !!draft.label.trim() && !busy && !conflict;
+  const full = !editing && settings?.rules.length >= MAX_RANGES;
+  const ready = !!preview && !same && !full && !!draft.label.trim() && !busy && !conflict;
 
   function startEditing(rule = null) {
     setEditing(rule?.cidr || null);
@@ -42,7 +44,7 @@ export function IpRangesManager({ refresh, notify }) {
     } finally { setBusy(false); }
   }
 
-  async function save(nextRules, successText) {
+  async function save(nextRules, successText, keepsDraft = false) {
     if (busy || conflict || !settings) return;
     setBusy(true);
     setError("");
@@ -52,7 +54,7 @@ export function IpRangesManager({ refresh, notify }) {
         method: "PUT", body: JSON.stringify({ rules: nextRules, expected_revision: settings.revision }),
       });
       setSettings(result);
-      startEditing();
+      if (keepsDraft) cidrInput.current?.focus(); else startEditing();
       setMessage({ success: successText });
       refresh();
       notify(successText);
@@ -73,7 +75,7 @@ export function IpRangesManager({ refresh, notify }) {
 
   async function remove(rule) {
     if (busy || conflict || !confirm(`${rule.cidr} · ${rule.label} 대역을 삭제할까요?`)) return;
-    await save(settings.rules.filter((item) => item.cidr !== rule.cidr), "IP 지역 대역을 삭제했습니다.");
+    await save(settings.rules.filter((item) => item.cidr !== rule.cidr), "IP 지역 대역을 삭제했습니다.", rule.cidr !== editing);
   }
 
   return <>
@@ -121,6 +123,7 @@ export function IpRangesManager({ refresh, notify }) {
               <input type="text" maxLength={80} placeholder="예: 서울 연구망" value={draft.label}
                 onChange={(event) => setDraft((current) => ({ ...current, label: event.target.value }))} required />
             </FormField>
+            {full && <p className="hint full">대역은 {MAX_RANGES}개까지 등록할 수 있습니다. 쓰지 않는 대역을 지운 뒤 등록하세요.</p>}
             <div className="full"><FormMessage message={message} /></div>
             <div className="dialog-actions full">
               {conflict
