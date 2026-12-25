@@ -566,6 +566,7 @@ CUSTOM = {"ca_file": "/etc/pki/corp.pem", "client_cert": "/etc/pki/agent.pem", "
 def test_an_upgrade_changes_only_the_agent(box):
     config = box.existing(interval="*-*-* 02:00:00", **CUSTOM)
     (box.conf / "dmi_serial").write_text("ABC-123\n")
+    (box.conf / "ca.pem").write_text("관리자가 설정에서 뺀 CA")
     r = box.run("--pyz", box.new)
     assert r.returncode == 0, r.stderr
     assert box.config() == config and box.token() == HOST_TOKEN + "\n" and box.agent.read_bytes() == box.new.read_bytes()
@@ -603,7 +604,7 @@ def test_a_broken_settings_file_is_reported_and_kept(box, text):
 @pytest.mark.parametrize("args,expected", [
     (["--server-url", "http://inventory.example.com"], "https://"), (["--server-url", "inventory.example.com"], "https://"),
     (["--client-cert", "/dev/null"], "--client-key"), (["--ca-file", "/nowhere/ca.pem"], "--ca-file"), (["--pyz", "/nowhere/agent.pyz"], "--pyz"),
-    (["--token-file", "/nowhere/token"], "--token-file"), (["--dmi-serial-file", "/nowhere/serial"], "--dmi-serial-file"),
+    (["--token-file", "/nowhere/token"], "--token-file"), (["--token-file", "/dev/null"], "비어 있습니다"), (["--dmi-serial-file", "/nowhere/serial"], "--dmi-serial-file"),
     (["--agent-url", "https://x.example.com/a", "--sha256", GOOD], "--pyz"), (["--purge"], "--uninstall"),
     (["--interval"], "--interval"), (["--sha256", ""], "--sha256"), (["--colour", "red"], "--colour"), (["--pyz", "/dev/null"], "/dev/null"),
 ])
