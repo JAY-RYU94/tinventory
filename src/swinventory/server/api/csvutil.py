@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import re
@@ -52,6 +53,7 @@ def encode_csv(rows: Iterable[dict[str, Any]], columns: Sequence[str]) -> Iterat
 async def _sent(parts: deque[bytes]) -> AsyncIterator[bytes]:
     while parts:
         yield parts.popleft()
+        await asyncio.sleep(0)  # 차례를 넘겨야 받는 쪽이 끊은 것을 안다. 모르고 계속 보내면 남은 조각마다 asyncio 의 경고가 로그에 남는다
 
 
 def csv_response(rows: Iterable[dict[str, Any]], columns: Sequence[str], filename: str) -> Response:
