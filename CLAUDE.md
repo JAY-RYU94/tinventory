@@ -99,12 +99,13 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **취약점 자료**(`server/feeds/`): 외부 자료는 `BaseFeed`(받기 → 해석 → 저장 → 상태 기록)로만 받는다. 통신은 `JsonFetcher` 뒤에 두고 테스트는 `tests/server/feed_fakes.py` 의 대역을 쓴다. 실패는 `FeedError` 로 바꾼다: 문구는 화면에, `detail` 은 로그에. 어디에도 키를 싣지 않는다. 화면과 `sync-feeds` 명령은 `FeedSyncJob` 하나를 함께 쓴다.
   - NVD: 처음에는 전체, 그 뒤에는 수정 구간. 쪽과 이어받기 위치(`vulnerability_feed_status.data_version` 의 JSON)를 같은 트랜잭션에 저장하고 길이를 자르지 않는다. `totalResults` 가 줄면 그만큼 되돌아가 받는다.
   - KEV 는 `kev_entries` 만 바꾼다. 설명·수정일·링크는 NVD 자료가 아직 없는 CVE 에만 채운다(`fill_vulnerabilities`). 온전하지 않은 목록은 전체를 거절하고 있던 것을 쓴다.
-  - OSV 로 나가는 이름은 `OsvFeed._questions` 한 곳에서 정한다. 호스트 이름·IP·개수는 보내지 않는다.
+  - OSV 로 나가는 이름은 `feeds/osv_question.py:question` 한 곳에서 정하고, 제외 설정은 `OsvFeed._plan` 이 건다. 호스트 이름·IP·개수는 보내지 않는다.
 - **업무용 SW 승인 projection**: 제품 키는 `(source, name, arch)`, 설치·승인·CVE 판정은 여기에 정확한 `version` 과 호스트를 더해 연결한다. source 문자열만으로 업무 앱/개발 의존성을 추정하지 않는다. 활성 승인은 `state=active`, 시작·만료 시각 범위 안, 철회 시각 없음만 포함한다. `needs_changes` 요청 상태는 승인 상태를 대체하지 않는다. `needs_review` 분류는 신청할 수 있으며 승인 전에 `business_app` 분류를 확인한다. OS 패키지와 개발 의존성은 신청 대상에서 제외한다.
 - **승인·요청 개인정보**: 읽기 역할의 호스트 요약에는 요청 상태·번호가 없어야 한다. 요청 역할은 본인 소유 상태·요청 번호만, 관리자는 전체를 본다. 목록의 호스트 수·보안 영향은 페이지 단위로 한 번에 계산해(`Impacts.batches`) 행마다 추가 조회하지 않는다. 큐는 페이지를 자르기 전에 `submitted`·`reviewing` 그룹을 먼저 정렬하고, 기한 NULL 은 뒤에 둔다. 요청 상세의 타인 ID 는 404 로 숨긴다.
 - **영향 판정**(`server/impact.py`, `repo/sql_impact.py`): 단위는 `(생태계, source, name, arch, version)`. 여섯 상태는 `confirmed`·`needs_review`·`pending`·`no_observed_match`·`not_affected`·`not_assessed` 순서로 앞의 것이 이기고, 서버 수는 한 서버를 한 번만 센다. 계산은 `Impacts` 에만 있다. 다른 곳에서 SQL 로 상태를 다시 계산하지 않는다(`tests/server/test_impact.py` 가 무작위 자료로 모든 화면을 따로 만든 계산기와 맞춘다). 묻지 않은 것이 `no_observed_match` 로 보이면 안 되고, 이 상태를 안전하다는 뜻으로 쓰지 않는다.
   - 피드의 답(`vulnerability_lookups`·`vulnerability_findings`)과 사람의 판정(`vulnerability_product_matches`)은 표가 다르다. 피드는 사람의 판정을 건드리지 않고, 사람이 판정해도 피드의 답은 계속 갱신된다.
-  - 공지에 적는 이름은 배포판마다 다르다: Debian·Ubuntu 는 소스, AlmaLinux 는 바이너리, Rocky 는 둘 다. Rocky 는 두 자리 epoch 의 뒷자리만 적고, Debian 의 서명한 커널 이미지(`linux-signed-amd64`)의 공지는 원본 소스(`linux`)에만 있다. 이름을 정하는 곳은 `feeds/osv_assessment.py` 다.
+  - 공지에 적는 이름은 배포판마다 다르다: Debian·Ubuntu 는 소스, AlmaLinux 는 바이너리, Rocky 는 둘 다. Rocky 는 두 자리 epoch 의 뒷자리만 적고, Debian 의 서명한 커널 이미지(`linux-signed-amd64`)의 공지는 원본 소스(`linux`)에만 있다. 무엇을 묻고 답을 어떻게 바로잡는지는 `feeds/osv_question.py`, 공지를 판정으로 바꾸는 것은 `feeds/osv_assessment.py` 다.
+    OSV 는 버전만 견준다. rpm 모듈의 다른 스트림 공지, 우분투의 ESM, 공지가 끊긴 배포판, Debian 백포트는 답을 그대로 쓰면 틀린다. 새 배포판을 더할 때는 실제 공지로 '모두 고친 서버'와 '하나도 고치지 않은 서버'를 견줘 본다.
   - 정확 제품 필터는 `product_source`/`product_name`/`product_arch`/`product_version` 이며 text `q` 와 별개다. 자산 담당자 연결에는 `AssetService`/`AssetBook` 을 사용한다.
 - **호스트별 승인 묶음**: 한 batch 는 호스트 하나만 대상으로 하며, 선택한 각 exact `(source,name,arch,version)` 마다 기존 `software_requests` child 와 개별 revision/이력을 만든다. 요청 사유는 공통으로 입력한다. 분류가 `business_app` 또는 `needs_review` 이고 대상 호스트에 정확 버전이 현재 설치된 경우 요청할 수 있다. OS 패키지와 개발 의존성은 제외한다. 여러 child 생성과 선택한 child들의 모든 상태 변경은 한 DB 트랜잭션이며, 하나라도 유효하지 않거나 revision·batch 멤버십이 맞지 않으면 전체를 롤백한다. 승인은 결정 시점에 같은 호스트·정확 버전의 현재 설치와 `business_app` 분류를 다시 검증하며 다른 호스트의 승인 범위를 만들지 않는다. 요청자는 개인 세션과 허용 호스트 범위를 사용한다. 관리자는 개인 세션이나 관리자 토큰으로 신청할 수 있으며 승인 결정은 개인 관리자 세션이 필요하다. 신청은 예외 없이 서버 한 대·묶음 하나에 속한다(단건 API 도 묶음을 만든다). 신청·재제출·승인의 조건은 `services/approval.py` 의 `_product_refusal`·`_scope_refusal`·`_blocker` 에서만 판단하고, 승인 상태를 정하는 SQL 식은 `repo/sql_approval_status.py` 하나를 서버 화면·신청 검사·전체 목록이 함께 쓴다. 승인 기간은 끝 시각을 넣지 않는다(`[valid_from, valid_until)`): 갱신은 지금 승인의 끝 시각에 시작한다. 6개 요청 상태(`submitted`, `reviewing`, `needs_changes`, `approved`, `rejected`, `withdrawn`)를 child별로 집계하고, 모두 같은 상태일 때만 batch 에 그 값을 반환하며, 그 외에는 `mixed`. `terminal_count == item_count` 일 때만 모두 완료다.
 - **동시 적재**: 같은 스냅샷/호스트가 동시에 오면 유니크 위반 → `ConflictError` → 롤백 후 1회 재시도로 `duplicate` 에 수렴. PostgreSQL 경합 테스트가 이를 강제한다(SQLite 인메모리는 경합이 없어 못 잡는다).
@@ -228,7 +229,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **표 행은 최대 2줄**: 자산번호 칸 전체를 nowrap 으로 두지 않는다(불일치 배지가 붙은 한 행이 열 전체를 넓혀 OS 열이 66px 로 눌리고 행이 5줄이 됐다) — 링크만 `.nobreak`, OS·자산 칸은 `min-width: 11em`, 태그 칩은 칩 단위 nowrap.
 - **640px 이하에서는 `.scroll.tall` 높이 제한·고정 머리글을 끈다**(폰에서 표 안 세로 스크롤 = 스크롤 갇힘).
 - **초점은 경로가 바뀔 때만 h1 로**: 같은 경로에서 쿼리만 바뀌면(필터 select 등) 다시 그린 뒤 같은 컨트롤에 초점을 돌려준다.
-- 이벤트 '이후' 날짜는 **로컬 자정의 UTC 시각(`…Z`)** 으로 보낸다(시간대 없는 값은 서버가 UTC 로 본다). IP 목록 `q` 는 자산번호도 찾는다.
+- 이벤트의 시작일·종료일은 **로컬 자정의 UTC 시각(`…Z`)** 으로 보낸다(시간대 없는 값은 서버가 UTC 로 본다). 종료일은 그날을 포함하므로 다음 날 자정이다. IP 목록 `q` 는 자산번호도 찾는다.
 
 
 
