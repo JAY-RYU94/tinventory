@@ -334,6 +334,58 @@ def test_preapproving_one_product_keeps_what_was_chosen_and_typed(tmp_path, make
             expect(table).to_be_focused()
 
 
+@pytest.fixture
+def requestable(tmp_path, make_page):
+    """앱 셋을 신청할 수 있는 서버의 소프트웨어 화면을 관리자가 열었다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[PackageRecord("dpkg", name, "1.0", package_type="application") for name in ("CorpCalc", "CorpDesk", "CorpDraw")])
+        page = make_page(sign_in(fleet.base, "manager", "admin"))
+        open_route(page, fleet.base, "#/hosts/app1?section=software")
+        yield page, page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태")
+
+
+@pytest.mark.parametrize("listed", ["filtered", "sorted"])
+def test_the_focus_does_not_land_on_the_button_of_another_product(requestable, listed):
+    """허용한 행이 사라지거나 자리를 옮기면 그 자리에는 다음 제품이 온다. 거기에 초점이 있으면 Enter 한 번에 다른 제품을 모든 호스트에 허용하려 한다."""
+    page, table = requestable
+    if listed == "filtered":
+        page.get_by_role("button", name=re.compile("^신청 대상")).click()
+    else:
+        table.get_by_role("columnheader", name="사용 승인").get_by_role("button").dblclick()
+    names = table.locator("tbody .software-name")
+    expect(names).to_have_text(["CorpCalc", "CorpDesk", "CorpDraw"])
+    _preapprove(page, table, "CorpCalc")
+    expect(names).to_have_text(["CorpDesk", "CorpDraw"] if listed == "filtered" else ["CorpDesk", "CorpDraw", "CorpCalc"])
+    expect(table if listed == "filtered" else table.get_by_role("link", name="CorpCalc")).to_be_focused()
+
+
+@pytest.mark.parametrize("arrives", ["창이 열린 사이", "다음 목록이 온 뒤"])
+def test_a_late_list_does_not_hide_the_next_preapproval(requestable, arrives):
+    """앞의 목록이 늦게 오면 이어서 허용한 제품이 아직 허용하지 않은 것으로 보였다."""
+    page, table = requestable
+    held = []
+    page.route("**/software-summary", lambda route: held.append((route, route.fetch())), times=1)
+    page.get_by_role("button", name=re.compile("^신청 대상")).click()
+    _preapprove(page, table, "CorpCalc")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    table.get_by_role("button", name="CorpDraw 1.0 중앙 사전 허용").click()
+
+    def deliver() -> None:
+        route, response = held.pop()
+        route.fulfill(response=response)
+        settle(page)
+
+    names = table.locator("tbody .software-name")
+    if arrives == "창이 열린 사이":
+        deliver()
+        expect(names).to_have_text(["CorpDesk", "CorpDraw"])
+    page.get_by_role("dialog").get_by_role("button", name="사전 허용 등록").click()
+    expect(names).to_have_text(["CorpDesk"])
+    if held:
+        deliver()
+        expect(names).to_have_text(["CorpDesk"])
+
+
 def test_a_list_that_could_not_be_read_after_a_preapproval_does_not_redraw_another_screen(tmp_path, make_page):
     with running_fleet(tmp_path) as fleet:
         fleet.report("app1", packages=[PackageRecord("dpkg", name, "1.0", package_type="application") for name in ("CorpCalc", "CorpDesk")])

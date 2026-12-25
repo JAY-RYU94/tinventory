@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
 import { softwareLink } from "./cells";
@@ -14,7 +14,7 @@ import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
 
 const softwareOptions = {
-  fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table",
+  fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table", rowKey: tupleKey,
   ariaLabel: "설치 소프트웨어 및 승인·취약점 상태", caption: "설치 소프트웨어",
 };
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
@@ -70,6 +70,7 @@ export function HostSoftware({
   const [facets, setFacets] = useState(assetView?.initial || {});
   const [selected, setSelected] = useState(() => new Map());
   const [limitMessage, setLimitMessage] = useState("");
+  const shownSince = useRef(0); // 지금 보이는 목록을 물은 때
   const matching = (row, value) => value === "allowed" ? row.approval_status === "active"
     : value !== "requestable" || requestableSoftware(row);
   const term = query.trim().toLocaleLowerCase("ko-KR");
@@ -94,12 +95,15 @@ export function HostSoftware({
   // back: 초점이 돌아갈 곳. 누른 단추와 그 행은 그사이 꺼지거나 사라질 수 있어 마지막에는 표를 적는다.
   // onFail: 등록한 것은 화면을 다시 그려서라도 보인다. 저장하지 못한 창을 닫을 때는 그대로 둔다.
   async function refresh(back, onFail) {
+    const asked = performance.now();
     let items;
     try { ({ items } = await api(`/v1/hosts/${enc(hostId)}/software-summary`)); }
     catch {
       if (back.at(-1).isConnected) onFail();
       return;
     }
+    if (asked < shownSince.current) return; // 나중에 물은 답이 먼저 왔다
+    shownSince.current = asked;
     const requestable = new Map(items.filter(requestableSoftware).map((row) => [tupleKey(row), row]));
     flushSync(() => {
       setSummary(items);
