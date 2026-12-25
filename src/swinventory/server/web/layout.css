@@ -105,6 +105,7 @@ body:not(.signed-in) .app-content { min-height: 100vh; padding: 20px 24px; }
 .editor-dialog p { margin: 0 0 12px; }
 .editor-dialog .hint { margin: 4px 0 0; }
 .feedback { position: fixed; right: 24px; bottom: 24px; z-index: 30; max-width: calc(100vw - 48px); padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--ok); background: var(--panel); color: var(--text); }
+.feedback[role="alert"] { border-left-color: var(--err); }
 .feedback button { margin-left: 12px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 12px; }
 @media (max-width: 900px) {
   .app-wrapper { display: grid; grid-template: "lte-app-sidebar" 56px "lte-app-header" 48px "lte-app-main" minmax(0, 1fr) / minmax(0, 1fr); }

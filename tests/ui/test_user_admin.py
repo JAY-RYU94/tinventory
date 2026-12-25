@@ -198,17 +198,19 @@ def test_a_refused_change_keeps_what_was_typed(server, make_page, request, refus
     assert handed_over(page) == password
 
 
-def test_a_password_that_was_set_is_shown_even_if_the_list_cannot_be_read_again(server, make_page):
+def test_a_password_that_was_set_is_shown_before_the_list_is_read_again(server, make_page):
     page = make_page()
     open_route(page, server.base, "#/users")
     page.get_by_role("button", name="사용자 추가").click()
     dialog(page).get_by_label("새 사용자 ID").fill("no-refresh")
-    page.route("**/v1/users", lambda route: route.abort() if route.request.method == "GET" else route.fallback())
+    held = []
+    page.route("**/v1/users", lambda route: held.append(route) if route.request.method == "GET" else route.fallback())
     dialog(page).get_by_role("button", name="사용자 생성").click()
     expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
     assert attempt(server.base, "no-refresh", handed_over(page))["pending"] == "password_change_required"
+    held.pop().abort()
     dialog(page).get_by_role("button", name="닫기").click()
-    expect(page.locator(".feedback")).to_have_text(re.compile(r"^목록을 새로 불러오지 못했습니다: 서버에 연결할 수 없습니다"))
+    expect(page.locator(".feedback")).to_contain_text("no-refresh 사용자를 생성했습니다. 목록은 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
 
 
 # --- 잠긴 계정 ---
@@ -322,6 +324,68 @@ def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_pa
         row_of(page, "slow-scope").get_by_role("button", name="요청 호스트 범위").click()
     page.evaluate("() => { location.hash = '#/kernels'; }")
     expect(heading(page, "커널 버전")).to_be_visible()
+    with page.expect_response("**/v1/software-request-scopes/*"):
+        held.pop().continue_()
+    page.wait_for_timeout(200)
+    expect(dialog(page)).to_have_count(0)
+
+
+def test_a_late_answer_opens_nothing_over_the_window_in_use(server, make_page):
+    """창 두 개를 이어 누르면, 나중 창이 앞 사람에게서 고른 호스트를 담은 채 열려 그대로 저장됐다."""
+    admin = sign_in(server.base, "hurried", "admin")
+    hosts = [{"host_id": "only-theirs", "hostname": "only-theirs.example.com", "asset_no": None, "ips": []}]
+    for username in ("scoped-one", "scoped-two"):
+        server.invite(username, "request")
+    chosen = {f"/v1/software-request-scopes/{user_of(server.base, 'scoped-one')['id']}": ["only-theirs"]}
+    page = make_page(token=admin)
+    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    held = []
+    page.route("**/v1/software-request-scopes/*", held.append)
+    open_route(page, server.base, "#/users?q=scoped-")
+
+    def answer() -> None:
+        route = held.pop(0)
+        with page.expect_response(route.request.url):
+            route.fulfill(json={"host_ids": chosen.get(route.request.url.removeprefix(server.base), [])})
+        page.wait_for_timeout(200)
+
+    for username in ("scoped-one", "scoped-two"):
+        with page.expect_request("**/v1/software-request-scopes/*/history"):
+            row_of(page, username).get_by_role("button", name="요청 호스트 범위").click()
+    answer()
+    answer()
+    expect(dialog(page).get_by_role("heading").first).to_have_text("scoped-one · 요청 호스트 범위")
+    expect(dialog(page).get_by_role("checkbox")).to_be_checked()
+    page.keyboard.press("Escape")
+
+    with page.expect_request("**/v1/software-request-scopes/*/history"):
+        row_of(page, "scoped-two").get_by_role("button", name="요청 호스트 범위").click()
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("typing")
+    answer()
+    expect(dialog(page).get_by_label("새 사용자 ID")).to_have_value("typing")
+
+
+def test_a_scope_that_cannot_be_read_is_explained_in_the_window(server, make_page):
+    page = make_page(token=sign_in(server.base, "next-step", "admin"))
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("fresh-asker")
+    dialog(page).get_by_label("초기 권한").select_option("request")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    password = handed_over(page)
+    onward = dialog(page).get_by_role("button", name="요청 호스트 범위 지정")
+    page.route("**/v1/software-request-scopes/*", lambda route: route.abort())
+    onward.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+    assert handed_over(page) == password
+    held = []
+    page.unroute("**/v1/software-request-scopes/*")
+    page.route("**/v1/software-request-scopes/*", held.append)
+    with page.expect_request("**/v1/software-request-scopes/*/history"):
+        onward.click()
+    expect(onward).to_be_disabled()
+    dialog(page).get_by_role("button", name="닫기").click()
     with page.expect_response("**/v1/software-request-scopes/*"):
         held.pop().continue_()
     page.wait_for_timeout(200)

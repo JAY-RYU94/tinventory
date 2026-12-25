@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from datetime import datetime
@@ -19,9 +20,40 @@ _NOTHING_TO_DO = "## 조치 필요 항목 없음\n\n수집된 인벤토리에서
 _NOTHING_FOUND = "## 확인된 조치 항목 없음\n\n판정할 수 있는 범위에서는 조치할 항목이 확인되지 않았습니다. 아래의 판정하지 못한 부분에는 문제가 있을 수 있습니다."
 _GAPS = "## 판정하지 못했거나 온전하지 않은 부분\n\n문제가 없다는 뜻이 아니라, 근거가 없거나 모자라 이 보고서로는 알 수 없는 부분입니다.\n\n"
 
+# 화면(reports.jsx)도 같은 규칙으로 읽는다. 다르게 읽으면 여기서 닫은 코드 블록이 화면에서는 열려 있다.
+_OPENING, _CLOSING = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})"), re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
+_WRAPPER = re.compile(r"`{3,}[ \t]*(markdown|md)[ \t]*", re.IGNORECASE)
+
 
 class ReportBusy(RuntimeError):
     pass
+
+
+def _left_open(lines: list[str]) -> tuple[int, str] | None:
+    """닫히지 않은 코드 블록이 시작하는 줄과 그것을 닫을 표시."""
+    opened = None
+    for number, line in enumerate(lines):
+        if opened is None:
+            if fence := _OPENING.match(line):
+                opened = number, fence[1]
+        elif (fence := _CLOSING.fullmatch(line)) and fence[1].startswith(opened[1]):
+            opened = None
+    return opened
+
+
+def _self_contained(answer: str) -> str:
+    """AI 가 쓴 글의 코드 블록을 그 글 안에서 끝낸다. 열린 채로 두면 서버가 이어 적는 부분까지 코드가 된다.
+    답 전체를 ```markdown 으로 감싸는 모델이 있어 그 껍데기는 벗긴다."""
+    lines = re.split(r"\r\n?|\n", answer)
+    if wrapped := len(lines) > 1 and bool(_WRAPPER.fullmatch(lines[0])):
+        del lines[0]
+        if (left := _left_open(lines)) and not lines[left[0]].strip("` \t"):  # 껍데기를 닫는 줄이다
+            del lines[left[0]]
+    if left := _left_open(lines):
+        lines.append(left[1])
+    elif not wrapped:
+        return answer
+    return "\n".join(lines) or answer
 
 
 class ReportService:
@@ -55,7 +87,7 @@ class ReportService:
             action_facts, gaps = build_action_facts(facts), describe_gaps(facts)
             if action_facts["action_items"]:
                 result = self._factory(cfg).complete(*build_messages(action_facts))  # LlmError
-                model, sections = cfg.model, [result.text] if result.finish_known else [f"**{_UNCONFIRMED}**", result.text]
+                model, sections = cfg.model, [*([] if result.finish_known else [f"**{_UNCONFIRMED}**"]), _self_contained(result.text)]
                 prompt_tokens, completion_tokens = result.prompt_tokens, result.completion_tokens
             else:
                 # 조치가 없으면 인벤토리를 외부 AI 로 보내지 않고 규칙 기반 결과만 기록한다.

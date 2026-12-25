@@ -166,14 +166,15 @@ def test_ai_validation_error_does_not_echo_custom_header_secret(client):
     assert response.status_code == 422 and secret not in response.text
 
 
-def test_combined_size_limit_counts_preserved_secret_values(client, repo):
+@pytest.mark.parametrize("kept", [True, False], ids=["저장된 값", "새로 적은 값"])
+def test_combined_size_limit_tells_what_to_do(client, repo, kept):
     headers = [{"name": f"X-{i:02d}", "value": "v" * 4000} for i in range(4)]
     configure(client, extra_headers=headers)
     before = repo.get_setting("ai_config")
-    body = {**GOOD, "extra_headers": [{"name": h["name"], "value": None} for h in headers] +
+    body = {**GOOD, "extra_headers": [{"name": h["name"], "value": None if kept else h["value"]} for h in headers] +
             [{"name": "X-New", "value": "n" * 400}]}
     response = client.put("/v1/settings/ai", json=body, headers=AD)
-    assert response.status_code == 422 and "16 KiB" in response.text
+    assert response.status_code == 422 and "16 KiB 이하여야 합니다. 값을 줄이거나" in response.text
     assert repo.get_setting("ai_config") == before
 
 
@@ -274,6 +275,12 @@ def test_generate_report_end_to_end(client, llm):
     assert client.delete(f"/v1/reports/{rep['id']}", headers=RD).status_code == 403
     assert client.delete(f"/v1/reports/{rep['id']}", headers=AD).status_code == 200
     assert client.get(f"/v1/reports/{rep['id']}", headers=RD).status_code == 404
+
+
+def test_every_report_is_listed_with_the_newest_first(client, repo):
+    """AI 에 무엇을 보냈는지 나중에 찾아보는 기록이다. 앞의 몇 건만 주면 나머지는 지워진 것으로 보인다."""
+    made = [repo.add_report(f"2026-12-25T00:00:{second:02d}Z", "gpt-oss", "본문", {}, None, None) for second in range(60)]
+    assert [report["id"] for report in client.get("/v1/reports", headers=RD).json()] == made[::-1]
 
 
 def test_generate_requires_admin_and_configuration(client, llm):

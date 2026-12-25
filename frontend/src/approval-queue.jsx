@@ -13,6 +13,25 @@ import { Icon } from "./workspace";
 const base = "#/sw-requests";
 const pageSize = 50;
 const scopeLabels = { pending: "검토 대기", all: "전체", overdue: "기한 초과" };
+export const requestStatuses = [["", "모든 상태"], ...labelOptions(REQUEST_STATUS)];
+export const securityImpacts = [["", "모든 보안 영향"], ...labelOptions(IMPACT_STATUS)];
+
+export function queueColumns(href) {
+  const batchLink = (row, label) => <a href={href(row)} className="batch-queue-link" data-batch-id={String(row.id)}>{label}</a>;
+  return [
+    { title: "호스트 / 자산", icon: "hosts", cls: "batch-queue-host", serverSort: "host",
+      render: (row) => <span>{batchLink(row, row.host.hostname || row.host_id)}
+        <span className="batch-queue-sub">{row.host.deleted ? "삭제된 호스트" : row.host.asset_no || "자산 미등록"}</span></span> },
+    { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
+      render: (row) => `${Number(row.item_count) || 0}개` },
+    { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
+    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} shown={2} /> },
+    { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
+    { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
+    { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
+    { title: "요청 번호", cls: "batch-queue-number", serverSort: "batch_no", render: (row) => batchLink(row, row.batch_no) },
+  ];
+}
 
 function queueQuery(filters) {
   return {
@@ -72,20 +91,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
     setFilters(next);
   }
 
-  const batchLink = (row, label) => <a href={href(row)} className="batch-queue-link" data-batch-id={String(row.id)}>{label}</a>;
-  const columns = [
-    { title: "호스트 / 자산", icon: "hosts", cls: "batch-queue-host", serverSort: "host",
-      render: (row) => <span>{batchLink(row, row.host.hostname || row.host_id)}
-        <span className="batch-queue-sub">{row.host.deleted ? "삭제된 호스트" : row.host.asset_no || "자산 미등록"}</span></span> },
-    { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
-      render: (row) => `${Number(row.item_count) || 0}개` },
-    { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} shown={2} /> },
-    { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
-    { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
-    { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
-    { title: "요청 번호", cls: "batch-queue-number", serverSort: "batch_no", render: (row) => batchLink(row, row.batch_no) },
-  ];
+  const columns = queueColumns(href);
   const [localIndex, localDirection] = localSort.split(":");
   const direction = localSort ? (localDirection === "-1" ? "desc" : "asc") : filters.sort ? filters.direction : "asc";
   const sorted = localSort ? Number(localIndex) : columns.findIndex((column) => column.serverSort === (filters.sort || "due"));
@@ -124,10 +130,10 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
     <GridFrame title="요청 목록" icon="sw-requests" actions={actions} toolbar={<>
         <SortSelect columns={columns} value={sortedValue} onChange={changeSort} label="표 정렬 기준" />
         <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
-          options={[["", "모든 상태"], ...labelOptions(REQUEST_STATUS)]}
+          options={requestStatuses}
           onChange={(status) => apply({ status })} />
         <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
-          options={[["", "모든 보안 영향"], ...labelOptions(IMPACT_STATUS)]}
+          options={securityImpacts}
           onChange={(security) => apply({ security })} />
         {isAdminSession() && <GridToggle label="내 담당만" checked={filters.assigned} onChange={(assigned) => apply({ assigned })} />}
         <GridSearch label="승인 요청 검색" placeholder="호스트·제품·요청자·번호" value={filters.q} inputRef={searchRef}
@@ -141,11 +147,12 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
           apply({ q: "", status: "", security: "", assigned: false }); searchRef.current.focus();
         }}>초기화</button>
     </>}>
-      {result.error ? <div className="error" role="alert">{result.error}</div> : result.loading
+      {result.error ? <div className="error" role="alert">{result.error}{" "}
+        <button type="button" onClick={() => setFilters({ ...filters })}>다시 시도</button></div> : result.loading
         ? <p className="muted" role="status">승인 요청을 불러오는 중…</p>
         : <GridBody columns={columns} rows={rows} sortIndex={sorted} direction={direction} toggle={toggle}
           options={{ fixed: true, wrapClass: "batch-queue-grid", tableClass: "batch-queue-table", ariaLabel: "호스트별 승인 요청" }}
-          emptyMessage={emptyPageMessage(result.total, "승인 요청이 없습니다.")} footer={<>
+          emptyMessage={emptyPageMessage(result.total, "조건에 맞는 승인 요청이 없습니다.")} footer={<>
             {sorted >= 0 && <div className="more"><span className="muted" role="status">
               현재 페이지 {rows.length}건 표시 · {localSort ? "현재 페이지 안에서 정렬" : "전체 결과 기준 정렬"}
             </span></div>}

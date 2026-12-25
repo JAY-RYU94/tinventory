@@ -1,9 +1,10 @@
 import { ApiError } from "./api-client";
 import { requestHostPredicate, SubmitAccessNote } from "./approval-actions";
 import { BatchDetail, RequestDetail } from "./approval-detail";
-import { ApprovalQueue } from "./approval-queue";
+import { ApprovalQueue, queueColumns, requestStatuses, securityImpacts } from "./approval-queue";
 import { HostPicker } from "./host-picker";
-import { currentReturn, enc, hashOf, pageNumber, returnHash } from "./navigation";
+import { currentReturn, enc, hashOf, optionFrom, pageNumber, returnHash } from "./navigation";
+import { sortFrom } from "./server-sort";
 import { api, canSubmitSoftware, isAdminSession, session } from "./session";
 
 export async function viewSoftwareRequests(rest, q) {
@@ -42,15 +43,15 @@ function viewSoftwareRequestBatches(q) {
     ? ["pending", "all", "overdue"] : ["all", "pending"];
   const defaultScope = role === "admin" ? "pending" : "all";
   const chosenScope = q.get("scope") || defaultScope;
-  const status = q.get("status") || "";
+  const status = optionFrom(q, "status", requestStatuses);
   const scope = allowedScopes.includes(chosenScope) ? chosenScope : defaultScope;
+  const href = (row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`;
   const initialFilters = {
-    q: q.get("q") || "", host: q.get("host") || "", status, security: q.get("security_impact") || "",
-    scope: scope === "pending" && status ? "all" : scope, assigned: isAdminSession() && q.has("assigned"), sort: q.get("sort") || "",
-    direction: q.get("direction") || "asc", page: pageNumber(q),
+    q: q.get("q") || "", host: q.get("host") || "", status, security: optionFrom(q, "security_impact", securityImpacts),
+    scope: scope === "pending" && status ? "all" : scope, assigned: isAdminSession() && q.has("assigned"),
+    ...sortFrom(q, queueColumns(href)), page: pageNumber(q),
   };
-  return <ApprovalQueue initialFilters={initialFilters} allowedScopes={allowedScopes}
-    href={(row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`} />;
+  return <ApprovalQueue initialFilters={initialFilters} allowedScopes={allowedScopes} href={href} />;
 }
 
 async function requestDetail(Detail, path, q) {

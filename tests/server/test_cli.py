@@ -71,6 +71,16 @@ def test_serve_env_defaults_and_half_configured_tls(monkeypatch, capsys):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("content", [None, "PEM 이 아니다"])
+def test_a_certificate_that_cannot_be_used_is_named(tmp_path, capsys, content):
+    cert, key = tmp_path / "server.pem", tmp_path / "server.key"
+    if content:
+        cert.write_text(content), key.write_text(content)
+    assert main(["serve", "--port", "0", "--ssl-certfile", str(cert), "--ssl-keyfile", str(key)], env=ENV) == 2
+    told = capsys.readouterr().err
+    assert str(cert) in told and str(key) in told and "Traceback" not in told
+
+
 def test_serve_refuses_to_start_without_tokens(capsys):
     assert main(["serve"], env={"SWINV_DB_URL": "sqlite://"}, run=lambda *a, **k: None) == 2
     assert "토큰" in capsys.readouterr().err

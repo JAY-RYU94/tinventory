@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ActionFormDialog, CopyButton, FormField, useDraft } from "./form-controls";
+import { ActionFormDialog, CopyButton, FormField, FormMessage, useDraft } from "./form-controls";
 import { number, roleLabel } from "./labels";
-import { isAdminSession, session } from "./session";
+import { errMsg, isAdminSession, session } from "./session";
 import { fmtClock, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
@@ -23,10 +23,18 @@ const HandOver = ({ username, password }) => <div className="full">
   <CopyButton autoFocus className="primary" text={`ID: ${username}\n임시 비밀번호: ${password}`} label="ID와 임시 비밀번호 복사" />
 </div>;
 
-const ScopeNext = ({ assignScope }) => <div className="full">
-  <p>요청자는 지정한 호스트만 볼 수 있습니다. 아직 지정한 호스트가 없습니다.{!isAdminSession() && " 개인 관리자 계정으로 로그인하면 범위를 지정할 수 있습니다."}</p>
-  {isAdminSession() && <button type="button" onClick={assignScope}>요청 호스트 범위 지정</button>}
-</div>;
+function ScopeNext({ assignScope }) {
+  const [state, setState] = useState({});
+  async function next({ currentTarget }) {
+    setState({ busy: true });
+    try { await assignScope(currentTarget); }
+    catch (failure) { setState({ error: errMsg(failure) }); }
+  }
+  return <div className="full">
+    <p>요청자는 지정한 호스트만 볼 수 있습니다. 아직 지정한 호스트가 없습니다.{!isAdminSession() && " 개인 관리자 계정으로 로그인하면 범위를 지정할 수 있습니다."}</p>
+    {isAdminSession() && <><button type="button" disabled={state.busy} onClick={next}>요청 호스트 범위 지정</button> <FormMessage message={state} /></>}
+  </div>;
+}
 
 const RoleField = ({ label, draft, change }) => <FormField label={label}>
   <select value={draft.role} onChange={(event) => change({ role: event.target.value })}>

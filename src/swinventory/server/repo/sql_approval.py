@@ -10,8 +10,10 @@ from sqlalchemy import Connection, Integer, String, and_, case, cast, delete, di
 
 from swinventory.server.impact import IMPACTS
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.approval import OPEN_STATUSES, ApprovalTarget, SoftwareApprovalRepository
+from swinventory.server.repo.approval import (OPEN_STATUSES, ApprovalTarget, PreapprovalSort, ProductSort,
+                                              SoftwareApprovalRepository)
 from swinventory.server.repo.errors import ConflictError
+from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KEY, approved, approved_until, centrally_allowed,
                                                          effective_category, matches, reported_category, request_no, shown_requests,
                                                          unexpired, with_classification)
@@ -38,7 +40,8 @@ def _numbered(needle: str, prefix: str) -> int:
 class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     """인벤토리 저장소의 기존 트랜잭션 안에서 조회하고 쓴다."""
 
-    def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+    def list_software_preapprovals(self, q: str, *, sort: PreapprovalSort, direction: Direction,
+                                   offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         rules = S.software_preapprovals
         stmt = select(rules.c.id, rules.c.name, rules.c.source, rules.c.arch, rules.c.version,
             rules.c.registered_at, S.users.c.username.label("registered_by_name")).select_from(
@@ -47,9 +50,12 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             pattern = f"%{escape_like(q)}%"
             stmt = stmt.where(or_(*(col.ilike(pattern, escape="\\") for col in
                 (rules.c.name, rules.c.source, rules.c.arch, rules.c.version))))
+        name = func.lower(rules.c.name)
+        key = {"name": name, "source": rules.c.source, "arch": rules.c.arch, "registered_by": func.lower(S.users.c.username),
+               "registered_at": rules.c.registered_at}[sort]
         with self._conn() as c:
             total = c.scalar(select(func.count()).select_from(stmt.subquery()))
-            rows = c.execute(stmt.order_by(rules.c.name, rules.c.id).offset(offset).limit(limit)).mappings()
+            rows = c.execute(stmt.order_by(key.desc() if direction == "desc" else key.asc(), name, rules.c.id).offset(offset).limit(limit)).mappings()
             return total, [dict(row) for row in rows]
 
     def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int:
@@ -66,8 +72,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             return dict(c.execute(select(rules.c.source, rules.c.name, rules.c.arch, rules.c.version)
                                   .where(rules.c.id == rule_id)).mappings().one())
 
-    def list_software_products(self, q: str = "", category: str | None = None,
-                               offset: int = 0, limit: int = 100) -> tuple[int, list[dict[str, Any]]]:
+    def list_software_products(self, q: str, category: str | None, *, sort: ProductSort, direction: Direction,
+                               offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         p, m = S.installed_packages, S.software_classifications
         cat = effective_category(p)
         detected_evidence = case((p.c.package_type == "os", "에이전트 수집: OS 패키지"),
@@ -90,9 +96,13 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         if category:
             stmt = stmt.where(cat == category)
         subquery = stmt.subquery()
+        shown = func.lower(func.coalesce(func.nullif(m.c.product_name, ""), p.c.name))
+        key = {"name": shown, "category": cat, "installs": func.count()}[sort]
+        # 유형을 다르게 보고한 서버가 있으면 한 제품이 여러 행이다. 뒤의 두 열까지 견줘야 쪽을 넘길 때 겹치거나 빠지지 않는다.
+        order = [key.desc() if direction == "desc" else key.asc(), shown, p.c.name, p.c.source, p.c.arch, cat, detected_evidence]
         with self._conn() as c:
             total = int(c.execute(select(func.count()).select_from(subquery)).scalar_one())
-            rows = c.execute(stmt.order_by(p.c.name, p.c.source, p.c.arch).offset(offset).limit(limit)).mappings().all()
+            rows = c.execute(stmt.order_by(*order).offset(offset).limit(limit)).mappings().all()
             return total, [dict(r) for r in rows]
 
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
