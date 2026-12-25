@@ -59,15 +59,15 @@ export const TOKEN_ALERT = { expiring: ["7일 안에 만료"], expired: ["만료
 export const AUDIT_ACTION = {
   "user.create": ["사용자 추가"], "user.update": ["사용자 변경"], "user.password_change": ["비밀번호 변경"], "user.sessions_end": ["로그인 끝내기"],
   "user.mfa_enable": ["다중 인증 켜기"], "user.mfa_disable": ["다중 인증 끄기"], "user.mfa_reset": ["다중 인증 초기화"], "user.mfa_recovery_code": ["복구 코드로 로그인"],
-  "request_scope.update": ["신청 호스트 범위 변경"],
+  "request_scope.update": ["요청 호스트 범위 변경"],
   "token.create": ["API 토큰 발급"], "token.revoke": ["API 토큰 회수"], "enrollment.token_view": ["설정의 등록 토큰 보기"],
   "host.tags": ["호스트 태그 변경"], "host.delete": ["호스트 삭제"],
   "asset.create": ["자산 등록"], "asset.update": ["자산 변경"], "asset.delete": ["자산 삭제"], "cluster.rename": ["클러스터 이름 변경"],
   "settings.kernel_policy": ["커널 하한선 변경"], "settings.ai": ["AI 연결 변경"], "settings.ip_ranges": ["IP 대역 변경"], "secrets.rotate": ["암호화 키 교체"],
   "report.create": ["AI 리포트 생성"], "report.delete": ["AI 리포트 삭제"],
-  "software.classify": ["소프트웨어 분류 변경"], "preapproval.create": ["중앙 허용 등록"], "preapproval.revoke": ["중앙 허용 취소"],
+  "software.classify": ["소프트웨어 분류 변경"], "preapproval.create": ["중앙 허용 등록"], "preapproval.revoke": ["중앙 허용 해제"],
   "request.create": ["사용 승인 신청"], "request.assign": ["승인 담당 배정"], "request.request_changes": ["보완 요청"], "request.resubmit": ["보완 후 재제출"],
-  "request.approve": ["사용 승인"], "request.reject": ["사용 반려"], "request.withdraw": ["신청 철회"], "request.revoke_approval": ["사용 승인 취소"],
+  "request.approve": ["사용 승인"], "request.reject": ["사용 반려"], "request.withdraw": ["요청 철회"], "request.revoke_approval": ["사용 승인 취소"],
   "vulnerability.sync": ["취약점 자료 동기화"], "vulnerability.match": ["취약점 판정 변경"], "vulnerability.match.revert": ["취약점 판정 되돌리기"],
 };
 export const AUDIT_TARGET = {

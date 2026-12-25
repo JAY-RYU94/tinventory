@@ -256,6 +256,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; gap: 8px; padding: 9px 10px; background: var(--panel); cursor: pointer; }
 .scope-row > span { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .scope-row input { margin-top: 3px; }
+.scope-editor > :is(input, .scope-list) { margin-top: 8px; }
+.scope-editor .scope-row { margin: 0; } /* 좁은 화면에서 label 에 주는 여백이 구분선을 넓힌다 */
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary, .impact-legend > summary { padding: 8px 0; cursor: pointer; }
 .impact-notes { display: grid; gap: 6px; margin: 10px 0 12px; padding: 0; list-style: none; font-size: 13px; }

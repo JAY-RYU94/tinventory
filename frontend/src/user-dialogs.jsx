@@ -139,7 +139,7 @@ export function ScopeDialog({ user, hosts, initial, load, submit, ...dialog }) {
   }
   return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} label="범위 저장" {...dialog} canSubmit={selected.size <= MOST_IN_SCOPE}
     submit={save}>
-    <div className="full">
+    <div className="full scope-editor">
       <p className="hint">요청 가능한 호스트를 지정합니다. 업무용 앱은 지정된 호스트에서 승인 요청할 수 있습니다.</p>
       <input type="search" aria-label="호스트 범위 검색" placeholder="호스트명·호스트 ID·자산번호·IP 검색"
         value={search} onChange={(event) => setSearch(event.target.value)} />
@@ -155,7 +155,7 @@ export function ScopeDialog({ user, hosts, initial, load, submit, ...dialog }) {
               else next.delete(host.host_id);
               setSelected(next);
             }} />
-          <span><strong>{host.hostname}</strong><span className="muted"> · {host.asset_no || "미등록 자산"} · {host.host_id} · {(host.ips || []).join(", ")}</span></span>
+          <span><strong>{host.hostname}</strong><span className="muted">{[host.asset_no || "미등록 자산", host.host_id, host.ips.join(", ")].filter(Boolean).join(" · ")}</span></span>
         </label>)}
       </div>
       <details className="scope-history"><summary>권한 변경 이력 보기</summary>
