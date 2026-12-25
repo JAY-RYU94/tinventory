@@ -79,18 +79,21 @@ class JobRunner:
 
     def status(self) -> list[dict[str, Any]]:
         """작업별 마지막 실행. 신호가 끊긴 실행은 interrupted 로 보인다."""
-        stale, found = self._stale_before(), []
+        (oldest, newest), found = self._signals_alive(), []
         for row in self._repo.list_jobs():
             del row["owner"]
-            found.append({**row, "state": "interrupted"} if row["state"] == "running" and row["heartbeat_at"] < stale else row)
+            found.append({**row, "state": "interrupted"} if row["state"] == "running" and not oldest <= row["heartbeat_at"] <= newest else row)
         return found
 
-    def _stale_before(self) -> str:
-        return normalize_ts(self._clock() - self._lease)
+    def _signals_alive(self) -> tuple[str, str]:
+        """돌고 있는 실행의 신호가 있을 수 있는 시각의 처음과 끝. 시계가 앞서 있던 서버가 도중에 죽으면 한참 뒤의 시각이 남는데,
+        그것을 살아 있다고 보면 그 시각이 될 때까지 아무도 그 작업을 시작하지 못한다."""
+        now = self._clock()
+        return normalize_ts(now - self._lease), normalize_ts(now + self._lease)
 
     def _claim(self, job: Job, actor_name: str) -> str | None:
         owner = uuid4().hex
-        return owner if self._repo.claim_job(job.name, owner, actor_name, normalize_ts(self._clock()), self._stale_before()) else None
+        return owner if self._repo.claim_job(job.name, owner, actor_name, normalize_ts(self._clock()), *self._signals_alive()) else None
 
     def _finish(self, job: Job, owner: str) -> JobResult | None:
         done = threading.Event()

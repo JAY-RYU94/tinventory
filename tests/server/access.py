@@ -76,7 +76,7 @@ def api_routes(app) -> list[tuple[str, str]]:
     def walk(routes):
         for route in routes:
             if isinstance(route, APIRoute):
-                found.update((method, route.path) for method in route.methods - {"HEAD", "OPTIONS"})
+                found.update((method, route.path_format) for method in route.methods - {"HEAD", "OPTIONS"})
             elif getattr(route, "original_router", None) is not None:  # FastAPI 의 지연 라우터
                 walk(route.original_router.routes)
             elif getattr(route, "routes", None):

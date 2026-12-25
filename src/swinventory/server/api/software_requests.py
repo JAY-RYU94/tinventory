@@ -317,7 +317,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
         total, items = repo.list_software_products(q.strip(), category, (page - 1) * page_size, page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    @router.get("/hosts/{host_id}/software-summary")
+    @router.get("/hosts/{host_id:path}/software-summary")
     def host_software_summary(host_id: str, role: str = Depends(access.caller_role), scope: HostScope = Depends(access.host_scope),
                               authorization: str | None = Header(None)):
         host = repo.get_host(host_id) if scope.allows(host_id) else None

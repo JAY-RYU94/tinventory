@@ -254,7 +254,7 @@ public class CliTests : IDisposable
     {
         var token = _host.Write("token", "revoked-token");
         _host.Hostname = () => { File.WriteAllText(token, "new-token"); return "WIN-SRV01"; };      // 첫 회차가 도는 동안 다시 등록했다
-        _host.Http = new FakeHttp((Func<SentRequest, HttpResult>)(request => FakeHttp.Status(request.Token == "new-token" ? 200 : 401)));
+        _host.Http = new FakeHttp((Func<SentRequest, HttpResult>)(request => request.Token == "new-token" ? FakeHttp.Ok() : FakeHttp.Status(401)));
         Assert.Equal(6, _host.Run("run", "--max-runs", "2", "--config", _host.Config(new { server_url = "https://inv.example.com", token_file = token, spool_path = _host.Spool })));
         Assert.Empty(_host.Spooled);
         Assert.Equal("new-token", ((FakeHttp)_host.Http).Requests[^1].Token);

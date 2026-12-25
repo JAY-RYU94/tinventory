@@ -8,10 +8,16 @@ export class ApiError extends Error {
   constructor(status, message, code = "") { super(message); this.status = status; this.code = code; }
 }
 
+// 형식 오류 하나. 서버가 문구를 정하지 않은 것은 영어로 오고, 정한 것에도 앞에 영어가 붙어 온다.
+function fieldError({ loc, msg }) {
+  const text = /[가-힣]/.test(msg) ? msg.replace("Value error, ", "") : "값의 형식이나 범위가 맞지 않습니다. 확인하고 다시 시도하세요.";
+  return [loc.slice(1).join("."), text].filter(Boolean).join(": ");
+}
+
 async function refusal(res) {
   const { detail, code } = await res.json().catch(() => null) || {};
   const message = typeof detail === "string" ? detail
-    : Array.isArray(detail) ? detail.map((d) => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`).join("; ")
+    : Array.isArray(detail) ? detail.map(fieldError).join("; ")
       : res.status >= 500 ? NET_DOWN // 우리 서버의 오류에는 늘 문구가 있다. 없으면 앞단의 프록시가 서버에 닿지 못해 대신 답한 것이다
         : `요청을 처리하지 못했습니다(HTTP ${res.status}).`;
   const wait = res.status === 429 && Number(res.headers.get("Retry-After"));

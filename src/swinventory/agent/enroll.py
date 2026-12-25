@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import suppress
 
 from swinventory.agent.config import ConfigError, parse_token
-from swinventory.agent.transport import PermanentTransportError, ServerApi, TokenRejectedError, TransportError, parse_object
+from swinventory.agent.transport import NOT_OURS, PermanentTransportError, ServerApi, TokenRejectedError, TransportError, parse_object
 
 IDENTITY_PATH = "/v1/ingest/identity"
 ENROLL_PATH = "/v1/enroll"
@@ -33,4 +33,4 @@ def exchange(token: str, host_id: str, hostname: str, api: ServerApi) -> str:
     if answer.get("host_id") == host_id and "created" in answer and isinstance(issued, str):
         with suppress(ConfigError):
             return parse_token(issued, "서버 응답")
-    raise TransportError("swinventory 서버의 응답이 아닙니다. server_url 을 확인하세요")
+    raise TransportError(NOT_OURS)

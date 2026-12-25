@@ -1,11 +1,11 @@
 import { createRef } from "react";
 import { softwareAccess } from "./approval-actions";
-import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, interfaceName, interfaceState, linkedHost } from "./cells";
+import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, interfaceColumns, linkedHost } from "./cells";
 import { CollectionGrid } from "./collection-grid";
-import { CollectionNotices, CollectorTable } from "./host-collection";
+import { CollectionNotices, CollectorTable, hostNotes } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
-  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions,
+  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions, statusBadge,
 } from "./labels";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
@@ -86,7 +86,8 @@ export async function viewAssetDetail(id, q) {
       <span><b>OS</b>{osName}</span>
       <span><b>담당자</b>정 {assetOwnerValue(asset.primary_owner) || "미지정"} · 부 {assetOwnerValue(asset.secondary_owner) || "미지정"}</span>
       <span><b>연결</b>{assetStatusLabel(detail.status)}</span>
-      <span><b>마지막 수집</b>{hostDetail ? timeEl(hostDetail.host.last_seen) : <span className="muted">미수집</span>}</span>
+      <span><b>마지막 수집</b>{hostDetail ? <>{timeEl(hostDetail.host.last_seen)} {statusBadge(hostDetail.host)}{hostNotes(hostDetail.host)}</>
+        : <span className="muted">미수집</span>}</span>
     </div>
     <nav className="view-tabs" aria-label="자산 상세 보기">
       {tabs.map(([key, label]) => <a key={key} {...linkTo(() => tabHref(key))} className={tab === key ? "active" : undefined}
@@ -121,8 +122,13 @@ function overviewTab(detail, hostDetail, hostError) {
   </section>;
 }
 
+const collectorDetails = (title, prefix, { host, source_freshness: freshness }) => <details className="asset-collection-details">
+  <summary>{title}</summary>
+  <CollectorTable rows={freshness.filter((row) => row.source.startsWith(prefix))} warnings={host.warnings} />
+</details>;
+
 async function softwareTab(assetNo, hostDetail, base, state) {
-  const { host, source_freshness: freshness } = hostDetail;
+  const { host } = hostDetail;
   let summary;
   try { summary = (await api(`/v1/hosts/${enc(host.host_id)}/software-summary`)).items; }
   catch (err) { return <div className="error" role="alert">설치 소프트웨어 요약을 불러오지 못했습니다: {errMsg(err)}</div>; }
@@ -137,11 +143,8 @@ async function softwareTab(assetNo, hostDetail, base, state) {
       }}
       assetView={{ initial: state.software, href: (term, facets) => hashOf(base, tabParams("software", changed(term, facets))) }}
       onPreapproved={reloadScreen} />
-    <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다. 모든 설치 항목은 보안 조회에 포함됩니다.</p>
-    <details className="asset-collection-details"><summary>소프트웨어 수집기 상태</summary>
-      <CollectorTable rows={freshness.filter((row) => row.source.startsWith("software."))} warnings={host.warnings}
-        emptyMessage="소프트웨어 수집기별 성공 시각이 아직 없습니다. 다음 정상 수집 후 표시됩니다." />
-    </details>
+    <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다.</p>
+    {collectorDetails("소프트웨어 수집기 상태", "software.", hostDetail)}
   </>;
 }
 
@@ -173,13 +176,8 @@ async function cvesTab(hostId, base, state) {
     after={<ImpactLegend />} />;
 }
 
-function networkTab({ host, interfaces, ports }) {
-  const interfaceColumns = [
-    { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
-    { title: "MAC", mono: true, sort: (row) => row.mac, render: (row) => row.mac || "-" },
-    { title: "상태", sort: (row) => row.state, render: (row) => interfaceState(row.state) },
-    { title: "주소", mono: true, render: (row) => row.addresses.join(", ") || "전역 주소 없음" },
-  ];
+function networkTab(hostDetail) {
+  const { host, interfaces, ports } = hostDetail;
   const portColumns = [
     { title: "프로토콜 / 포트", sort: (row) => row.port, render: (row) => `${row.proto}/${row.port}` },
     { title: "바인딩", mono: true, sort: (row) => row.bind, render: (row) => row.bind },
@@ -188,9 +186,10 @@ function networkTab({ host, interfaces, ports }) {
   return <div className="grid-stack">
     <SortableGrid frame={{ title: "네트워크 인터페이스", icon: "network",
       actions: <a className="button-link" href={`#/hosts/${enc(host.host_id)}`}>호스트 상세에서 모든 네트워크 정보 보기 →</a> }}
-      columns={interfaceColumns} rows={interfaces} emptyMessage="수집된 네트워크 인터페이스가 없습니다." />
+      columns={interfaceColumns(host.host_id)} rows={interfaces} emptyMessage="수집된 네트워크 인터페이스가 없습니다." />
     <SortableGrid frame={{ title: "열린 포트", icon: "network" }} columns={portColumns} rows={ports}
       emptyMessage="수집된 열린 포트가 없습니다." />
+    {collectorDetails("네트워크 수집기 상태", "network.", hostDetail)}
   </div>;
 }
 

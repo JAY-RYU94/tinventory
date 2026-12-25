@@ -14,6 +14,7 @@ from swinventory.agent.transport.http import HttpClient, HttpResponse
 from swinventory.common.models import Snapshot
 
 INGEST_PATH = "/v1/ingest"
+NOT_OURS = "이 주소의 응답이 swinventory 서버의 형식이 아닙니다. server_url 을 확인하세요"  # 로그인이나 차단 안내를 200 으로 주는 장비가 있다
 _EXCERPT = 200  # 오류에 옮겨 적는 글자 수
 
 
@@ -45,7 +46,7 @@ class ServerApi:
         raise self._failure(response, len(body or b""))
 
     def _failure(self, response: HttpResponse, sent: int) -> TransportError:
-        status = response.status
+        status, detail = response.status, parse_object(response.body).get("detail")
         kind = TransportError
         if status in (401, 403):
             kind, problem = TokenRejectedError, "서버가 토큰을 거부했습니다"
@@ -55,18 +56,16 @@ class ServerApi:
             kind = PermanentTransportError
             problem = (f"본문이 크다고 거절했습니다. 보낸 크기는 {sent:,}바이트입니다. 서버(SWINV_MAX_BODY_BYTES)나 "
                        "프록시(nginx 는 client_max_body_size)의 본문 크기 제한을 확인하세요")
-        elif status in (400, 422):
+        elif status == 422 or (status == 400 and detail is not None):
             kind, problem = PermanentTransportError, "서버가 내용을 거절했습니다"
+        elif status == 400:
+            problem = "서버 앞의 프록시가 요청을 거절했습니다. 클라이언트 인증서를 쓰면 만료되지 않았는지 확인하세요"
         elif status < 400 or status in (404, 405):
             problem = "이 주소에서 swinventory 를 찾지 못했습니다. server_url 을 확인하세요"
         else:
             problem = "서버가 요청을 받지 않았습니다"
-        explanation = self._explanation(response.body)
+        explanation = self._quote(detail if isinstance(detail, str) else response.body.decode("utf-8", errors="replace"))
         return kind(f"{problem} (HTTP {status}{explanation and f': {explanation}'})", status)
-
-    def _explanation(self, body: bytes) -> str:
-        detail = parse_object(body).get("detail")
-        return self._quote(detail if isinstance(detail, str) else body.decode("utf-8", errors="replace"))
 
     def _quote(self, text: str) -> str:
         """서버나 중간 장비가 적은 글을 짧은 한 줄로 옮긴다. 상태 줄이나 프록시의 거절처럼 예외에 담겨 오는 글도 있다."""
@@ -87,5 +86,7 @@ class HttpsTransport(BaseTransport):
         self._api = api
 
     def send(self, snapshot: Snapshot) -> SendOutcome:
-        self._api.call("POST", INGEST_PATH, snapshot.to_dict())
+        answer = parse_object(self._api.call("POST", INGEST_PATH, snapshot.to_dict()).body)
+        if not isinstance(answer.get("status"), str):  # 받은 것으로 보면 보관해 둔 것까지 지운다
+            raise TransportError(NOT_OURS)
         return SendOutcome.SENT

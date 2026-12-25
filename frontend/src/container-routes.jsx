@@ -4,7 +4,7 @@ import { CollectionGrid } from "./collection-grid";
 import { AdminNote } from "./form-controls";
 import { badge, CONTAINER_STATE, containerStateBadge, containerStateLabel, labelOptions } from "./labels";
 import { FilterChip, ServerFilter, ViewTabs } from "./list-controls";
-import { enc, hashOf, replaceQuery, setQuery, withFormat } from "./navigation";
+import { enc, hashOf, optionFrom, replaceQuery, setQuery, withFormat } from "./navigation";
 import { adminOnlyReason, api, download, errMsg, isAdmin } from "./session";
 import { GridSelect, GridToggle, SortableGrid } from "./ui-table";
 
@@ -42,7 +42,7 @@ async function clustersView() {
     ["이미지", summary.image_count, "종료된 컨테이너의 이미지 제외", "#/containers/images"],
   ];
   const columns = [
-    { title: "클러스터", icon: "containers", sort: (x) => x.name,
+    { title: "클러스터", icon: "containers", cls: "long-name", sort: (x) => x.name,
       render: (x) => <a href={`#/containers/clusters/${enc(x.cluster_id || "unknown")}`}>{x.name}</a> },
     { title: "API 서버", mono: true, sort: (x) => x.api_servers[0] || null, render: (x) => x.api_servers.join(", ") || "-" },
     { title: "버전", mono: true, sort: (x) => x.versions[0] || null, render: (x) => <>
@@ -205,11 +205,14 @@ function containerColumns() {
 }
 
 const containerPreview = (items) => items[0].image || "—";
+const runtimes = [["", "모든 런타임"], ["docker", "docker"], ["containerd", "containerd"], ["cri-o", "cri-o"]];
+const states = [["", "모든 상태"], ...labelOptions(CONTAINER_STATE)];
 
 async function containersList(q) {
   const base = "#/containers/list";
   const fields = ["cluster", "namespace", "runtime", "state", "active", "host", "image", "q"];
-  const initial = Object.fromEntries(fields.map((key) => [key, q.get(key) || ""]));
+  const initial = { ...Object.fromEntries(fields.map((key) => [key, q.get(key) || ""])),
+    runtime: optionFrom(q, "runtime", runtimes), state: optionFrom(q, "state", states), active: q.get("active") ? "1" : "" };
   const params = (criteria) => new URLSearchParams(fields.map((key) => [key, criteria[key].trim()]).filter(([, value]) => value));
   const load = async (criteria) => ({ rows: await api(`/v1/containers?${params(criteria)}`) });
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
@@ -226,10 +229,8 @@ async function containersList(q) {
     search={{ label: "컨테이너 검색", placeholder: "컨테이너·이미지·파드 검색" }}
     filters={(criteria, go) => <>
       <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />
-      <GridSelect label="런타임" ariaLabel="런타임 필터" value={criteria.runtime} onChange={(runtime) => go({ runtime })}
-        options={[["", "모든 런타임"], ["docker", "docker"], ["containerd", "containerd"], ["cri-o", "cri-o"]]} />
-      <GridSelect label="상태" ariaLabel="상태 필터" value={criteria.state} onChange={(state) => go({ state })}
-        options={[["", "모든 상태"], ...labelOptions(CONTAINER_STATE)]} />
+      <GridSelect label="런타임" ariaLabel="런타임 필터" value={criteria.runtime} onChange={(runtime) => go({ runtime })} options={runtimes} />
+      <GridSelect label="상태" ariaLabel="상태 필터" value={criteria.state} onChange={(state) => go({ state })} options={states} />
       <GridToggle label="종료된 컨테이너 제외" checked={!!criteria.active} onChange={(active) => go({ active: active ? "1" : "" })} />
       {scopes.filter(([key]) => criteria[key]).map(([key, label, value]) => <FilterChip key={key}
         text={`${label}: ${value}`} label={label} onRemove={() => go({ [key]: "" })} />)}

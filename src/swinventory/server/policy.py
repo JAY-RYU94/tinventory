@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, NamedTuple
 
 from swinventory.common.versioning import parse_kernel
+from swinventory.server.setting_store import SettingStore
 
 # 계열은 에이전트가 판정한 값이고, 배포판은 OS 이름의 첫 단어다.
 FAMILIES = ("debian", "rhel", "windows")
@@ -16,7 +17,6 @@ _TARGET = re.compile(rf"\*|(?:{'|'.join(FAMILIES + DISTRIBUTIONS)})(?::\d+(?:[.r
 _KERNEL = re.compile(r"\d[0-9A-Za-z._+~-]*", re.ASCII)
 # 기본 커널과 한 소스에서 나와 번호가 같은 빌드. 나머지 종류(aws, uek, rt …)는 번호를 따로 매긴다고 본다.
 _SAME_NUMBERING = frozenset(("generic", "lowlatency", "cloud", "debug", "16k", "64k"))
-SETTING_KEY = "kernel_policy"
 
 Scope = tuple[str, tuple[tuple[int, int], ...], tuple[str, ...]]  # (계열이나 배포판, 버전, 번호를 따로 매기는 커널의 종류)
 
@@ -68,19 +68,8 @@ class KernelPolicy:
                 raise PolicyError(f"{place}번째 규칙은 {first}번째 규칙과 대상이 같습니다({rule.os}{f', {variant} 커널' if variant else ''}). 하나만 남기세요.")
         return cls(rules)
 
-    @classmethod
-    def from_json(cls, text: str | None) -> KernelPolicy:
-        """저장값이 없거나 손상됐으면 정책 없음(= 아무 호스트도 미달로 표시하지 않음)으로 본다."""
-        try:
-            return cls.from_dicts(json.loads(text)["rules"]) if text else cls()
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return cls()
-
     def to_dicts(self) -> list[dict[str, str]]:
         return [asdict(rule) for rule in self.rules]
-
-    def to_json(self) -> str:
-        return json.dumps({"rules": self.to_dicts()})
 
     def evaluate(self, host: Mapping[str, Any]) -> Verdict:
         """host 는 os_family, os_name, os_version, running 을 담은 행이다."""
@@ -114,16 +103,15 @@ def _scopes(host: Mapping[str, Any], variant: tuple[str, ...]) -> Iterator[Scope
     yield "*", (), variant
 
 
-class KernelPolicyStore:
-    """정책을 서버 설정(DB)에 저장·조회한다. 요청마다 읽으므로 변경이 즉시 반영된다."""
+class KernelPolicyStore(SettingStore[KernelPolicy]):
+    key, title = "kernel_policy", "커널 하한선"
 
-    def __init__(self, repo, clock):  # noqa: ANN001 - InventoryRepository (순환 import 회피)
-        self._repo, self._clock = repo, clock
+    def _parse(self, raw: str | None) -> KernelPolicy:
+        """손상된 저장값은 정책 없음(= 아무 호스트도 미달로 표시하지 않음)으로 본다."""
+        try:
+            return KernelPolicy.from_dicts(json.loads(raw)["rules"]) if raw else KernelPolicy()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return KernelPolicy()
 
-    def load(self) -> KernelPolicy:
-        return KernelPolicy.from_json(self._repo.get_setting(SETTING_KEY))
-
-    def save(self, policy: KernelPolicy) -> None:
-        from swinventory.server.timeutil import normalize_ts  # noqa: PLC0415
-
-        self._repo.set_setting(SETTING_KEY, policy.to_json(), normalize_ts(self._clock()))
+    def _dump(self, value: KernelPolicy) -> str:
+        return json.dumps({"rules": value.to_dicts()})

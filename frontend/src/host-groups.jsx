@@ -71,7 +71,7 @@ function HostGroup({ entry, duplicate, preview, label, renderGroup, showOwners }
       </span>
       {showOwners && <span className="grid-cell grid-value group-owners">{ownerLines(entry.host)}</span>}
       {preview && <span className="grid-cell grid-value row-preview">{entry.preview}</span>}
-      <span className="grid-cell grid-value numeric server-count"><span className="sr-only">{label} </span>{`${entry.count}개`}</span>
+      <span className="grid-cell grid-value numeric server-count"><span className="sr-only">{label} </span>{`${entry.count.toLocaleString("ko-KR")}개`}</span>
     </summary>
     <div className="server-group-body">{renderGroup(entry, open, opened)}</div>
   </details>;

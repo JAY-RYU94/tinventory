@@ -178,6 +178,7 @@ td.asset-changes { min-width: 20em; }
 /* 긴 IPv6 나 이미지 이름이 변경 내용을 표 밖으로 밀어내지 않게 한다 */
 td.event-subject { min-width: 11em; overflow-wrap: anywhere; }
 td.event-change { min-width: 18em; overflow-wrap: anywhere; }
+td.request-note { min-width: 14em; overflow-wrap: anywhere; }
 .kernel-platform { display: inline-flex; min-width: 4.6em; justify-content: center; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 600; }
 .kernel-platform.is-windows { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--accent); }
 .kernel-platform.is-linux { background: var(--toolbar-bg); color: var(--text); }
@@ -252,6 +253,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-row input { margin-top: 3px; }
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary, .impact-legend > summary { padding: 8px 0; cursor: pointer; }
+.impact-notes { display: grid; gap: 6px; margin: 10px 0 12px; padding: 0; list-style: none; font-size: 13px; }
 .impact-legend .detail-list { grid-template-columns: max-content minmax(0, 1fr); font-size: 13px; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
 .feed-run { margin: 10px 0 8px; }
@@ -263,9 +265,16 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }
-.match-card { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.match-card { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .match-card:first-of-type { border-top: 0; }
-.match-card p { margin: 0; overflow-wrap: anywhere; }
+.match-card .section-heading, .editor-dialog .section-heading { flex-wrap: wrap; margin: 0; }
+.judgement, .judgement-now, .version-chooser { display: grid; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.judgement { gap: 6px; }
+.judgement p { margin: 0; white-space: pre-line; }
+.judgement-now { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.judgement-feed { padding: 8px 10px; border-left: 3px solid var(--control-line); background: var(--toolbar-bg); }
+.version-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 150px; align-items: center; gap: 4px 10px; padding: 7px 10px; background: var(--panel); }
+.version-row > span:first-child { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; overflow-wrap: anywhere; }
 .json { max-width: 100%; overflow: auto; }
 .raw-json { min-width: 0; }
 .raw-json .json { max-height: 360px; }
@@ -276,7 +285,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .view-tabs a:hover { color: var(--accent); }
 .view-tabs a.active, .view-tabs a[aria-current="page"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 .view-tab-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.asset-context-strip { display: flex; min-width: 0; min-height: 39px; flex-wrap: wrap; align-items: center; gap: 7px 18px; margin: 0 0 12px; padding: 7px 11px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+.asset-context-strip { display: flex; min-width: 0; min-height: 39px; flex-wrap: wrap; align-items: center; gap: 7px 18px; margin: 0 0 12px; padding: 7px 11px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; overflow-wrap: anywhere; }
 .asset-context-strip b { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .asset-collection-details { margin: 0 0 12px; border-bottom: 1px solid var(--line); }
 .asset-collection-details > summary { padding: 7px 0; }
@@ -348,8 +357,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-item-table .batch-item-assignment { width: 10%; }
 .batch-item-table .batch-item-actions { width: 19%; }
 .batch-item-selection { width: 17px; height: 17px; margin: 0; }
-.batch-status, .batch-impact { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
-.batch-impact.is-confirmed { color: var(--err); font-weight: 600; }
+.batch-status { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .batch-installation-missing { color: var(--err); font-weight: 600; }
 .batch-cve-list { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .batch-cve-item { display: inline-flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px; overflow-wrap: anywhere; white-space: normal; }
@@ -385,8 +393,6 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-action-form input[type=datetime-local] { max-width: 100%; }
 .batch-action-targets { grid-column: 1 / -1; margin: 0; padding: 8px 10px; border-block: 1px solid var(--line); background: var(--toolbar-bg); }
 .batch-action-dialog { width: min(620px, calc(100vw - 28px)); }
-.batch-history-details { margin-top: 8px; border-top: 1px solid var(--line); }
-.batch-history-details > summary { padding: 5px 0; }
 .vulnerability-table { min-width: 980px; }
 .vulnerability-table:has(.vulnerability-verdict) { min-width: 640px; } /* 호스트 한 대의 목록은 열이 적다 */
 .vulnerability-table .vulnerability-id { width: 15%; }
@@ -407,8 +413,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .vulnerability-drilldown > .list-dataset { min-width: 0; margin: 0; }
 .vulnerability-drilldown .vulnerability-host-grid { min-width: 720px; }
 .vulnerability-expand-toggle { color: var(--text); }
-.workflow-state, .workflow-impact { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
-.workflow-impact.is-confirmed, .workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
+.workflow-state { color: var(--text); font-size: 14px; font-weight: 400; white-space: nowrap; }
+.workflow-impact-link.is-confirmed, .is-urgent { color: var(--err); font-weight: 600; }
 .workflow-primary-link { color: var(--text); font-weight: 500; text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 .workflow-primary-link:hover { color: var(--accent); text-decoration-color: currentColor; }
 .workflow-impact-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
@@ -451,6 +457,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
   .ai-header-actions { display: flex; align-items: center; justify-content: space-between; min-width: 0; }
   .ai-header-state { text-align: left; }
   .scope-list { max-height: 36vh; }
+  .version-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .version-row > select { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }

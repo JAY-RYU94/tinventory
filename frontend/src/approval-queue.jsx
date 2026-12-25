@@ -1,23 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { SubmitAccessNote } from "./approval-actions";
-import { batchSecuritySummary, batchStatusSummary } from "./approval-detail";
+import { batchStatusSummary, ImpactCounts } from "./approval-detail";
 import { emptyPageMessage, Pagination } from "./collection-grid";
 import { IMPACT_STATUS, labelOptions, REQUEST_STATUS } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
-import { api, canSubmitSoftware, errMsg } from "./session";
+import { api, canSubmitSoftware, errMsg, isAdminSession } from "./session";
 import { deadlineEl } from "./time";
-import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortSelect } from "./ui-table";
+import { GridBody, GridFrame, GridSearch, GridSelect, GridToggle, orderedRows, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
 
 const base = "#/sw-requests";
 const pageSize = 50;
-const scopeLabels = { pending: "검토 대기", all: "전체", assigned: "내 검토", overdue: "기한 초과" };
+const scopeLabels = { pending: "검토 대기", all: "전체", overdue: "기한 초과" };
 
 function queueQuery(filters) {
   return {
     q: filters.q.trim(), host: filters.host.trim(), status: filters.status, security_impact: filters.security,
-    scope: filters.scope, sort: filters.sort, direction: filters.direction, page: filters.page === 1 ? "" : filters.page,
+    scope: filters.scope, assigned: filters.assigned && "1", sort: filters.sort, direction: filters.sort && filters.direction,
+    page: filters.page === 1 ? "" : filters.page,
   };
 }
 
@@ -27,7 +28,7 @@ function getQueue(filters) {
   for (const key of ["q", "host", "status", "security_impact", "sort"]) {
     if (args[key]) params.set(key, args[key]);
   }
-  if (filters.scope === "assigned") params.set("assigned_to_me", "true");
+  if (filters.assigned) params.set("assigned_to_me", "true");
   if (filters.sort) params.set("direction", filters.direction);
   return api(`/v1/software-request-batches?${params}`);
 }
@@ -74,12 +75,12 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
   const batchLink = (row, label) => <a href={href(row)} className="batch-queue-link" data-batch-id={String(row.id)}>{label}</a>;
   const columns = [
     { title: "호스트 / 자산", icon: "hosts", cls: "batch-queue-host", serverSort: "host",
-      render: (row) => <span>{batchLink(row, row.host?.hostname || row.host_id)}
-        <span className="batch-queue-sub">{row.host?.asset_no || "자산 미등록"}</span></span> },
+      render: (row) => <span>{batchLink(row, row.host.hostname || row.host_id)}
+        <span className="batch-queue-sub">{row.host.deleted ? "삭제된 호스트" : row.host.asset_no || "자산 미등록"}</span></span> },
     { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
       render: (row) => `${Number(row.item_count) || 0}개` },
     { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <span className="batch-impact">{batchSecuritySummary(row)}</span> },
+    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} /> },
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
     { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
@@ -128,7 +129,8 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
           options={[["", "모든 보안 영향"], ...labelOptions(IMPACT_STATUS)]}
           onChange={(security) => apply({ security })} />
-        <GridSearch label="승인 요청 검색" placeholder="호스트명·제품·요청자·요청 번호" value={filters.q} inputRef={searchRef}
+        {isAdminSession() && <GridToggle label="내 담당만" checked={filters.assigned} onChange={(assigned) => apply({ assigned })} />}
+        <GridSearch label="승인 요청 검색" placeholder="호스트·제품·요청자·번호" value={filters.q} inputRef={searchRef}
           onChange={(q) => apply({ q })} />
         {filters.host && <FilterChip text={`호스트: ${label}${assetNo ? ` · 자산 ${assetNo}` : ""}`} label="호스트"
           onRemove={() => { apply({ host: "" }); searchRef.current.focus(); }} />}
@@ -136,7 +138,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
           {result.loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${result.total}건`}
         </span>
         <button type="button" className="link table-filter-reset" onClick={() => {
-          apply({ q: "", status: "", security: "" }); searchRef.current.focus();
+          apply({ q: "", status: "", security: "", assigned: false }); searchRef.current.focus();
         }}>초기화</button>
     </>}>
       {result.error ? <div className="error" role="alert">{result.error}</div> : result.loading

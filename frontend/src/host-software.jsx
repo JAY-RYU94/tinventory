@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
-import { softwareHref } from "./cells";
-import { APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactLabel, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
-import { enc } from "./navigation";
+import { softwareLink } from "./cells";
+import {
+  APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactBadge, impactLabel, impactOrder, labelOptions, PRODUCT_CATEGORIES, productLabel, requestLabel,
+} from "./labels";
+import { enc, hashOf } from "./navigation";
 import { isAdminSession, session } from "./session";
 import { fmtTime, remaining, timeEl } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
+import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
+import { impactNote, UnjudgedNotes } from "./vulnerability-status";
 
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
 
@@ -14,18 +18,15 @@ const softwareOptions = {
   ariaLabel: "설치 소프트웨어 및 승인·취약점 상태", caption: "설치 소프트웨어",
 };
 const dependencyScopes = { runtime: "실행", development: "개발", unknown: "범위 미확인" };
-const impacts = { confirmed: 0, needs_review: 1, pending: 2, no_observed_match: 3, not_affected: 4, not_assessed: 5 };
 
-const detailHref = (hostId, row) => softwareHref(row, { version: row.version, host: hostId, return: location.hash });
+const nameLink = (hostId, row, cls) => softwareLink(row.product_name || row.name, row, { cls, scope: { version: row.version, host: hostId, return: location.hash } });
 
 function softwareColumns(hostId, onPreapproved) {
   const statusAccess = session.role === "admin" || session.role === "request";
   const canPreapprove = isAdminSession();
   return [
     { title: "소프트웨어", cls: "software-name", sort: (row) => row.product_name || row.name,
-      render: (row) => <a className="workflow-primary-link" href={detailHref(hostId, row)}>
-        {row.product_name || row.name}
-      </a> },
+      render: (row) => nameLink(hostId, row, "workflow-primary-link") },
     { title: "설치 버전", cls: "software-version", sort: (row) => row.version, render: (row) => row.version || "버전 미기록" },
     { title: "출처", cls: "software-source", render: (row) => <span title={row.source || "출처 미기록"}>
       {row.source || "—"}{row.arch ? ` · ${row.arch}` : ""}
@@ -54,17 +55,12 @@ function softwareColumns(hostId, onPreapproved) {
         return statusAccess ? <span className="workflow-state">요청 없음</span>
           : <span className="workflow-state" title="요청 이력은 권한 범위에 따라 표시됩니다.">—</span>;
       } },
-    { title: "취약점 영향", cls: "software-impact", sort: (row) => impacts[row.impact_status] ?? 6,
+    { title: "취약점 영향", cls: "software-impact", sort: (row) => impactOrder(row.impact_status),
       render: (row) => {
-        const label = impactLabel(row.impact_status);
-        const state = row.impact_status === "confirmed" ? " is-confirmed" : "";
-        if (!(row.impact_cve_count > 0)) return <span className={`workflow-impact${state}`}>{label}</span>;
-        const params = new URLSearchParams({
-          impact: row.impact_status, host: hostId, product_source: row.source || "", product_name: row.name || "",
-          product_arch: row.arch || "", product_version: row.version || "",
-        });
+        if (!row.impact_cve_count) return <span title={impactNote(row)}>{impactBadge(row.impact_status)}</span>;
         const count = `연결된 CVE ${row.impact_cve_count}건`;
-        return <a className={`workflow-impact-link${state}`} href={`#/cves?${params}`} title={count} aria-label={`${label}, ${count}`}>{label}</a>;
+        const href = hashOf("#/cves", { impact: row.impact_status, ...installationScope(hostId, row) }, PRODUCT_SCOPE);
+        return impactBadge(row.impact_status, { href, title: count, "aria-label": `${impactLabel(row.impact_status)}, ${count}` });
       } },
   ];
 }
@@ -119,7 +115,7 @@ export function HostSoftware({
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
   const columns = summary ? softwareColumns(hostId, onPreapproved) : [
-    { title: "패키지", sort: (row) => row.name, render: (row) => <a href={detailHref(hostId, row)}>{row.name}</a> },
+    { title: "패키지", sort: (row) => row.name, render: (row) => nameLink(hostId, row) },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version || "-" },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },
     { title: "출처", sort: (row) => row.source, render: (row) => row.source },
@@ -192,6 +188,7 @@ export function HostSoftware({
       </button>)}
     </div>}
     {summaryError && <div className="error" role="alert">승인·취약점 요약을 불러오지 못했습니다. 기본 설치 목록을 표시합니다: {summaryError}</div>}
+    {summary && <UnjudgedNotes rows={summary} />}
     <SortableGrid frame={{ title: "설치 항목", icon: "software" }} columns={columns} rows={filtered}
       beforeRows={selectionBar} options={summary ? softwareOptions : undefined}
       emptyMessage={summary ? "설치된 소프트웨어가 없습니다." : "일치하는 패키지가 없습니다."}

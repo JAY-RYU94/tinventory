@@ -225,7 +225,7 @@ def test_configured_cleanup_removes_only_what_was_named(tmp_path, repo, clock):
     app = create_app_from_env({"SWINV_DB_URL": url, "SWINV_READ_TOKENS": "r" * 32, "SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_PRUNE_EVENT_DAYS": "365"})
     with TestClient(app):
         for _ in range(500):
-            if (runs := JobRunner(stored, clock).status()) and runs[0]["state"] != "running":
+            if (runs := JobRunner(stored, lambda: datetime.now(timezone.utc)).status()) and runs[0]["state"] != "running":
                 break
             threading.Event().wait(0.02)
     assert [(run["name"], run["state"], run["detail"]) for run in runs] == [("prune", "ok", {"snapshots": 1, "events": 0, "hosts": 0})]

@@ -54,6 +54,8 @@ check "문법 검사를 통과한다" play --syntax-check
 check "ansible-lint 를 통과한다" docker exec -w /repo/deploy/ansible "$RUN-control" ansible-lint --offline -q site.yml roles
 exits 2 "https 가 아닌 서버 주소는 거절한다" deploy -e "swinv_server_url=http://inventory.example.com"
 says "  이유를 알린다" "swinv_server_url 에 https:// 로 시작하는 서버 주소를 지정하세요"
+exits 2 "/ 로 끝나는 서버 주소는 거절한다" deploy -e "swinv_server_url=$URL/"
+says "  이유를 알린다" "끝에 / 는 붙이지 않습니다"
 exits 2 "처음 설치하는 서버에 등록 토큰이 없으면 멈춘다" deploy -e swinv_ingest_token=
 says "  할 일을 알린다" "swinv_ingest_token 에 서버 등록 화면에서 받은 등록 토큰을 지정하세요"
 quiet docker run -d --name "$RUN-empty" --network "$NET" -e SWINV_AGENT_DIR=/nowhere -e SWINV_READ_TOKENS="$READ_TOKEN" "$RUN-server"

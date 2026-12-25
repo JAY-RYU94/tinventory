@@ -76,6 +76,11 @@ class SqlHostMethods(SqlMethods, HostRepository):
             out["snapshots"] = self._delete_older(S.snapshots.c.received_at, snapshots_before)
         return out
 
+    def received_between(self, since: str, until: str) -> bool:
+        received = S.snapshots.c.received_at
+        with self._conn() as c:
+            return bool(c.scalar(select(exists().where(received > since, received <= until))))
+
     def latest_report(self) -> int:
         with self._conn() as c:
             return c.execute(select(func.max(S.snapshots.c.id))).scalar() or 0
@@ -355,7 +360,8 @@ class SqlHostMethods(SqlMethods, HostRepository):
             loopback, within = self._port_reach(c, exposure)
             risky = and_(~loopback, tuple_(p.c.proto, p.c.port).in_(list(NOTABLE_PORTS)))
             counted = (select(p.c.host_id, func.count().label("port_count"), func.sum(case((loopback, 0), else_=1)).label("exposed_count"),
-                              func.sum(case((risky, 1), else_=0)).label("notable_count"))
+                              # 주의 포트만 고르면 모두 센 것과 같다. SQLAlchemy 2.0 은 여러 열의 IN 하나를 한 문장의 두 곳에 쓰지 못한다
+                              (func.count() if notable else func.sum(case((risky, 1), else_=0))).label("notable_count"))
                        .where(within, risky if notable else true(), *self._tag_filters(p.c.host_id, tags)).group_by(p.c.host_id))
             if host_id is not None:
                 counted = counted.where(p.c.host_id == host_id)
