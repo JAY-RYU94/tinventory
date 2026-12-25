@@ -779,6 +779,16 @@ def test_a_signal_during_the_replacement_does_not_leave_a_mixed_install(box):
     assert "OnCalendar=*:0/30\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
 
 
+def test_the_first_collection_can_be_interrupted(box):
+    """교체하는 동안만 신호를 미룬다. 그 뒤의 첫 수집은 몇 분 걸릴 수 있다."""
+    box.existing()
+    systemctl = (box.bin / "systemctl").read_text(encoding="utf-8")
+    (box.bin / "systemctl").write_text(systemctl.replace("  start)", "  start) kill -TERM $PPID ;;\n  started)"), encoding="utf-8")
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 1 and box.agent.read_bytes() == box.new.read_bytes()
+    assert "마치지 못했습니다" in r.stderr and "바꾸지 않았습니다" not in r.stderr, r.stderr
+
+
 # --- 정기 수집 -------------------------------------------------------------------
 
 @pytest.mark.parametrize("interval", ["1h", "30min", "2020-01-01", "hourly\nOnCalendar=daily"])
