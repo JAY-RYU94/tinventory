@@ -1,6 +1,6 @@
-import { allChanges, changeCell } from "./audit-detail";
+import { actorNote, changeCell, targetName, wholeEntry } from "./audit-detail";
 import { CollectionGrid } from "./collection-grid";
-import { AUDIT_ACTION, AUDIT_TARGET, auditActionLabel, auditActorLabel, auditTargetLabel, labelOptions } from "./labels";
+import { AUDIT_ACTION, AUDIT_TARGET, auditActionLabel, auditTargetLabel, labelOptions } from "./labels";
 import { DateFilter, FilterChip } from "./list-controls";
 import { enc, hashOf, optionFrom, pageNumber, queryOf, replaceQuery, setQuery, withFormat } from "./navigation";
 import { ADMIN_ONLY, api, download, isAdmin } from "./session";
@@ -18,25 +18,17 @@ const SCREEN = {
   host: (id) => `#/hosts/${enc(id)}`, asset: (id) => `#/assets/${enc(id)}`,
   software_request: (id) => `#/sw-requests/${enc(id)}`, software_request_batch: (id) => `#/sw-requests/batches/${enc(id)}`,
 };
-const FIXED = {
-  setting: { kernel_policy: "커널 하한선", ai: "AI 연결", ip_ranges: "IP 대역", encryption_key: "암호화 키" }, vulnerability_feed: { all: "모든 자료" },
-};
-// 이름이 없는 대상. 토큰과 클러스터의 번호는 길고 뜻이 없어 앞만 보인다.
-const unnamed = (type, id) => FIXED[type]?.[id] || (/^[0-9a-f]{32,}$/.test(id) ? <span title={id}>{id.slice(0, 8)}</span> : id);
 
-function targetCell({ target_type: type, target_id: id, target_name: name }) {
-  const href = name && SCREEN[type]?.(id, name);
-  return <>{href ? <a href={href}>{name}</a> : name || unnamed(type, id)}
+function targetCell(entry) {
+  const { target_type: type, target_id: id, target_name: name } = entry;
+  const { line } = targetName(entry), href = name && SCREEN[type]?.(id, name);
+  return <><div className="audit-line">{href ? <a href={href}>{line}</a> : line}</div>
     <div className="cell-note">{auditTargetLabel(type)} · <a href={hashOf(base, { target_type: type, target_id: id })}>이 대상의 기록</a></div></>;
 }
-function actorCell({ actor_name: name, actor_kind: kind }) {
-  const label = auditActorLabel(kind);
-  return <>{name}{label !== name && <div className="cell-note">{label}</div>}</>;
-}
+const actorCell = (entry) => <><div className="audit-line">{entry.actor_name}</div><div className="audit-line cell-note">{actorNote(entry)}</div></>;
 const columns = [
   { title: "시각", nowrap: true, render: (entry) => timeEl(entry.occurred_at) },
-  { title: "사용자", cls: "audit-actor", icon: "accounts", render: actorCell },
-  { title: "접속 주소", cls: "audit-address", mono: true, icon: "network", render: (entry) => entry.address || "-" },
+  { title: "사용자·접속 주소", cls: "audit-actor", icon: "accounts", render: actorCell },
   { title: "동작", cls: "audit-action", render: (entry) => auditActionLabel(entry.action) },
   { title: "대상", cls: "audit-target", render: targetCell },
   { title: "바뀐 내용", cls: "audit-change", render: changeCell },
@@ -72,7 +64,7 @@ export async function viewAudit(_, q) {
   return <CollectionGrid frame={{ title: "감사 기록", icon: "audit", countUnit: "건" }}
     initial={initial} initialResult={initialResult} load={load} replace={replace} navigate={(criteria) => setQuery(base, inAddress(criteria))}
     columns={columns} pageSize={PAGE_SIZE}
-    options={{ ariaLabel: "감사 기록 목록", wrapClass: "audit-table", renderExpanded: allChanges }}
+    options={{ ariaLabel: "감사 기록 목록", wrapClass: "audit-table", renderExpanded: wholeEntry }}
     search={{ label: "대상·내용 검색", placeholder: "대상 이름·ID, 바뀐 내용", maxLength: 200 }}
     emptyMessage={reversed ? "종료일이 시작일보다 빠릅니다. 날짜를 확인하세요." : "조건에 맞는 감사 기록이 없습니다."}
     download={(criteria) => download(`/v1/audit?${withFormat(queryOf(conditions(criteria)))}`, "audit.csv")}
@@ -85,7 +77,7 @@ export async function viewAudit(_, q) {
           onChange={(target_type) => filter({ target_type, target_id: "" })} />
         <DateFilter label="시작일" value={criteria.since} onChange={(since) => filter({ since })} />
         <DateFilter label="종료일" value={criteria.until} onChange={(until) => filter({ until })} />
-        {criteria.target_id && <FilterChip text={<>대상 {rows[0]?.target_name || unnamed(criteria.target_type, criteria.target_id)}</>} label="대상" onRemove={() => filter({ target_id: "" })} />}
+        {criteria.target_id && <FilterChip text={`대상 ${targetName(rows[0] || criteria).line}`} label="대상" onRemove={() => filter({ target_id: "" })} />}
       </>;
     }} />;
 }

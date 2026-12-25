@@ -95,10 +95,9 @@ def test_tokens_and_commands_are_told_apart_from_people(server, make_page):
     page = make_page()
     open_route(page, server.base, "#/audit?target_type=host&target_id=web-01")
     shared, issued = rows(page).nth(0), rows(page).nth(1)
-    expect(issued).to_contain_text("choi.audit (배포 자동화)")
-    expect(issued).to_contain_text("API 토큰")
     expect(issued).to_contain_text("team없음 → infra")
-    expect(shared.locator(".audit-actor")).to_have_text("환경변수 토큰")
+    expect(issued.locator(".audit-actor")).to_have_text("choi.audit (배포 자동화)API 토큰 · 127.0.0.1")
+    expect(shared.locator(".audit-actor")).to_have_text("환경변수 토큰127.0.0.1")
     expect(shared).to_contain_text("teaminfra → db")
     expect(shared).to_contain_text("role없음 → admin")           # 태그의 이름과 값은 관리자가 지은 그대로 보여 준다
     expect(shared.get_by_role("link", name="web-01.example.com")).to_have_attribute("href", "#/hosts/web-01")
@@ -188,21 +187,62 @@ def test_a_long_change_folds_until_asked(server, make_page):
     expect(shown(page, server.base, "cluster", "c-short").get_by_role("button", name="모두 보기")).to_have_count(0)
 
 
+CUT_JS = """(rows) => rows.map((row) => ({
+  text: row.textContent, unfolds: !!row.querySelector('button'),
+  cut: [...row.querySelectorAll('*')].filter((line) => getComputedStyle(line).overflowX !== 'visible' && line.scrollWidth > line.clientWidth).map((line) => line.textContent) }))"""
+
+
+def test_common_records_fit_the_screen_in_two_lines(server, make_page):
+    """흔한 사설 주소, 토큰이 한 일, 제품까지 적힌 대상. 표가 옆으로 넘치면 오른쪽의 '모두 보기'가 화면 밖에 있다."""
+    judged = AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-31337 dpkg/openssl/amd64", {"status": "needs_review"}, {"status": "not_affected"})
+    for actor in (Actor("session", "u8", "kim.fits", "192.168.100.200"), Actor("api", "u8", "kim.fits (배포 자동화)", "192.168.100.200")):
+        server.write(judged, actor=actor)
+    page = make_page()
+    open_route(page, server.base, "#/audit?actor=kim.fits")
+    expect(rows(page)).to_have_count(2)
+    metrics = page.evaluate(ROW_METRICS_JS)
+    assert metrics["fits"] and rows_over_two_lines(metrics) == []
+    assert [row["cut"] for row in rows(page).evaluate_all(CUT_JS)] == [[], []]
+
+
 @pytest.mark.parametrize("width", [1360, 390])
-def test_a_summary_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, make_page, width):
-    """어디서 잘리는지는 글자의 폭과 열의 너비가 정한다. 잘린 칸에는 반드시 펼치는 단추가 있어야 한다."""
-    changes = [AuditedChange("host.tags", "host", f"{letter}{count}", {}, {name: letter * count})
-               for name in ("team", "TEAM" * 6) for letter in "W가8r" for count in (4, 10, 14, 18, 26, 34)]
-    server.write(*changes, AuditedChange("host.tags", "host", "both", {}, {"note": "설명 " * 60, "n" * 64: "v" * 256}), actor=Actor("session", "u7", f"summary-{width}"))
+def test_a_row_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server, make_page, width):
+    """어디서 잘리는지는 글자의 폭과 열의 너비가 정한다. 잘린 칸이 있는 행에는 반드시 펼치는 단추가 있어야 한다."""
+    words = [letter * count for letter in "W가8r" for count in (4, 10, 14, 18, 26, 34)]
+    who, tag = f"rows-{width}", {"team": "a"}
+    server.write(*(AuditedChange("host.tags", "host", "h", {}, {name: word}) for name in ("team", "TEAM" * 6) for word in words),
+                 AuditedChange("host.tags", "host", "both", {}, {"note": "설명 " * 60, "n" * 64: "v" * 256}), actor=Actor("session", "u7", who))
+    server.write(*(AuditedChange("host.tags", "host", word, {}, tag) for word in words), actor=Actor("session", "u7", who))
+    for word in words:
+        server.write(AuditedChange("host.tags", "host", "h", {}, tag), actor=Actor("api", "u7", f"{who} {word}"))
+    for address in ("10.0.0.1", "192.168.100.200", "2001:db8::1:200", "2001:db8:1234:5678::200", "2001:db8:1234:5678:abcd:ef01:2345:6789"):
+        server.write(AuditedChange("host.tags", "host", "h", {}, tag), actor=Actor("session", "u7", who, address))
     page = make_page(width=width)
-    open_route(page, server.base, f"#/audit?actor=summary-{width}")
-    expect(rows(page)).to_have_count(len(changes) + 1)
-    cells = page.locator(".audit-summary").evaluate_all("""(cells) => cells.map((cell) => ({
-      text: cell.querySelector('dl').textContent, unfolds: !!cell.querySelector('button'),
-      cut: [...cell.querySelectorAll('dl > div')].some((line) => line.scrollWidth > line.clientWidth) }))""")
-    assert [cell["text"] for cell in cells if cell["cut"] and not cell["unfolds"]] == []
-    assert {(cell["cut"], cell["unfolds"]) for cell in cells} >= {(True, True), (False, False)}, "두 경우가 모두 있어야 견줄 것이 있다"
-    assert rows_over_two_lines(page.evaluate(ROW_METRICS_JS)) == []
+    seen = []
+    for number in (1, 2, 3):
+        open_route(page, server.base, f"#/audit?actor={who}&page={number}")
+        seen += rows(page).evaluate_all(CUT_JS)
+        metrics = page.evaluate(ROW_METRICS_JS)
+        assert rows_over_two_lines(metrics) == []
+        assert metrics["fits"] or width < 1360, "긴 이름이 열을 넓히지 않는다"
+    assert len(seen) == 4 * len(words) + 6
+    assert [row["cut"] for row in seen if row["cut"] and not row["unfolds"]] == []
+    assert {(bool(row["cut"]), row["unfolds"]) for row in seen} >= {(True, True), (False, False)}, "두 경우가 모두 있어야 견줄 것이 있다"
+
+
+def test_a_cut_name_is_whole_in_the_unfolded_row(server, make_page):
+    actor = Actor("api", "u8", "unfold.tester (" + "야간 배포 " * 8 + ")", "2001:db8:1234:5678:abcd:ef01:2345:6789")
+    target = "CVE-2026-31337 dpkg/linux-image-6.8.0-45-generic/amd64"
+    server.write(AuditedChange("vulnerability.match", "vulnerability", target, {"status": "needs_review"}, {"status": "not_affected"}), actor=actor)
+    server.write(AuditedChange("token.revoke", "token", "beef" * 8, {"name": "옛 서버", "role": "ingest"}), actor=Actor("session", "u8", "kim.minsu", "10.0.0.1"))
+    page = make_page()
+    detail = page.locator(".expanded-detail-row")
+    shown(page, server.base, "vulnerability", target).get_by_role("button", name="모두 보기").click()
+    expect(detail).to_have_text(f"사용자{actor.name}접속 주소{actor.address}대상{target}상태확인 필요 → 영향 없음 판정")
+    row = shown(page, server.base, "token", "beef" * 8)
+    expect(row.locator(".audit-target")).to_contain_text("beefbeefAPI 토큰")
+    row.get_by_role("button", name="모두 보기").click()                # 알아볼 수 없는 번호는 앞만 적고, 펼치면 다 보인다
+    expect(detail).to_have_text("대상" + "beef" * 8 + "이름옛 서버권한수집 전용")
 
 
 def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page):
@@ -285,7 +325,6 @@ def test_a_target_is_found_by_the_name_people_know(server, make_page):
     expect(rows(page)).to_have_count(1)
     assert hash_query(page) == {"q": ["RETIRED.example"]}
     assert csv_query(page) == {"q": ["RETIRED.example"], "format": ["csv"]}
-    expect(rows(page).locator(".audit-target [title]")).to_have_attribute("title", "f00d" * 8)
     rows(page).get_by_role("link", name="이 대상의 기록").click()
     expect(rows(page)).to_have_count(2)                              # 지운 서버의 지난 기록도 이어서 본다
     expect(page.locator(".chip")).to_contain_text("대상 f00df00d")
