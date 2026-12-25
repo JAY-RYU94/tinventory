@@ -346,6 +346,8 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     dialog(page).get_by_role("button", name="요청 호스트 범위 지정").click()
     expect(dialog(page).get_by_role("heading", name="future-requester · 요청 호스트 범위")).to_be_visible()
     host = call(site.base, "/v1/hosts")[0]
+    first, second = (dialog(page).locator(".scope-row").nth(position).bounding_box() for position in (0, 1))
+    assert round(second["y"] - first["y"] - first["height"]) == 1          # 구분선 한 줄
     dialog(page).get_by_label("호스트 범위 검색").fill("없는 서버")
     page.keyboard.press("Escape")                                          # 검색칸의 글자만 지운다
     expect(dialog(page).get_by_label("호스트 범위 검색")).to_have_value("")
@@ -442,6 +444,7 @@ def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
 def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes(server, make_page):
     server.invite("many-hosts", "request")
     hosts = [{"host_id": f"node-{number:04d}", "hostname": f"node-{number:04d}.example.com", "asset_no": None, "ips": ["10.0.0.1"]} for number in range(1_002)]
+    hosts[2]["ips"] = []                                                   # 네트워크 정보를 보내지 않는 서버
     page = make_page(token=sign_in(server.base, "scope-setter", "admin"))
     page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
     many = [host["host_id"] for host in hosts[1:]]
@@ -455,6 +458,8 @@ def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes
     expect(dialog(page)).to_contain_text("1,002대 중 200대 표시")
     expect(save).to_be_disabled()
     expect(found.first).to_have_attribute("aria-label", "node-0001.example.com (node-0001)")
+    expect(dialog(page).locator(".scope-row .muted").nth(0)).to_have_text("미등록 자산 · node-0001 · 10.0.0.1")
+    expect(dialog(page).locator(".scope-row .muted").nth(1)).to_have_text("미등록 자산 · node-0002")
     found.first.uncheck()
     expect(save).to_be_enabled()
     dialog(page).get_by_text("권한 변경 이력 보기").click()
