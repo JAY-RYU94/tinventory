@@ -106,6 +106,7 @@ const importRows = (mode, { rows }, options) =>
 const refusalOf = (failure) => failure.status === 413 ? "파일이 커서 서버가 받지 못했습니다. 행을 나눠 여러 번 올려 주세요." : errMsg(failure);
 const isUnanswered = (failure) => failure.status === 0 || failure.status >= 500;
 
+// onClose 에는 대장에 저장했는지를 넘긴다.
 export function AssetCsvImportDialog({ opener, onClose }) {
   const [mode, setMode] = useState("upsert");
   const [file, setFile] = useState(null); // 다 읽은 파일
@@ -147,7 +148,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
   const tally = ({ inserted, updated, unchanged, skipped }) => [["추가", inserted], ["수정", updated], ["그대로", unchanged],
     ["건너뜀", skipped + file.skipped]].map(([name, count]) => `${name} ${number(count)}개`).join(" · ");
 
-  return <EditorDialog title="자산 CSV 가져오기" opener={opener} onClose={onClose} busy={busy} className="asset-import-dialog">
+  return <EditorDialog title="자산 CSV 가져오기" opener={opener} onClose={() => onClose(Boolean(result))} busy={busy} className="asset-import-dialog">
     {(close) => <div className="form">
       {result ? <div className="full">
         <p className="notice" role="status">완료: {tally(result)}</p>
@@ -188,7 +189,7 @@ export function AssetCsvImportDialog({ opener, onClose }) {
       </>}
       <div className="dialog-actions full">
         {result
-          ? <button key="close" type="button" className="primary" autoFocus onClick={() => close("imported")}>닫기</button>
+          ? <button key="close" type="button" className="primary" autoFocus onClick={() => close()}>닫기</button>
           : <><button type="button" disabled={busy} onClick={() => close()}>취소</button>
             <button type="button" className="primary" disabled={busy || !check.plan?.total} onClick={save}>{busy ? "가져오는 중…" : "가져오기"}</button></>}
       </div>

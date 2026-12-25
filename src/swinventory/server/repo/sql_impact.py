@@ -246,20 +246,20 @@ class Impacts:
     # ---- 판정
 
     @cached_property
-    def _osv(self) -> tuple[str, str | None]:
-        """OSV 의 마지막 상태와 마지막으로 성공한 시각."""
+    def _feeds(self) -> dict[str, tuple[str, str | None]]:
+        """피드마다 마지막 상태와 마지막으로 성공한 시각."""
         t = S.vulnerability_feed_status
-        return self._conn.execute(select(t.c.state, t.c.last_success_at).where(t.c.source == "osv")).first() or ("", None)
+        return {source: (state, succeeded) for source, state, succeeded in self._conn.execute(select(t.c.source, t.c.state, t.c.last_success_at))}
 
     def _unassessed(self, rank: int, variant: _Variant, answer: _Answer) -> Unassessed | None:
-        """평가하지 못한 까닭. Windows 자체는 답이 없으면 재판정을 기다리므로 OSV 의 상태만 본다."""
+        """평가하지 못한 까닭."""
         if rank != NOT_ASSESSED:
             return None
         if not variant[-1]:
             return "unsupported"
         if answer.checked_at:
             return "no_answer"
-        state, succeeded = self._osv
+        state, succeeded = self._feeds.get("nvd_cpe" if variant[0] == WINDOWS_SOURCE else "osv", ("", None))
         if state == "disabled":
             return "feed_off"
         return "not_asked" if succeeded or state == "partial" else "not_synced"
@@ -446,6 +446,14 @@ class Impacts:
         return [{"source": source, "software_count": number} for source, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
     # ---- 제품과 승인 신청 단위
+
+    def unjudged(self) -> list[dict[str, Any]]:
+        """범위 안에서 재판정을 기다리거나 평가하지 못한 제품 버전을 판정과 까닭, 출처마다 센다. 많은 것부터다."""
+        impacts = self._product_impacts(self._variants)
+        found = {(impact.status, impact.unassessed, *variant[:4]) for variant, impact in impacts.items() if impact.rank in (PENDING, NOT_ASSESSED)}
+        counts = Counter((status, reason, source) for status, reason, source, *_ in found)
+        return [{"impact_status": status, "unassessed_reason": reason, "source": source, "software_count": number}
+                for (status, reason, source), number in sorted(counts.items(), key=lambda item: (-item[1], *map(str, item[0])))]
 
     def installed_on(self, host_id: str, products: Iterable[Mapping[str, Any]]) -> list[ProductImpact]:
         """서버 하나에 설치된 제품 버전마다 판정. products 의 순서대로다."""

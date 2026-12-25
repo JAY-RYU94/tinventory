@@ -322,7 +322,7 @@ def test_an_interface_with_thousands_of_addresses_is_summed_up(tmp_path, make_pa
         page = make_page(width=390)
         for route in ("#/hosts/node", f"#/assets/{asset['id']}?tab=network"):
             open_route(page, fleet.base, route)
-            assert collectors(page)["network.interfaces"] == ["일부만 수집", "한 번에 받는 상한을 넘은 106건을 버렸습니다."]
+            assert collectors(page)["network.interfaces"] == ["일부만 수집", "한 번에 받는 상한을 넘은 106건을 버렸습니다. 이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다."]
             page.evaluate("() => document.querySelectorAll('details.inventory-section').forEach((node) => { node.open = true; })")
             table = page.get_by_role("region", name=re.compile("인터페이스")).locator("tbody")
             shown = {row.locator("td").first.inner_text().split()[0]: row.locator("td").last.inner_text().split("\n") for row in table.locator("tr").all()}

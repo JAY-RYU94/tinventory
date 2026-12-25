@@ -312,7 +312,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 **밖으로 나가는 정보**: OSV 에는 설치된 패키지와 프로젝트 의존성의 **이름·버전과 배포판 이름**을 보낸다. 서버 이름, IP, 사용자, 설치 대수는 보내지 않는다. CISA 와 NVD 에는 아무 자료도 보내지 않는다.
 
 - `SWINV_OSV_EXCLUDE=@corp/*,corp-*`: 이름이 걸리는 패키지는 보내지 않고 판정하지 않는다. 사내 저장소에 올려 쓰는 패키지가 있으면 여기에 적는다.
-- `SWINV_OSV_ENABLED=false`: OSV 에 접속하지 않는다. Linux 패키지와 프로젝트 의존성의 자동 판정은 지워지고 "평가하지 않음"이 된다.
+- `SWINV_OSV_ENABLED=false`: OSV 에 접속하지 않는다. Linux 패키지와 프로젝트 의존성의 자동 판정은 지워지고 "미평가"가 된다.
 
 ### 자동으로 판정하는 대상
 
@@ -322,13 +322,13 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 프로젝트 의존성(npm·PyPI·crates.io·Maven·Packagist·NuGet·RubyGems) | OSV |
 | Windows 7 이상과 Windows Server 의 OS | NVD 에 적힌 빌드 범위 |
 
-**RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 센다.
+**RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 세고, 그 서버의 소프트웨어 탭과 취약점 목록에는 판정하지 못한 수와 까닭을 적는다.
 
 배포판마다 공지를 읽는 법이 다르다.
 
 - **Rocky Linux·AlmaLinux 의 모듈**(`nodejs:20`, `postgresql:15` 등): 설치한 스트림의 공지로만 확정한다. 다른 스트림에서만 고친 취약점은 이 스트림에 해당하지 않는지, 지원이 끝나 고치지 않았는지 공지로는 알 수 없어 "확인 필요"로 남긴다.
 - **Ubuntu 장기 지원판**: Ubuntu Pro(ESM)의 공지까지 본다. 표준 지원이 끝난 18.04·20.04 의 취약점과 ESM 으로 고친 버전이 거기에 있다.
-- **지원이 끝난 Debian(11 이하)과 Ubuntu 중간판**: 공지가 더 나오지 않으므로, 걸린 취약점이 없는 패키지는 "확정 일치 없음"이 아니라 "평가하지 않음"이다.
+- **지원이 끝난 Debian(11 이하)과 Ubuntu 중간판**: 공지가 더 나오지 않으므로, 걸린 취약점이 없는 패키지는 "확정 일치 없음"이 아니라 "미평가"다.
 - **Debian 백포트**(`~bpo`): 버전을 옮겨 온 다음 릴리스의 공지로 판정한다.
 
 ### 판정
@@ -339,12 +339,12 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 확인 필요 | 정보가 모자라 사람이 확인해야 한다 |
 | 재판정 대기 | 아직 답을 받지 못한 버전이다. 다음 동기화에서 정해지거나 관리자가 정한다 |
 | 확정 일치 없음 | 조회했고 걸린 취약점이 없다. **안전하다는 뜻이 아니다** |
-| 영향 없음 | 관리자가 영향이 없다고 정했다 |
-| 평가하지 않음 | 위의 대상이 아니거나, 조회를 껐거나, 아직 동기화하지 않았다 |
+| 영향 없음 판정 | 관리자가 영향이 없다고 정했다 |
+| 미평가 | 위의 대상이 아니거나, 조회를 껐거나, 아직 동기화하지 않았다 |
 
 - 한 서버에 여러 판정이 걸리면 위에 있는 것 하나로 한 번만 센다. 목록은 할 일이 남은 위의 셋을 먼저 보여 준다.
-- **평가하지 않은 것에는 까닭이 함께 보인다**(API 의 `unassessed_reason`): 자동 판정의 대상이 아님(`unsupported`), OSV 조회를 끔(`feed_off`), 아직 끝까지 동기화하지 않음(`not_synced`), 마지막 동기화 뒤에 설치됨(`not_asked`), 답을 얻지 못함(`no_answer`: 제외한 이름, 지원이 끝난 배포판, 소스를 모르는 패키지).
-- **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. "영향 확인"은 고른 버전에만 적용되고 나머지 버전은 자동 판정을 따른다. "확인 필요"와 "영향 없음"은 앞으로 설치되는 버전까지 적용된다. 근거 문구만 고치면 판정은 계속 자동으로 바뀐다.
+- **"미평가"에는 까닭이 함께 보인다**(API 의 `unassessed_reason`): 자동 판정의 대상이 아님(`unsupported`), OSV 조회를 끔(`feed_off`), 아직 끝까지 동기화하지 않음(`not_synced`), 마지막 동기화 뒤에 설치됨(`not_asked`), 답을 얻지 못함(`no_answer`: 제외한 이름, 지원이 끝난 배포판, 소스를 모르는 패키지).
+- **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. "영향 확인"은 고른 버전에만 적용되고 나머지 버전은 자동 판정을 따른다. "확인 필요"와 "영향 없음 판정"은 앞으로 설치되는 버전까지 적용된다. 근거 문구만 고치면 판정은 계속 자동으로 바뀐다.
 - **요청자**는 지정된 서버에서 걸렸거나 관리자가 판정한 취약점만 본다.
 - Rocky Linux 의 공지에는 같은 버전의 AlmaLinux 보다 CVE 가 적게 적혀 있다(실시간 커널 `kernel-rt` 는 425건과 1,576건). 두 배포판의 수를 견주지 않는다.
 - Ubuntu 는 CVE 마다의 기록으로 판정한다. 여러 CVE 를 묶어 적는 보안 공지(USN)와는 1~2% 가 다르다. 공지는 다른 릴리스의 CVE 까지 함께 적기 때문이다.
@@ -447,7 +447,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **노출 판정은 바인딩 주소 기준**이다: `any`(0.0.0.0·`::`), `specific`(특정 주소), `loopback`(이 호스트에서만). **방화벽 규칙은 알 수 없으므로** `any`/`specific` 은 "외부에서 접근 가능한 후보"일 뿐 실제 도달 가능성이 아니다.
 - **주의 포트**(`common/ports.py`): 평문·관리·데이터 서비스(telnet, ftp, rdp, smb, snmp, redis, memcached, mongodb, mysql, postgresql, mssql, docker api 등)가 **루프백이 아닌 주소**에 바인딩된 경우. 루프백 전용(예: `127.0.0.1:5432`)은 주의 포트가 아니다.
 - **IP 충돌**: 같은 IP 를 **서로 다른 호스트**가 쓰는 경우. 목록을 서버 하나로 좁혀도 모든 서버와 견준다. 한 호스트의 여러 인터페이스가 같은 IP 를 갖는 것(가상 IP·본딩)은 충돌이 아니다. `docker0`·`virbr0`·`nodelocaldns` 처럼 서버 안에서만 쓰는 장치의 주소도 서버마다 같은 것이 정상이라 세지 않고 목록에 "내부용"으로 표시한다.
-- **지역별 IP 대역**: 관리자가 네트워크 화면에서 대역마다 지역명을 정하면 IP 목록과 CSV 에 함께 나온다. IPv4·IPv6 모두 어떤 길이든 되고, 대역이 겹치면 가장 좁은 것의 이름을 쓴다.
+- **지역별 IP 대역**: 관리자가 네트워크 화면에서 대역마다 지역명을 정하면 IP 목록과 CSV 에 함께 나온다. IPv4·IPv6 모두 어떤 길이든 되고(넷마스크 대신 `/22` 처럼 길이로 적는다), 대역이 겹치면 가장 좁은 것의 이름을 쓴다.
 - **변경 이력**: `ip_added` / `ip_removed` / `mac_changed` / `port_opened` / `port_closed`. 접두사 길이만 바뀐 것(`/24`→`/16`)이나 IP 가 인터페이스 사이를 옮겨간 것은 이벤트가 아니다. MAC 은 양쪽에 값이 있을 때만 비교한다. 루프백→전체 바인딩 같은 노출 변화는 `port_closed`+`port_opened`(detail.exposure)로 남는다.
 - **기준선**: 인터페이스와 포트는 각각 처음 수집된 회차가 기준선이다. 이미 등록된 호스트의 에이전트를 올려 네트워크 데이터가 처음 도착해도 이벤트가 쏟아지지 않는다. 수집기가 실패한 회차는 이전 상태를 그대로 둔다.
 - **Windows** 는 .NET 의 관리형 API 로 같은 값을 모은다. UDP 동적 포트(49152 이상)는 뺀다. Hyper-V·WSL·VPN 의 가상 어댑터는 이 서버가 실제로 쓰는 주소를 가지므로 그대로 둔다. 64자를 넘는 어댑터 이름은 앞 55자와 해시로 줄여 보낸다.
@@ -553,8 +553,8 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 **받는 것**
 
-- 거절하는 것은 신원(`host_id`·`hostname`·`collected_at`)이 틀린 스냅샷뿐이다. 나머지는 틀린 항목만 버리거나 줄이고 받으며, 그 수를 서버 상세의 "일부만 수집" 사유로 보여 준다.
-- 한 번에 받는 상한은 패키지 100,000개, 포트 20,000개, 주소 10,000개, 컨테이너 5,000개, 인터페이스 2,048개, 설치된 커널 256개, 수집기 64개다. 상한을 넘은 회차는 저장하되 변경 이력을 만들지 않고, 다음 온전한 회차를 새 기준선으로 삼는다.
+- 거절하는 것은 신원(`host_id`·`hostname`·`collected_at`)이 틀린 스냅샷뿐이다. `host_id` 에는 `/`, 제어문자, 앞뒤 공백을 쓸 수 없다. 나머지는 틀린 항목만 버리거나 줄이고 받으며, 그 수를 서버 상세의 "일부만 수집" 사유로 보여 준다.
+- 한 번에 받는 상한은 패키지 100,000개, 포트 20,000개, 주소 10,000개, 컨테이너 5,000개, 인터페이스 2,048개, 설치된 커널 256개, 수집기 64개다. 상한을 넘은 회차는 저장하되 변경 이력을 만들지 않고(서버 상세의 사유에 적는다), 다음 온전한 회차를 새 기준선으로 삼는다.
 - 한 서버가 관리 서버를 멈추거나 DB 를 채우지 못하게 토큰마다 몫을 둔다. 정상 서버는 걸리지 않는다.
 
   | 토큰 하나의 몫 | 넘으면 |
@@ -659,7 +659,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체) / 상세와 설치된 서버. 요청자는 지정된 서버를 `host` 로 골라야 한다 |
+| GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체) / 상세와 설치된 서버. 요청자는 지정된 서버를 `host` 로 골라야 한다. 서버나 제품으로 좁힌 목록에는 판정하지 못한 소프트웨어의 수와 까닭(`unjudged`)이 함께 온다. 목록이 비어도 이것이 있으면 안전하다는 뜻이 아니다 |
 | GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품과 설치된 버전 찾기 |
 | PUT, POST | `/v1/vulnerabilities/matches` , `/v1/vulnerabilities/matches/revert` | 제품의 영향 판정과 근거 저장 / 사람이 고친 판정을 지우고 자동 판정으로 되돌리기. 로그인한 관리자 |
 | GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업, 자동 동기화 간격 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
@@ -671,7 +671,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록(`internal` 은 서버 안에서만 쓰는 주소) / 서로 다른 서버가 쓰는 같은 IP |
 | GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 전체 교체(관리자) |
-| GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` , `/v1/container-hosts`(같은 조건) | 컨테이너 목록 / 서버마다의 컨테이너 수 |
+| GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` , `/v1/container-hosts`(같은 조건) | 컨테이너 목록 / 서버마다의 컨테이너 수. `image` 는 이미지 하나(`저장소`, `저장소:태그`)를 정확히 고른다. 이름의 일부로 찾을 때는 `q` |
 | GET | `/v1/images?q=&active=` , `/v1/images/{repo}?cluster=&active=` | 이미지 목록 / 태그 분포와 쓰는 컨테이너 |
 | GET, PUT | `/v1/k8s/clusters` , `/v1/k8s/clusters/{id}` , `/v1/k8s/clusters/{id}/name` | 클러스터 목록 / 상세 / 이름 저장(관리자) |
 
@@ -692,7 +692,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패와 409 설정 없음에는 `code: "ai_settings"`, 429 생성 중) / 삭제(관리자) |
 | GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
 | GET | `/metrics` | 감시용 지표(Prometheus 형식) |
-| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 번호·이름과 바뀐 내용에서 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
+| GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 번호·이름과 바뀐 내용에서 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남긴다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
 커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다.
 

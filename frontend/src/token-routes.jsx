@@ -115,7 +115,7 @@ function TokenList({ initial, initialResult }) {
     initial={initial} initialResult={initialResult} load={load} replace={replace} pageSize={PAGE_SIZE}
     columns={(refresh, notify) => columns({ picked, pick, revoke: revoke({ refresh, notify }) })}
     sortControl={serverSortControl(sorting)} sortLabel="토큰 정렬 기준" options={{ ariaLabel: "API 토큰 목록" }}
-    search={{ label: "토큰 검색", placeholder: "이름·서버·사용자·호스트 ID", maxLength: 200 }}
+    search={{ label: "토큰 검색", placeholder: "이름·서버·사용자·호스트 ID" }}
     filters={(criteria, go, _apply, { rows }) => {
       const filter = (patch) => go({ ...patch, page: 1 });
       return <>

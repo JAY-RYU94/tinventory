@@ -35,6 +35,7 @@ def site(tmp_path_factory):
         site.manager = site.person("manager")
         site.judge(site.manager, CVE, "nginx", "not_affected")
         site.kim = site.requester(site.manager, "kim", "mixed")
+        site.lim = site.requester(site.manager, "lim", "odd")
         site.asset = site.call("/v1/assets", "POST", {"asset_no": "A-1", "kind": "virtual", "hostname": "mixed.example"})["id"]
         yield site
 
@@ -82,11 +83,34 @@ def test_a_system_that_cannot_be_judged_is_not_shown_as_clean(site, make_page):
     expect(note(page, "미평가")).to_have_text(re.compile("2개.*이 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요."))
 
 
+@pytest.mark.parametrize("who", [RD, "lim"], ids=["reader", "requester"])
+def test_an_empty_vulnerability_list_is_not_taken_for_a_clean_host(site, make_page, who):
+    """걸린 것이 없는 호스트와 판정하지 못한 호스트는 목록만 보면 똑같이 0건이다."""
+    page = make_page(getattr(site, who, who))
+    open_route(page, site.base, "#/cves?host=odd")
+    expect(page.locator(".table-toolbar-result")).to_have_text("전체 0건")
+    expect(note(page, "미평가")).to_have_text(re.compile("소프트웨어 2개.*이 OS 는 자동 판정을 지원하지 않습니다. 제조사의 보안 공지를 직접 확인하세요."))
+
+
+@pytest.mark.parametrize("screen", ["#/cves?host=mixed", "#/assets/{asset}?tab=cves"], ids=["list", "asset"])
+def test_the_vulnerability_screens_count_what_the_software_tab_counts(site, make_page, screen):
+    page = make_page()
+    notes = page.get_by_role("list", name="판정하지 못한 소프트웨어").get_by_role("listitem")
+    open_route(page, site.base, "#/hosts/mixed?section=software")
+    expected = notes.all_inner_texts()
+    open_route(page, site.base, screen.format(asset=site.asset))
+    assert sorted(notes.all_inner_texts()) == sorted(expected) and len(expected) == 4
+
+
 def test_a_host_with_every_answer_has_nothing_to_explain(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/hosts/other?section=software")
     expect(row(page, "curl").locator(".software-impact")).to_have_text("영향 확인")
     expect(page.get_by_role("list", name="판정하지 못한 소프트웨어")).to_have_count(0)
+    for screen in ("#/cves?host=other", "#/cves"):
+        open_route(page, site.base, screen)
+        expect(page.get_by_role("button", name=CVE, exact=True)).to_be_visible()
+        expect(page.get_by_role("list", name="판정하지 못한 소프트웨어")).to_have_count(0)
 
 
 @pytest.mark.parametrize("who", [RD, "kim"], ids=["reader", "requester"])

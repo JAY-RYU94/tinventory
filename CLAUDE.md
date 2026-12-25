@@ -160,7 +160,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 ## Windows 에이전트(C#, `windows-agent/`) 규칙
 
 - **호스트에 .NET SDK 를 설치하지 않는다**(맥에는 없다). 모든 빌드·테스트·퍼블리시는 `windows-agent/build.sh`(Docker 의 `mcr.microsoft.com/dotnet/sdk:10.0`). 명령: `test` · `publish`(win-x64 단일 exe) · `publish-linux` · `contract` · `interop`.
-- **결함 주입**은 `windows-agent/mutation.sh [이름 일부]`(SDK 컨테이너) 또는 `--local`(SDK 가 있는 곳). `mutate 이름 파일 원래코드 넣을코드` 한 줄이고 원래 코드는 그 파일에 정확히 한 번 있어야 한다. 기준 시험이 통과해야 시작하고, 살아남거나 적용되지 않은 결함이 있으면 1 로 끝난다. 수집기를 고치면 그 줄도 고친다.
+- **결함 주입**은 `windows-agent/mutation.sh [이름 일부]`(SDK 컨테이너) 또는 `--local`(SDK 가 있는 곳). `mutate 이름 파일 원래코드 넣을코드` 한 줄이고 원래 코드는 그 파일에 정확히 한 번 있어야 한다. 기준 시험이 통과해야 시작하고, 살아남거나 적용되지 않은 결함이 있으면 1 로 끝난다. 수집기를 고치면 그 줄도 고친다(`tests/test_verification_scripts.py` 가 목록이 지금 코드와 맞는지 본다. 결함을 실제로 돌리는 일은 오래 걸려 CI 에 없다).
 - 시험용 NuGet 은 `packages.lock.json` 의 버전과 해시로만 받는다. 올릴 때는 csproj 를 고치고 `dotnet restore -p:RestoreLockedMode=false` 를 돌린다.
 - **BCL 만 사용**(`src/` 에 NuGet 의존성 0, 테스트만 xUnit). JSON 은 source generator(`SnapshotJsonContext`)로만 — 리플렉션 직렬화를 쓰면 트리밍 빌드에서 깨진다. `TreatWarningsAsErrors` 라 경고가 곧 빌드 실패다.
 - **Python 에이전트와 같은 구조·의미**: `CollectorBase`(Run→Parse→Contribute 템플릿 메서드, 예외는 실패 결과로), `IPlatformProfile`, `SnapshotOrchestrator`, `SpoolingTransport`(오래된 순·영구 거절 격리), 같은 설정 키·종료 코드. 한쪽의 수집 규칙·필터를 바꾸면 **다른 쪽과 서버 diff 의미가 어긋나지 않게** 같이 고치고 `tests/test_csharp_contract.py` 로 확인한다.
@@ -187,7 +187,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **토큰 전달**: 생성하는 명령에는 토큰 파일 경로만 넣는다. 공용 토큰 조회(`include_token`)는 관리자만 가능하며 토큰을 별도 응답 필드에 담는다. 수집 토큰의 `host_id`는 서버에서 적재 전에 확인한다. `SWINV_REQUIRE_SCOPED_INGEST`(기본 true)가 꺼져 있지 않으면 호스트 ID 없는 수집 토큰은 수집을 보낼 수 없고 등록에만 쓴다.
 - **등록 토큰 교환**(`server/enrollment.py`, `POST /v1/enroll`): 등록 토큰은 그 호스트에 고정된 만료 없는 수집 토큰으로 한 번만 바뀐다. 한 번이라도 쓴 토큰(`last_used_at`)이나 관리자가 발급한 토큰이 있으면 409 이고, 관리자가 회수해야 다시 등록할 수 있다. 발급만 되고 쓰이지 않은 토큰은 응답을 잃은 설치로 보고 회수 후 다시 내준다. 그래서 **첫 사용 기록은 실패하면 안 된다**(`Accounts.note_use`). 에이전트와 설치 스크립트는 새로 받은 토큰을 저장하기 전에 쓰지 않는다. 만료 없는 토큰은 호스트에 고정된 수집 토큰만 인정하고, 토큰과 DB 의 만료가 다르면 거부한다.
 - **배포 파일은 허용 목록(고정 파일명)**(`server/agents.py`): `/download/{pyz,exe,SHA256SUMS}`·`/install/{linux.sh,windows.ps1}` 만, 무인증. 설치 스크립트는 `/download` 로는 나가지 않는다. 허용 목록은 `AgentCatalog` 와 라우트에 **이중으로** 있다(한쪽만 지우면 동작이 같다 — 의도된 방어 중복). 해시는 mtime·크기가 바뀌면 다시 계산한다.
-- **화면의 '방금 등록'은 화면을 연 때의 커서**(`GET /v1/enrollment/hosts`)로 판정한다. 시계도 전체 호스트 목록도 쓰지 않는다. 브라우저·서버 시계를 비교하면 시계가 어긋날 때 틀리고, 목록은 서버가 많으면 몇 초마다 수십 MB 다.
+- **화면의 '방금 등록'은 화면을 연 때의 커서**(`GET /v1/enrollment/hosts`)로 판정한다. 시계도 전체 호스트 목록도 쓰지 않는다. 브라우저·서버 시계를 비교하면 시계가 어긋날 때 틀리고, 목록은 서버가 많으면 몇 초마다 수십 MB 다. 커서는 방문 기록(`history.state`)에 적어 돌아오거나 새로 고쳐도 이어서 세고, 하루가 지나면 다시 받는다(옛 커서는 스냅샷을 정리한 뒤 모든 서버를 새것으로 보이게 한다).
 - **Dockerfile 은 멀티스테이지**: `winagent`(.NET SDK, `WITH_WINDOWS=0` 으로 건너뜀) → 서버. 서버 이미지는 `.pyz` 를 `scripts/build_agent.py` 로 빌드하고 설치 스크립트를 `/opt/swinventory/agents` 에 둔다. `scripts/prepare_agents.py`(`make agents`)는 개발용 같은 구성이다.
 - **테스트 인프라 함정**: MCR 의 PowerShell 이미지는 amd64 위주라 Apple Silicon 에서 에뮬레이션(qemu)으로 **세그폴트**가 난다 → `tests/tools/pwsh.Dockerfile`(네이티브 .NET SDK 위에 PowerShell 도구 설치, `make pwsh-image`)를 쓴다. 이미지가 없으면 PowerShell 테스트는 건너뛴다.
 - 이 작업에서 실제로 잡힌 결함: `-DownloadOnly` 가 Linux 에서 `$env:ProgramFiles`(null) 때문에 시작도 못 함(Windows 전용 상수를 분기 뒤로), 화면이 브라우저 시계와 서버 시각을 비교(→ 호스트 ID 집합), PowerShell 쪽 불일치 파일 삭제를 테스트가 확인하지 않음(임시 폴더 잔여물 단언 추가).

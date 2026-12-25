@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.server.conftest import hw, iface
-from tests.ui.browser import expect, open_route
+from tests.ui.browser import expect, hash_query, open_route
 from tests.ui.fleet import assert_usable, running_fleet
 
 NOTE = "서울 3층\n랙 A3, 위에서 둘째"
@@ -120,6 +120,25 @@ def test_what_will_change_is_shown_before_it_is_saved(fleet, make_page):
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(page.get_by_role("status").filter(has_text="CSV 자산 정보를 반영했습니다.")).to_be_visible()
     expect(page.get_by_role("cell", name="db02", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("leave", ["닫기", "Escape"])
+def test_the_list_shows_what_was_imported_however_the_window_is_closed(fleet, make_page, leave):
+    page = on_assets(make_page(), fleet)
+    search = page.get_by_role("searchbox", name="자산 검색")
+    search.fill("NEW-")
+    expect(page.locator("#app .empty")).to_be_visible()
+    dialog = choose_csv(page, "asset_no,kind\r\nNEW-1,physical\r\n")
+    save(dialog).click()
+    expect(saved(dialog)).to_be_visible()
+    if leave == "Escape":
+        page.keyboard.press("Escape")
+    else:
+        dialog.get_by_role("button", name=leave).click()
+    expect(page.get_by_role("status").filter(has_text="CSV 자산 정보를 반영했습니다.")).to_be_visible()
+    expect(page.get_by_role("link", name="NEW-1", exact=True)).to_be_visible()
+    expect(search).to_have_value("NEW-")                              # 가져오기 전에 친 검색어
+    assert hash_query(page) == {"q": ["NEW-"]}
 
 
 def test_a_file_older_than_the_ledger_does_not_undo_someone_elses_change(fleet, make_page):

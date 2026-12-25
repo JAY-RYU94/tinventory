@@ -57,6 +57,18 @@ def test_an_unexpected_answer_leaves_the_menu_and_a_way_to_retry(site, make_page
     expect(alert).to_have_count(0)
 
 
+@pytest.mark.parametrize("address, box", [("#/hosts", "호스트 검색"), ("#/network", "IP·MAC 검색")])
+def test_a_long_line_pasted_into_a_search_box_is_searched_for(site, make_page, address, box):
+    """서버는 200자까지 받는다. 넘겨 보내면 까닭을 알 수 없는 오류만 남고 목록이 사라진다."""
+    page = make_page()
+    open_route(page, site.base, address)
+    page.get_by_role("searchbox", name=box).focus()
+    with page.expect_response(lambda response: "q=" in response.url) as asked:
+        page.evaluate("(text) => document.execCommand('insertText', false, text)", "web01 " * 60)
+    assert asked.value.status == 200
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
 FIXED = {"allowlist", "batches", "clusters", "edit", "expiring", "facts", "images", "list", "new", "ports", "refused", "unapproved"}
 REFUSED = re.compile("요청자 계정으로 볼 수 없는 화면입니다|^(관리자 권한으로 로그인해야 합니다|이 계정에는 승인 요청 권한이 없습니다.)$")
 
@@ -198,3 +210,26 @@ def test_a_search_typed_just_before_leaving_is_still_there_on_return(site, make_
     page.go_back()
     settle(page)
     expect(page.get_by_role("searchbox", name=box)).to_have_value("ssl")
+
+
+@pytest.mark.parametrize("address, box, path", [("#/hosts", "호스트 검색", "**/v1/hosts?*"), ("#/assets", "자산 검색", "**/v1/assets?*"), ("#/kernels", "호스트 검색", "**/v1/kernels/hosts?*")])
+def test_a_list_that_could_not_be_searched_can_be_asked_again(site, make_page, address, box, path):
+    page = make_page()
+    open_route(page, site.base, address)
+    rows, search, failed = page.locator("#app tbody tr"), page.get_by_role("searchbox", name=box), page.locator("#app .error")
+    all_rows = rows.count()
+    page.route(path, lambda route: route.abort())
+    search.fill("web")
+    expect(failed).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(path)
+    search.fill("")                                                   # 앞의 검색어로 되돌려도 다시 묻는다
+    expect(rows).to_have_count(all_rows)
+    page.route(path, lambda route: route.abort())
+    search.fill("web")
+    expect(failed).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(path)
+    failed.get_by_role("button", name="다시 시도").click()
+    expect(rows.first).to_contain_text("web")
+    assert 0 < rows.count() < all_rows
+    expect(failed).to_have_count(0)
+    expect(search).to_have_value("web")

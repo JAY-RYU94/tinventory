@@ -1,5 +1,7 @@
 """OpenAPI 인증 계약과 실제 MCP HTTP 전송·조회·회수 경계를 검증한다."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -85,6 +87,18 @@ def test_mcp_rejects_invalid_or_unlisted_access(client, name, args):
     r = call(client, name, args)
     assert r['isError'] is True
     assert len(client.get('/v1/hosts', headers=RD).json()) == 2
+
+
+def test_mcp_tells_the_same_reason_as_rest_and_accepts_the_documented_tag(client):
+    """이유 없이 상태만 알리면 연동한 쪽이 조건을 고칠 수 없다."""
+    refused = call(client, 'inventory_hosts', {'tag':['team=ops']})
+    assert refused['isError'] is True
+    assert refused['content'][0]['text'] == client.get('/v1/hosts?tag=team=ops', headers=RD).json()['detail']
+    readme = (Path(__file__).resolve().parents[2] / 'README.md').read_text(encoding='utf-8')
+    documented = json.loads(re.search(r'`tag` 는 `(\[.+?])`', readme)[1])
+    assert client.put('/v1/hosts/a/tags', headers=AD, json=dict(tag.split(':') for tag in documented)).status_code == 200
+    found = call(client, 'inventory_hosts', {'tag':documented})['structuredContent']['items']
+    assert [host['host_id'] for host in found] == ['a']
 
 
 def test_mcp_origin_and_trailing_slash(client):

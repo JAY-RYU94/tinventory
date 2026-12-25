@@ -106,7 +106,8 @@ def test_partial_truncated_and_disabled_sections_and_undetermined_reboot_pass_th
     golden["kernel"]["reboot_required"] = None
     accepted = IngestSnapshot.model_validate(golden).accept()
     snap = accepted.snapshot
-    assert snap.disabled == ["containers"] and snap.warnings == golden["warnings"]
+    assert snap.disabled == ["containers"]
+    assert snap.warnings == {name: f"{reason}; 이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다." for name, reason in golden["warnings"].items()}
     assert snap.truncated == golden["truncated"] and accepted.truncated == {*golden["truncated"]}
     assert snap.kernel.reboot_required is None
     legacy = json.loads((SCHEMA.parent / "golden" / "snapshot.debian.v1-legacy.json").read_text(encoding="utf-8"))

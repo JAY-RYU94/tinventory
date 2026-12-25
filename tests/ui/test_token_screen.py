@@ -630,6 +630,26 @@ def test_a_refused_issue_keeps_what_was_typed(server, make_page, request, refuse
     assert issued(page)
 
 
+def test_escape_does_not_close_the_window_before_the_token_is_shown(server, make_page):
+    """토큰은 한 번만 보인다. Chromium 은 Escape 를 이어서 누르면 창이 닫기를 막아도 닫는다."""
+    page, held = make_page(), []
+    form = issue_dialog(page, server.base)
+    form.get_by_label("토큰 이름").fill("성급한 발급")
+    form.get_by_label("발급 권한").select_option("ingest")
+    page.route("**/v1/tokens", lambda route: held.append(route) if route.request.method == "POST" else route.fallback())
+    form.get_by_role("button", name="토큰 발급").click()
+    expect(form.get_by_role("button", name="토큰 발급")).to_be_disabled()
+    for _ in range(6):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(50)
+    expect(form).to_be_visible()
+    held.pop().continue_()
+    assert issued(page)
+    page.keyboard.press("Escape")
+    dialog_removed(page)
+    expect(row_of(page, "성급한 발급")).to_be_visible()
+
+
 def test_an_unfinished_token_survives_a_visit_elsewhere(server, make_page):
     page = make_page()
     form = issue_dialog(page, server.base)

@@ -233,6 +233,22 @@ def test_confirming_no_version_is_refused_and_the_input_stays(site, opened, prod
     assert site.matches(product.cve)["two-versions", "amd64"]["affected_versions"] == ["2"]
 
 
+def test_a_product_without_a_version_is_not_led_to_a_dead_end(site, opened, product):
+    """버전을 남기지 않는 설치 프로그램이 있다. 고를 버전이 없는데 버전을 입력하라고만 하면 할 수 있는 일이 없다."""
+    site.install("legacy", "Debian:12", deb("legacy-app", ""))
+    page = opened()
+    page.get_by_role("button", name="제품 영향 판정 추가").click()
+    dialog = page.get_by_role("dialog")
+    choose(dialog, "legacy-app · dpkg · amd64", "legacy-app")
+    dialog.get_by_label("판정", exact=True).select_option(label="영향 확인")
+    expect(notice(dialog, "설치 버전이 기록되지 않아 영향 확인으로 저장할 수 없습니다")).to_be_visible()
+    expect(dialog.get_by_role("button", name="판정 저장")).to_be_disabled()
+    dialog.get_by_label("판정", exact=True).select_option(label="확인 필요")
+    save(dialog)
+    expect(dialog).to_have_count(0)
+    assert site.matches(product.cve)["legacy-app", "amd64"]["status"] == "needs_review"
+
+
 def test_another_product_does_not_inherit_the_versions_chosen_before(site, opened, product):
     site.install("twin", "Debian:12", *(deb(name, version) for name in ("twin-a", "twin-b") for version in ("1", "2")))
     page = opened()
@@ -288,13 +304,51 @@ def test_a_change_made_meanwhile_is_shown_and_the_input_is_kept(site, opened, pr
     assert (match["status"], match["evidence"]) == ("not_affected", NOTE)
 
 
+def test_a_conflict_does_not_change_what_was_left_as_it_was(site, opened, product):
+    """근거만 고치던 창의 판정이 다른 사람의 것으로 바뀌면, 다시 저장할 때 내 근거가 반대되는 판정에 붙는다."""
+    site.judge(site.judge_token, product.cve, product.name, "affected_confirmed", affected_versions=["1.0", "1.1"])
+    page = opened()
+    dialog = edit(page, product.name)
+    site.judge(site.rival, product.cve, product.name, "not_affected")
+    save(dialog)
+    expect(dialog.get_by_role("group", name="지금 판정")).to_contain_text("영향 없음 판정")
+    expect(dialog.get_by_label("판정", exact=True).locator("option:checked")).to_have_text("영향 확인")
+    assert [version_of(dialog, version).locator("option:checked").inner_text() for version in ("1.0", "1.1", "1.2")] == [
+        "영향 확인", "영향 확인", "자동 판정을 따름"]
+    dialog.get_by_role("button", name="판정 저장").click()
+    expect(dialog).to_have_count(0)
+    match = site.matches(product.cve)[product.name, "amd64"]
+    assert (match["status"], match["affected_versions"], match["evidence"]) == ("affected_confirmed", ["1.0", "1.1"], NOTE)
+
+
+def revert(site, token: str, cve: str, name: str) -> None:
+    match = site.matches(cve)[name, "amd64"]
+    site.call("/v1/vulnerabilities/matches/revert", "POST", {**{key: match[key] for key in ("cve_id", "source", "name", "arch")},
+                                                             "expected_revision": match["revision"]}, token)
+
+
+def test_a_judgement_undone_meanwhile_can_be_saved_again(site, opened, product):
+    """공지에 걸리지 않은 제품은 되돌리면 목록에서 빠진다. 그래도 고치던 창과 입력은 남는다."""
+    site.install(f"{product.host}-corp", "Debian:12", deb("corp-tool", "1"), deb("corp-tool", "2"))
+    site.judge(site.judge_token, product.cve, "corp-tool", "affected_confirmed", affected_versions=["1"])
+    page = opened()
+    dialog = edit(page, "corp-tool")
+    revert(site, site.rival, product.cve, "corp-tool")
+    save(dialog)
+    expect(dialog.get_by_role("alert").filter(has_text="그사이 이 제품의 판정이 바뀌어 저장하지 않았습니다.")).to_be_visible()
+    expect(dialog.get_by_role("group", name="지금 판정")).to_contain_text("없음")
+    assert [version_of(dialog, version).locator("option:checked").inner_text() for version in ("1", "2")] == ["영향 확인", "자동 판정을 따름"]
+    dialog.get_by_role("button", name="판정 저장").click()
+    expect(dialog).to_have_count(0)
+    match = site.matches(product.cve)["corp-tool", "amd64"]
+    assert (match["status"], match["affected_versions"], match["evidence"]) == ("affected_confirmed", ["1"], NOTE)
+
+
 def test_undoing_what_somebody_else_already_undid_shows_the_result(site, opened, product):
     site.judge(site.judge_token, product.cve, product.name, "not_affected")
     page = opened()
     card(page, product.name).get_by_role("button", name="자동 판정으로 되돌리기").click()
-    match = site.matches(product.cve)[product.name, "amd64"]
-    site.call("/v1/vulnerabilities/matches/revert", "POST", {**{key: match[key] for key in ("cve_id", "source", "name", "arch")},
-                                                             "expected_revision": match["revision"]}, site.rival)
+    revert(site, site.rival, product.cve, product.name)
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("button", name="자동 판정으로 되돌리기").click()
     expect(dialog.get_by_role("alert").filter(has_text="이미 자동 판정을 따르고 있습니다")).to_be_visible()
@@ -329,6 +383,14 @@ def test_a_judgement_that_was_not_saved_says_why_and_keeps_the_input(opened, pro
     expect(dialog.get_by_role("alert").filter(has_text=message)).to_be_visible()
     expect(dialog.get_by_label("근거")).to_have_value(NOTE)
     expect(dialog.get_by_role("button", name="판정 저장")).to_be_enabled()
+
+
+@pytest.mark.parametrize("evidence", [" " * 8, "   짧은 근거   "], ids=["blank", "padded"])
+def test_spaces_do_not_count_as_evidence(opened, product, evidence):
+    """브라우저는 빈칸까지 세어 통과시키고 서버는 빼고 세어 거절한다."""
+    dialog = edit(opened(), product.name)
+    save(dialog, evidence)
+    expect(dialog.get_by_role("alert").filter(has_text="근거를 8자 이상 적으세요.")).to_be_visible()
 
 
 # --------------------------------------------------------------------------- 설치가 없는 제품, Windows
@@ -519,6 +581,7 @@ def crowded(site):
 
 @pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])
 def test_the_screen_and_its_dialogs_are_usable_everywhere(site, crowded, make_page, width, scheme):
+    site.repo.replace_cisa_kev([{**kev_row(crowded, "2026-11-20"), "vendor": "V" * 200, "product": HTML, "vulnerability_name": "N" * 400}], "1", site.clock().isoformat())
     page = make_page(site.judge_token, width=width, scheme=scheme)
     page.on("dialog", lambda dialog: pytest.fail(f"이름에 든 코드가 실행됐다: {dialog.message}"))
     open_route(page, site.base, f"#/cves/{crowded}")

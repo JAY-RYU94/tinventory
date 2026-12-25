@@ -166,14 +166,19 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
         """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
 
         요청자는 지정된 호스트 하나를 host 로 골라야 하고(전체 집계에는 다른 호스트의 수가 섞인다), 그 호스트에서 걸렸거나 사람이 판정한 것만 본다.
+        호스트나 제품으로 좁히면 그 범위에서 판정하지 못한 소프트웨어를 까닭마다 센 unjudged 가 함께 온다. 목록이 비어 있어도 이것이 있으면 안전하다는
+        뜻이 아니다. 좁히지 않으면 null 이다.
         """
         if scope.host_ids is not None and (host is None or not scope.allows(host)):
-            raise HTTPException(403, "요청 권한 범위에 포함된 호스트를 host 로 지정하세요.")
-        total, items = repo.list_vulnerabilities(
-            q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, found_only=scope.host_ids is not None,
-            sort=sort, direction=direction, offset=(page - 1) * page_size, limit=page_size, host_id=host, product_source=product_source,
-            product_name=product_name, product_arch=product_arch, product_version=product_version)
-        return {"items": items, "total": total, "page": page, "page_size": page_size, "feeds": feeds(scope)}
+            raise HTTPException(403, "본인에게 지정된 호스트의 취약점만 볼 수 있습니다. 호스트(host)를 확인하세요.")
+        installed = {"host_id": host, "product_source": product_source, "product_name": product_name, "product_arch": product_arch,
+                     "product_version": product_version}
+        with repo.snapshot():
+            total, items = repo.list_vulnerabilities(
+                q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, found_only=scope.host_ids is not None,
+                sort=sort, direction=direction, offset=(page - 1) * page_size, limit=page_size, **installed)
+            unjudged = repo.unjudged_software(**installed) if any(value is not None for value in installed.values()) else None
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "unjudged": unjudged, "feeds": feeds(scope)}
 
     @router.get("/vulnerabilities/{cve_id}")
     def vulnerability(cve_id: Annotated[str, AfterValidator(_vulnerability_id)], scope: HostScope = Depends(access.host_scope)):

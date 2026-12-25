@@ -264,6 +264,10 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
         for (source, name, arch, version), (status, count) in expected_products.items():
             if count:
                 assert len(listed(client, impact=status, host=host_id, product_source=source, product_name=name, product_arch=arch, product_version=version)) == count
+        blank = Counter()
+        for row in client.get("/v1/vulnerabilities", headers=READ, params={"host": host_id}).json()["unjudged"]:
+            blank[row["impact_status"], row["source"]] += row["software_count"]
+        assert blank == Counter((status, source) for (source, *_), (status, _) in expected_products.items() if status in ("pending", "not_assessed"))
 
     # 승인 신청. 신청한 뒤에 다른 버전을 설치해도 신청한 버전으로 판정한다.
     requested = {}
@@ -532,6 +536,39 @@ def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, re
     assert detail(asker, "CVE-2026-1000") == (200, [(["3"], ["mine"])]) and detail(READ, "CVE-2026-1000") == (200, [(["2", "3"], ["mine", "other"])])
     assert detail(asker, "CVE-2026-2000") == (200, []) and detail(READ, "CVE-2026-2000") == (200, [(["8"], ["mine", "other"])])
     assert detail(asker, "MAL-2026-1") == (404, []), "NVD 에 없는 번호는 어느 서버에서 걸려야 생긴다"
+
+
+def test_an_empty_list_tells_what_could_not_be_judged(client, repo, asker, install, known, answers):
+    """걸린 것이 없다는 목록만으로는 판정하지 못한 서버와 깨끗한 서버가 구분되지 않는다. 요청자는 그것을 알려 주는 개요도 볼 수 없다."""
+    repo.record_vulnerability_feed("osv", "ok", AT, AT)
+    install("mine", "RHEL", *(PackageRecord("rpm", name, "3", "x86_64") for name in ("bash", "curl")), PackageRecord("npm", "lodash", "4"), PackageRecord("npm", "ms", "2"))
+    install("other", "Amazon", PackageRecord("rpm", "curl", "3", "x86_64"))
+    answers({("npm", "npm", "lodash", "4"): ({}, "no_observed_match"), ("npm", "npm", "ms", "1"): ({}, "no_observed_match")})
+    unsupported = {"impact_status": "not_assessed", "unassessed_reason": "unsupported", "source": "rpm"}
+    later = {"impact_status": "not_assessed", "unassessed_reason": "not_asked", "source": "npm", "software_count": 1}
+
+    def unjudged(headers, **params):
+        page = client.get("/v1/vulnerabilities", headers=headers, params=params).json()
+        assert page["total"] == 0
+        return page["unjudged"]
+
+    for headers in (READ, asker):
+        assert unjudged(headers, host="mine") == [{**unsupported, "software_count": 2}, later]
+        assert unjudged(headers, host="mine", product_source="npm", product_name="lodash") == []
+    assert unjudged(READ, product_source="rpm", product_name="curl") == [{**unsupported, "software_count": 1}]
+    assert unjudged(READ) is None, "전체는 개요가 서버와 소프트웨어 수로 알린다"
+
+
+@pytest.mark.parametrize("windows, reason", [(None, "not_synced"), ("ok", "not_asked")])
+def test_osv_does_not_explain_why_windows_itself_is_not_judged(client, repo, service, windows, reason):
+    """Windows 자체는 NVD 자료로 판정한다. OSV 를 켜라고 안내하면 켜도 달라지는 것이 없다."""
+    repo.record_vulnerability_feed("osv", "disabled", AT, None)
+    if windows:
+        repo.record_vulnerability_feed("nvd_cpe", windows, AT, AT)
+    service.ingest(replace(make_snapshot(host_id="w1", kernel="10.0.20348.2000", packages=[PackageRecord("npm", "lodash", "4")], sources=["npm"]),
+                           os=OsInfo("windows", "Windows Server 2022 Standard", "21H2")))
+    unjudged = client.get("/v1/vulnerabilities", headers=READ, params={"host": "w1"}).json()["unjudged"]
+    assert {row["source"]: row["unassessed_reason"] for row in unjudged} == {"npm": "feed_off", "windows_os": reason}
 
 
 def test_a_requester_cannot_tell_which_products_and_versions_others_have(client, admin, asker, install, known, answers):
