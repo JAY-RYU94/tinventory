@@ -39,7 +39,8 @@ export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
   const enrolled = useEnrolled(installer?.id);
   const [together, setTogether] = useState(false);
   const live = tokens.filter((token) => token.status === VALID);
-  const hosts = new Set(live.map((token) => token.host_id).filter(Boolean)).size;
+  const perHost = live.filter((token) => token.host_id);
+  const hosts = new Set(perHost.filter((token) => token.last_used_at).map((token) => token.host_id)).size;
   const stopping = together || hosts > 0;
   return <ActionFormDialog title="토큰 회수" label="회수" danger {...dialog}
     submit={() => submit(together ? { enrolled_with: installer.id } : { ids: tokens.map((token) => token.id) })}>
@@ -55,6 +56,7 @@ export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
       <ul className="effects">
         {live.some(isEnrollment) && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.{!stopping && " 이미 등록한 서버는 계속 보고합니다."}</li>}
         {stopping && <ServersStop count={together ? enrolled : hosts} />}
+        {perHost.some((token) => !token.last_used_at) && <li>한 번도 쓰지 않은 수집 토큰은 아직 서버에 넣지 않았다면 회수해도 영향이 없습니다.</li>}
         {!scopedRequired && live.some(isEnrollment) && <SharersStop />}
         {live.some((token) => token.role !== "ingest") && <li>이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.</li>}
         {tokens.some((token) => token.alert === "key_changed") && <li>키가 바뀌어 쓸 수 없는 토큰입니다. 회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.</li>}
