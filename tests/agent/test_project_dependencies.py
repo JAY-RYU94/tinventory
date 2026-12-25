@@ -149,6 +149,88 @@ def test_one_users_slow_files_cannot_use_up_the_time():
     assert len(result.value) == 1 + 60, "남은 시간은 미뤄 둔 폴더에 쓴다"
 
 
+def projects(folder: str, count: int) -> dict[str, str]:
+    return {f"{folder}/{n:02}/requirements.txt": pinned(f"{folder.rsplit('/', 1)[1]}-{n:02}") for n in range(count)}
+
+
+def scan(files: dict[str, str], seconds: dict[str, float]):
+    """폴더 하나를 열거나 파일 하나를 읽는 데 seconds 만큼 걸리는 저장 장치에서 훑는다. 적지 않은 곳은 시간이 들지 않는다."""
+    now = [0.0]
+
+    def wait(path):
+        now[0] += next((each for folder, each in seconds.items() if path.startswith(folder)), 0)
+
+    class Disk(FakeDirectoryScanner):
+        def entries(self, directory):
+            wait(directory)
+            return super().entries(directory)
+
+        def read_bytes(self, path, limit):
+            wait(path)
+            return super().read_bytes(path, limit)
+    result = collect(Disk(files), sorted({"/" + path.split("/")[1] for path in files}), clock=lambda: now[0])
+    return names(result), result.warning, result.truncated
+
+
+def test_the_speed_of_the_disk_does_not_change_what_a_count_limit_keeps(monkeypatch):
+    """폴더가 많은 사용자가 둘이면 폴더 수 한도에서 서로의 몫을 다툰다. 누가 먼저 시간을 많이 썼는지로 정해지면 회차마다 다른 프로젝트가 빠져,
+    바뀐 것이 없는데 제거와 설치가 되풀이된다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 60)
+    monkeypatch.setattr(project_dependencies, "_AREA_DIRECTORIES", 6)
+    files = {**projects("/home/alice", 40), **projects("/home/bob", 40)}
+    found, *told = scan(files, {"/home/alice": 0.4, "/home/bob": 0.6})
+    assert len(found) == 57 and told == ["폴더 수 한도(60개)에서 멈춤", False]
+    assert scan(files, {"/home/alice": 0.6, "/home/bob": 0.4}) == (found, *told)
+
+
+@pytest.mark.parametrize("kind, bob, share", [("폴더", "/srv/bob", 200), ("잠금 파일", "/srv/bob", 200), ("잠금 파일", "/home/bob", 200), ("잠금 파일", "/home/bob", 3)],
+                         ids=["폴더 수 한도", "같은 경로의 폴더가 기다림", "다른 경로의 폴더가 기다림", "제 몫을 다 쓴 폴더가 기다림"])
+def test_being_put_off_for_time_is_told_when_a_count_limit_cuts_the_rest(monkeypatch, kind, bob, share):
+    """미룬 때가 회차마다 달라 한도에 밀려 빠지는 것도 다르다. 그 회차에는 변경 이력이 없으므로 까닭을 함께 알린다."""
+    monkeypatch.setattr(project_dependencies, "_AREA_DIRECTORIES", share)
+    shop = projects("/srv/shop", 12) if kind == "폴더" else {f"/srv/shop/requirements-{n:02}.txt": pinned(f"shop-{n:02}") for n in range(20)}
+    files = {**shop, **projects(bob, 12)}
+    assert scan(files, {"/srv/shop": 2.1})[1:] == (None, False), "다 훑었으면 언제 미뤘는지는 상관없다"
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES" if kind == "폴더" else "_MAX_LOCKFILES", 16)
+    fast, slow = scan(files, {"/srv/shop": 0.1}), scan(files, {"/srv/shop": 2.1})
+    assert fast[1:] == (f"{kind} 수 한도(16개)에서 멈춤", False)
+    assert slow[1:] == (f"폴더 하나의 시간 한도(10초)에서 멈춤, {kind} 수 한도(16개)에서 멈춤", True) and slow[0] != fast[0]
+
+
+def test_limits_hit_one_after_another_are_told_once_each(monkeypatch):
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 16)
+    monkeypatch.setattr(project_dependencies, "_MAX_LOCKFILES", 5)
+    result = scan({**projects("/srv/bob", 12), **projects("/srv/shop", 12)}, {"/srv/shop": 2.1})
+    assert result[1:] == ("폴더 하나의 시간 한도(10초)에서 멈춤, 폴더 수 한도(16개)에서 멈춤, 잠금 파일 수 한도(5개)에서 멈춤", True)
+
+
+def test_a_slow_folder_that_was_read_to_the_end_does_not_change_the_result(monkeypatch):
+    """큰 파일 몇 개를 둔 사용자 때문에 폴더가 많은 서버의 변경 이력이 없어지면 안 된다. 미룬 때가 남은 폴더들의 차례를 바꾸지도 않는다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 14)
+    monkeypatch.setattr(project_dependencies, "_AREA_DIRECTORIES", 3)
+    files = {"/home/alice/requirements-1.txt": pinned("big-1"), "/home/alice/requirements-2.txt": pinned("big-2"), **projects("/home/bob", 12),
+             "/srv/shop/requirements-1.txt": pinned("web-1"), "/srv/shop/requirements-2.txt": pinned("web-2"), **projects("/srv/shop", 12)}
+    fast, slow = scan(files, {"/home/alice": 0.1}), scan(files, {"/home/alice/": 11})
+    assert {"big-1", "big-2"} <= set(fast[0]) and fast[1:] == ("폴더 수 한도(14개)에서 멈춤", False)
+    assert slow == fast
+
+
+def test_a_folder_that_gets_slow_after_the_folder_limit_does_not_change_the_result(monkeypatch):
+    """폴더를 더 열지 않으면 남은 잠금 파일은 어떤 순서로 읽어도 모두 읽는다. 큰 잠금 파일이 많은 서버가 이력을 잃으면 안 된다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 24)
+    files = {f"/home/{user}/{n:02}/{name}": pinned(f"{user}-{n:02}") for user in ("alice", "bob") for n in range(10) for name in ("requirements.txt", "src/app.py")}
+    fast, slow = scan(files, {"/home/alice/": 0.1}), scan(files, {"/home/alice/": 0.7})
+    assert len(fast[0]) == 20 and fast[1:] == ("폴더 수 한도(24개)에서 멈춤", False) and slow == fast
+
+
+def test_a_slow_folder_left_alone_does_not_change_the_result(monkeypatch):
+    """미룰 상대가 없으면 빠지는 것은 늘 그 폴더의 뒤쪽이다. 이것까지 알리면 한 사용자가 자기 폴더를 채워 모두의 변경 이력을 끈다."""
+    monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 60)
+    files = {**projects("/home/alice", 80), "/home/bob/requirements.txt": pinned("django")}
+    fast, slow = scan(files, {"/home/alice": 0.1}), scan(files, {"/home/alice": 0.4})
+    assert "django" in fast[0] and fast[1:] == ("폴더 수 한도(60개)에서 멈춤", False) and slow == fast
+
+
 def test_a_folder_with_countless_entries_does_not_fill_the_memory(monkeypatch):
     monkeypatch.setattr(project_dependencies, "_MAX_DIRECTORIES", 100)
     monkeypatch.setattr(project_dependencies, "_MAX_LOCKFILES", 100)
@@ -291,7 +373,7 @@ def test_shared_limits():
     assert VECTORS["limits"] == {
         "depth": scan._MAX_DEPTH, "folders": scan._MAX_DIRECTORIES, "folder_entries": scan._MAX_LISTING, "lockfiles": scan._MAX_LOCKFILES,
         "file_bytes": scan._MAX_FILE_BYTES, "file_entries": lockfiles._MAX_ENTRIES, "packages": scan._MAX_PACKAGES, "seconds": scan._MAX_SECONDS,
-        "area_lockfiles": scan._AREA_LOCKFILES, "area_seconds": scan._AREA_SECONDS}
+        "area_folders": scan._AREA_DIRECTORIES, "area_lockfiles": scan._AREA_LOCKFILES, "area_seconds": scan._AREA_SECONDS}
 
 
 def test_manifest_is_read_only_next_to_a_lockfile_and_never_required():
