@@ -182,13 +182,13 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
         where = {"host_id": host, "event_type": type, "since": parse_time(since, "since"), "until": parse_time(until, "until"),
                  "host_ids": scope.host_ids}
         order = {"sort": sort, "direction": direction}
-        if fmt == "csv":
-            rows = assets.annotate(repo.list_events(**where, **order, limit=None))
-            response = csv_response(rows, ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
-                                           "subject_key", "old_value", "new_value"], "events.csv")
-            response.headers["X-Total-Count"] = str(len(rows))
-            return response
         total = repo.count_events(**where)
+        if fmt == "csv":
+            response = csv_response(assets.annotated(repo.every_event(**where, **order)),
+                                    ["id", "occurred_at", "hostname", "host_id", "asset_no", "kind", "event_type",
+                                     "subject_key", "old_value", "new_value"], "events.csv")
+            response.headers["X-Total-Count"] = str(total)
+            return response
         if page is not None or page_size is not None:
             requested_page = page or 1
             requested_size = page_size or min(limit, 200)

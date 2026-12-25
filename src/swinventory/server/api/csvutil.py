@@ -3,12 +3,15 @@ from __future__ import annotations
 import csv
 import io
 import re
-from typing import Any, Iterable, Sequence
+from collections import deque
+from typing import Any, AsyncIterator, Iterable, Iterator, Sequence
 
 from fastapi import Response
+from fastapi.responses import StreamingResponse
 
 # 엑셀이 수식으로 읽는 글자로 시작하는 칸. 앞에 붙인 ' 는 하나만 떼면 되돌아가도록, 이미 ' 가 붙어 있던 글자에도 하나를 더 붙인다.
 _FORMULA = re.compile(r"'*[=+\-@\t\r]")
+_PART = 64 * 1024   # 한 번에 보내는 양(글자 수)
 
 
 def _guarded(text: str) -> str:
@@ -31,16 +34,28 @@ def _cell(value: Any) -> str:
     return _guarded(str(value))
 
 
-def csv_response(rows: Iterable[dict[str, Any]], columns: Sequence[str], filename: str) -> Response:
-    body = io.BytesIO()
-    text = io.TextIOWrapper(body, encoding="utf-8-sig", newline="")  # BOM: 엑셀에서 한글이 깨지지 않게
+def encode_csv(rows: Iterable[dict[str, Any]], columns: Sequence[str]) -> Iterator[bytes]:
+    """CSV 파일을 조각으로 나눠 만든다."""
+    text = io.StringIO("\ufeff", newline="")  # BOM: 엑셀에서 한글이 깨지지 않게
+    text.seek(0, io.SEEK_END)
     writer = csv.writer(text)
     writer.writerow(columns)
     for row in rows:
         writer.writerow([_cell(row.get(c)) for c in columns])
-    text.flush()
-    return Response(
-        content=body.getvalue(),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+        if text.tell() >= _PART:
+            yield text.getvalue().encode()
+            text.seek(0)
+            text.truncate()
+    yield text.getvalue().encode()
+
+
+async def _sent(parts: deque[bytes]) -> AsyncIterator[bytes]:
+    while parts:
+        yield parts.popleft()
+
+
+def csv_response(rows: Iterable[dict[str, Any]], columns: Sequence[str], filename: str) -> Response:
+    """다 만든 뒤에 보낸다. 만들다 난 오류가 반쪽 파일이 되지 않고, 받는 쪽이 느려도 DB 연결을 쥐고 있지 않는다."""
+    parts = deque(encode_csv(rows, columns))
+    return StreamingResponse(_sent(parts), media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(sum(map(len, parts)))})

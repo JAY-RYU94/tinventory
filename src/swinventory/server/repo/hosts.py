@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Collection, Literal
+from typing import Any, Collection, Iterator, Literal
 
 from swinventory.server.repo.software import Direction
 
@@ -71,11 +71,17 @@ class HostRepository(ABC):
 
     @abstractmethod
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
-                    since: str | None = None, limit: int | None = 100, offset: int = 0, *, until: str | None = None,
+                    since: str | None = None, limit: int = 100, offset: int = 0, *, until: str | None = None,
                     host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
                     direction: Direction = "desc") -> list[dict[str, Any]]:
         """since 부터 until 전까지. host_ids 를 주면 그 호스트의 이력만 본다(빈 목록이면 결과도 없다).
         정렬은 전체에 걸고, 같은 값끼리는 최근 것이 먼저다."""
+
+    @abstractmethod
+    def every_event(self, host_id: str | None = None, event_type: str | None = None, since: str | None = None, *,
+                    until: str | None = None, host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
+                    direction: Direction = "desc") -> Iterator[dict[str, Any]]:
+        """list_events 와 같은 조건과 순서의 모든 행. 계속 쌓이는 표라 조금씩 읽는다."""
 
     @abstractmethod
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
