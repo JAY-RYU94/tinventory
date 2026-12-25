@@ -160,7 +160,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 ## Windows 에이전트(C#, `windows-agent/`) 규칙
 
 - **호스트에 .NET SDK 를 설치하지 않는다**(맥에는 없다). 모든 빌드·테스트·퍼블리시는 `windows-agent/build.sh`(Docker 의 `mcr.microsoft.com/dotnet/sdk:10.0`). 명령: `test` · `publish`(win-x64 단일 exe) · `publish-linux` · `contract` · `interop`.
-- **결함 주입**은 `windows-agent/mutation.sh [이름 일부]`(SDK 컨테이너) 또는 `--local`(SDK 가 있는 곳). `mutate 이름 파일 원래코드 넣을코드` 한 줄이고 원래 코드는 그 파일에 정확히 한 번 있어야 한다. 기준 시험이 통과해야 시작하고, 살아남거나 적용되지 않은 결함이 있으면 1 로 끝난다. 수집기를 고치면 그 줄도 고친다.
+- **결함 주입**은 `windows-agent/mutation.sh [이름 일부]`(SDK 컨테이너) 또는 `--local`(SDK 가 있는 곳). `mutate 이름 파일 원래코드 넣을코드` 한 줄이고 원래 코드는 그 파일에 정확히 한 번 있어야 한다. 기준 시험이 통과해야 시작하고, 살아남거나 적용되지 않은 결함이 있으면 1 로 끝난다. 수집기를 고치면 그 줄도 고친다(`tests/test_verification_scripts.py` 가 목록이 지금 코드와 맞는지 본다. 결함을 실제로 돌리는 일은 오래 걸려 CI 에 없다).
 - 시험용 NuGet 은 `packages.lock.json` 의 버전과 해시로만 받는다. 올릴 때는 csproj 를 고치고 `dotnet restore -p:RestoreLockedMode=false` 를 돌린다.
 - **BCL 만 사용**(`src/` 에 NuGet 의존성 0, 테스트만 xUnit). JSON 은 source generator(`SnapshotJsonContext`)로만 — 리플렉션 직렬화를 쓰면 트리밍 빌드에서 깨진다. `TreatWarningsAsErrors` 라 경고가 곧 빌드 실패다.
 - **Python 에이전트와 같은 구조·의미**: `CollectorBase`(Run→Parse→Contribute 템플릿 메서드, 예외는 실패 결과로), `IPlatformProfile`, `SnapshotOrchestrator`, `SpoolingTransport`(오래된 순·영구 거절 격리), 같은 설정 키·종료 코드. 한쪽의 수집 규칙·필터를 바꾸면 **다른 쪽과 서버 diff 의미가 어긋나지 않게** 같이 고치고 `tests/test_csharp_contract.py` 로 확인한다.
