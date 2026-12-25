@@ -1,7 +1,7 @@
 import { assetCols, hostColumn, softwareHref } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { ServerFilter } from "./list-controls";
-import { enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
+import { enc, hashOf, queryOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { api, download } from "./session";
 import { catalogCriteria, loadSoftwareCatalog, SoftwareInventory } from "./software-inventory";
 import { GridSelect, SortableGrid } from "./ui-table";
@@ -20,7 +20,6 @@ export async function viewSoftware(rest, q) {
 }
 
 const backLink = (back) => <a className="back-link" href={back || "#/software"}>{back ? "← 이전 화면" : "← 소프트웨어 목록"}</a>;
-const params = (criteria) => new URLSearchParams(Object.entries(criteria).filter(([, value]) => value));
 // 버전을 정한 주소는 그 버전이 설치된 호스트를 연다. 정하지 않았으면 빈 문자열이다.
 const hostViewTitle = ({ version, below }) => version ? `버전 ${version} 설치 호스트` : below && `${below} 미만 설치 호스트`;
 
@@ -31,7 +30,7 @@ async function softwareDetail(name, q) {
   const asked = { source: q.get("source") || "", version: q.get("version") || "", below: (q.get("below") || "").trim(), host: q.get("host") || "" };
   if (asked.source && hostViewTitle(asked)) return softwareHosts(name, asked, back);
   const load = async ({ source, host }) => {
-    const versions = await api(`/v1/software-versions?${params({ name, host })}`);
+    const versions = await api(`/v1/software-versions?${queryOf({ name, host })}`);
     return { rows: versions.filter((row) => !source || row.source === source).map((row) => ({ ...row, host })),
       sources: [...new Set(versions.map((row) => row.source))] };
   };
@@ -94,7 +93,7 @@ function BelowForm({ open }) {
 async function softwareHosts(name, initial, back) {
   const path = `/v1/software/${enc(name)}`;
   const base = `#/software/${enc(name)}`;
-  const [detail, hosts] = await Promise.all([api(`${path}?${params(initial)}`), api("/v1/hosts")]);
+  const [detail, hosts] = await Promise.all([api(`${path}?${queryOf(initial)}`), api("/v1/hosts")]);
   const columns = [
     hostColumn, ...assetCols,
     { title: "버전", mono: true, sort: (r) => r.version, render: (r) => r.version || "-" },
@@ -108,7 +107,7 @@ async function softwareHosts(name, initial, back) {
     initial={initial} initialResult={{ rows: detail.hosts }} columns={columns}
     navigate={(criteria) => setQuery(base, { ...criteria, return: back })}
     groups={{ label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
-    download={() => download(`${path}?${withFormat(params(initial))}`, `${name}-hosts.csv`)}
+    download={() => download(`${path}?${withFormat(queryOf(initial))}`, `${name}-hosts.csv`)}
     summary={<p className="hint">{initial.version ? "선택한" : `${initial.source} 출처에서 ${initial.below}보다 낮은`} 버전이 설치된 호스트입니다. 호스트 행을 펼치면 설치 정보를 확인할 수 있습니다.</p>}
     filters={(criteria, go) => <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />} />;
 }

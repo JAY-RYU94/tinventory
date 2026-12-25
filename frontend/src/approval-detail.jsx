@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
 import { softwareHref } from "./cells";
-import { impactLabel, requestLabel } from "./labels";
+import { approvalPeriodBadge, impactLabel, requestLabel } from "./labels";
 import { enc } from "./navigation";
 import { deadlineEl, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
@@ -185,7 +185,7 @@ export function RequestDetail({ initial, back, admins, submit }) {
     { title: "호스트", render: (row) => <a href={`#/hosts/${enc(row.host_id)}`}>{row.host_id}</a> },
     { title: "승인 버전", render: (row) => row.version },
     { title: "유효 기간", render: (row) => <>{timeEl(row.valid_from)} – {timeEl(row.valid_until)}</> },
-    { title: "상태", render: (row) => <span className={`badge ${row.effective_state === "active" ? "ok" : "neutral"}`}>{row.effective_state}</span> },
+    { title: "상태", render: (row) => approvalPeriodBadge(row.effective_state) },
     { title: "결정자 / 사유", render: (row) => `${row.decided_by_name} · ${row.reason}` },
   ];
   const historyColumns = [

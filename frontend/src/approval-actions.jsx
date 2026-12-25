@@ -1,23 +1,25 @@
 import { ApprovalRequestDialog } from "./approval-request-dialog";
-import { PreapprovalDialog } from "./business-dialogs";
+import { ClassificationDialog, ClassificationHistory, PreapprovalDialog } from "./business-dialogs";
 import { currentReturn, enc, hashOf } from "./navigation";
 import { api, canSubmitSoftware, errMsg } from "./session";
+import { fmtTime } from "./time";
 import { closeDialog, showDialog } from "./workspace";
 
 export const SubmitAccessNote = () => canSubmitSoftware() ? null
   : <p className="notice">SW 사용 승인을 신청하려면 요청자 또는 관리자 계정으로 접속하세요.</p>;
 
 export const pendingRequest = (row) => ["submitted", "reviewing", "needs_changes"].includes(row.request_status);
-export const requestableSoftware = (row) => ["business_app", "needs_review"].includes(row.category)
-  && !!String(row.version || "").trim()
-  && ((row.category === "business_app" && row.approval_status === "not_active")
-    || (row.category === "needs_review" && row.approval_status === "classification_required"))
-  && !pendingRequest(row);
+export const RENEWAL_DAYS = 30; // 만료 며칠 전부터 갱신을 신청할 수 있는가. 서버의 RENEWAL_WINDOW 와 같다
+export const requestableSoftware = (row) => !!String(row.version || "").trim() && !pendingRequest(row)
+  && (row.renewable || ["not_active", "classification_required"].includes(row.approval_status));
 
 export const requestHostPredicate = (scope) => {
   const ids = new Set(scope.host_ids);
   return (id) => scope.all_hosts === true || ids.has(id);
 };
+
+// 신청은 호스트의 설치 목록에서 한다. 그 소프트웨어만 보이게 연다.
+export const requestHref = (hostId, name) => hashOf(`#/hosts/${enc(hostId)}`, { section: "software", software_q: name });
 
 export async function softwareAccess(hostId, summary) {
   const requester = canSubmitSoftware();
@@ -45,9 +47,7 @@ export function openHostRequest(hostId, hostname, assetNo, items, opener, onClea
       try {
         return await api("/v1/software-request-batches", { method: "POST", body: JSON.stringify({ host_id: hostId, ...payload }) });
       } catch (err) {
-        const message = err.status === 409 ? `${err.message} 설치·승인·진행 요청 상태를 새로 확인하세요.`
-          : err.status === 403 ? err.message : errMsg(err);
-        throw new Error(message);
+        throw new Error(err.status === 403 ? err.message : errMsg(err));
       }
     }}
     onAccepted={(result) => {
@@ -68,4 +68,31 @@ export function registerPreapproval(opener, onSaved, item = {}) {
   showDialog(<PreapprovalDialog item={item} opener={opener}
     onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(); }}
     submit={(payload) => api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) })} />);
+}
+
+const productQuery = ({ source, name, arch }) => new URLSearchParams({ source, name, arch });
+const classificationHistory = (product) => api(`/v1/software-classification-history?${productQuery(product)}`);
+
+// 목록이 오래됐거나 분류를 싣지 않아도 되도록, 저장된 분류를 창을 열 때 읽는다.
+export async function editClassification(product, opener, refresh, notify) {
+  try {
+    const [saved, [latest]] = await Promise.all([
+      api(`/v1/software-products/classification?${productQuery(product)}`), classificationHistory(product)]);
+    if (!opener.isConnected) return;
+    showDialog(<ClassificationDialog product={product} saved={saved} opener={opener} onClose={closeDialog}
+      lastChange={latest ? `${latest.changed_by_name} · ${fmtTime(latest.changed_at)}` : ""}
+      submit={async (payload) => {
+        await api("/v1/software-products/classification", { method: "PUT", body: JSON.stringify(payload) });
+        if (!opener.isConnected) return;
+        refresh();
+        notify(`${product.name} 분류를 저장했습니다.`);
+      }} />);
+  } catch (failure) { if (opener.isConnected) notify(errMsg(failure), "alert"); }
+}
+
+export async function showClassificationHistory(product, opener, notify) {
+  try {
+    const rows = await classificationHistory(product);
+    if (opener.isConnected) showDialog(<ClassificationHistory product={product} rows={rows} opener={opener} onClose={closeDialog} />);
+  } catch (failure) { if (opener.isConnected) notify(errMsg(failure), "alert"); }
 }

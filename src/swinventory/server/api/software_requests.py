@@ -331,6 +331,12 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                                      include_request_state=include_request_state)
         return {"host_id": host_id, "last_seen": host.last_seen, "items": items}
 
+    @router.get("/software-products/classification", dependencies=read)
+    def classification(source: str = Query(min_length=1, max_length=64), name: str = Query(min_length=1, max_length=512),
+                       arch: str = Query("", max_length=32)):
+        """관리자가 저장한 분류. 분류한 적이 없으면 null 이다. 고쳐 저장할 때 revision 을 expected_revision 으로 돌려보낸다."""
+        return repo.get_software_classification(source, name, arch)
+
     @router.get("/software-classification-history", dependencies=read)
     def classification_history(source: str = Query(min_length=1, max_length=64),
                                name: str = Query(min_length=1, max_length=512), arch: str = Query("", max_length=32)):
