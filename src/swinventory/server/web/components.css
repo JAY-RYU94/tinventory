@@ -263,7 +263,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .feed-status > span:not(.badge), .feed-status > progress { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .feed-status > .badge { justify-self: start; }
 .feed-status > progress { width: 100%; accent-color: var(--accent); }
-.kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
+.kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); overflow-wrap: anywhere; }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }
 .match-card { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

@@ -121,7 +121,7 @@ export function CollectionGrid({
   const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria) : emptyMessage;
   const pager = pageSize && <Pagination page={criteria.page} size={pageSize} total={result.total} navigate={go} />;
   return <div className="list-workspace">
-    {before}
+    {typeof before === "function" ? before(result) : before}
     {title && <div className="page-heading"><h1 className={titleClass}><Icon name={frame.icon} />{title}</h1></div>}
     {tabs}
     {summary}
