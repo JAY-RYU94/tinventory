@@ -83,7 +83,15 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             return csv_response([{**h, "ips": ";".join(h["ips"])} for h in out], _HOST_CSV, "hosts.csv")   # CSV 에서만 ips 를 ';' 로 잇는다
         return JSONResponse(out)
 
-    @router.get("/hosts/{host_id}")
+    # 새로 받는 host_id 에는 '/' 가 없지만, 그 전에 저장된 것도 열고 지울 수 있게 경로 전체를 받는다
+    @router.get("/hosts/{host_id:path}/snapshots", dependencies=admin)
+    def snapshots(host_id: str, limit: int = Query(50, ge=1, le=500)) -> list[dict]:
+        """이 호스트로 받은 스냅샷을 누가 어디서 보냈는가. token_id 가 null 이면 환경변수로 정한 공용 토큰이다."""
+        if repo.get_host(host_id) is None:
+            raise HTTPException(404, _NO_HOST)
+        return repo.list_snapshots(host_id, limit)
+
+    @router.get("/hosts/{host_id:path}")
     def host(host_id: str, scope: HostScope = Depends(access.host_scope)) -> dict:
         detail = repo.host_detail(host_id) if scope.allows(host_id) else None
         if detail is None:
@@ -101,14 +109,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             detail["kernel"].update(kernel_rule=rule, min_kernel=minimum, compliant=compliant)
         return detail
 
-    @router.get("/hosts/{host_id}/snapshots", dependencies=admin)
-    def snapshots(host_id: str, limit: int = Query(50, ge=1, le=500)) -> list[dict]:
-        """이 호스트로 받은 스냅샷을 누가 어디서 보냈는가. token_id 가 null 이면 환경변수로 정한 공용 토큰이다."""
-        if repo.get_host(host_id) is None:
-            raise HTTPException(404, _NO_HOST)
-        return repo.list_snapshots(host_id, limit)
-
-    @router.put("/hosts/{host_id}/tags", dependencies=admin)
+    @router.put("/hosts/{host_id:path}/tags", dependencies=admin)
     @retry_once_on(DeadlockError)
     def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):
@@ -122,7 +123,7 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             record("host.tags", "host", host_id, before=previous, after=tags)
         return {"tags": tags}
 
-    @router.delete("/hosts/{host_id}", dependencies=admin)
+    @router.delete("/hosts/{host_id:path}", dependencies=admin)
     @retry_once_on(DeadlockError)
     def delete_host(host_id: str, record: Recorder = Depends(access.audited)) -> dict:
         """폐기된 서버 정리. 신청·승인 이력은 남는다. 같은 host_id 로 다시 수집되면 새 호스트(기준선)로 등록된다."""

@@ -66,6 +66,19 @@ export const interfaceName = (name, internal) => <>{name}
   {internal && <> <span className="badge" title="docker0 처럼 서버 안에서만 쓰는 장치입니다. 이 주소는 IP 충돌로 세지 않습니다">내부용</span></>}</>;
 export const interfaceState = (state) => (state === "up" || state === "down" ? badge(state, state === "up" ? "ok" : "")
   : badge("알 수 없음", ""));
+// 쿠버네티스 노드에는 주소가 수천 개인 장치가 있다. 다 적지 않고 찾고 나눠 볼 수 있는 IP 목록으로 잇는다.
+const interfaceAddresses = (hostId, { name, addresses }) => {
+  const shown = addresses.length > 4 ? addresses.slice(0, 3) : addresses;
+  const rest = addresses.length - shown.length;
+  return <>{shown.map((address) => <div key={address}>{address}</div>)}
+    {rest > 0 && <a href={hashOf("#/network", { host: hostId, q: name })}>외 {rest.toLocaleString("ko-KR")}개 보기</a>}</>;
+};
+export const interfaceColumns = (hostId) => [
+  { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
+  { title: "MAC", mono: true, sort: (row) => row.mac, render: (row) => row.mac || "-" },
+  { title: "상태", sort: (row) => row.state, render: (row) => interfaceState(row.state) },
+  { title: "주소", mono: true, render: (row) => (row.addresses.length ? interfaceAddresses(hostId, row) : <span className="muted">전역 주소 없음</span>) },
+];
 
 // 대상이 하나뿐인 변경은 서버의 열쇠(running, host_id …) 대신 이름을 적고, 값만으로 뜻을 알 수 없는 변경은 문장으로 적는다.
 const EVENT_SUBJECTS = {

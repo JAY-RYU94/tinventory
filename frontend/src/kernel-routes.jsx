@@ -1,14 +1,18 @@
 import { assetCols, complianceState, hostColumn, rebootOrder, rebootState, ruleName, tagsView } from "./cells";
 import { InventoryList } from "./inventory-list";
 import { normTags, TagFilter, tagList } from "./list-controls";
-import { parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
+import { optionFrom, parseHash, replaceQuery, setQuery, withFormat } from "./navigation";
 import { KernelDistribution } from "./overview";
 import { api, download } from "./session";
 import { collator, GridSelect } from "./ui-table";
 
+const platforms = [["", "모든 OS"], ["linux", "Linux"], ["windows", "Windows"], ["unknown", "미확인"]];
+const compliances = [["", "전체"], ["false", "하한선 미달만"], ["true", "하한선 준수만"], ["unknown", "판정하지 않은 호스트만"]];
+const reboots = [["", "전체"], ["1", "필요"], ["0", "필요 없음"], ["unknown", "확인하지 못함"]];
+
 export async function viewKernels(_, q) {
-  const st = { reboot: q.get("reboot") || "", running: q.get("running") || "", compliant: q.get("compliant") || "",
-    platform: q.get("platform") || "", distribution: q.get("distribution") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
+  const st = { reboot: optionFrom(q, "reboot", reboots), running: q.get("running") || "", compliant: optionFrom(q, "compliant", compliances),
+    platform: optionFrom(q, "platform", platforms), distribution: q.get("distribution") || "", tag: normTags(q.get("tag")), q: q.get("q") || "" };
   const params = (query = st.q) => {
     const p = new URLSearchParams();
     if (st.reboot) p.set("reboot_required", st.reboot);
@@ -66,17 +70,15 @@ export async function viewKernels(_, q) {
     applyFilters={(patch, query) => setQuery("#/kernels", { ...st, q: query.trim(), ...patch })}
     download={(query) => download(`/v1/kernels/hosts?${withFormat(params(query))}`, "kernels-hosts.csv")}
     filters={(apply) => <>
-      <GridSelect label="OS 계열" ariaLabel="OS 계열 필터" value={st.platform}
-        options={[["", "모든 OS"], ["linux", "Linux"], ["windows", "Windows"], ["unknown", "미확인"]]}
+      <GridSelect label="OS 계열" ariaLabel="OS 계열 필터" value={st.platform} options={platforms}
         onChange={(platform) => apply({ platform, distribution: "" })} />
       <GridSelect label="배포판·제품" ariaLabel="배포판 및 제품 필터" value={st.distribution}
         options={distributionOptions} onChange={(distribution) => apply({ distribution })} />
       <GridSelect label="실행 중 커널" value={st.running} onChange={(running) => apply({ running })}
         options={[["", "모든 커널"], ...dist.map((kernel) => [kernel.version, `${kernel.version} (${kernel.host_count})`])]} />
       <GridSelect label="하한선" ariaLabel="하한선 준수 여부" value={st.compliant} onChange={(compliant) => apply({ compliant })}
-        options={[["", "전체"], ["false", "하한선 미달만", !hasPolicy], ["true", "하한선 준수만", !hasPolicy], ["unknown", "판정하지 않은 호스트만", !hasPolicy]]} />
-      <GridSelect label="재부팅" ariaLabel="재부팅 여부" value={st.reboot} onChange={(reboot) => apply({ reboot })}
-        options={[["", "전체"], ["1", "필요"], ["0", "필요 없음"], ["unknown", "확인하지 못함"]]} />
+        options={compliances.map(([value, name]) => [value, name, !!value && !hasPolicy])} />
+      <GridSelect label="재부팅" ariaLabel="재부팅 여부" value={st.reboot} onChange={(reboot) => apply({ reboot })} options={reboots} />
       <TagFilter initial={st.tag} apply={(tag) => apply({ tag })} />
       {!hasPolicy && <span className="muted">하한선이 설정되지 않았습니다 — <a href="#/settings">설정에서 지정</a></span>}
     </>} />;

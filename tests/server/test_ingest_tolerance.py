@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from swinventory.common.models import ContainerRecord
 from swinventory.server.api.intake import collector_reasons
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.services.ingest import IngestService
 from tests.server.access import STATIC, bearer
 from tests.server.conftest import T0, ctr, dpkg, hw, iface, k8s, make_snapshot, port
 
@@ -219,6 +220,15 @@ def test_addresses_are_limited_per_host_not_per_interface(client):
     assert warnings(client) == {"network.interfaces": "한 번에 받는 상한을 넘은 2,000건을 버렸습니다."}
 
 
+def test_addresses_past_the_limit_do_not_look_removed(client, repo):
+    """한 장치의 주소가 상한을 넘은 회차에는 그대로 있는 주소가 빠졌을 수 있다."""
+    services = [f"10.{96 + i // 62500}.{i // 250 % 250}.{i % 250 + 1}/32" for i in range(10_300)]
+    counts = [accepted(client, body_of(hour, interfaces=[iface("kube-ipvs0", "", chosen)]))["event_count"]
+              for hour, chosen in enumerate((services[:300], services[300:] + services[:300], services[:299], services[:298]))]
+    assert counts == [0, 0, 0, 1]
+    assert [(e["event_type"], e["old_value"]) for e in repo.list_events()] == [("ip_removed", "10.96.1.49/32")]
+
+
 def test_values_past_a_limit_are_not_even_read(client):
     """틀린 값도 상한에 든다. 빼면 본문을 틀린 주소 800만 개로 채워 요청 하나로 CPU 를 수십 초 쓰게 할 수 있다."""
     interfaces = [{"name": f"eth{n}", "addresses": ["x"] * 6000} for n in range(2)]
@@ -334,6 +344,21 @@ def test_every_accepted_host_can_be_opened_and_deleted(client, host_id):
     path = f"/v1/hosts/{quote(host_id, safe='')}"
     assert client.get(path, headers=READ).json()["host"]["host_id"] == host_id
     assert client.delete(path, headers=ADMIN).status_code == 200
+
+
+def test_a_host_saved_before_slashes_were_refused_can_still_be_managed(client, repo, clock):
+    """지금은 '/' 가 든 host_id 를 받지 않는다. 그 전에 저장된 서버도 열어 보고 지울 수 있어야 한다."""
+    for host_id in ("site/web 01", "site"):
+        IngestService(repo, clock).ingest(make_snapshot(host_id=host_id, hostname=host_id, packages=[dpkg("bash", "5.1")]))
+    path = f"/v1/hosts/{quote('site/web 01', safe='')}"
+    assert client.get(path, headers=READ).json()["host"]["hostname"] == "site/web 01"
+    assert client.get(f"{path}/software-summary", headers=READ).json()["host_id"] == "site/web 01"
+    assert [row["hostname"] for row in client.get(f"{path}/snapshots", headers=ADMIN).json()] == ["site/web 01"]
+    assert client.put(f"{path}/tags", headers=ADMIN, json={"team": "ops"}).status_code == 200
+    assert client.get(path, headers=READ).json()["tags"] == {"team": "ops"}
+    assert client.delete(path, headers=ADMIN).json() == {"deleted": "site/web 01"}
+    assert client.get(path, headers=READ).status_code == 404
+    assert [(host["host_id"], host["tags"]) for host in client.get("/v1/hosts", headers=READ).json()] == [("site", {})]
 
 
 def test_a_deeply_nested_name_is_a_422_not_a_500(client):

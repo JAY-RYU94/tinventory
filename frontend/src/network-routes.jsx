@@ -4,7 +4,7 @@ import { CollectionGrid } from "./collection-grid";
 import { IpRangesManager } from "./ip-ranges";
 import { exposureCell } from "./labels";
 import { ServerFilter, ViewTabs } from "./list-controls";
-import { enc, replaceQuery, setQuery, withFormat } from "./navigation";
+import { enc, optionFrom, replaceQuery, setQuery, withFormat } from "./navigation";
 import { api, download, isAdmin } from "./session";
 import { GridSelect, GridToggle } from "./ui-table";
 
@@ -85,9 +85,13 @@ function listeningColumns() {
   ];
 }
 
+const protocols = [["", "tcp·udp"], ["tcp", "tcp"], ["udp", "udp"]];
+const exposures = [["", "모든 바인딩"], ["exposed", "외부 바인딩(루프백 제외)"], ["any", "모든 인터페이스(0.0.0.0/::)"], ["specific", "특정 주소"], ["loopback", "로컬 전용"]];
+
 async function portsView(q) {
   const base = "#/network/ports";
-  const initial = { proto: q.get("proto") || "", exposure: q.get("exposure") || "", notable: q.get("notable") || "", q: q.get("q") || "", host: q.get("host") || "" };
+  const initial = { proto: optionFrom(q, "proto", protocols), exposure: optionFrom(q, "exposure", exposures), notable: q.get("notable") ? "1" : "",
+    q: q.get("q") || "", host: q.get("host") || "" };
   const params = (criteria) => {
     const result = new URLSearchParams();
     for (const key of ["proto", "exposure", "host"]) if (criteria[key]) result.set(key, criteria[key]);
@@ -112,10 +116,8 @@ async function portsView(q) {
     search={{ label: "포트·서비스 검색", placeholder: "포트·서비스 검색 (예: 22, ssh)" }}
     filters={(criteria, go) => <>
       <ServerFilter hosts={hosts} value={criteria.host} onChange={(host) => go({ host })} />
-      <GridSelect label="프로토콜" ariaLabel="프로토콜 필터" value={criteria.proto} onChange={(proto) => go({ proto })}
-        options={[["", "tcp·udp"], ["tcp", "tcp"], ["udp", "udp"]]} />
-      <GridSelect label="노출" ariaLabel="노출 필터" value={criteria.exposure} onChange={(exposure) => go({ exposure })}
-        options={[["", "모든 바인딩"], ["exposed", "외부 바인딩(루프백 제외)"], ["any", "모든 인터페이스(0.0.0.0/::)"], ["specific", "특정 주소"], ["loopback", "로컬 전용"]]} />
+      <GridSelect label="프로토콜" ariaLabel="프로토콜 필터" value={criteria.proto} onChange={(proto) => go({ proto })} options={protocols} />
+      <GridSelect label="노출" ariaLabel="노출 필터" value={criteria.exposure} onChange={(exposure) => go({ exposure })} options={exposures} />
       <GridToggle label="주의 포트만" checked={!!criteria.notable} onChange={(notable) => go({ notable: notable ? "1" : "" })} />
     </>}
     after={<p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>} />;

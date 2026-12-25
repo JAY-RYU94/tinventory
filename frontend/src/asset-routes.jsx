@@ -7,17 +7,20 @@ import { InventoryList } from "./inventory-list";
 import {
   ASSET_STATUS, assetStatusBadge, assetStatusLabel, badge, flagBadges, KIND, kindBadge, kindLabel, labelOptions, MATCH_LABELS,
 } from "./labels";
-import { currentReturn, enc, hashOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
+import { currentReturn, enc, hashOf, optionFrom, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { formDrafts, unsavedAsset } from "./screen-state";
 import { ADMIN_ONLY, adminOnlyReason, api, download, isAdmin } from "./session";
 import { GridSelect } from "./ui-table";
 import { closeDialog, Icon, showDialog } from "./workspace";
 
+const kinds = [["", "전체"], ...labelOptions(KIND)];
+const statuses = [["", "전체"], ["registered", "등록 자산"], ...labelOptions(ASSET_STATUS), ["mismatch", "불일치"]];
+
 export async function viewAssets(rest, q, alive) {
   if (rest[0] === "new") return assetForm(null, q, alive);
   if (rest[0] && rest[1] === "edit") return assetForm(rest[0], q, alive);
   if (rest[0]) return viewAssetDetail(rest[0], q);
-  const st = { kind: q.get("kind") || "", status: q.get("status") || "", q: q.get("q") || "" };
+  const st = { kind: optionFrom(q, "kind", kinds), status: optionFrom(q, "status", statuses), q: q.get("q") || "" };
   const saved = q.get("saved") === "1";
   const imported = q.get("imported") === "1";
   if (saved || imported) replaceQuery("#/assets", st);
@@ -80,10 +83,8 @@ export async function viewAssets(rest, q, alive) {
       : saved ? <p className="notice" role="status">자산 정보를 저장했습니다.</p> : null}
     actions={<>{importBtn}{addBtn}</>}
     filters={(apply) => <>
-      <GridSelect label="구분" ariaLabel="구분 필터" value={st.kind} onChange={(kind) => apply({ kind })}
-        options={[["", "전체"], ...labelOptions(KIND)]} />
-      <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })}
-        options={[["", "전체"], ["registered", "등록 자산"], ...labelOptions(ASSET_STATUS), ["mismatch", "불일치"]]} />
+      <GridSelect label="구분" ariaLabel="구분 필터" value={st.kind} onChange={(kind) => apply({ kind })} options={kinds} />
+      <GridSelect label="상태" ariaLabel="상태 필터" value={st.status} onChange={(status) => apply({ status })} options={statuses} />
     </>}
     renderContext={(query) => ({
       navigation: <nav className="asset-views" aria-label="자산 범위">
