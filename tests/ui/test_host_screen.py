@@ -421,7 +421,8 @@ def test_the_list_never_shows_an_unknown_reboot_state_as_blank(fleet, make_page)
 # --- 검색 ---
 
 SEARCHED = pytest.mark.parametrize("address, box, path", [
-    ("#/hosts", "호스트 검색", "hosts"), ("#/kernels", "호스트 검색", "kernels/hosts"), ("#/assets", "자산 검색", "assets")])
+    ("#/hosts", "호스트 검색", "hosts"), ("#/kernels", "호스트 검색", "kernels/hosts"), ("#/assets", "자산 검색", "assets"),
+    ("#/network", "IP·MAC 검색", "network/ips")])                                # 서버마다 묶은 목록
 
 
 @SEARCHED
@@ -448,7 +449,7 @@ def test_a_search_that_is_not_answered_yet_does_not_show_the_last_answer_as_its_
     open_route(page, fleet.base, f"{address}?q=없는-이름")
     app, search = page.locator("#app"), page.get_by_role("searchbox", name=box)
     heading, alert, loading = app.locator(".grid-heading"), app.get_by_role("alert"), app.get_by_text("불러오는 중…", exact=True)
-    table = app.locator("section").filter(has=search).get_by_role("region")
+    rows = app.locator("section").filter(has=search).locator("[role=region], summary").first
     expect(app.locator(".empty")).to_be_visible()
     page.route(f"**/v1/{path}?*", waiting.append)
     for word, answer in (("", lambda call: call.abort()), (None, lambda call: call.abort()), (None, lambda call: call.continue_())):
@@ -460,7 +461,7 @@ def test_a_search_that_is_not_answered_yet_does_not_show_the_last_answer_as_its_
         answer(waiting.pop())
         expect(loading).to_have_count(0)
         # 치던 칸은 그대로 두고, 누른 '다시 시도'가 사라졌으면 그 자리에 온 것에서 이어서 쓴다
-        expect(search if word is not None else alert.get_by_role("button").or_(table)).to_be_focused()
+        expect(search if word is not None else alert.get_by_role("button").or_(rows)).to_be_focused()
     expect(alert).to_have_count(0)
     expect(heading).to_contain_text(re.compile(r"\d"))
 
