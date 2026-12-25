@@ -46,10 +46,13 @@ def serving(app) -> Iterator[str]:
         thread.join(10)
 
 
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 기본 것은 처음 쓸 때의 프록시 설정을 기억해 이 컴퓨터의 서버도 프록시에 묻는다
+
+
 def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None):
     req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req) as res:
+    with _direct.open(req) as res:
         raw = res.read()
     return json.loads(raw) if raw else None
 
