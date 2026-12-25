@@ -338,8 +338,8 @@ def test_reasons_past_the_limit_are_not_even_read():
 
 
 @pytest.mark.parametrize("field, value", [("collected", "os"), ("collected", [5, None, "n" * 65, ""]), ("errors", ["x"]), ("errors", {"n" * 65: "x"}),
-                                          ("warnings", 5), ("disabled", {"a": 1}), ("truncated", "software.dpkg"),
-                                          ("truncated", [5, None, {}, "n" * 65, "", LONE_SURROGATE]), ("agent_version", 5), ("agent_version", None)])
+                                          ("warnings", 5), ("disabled", {"a": 1}), ("truncated", 5), ("truncated", [5, None, {}, "n" * 65, "", LONE_SURROGATE]),
+                                          ("agent_version", 5), ("agent_version", None)])
 def test_unreadable_reports_do_not_reject_the_snapshot(client, field, value):
     accepted(client, {**body_of(packages=[dpkg("bash", "1")]), field: value})
     assert client.get("/v1/hosts", headers=READ).json()[0]["hostname"] == "web01"
