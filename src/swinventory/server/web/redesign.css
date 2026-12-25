@@ -93,7 +93,7 @@ input[type=search] { padding-inline: 12px; }
 .stat-strip .sub:empty { display: none; }
 .overview-analysis {
   display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(230px, 1fr);
-  grid-template-areas: "attention status" "events status"; grid-template-rows: min-content auto;
+  grid-template-areas: "attention status" "events status"; grid-template-rows: min-content 1fr;
   gap: 14px clamp(16px, 2vw, 28px); align-items: start;
 }
 .overview-analysis .section-heading { margin: 0 0 14px; }
@@ -101,7 +101,8 @@ input[type=search] { padding-inline: 12px; }
 .overview-events { grid-area: events; min-width: 0; }
 .overview-status { grid-area: status; display: grid; gap: 14px; min-width: 0; }
 .attention-panel td { height: 40px; }
-.attention-link { color: var(--text); font-weight: 550; }
+.attention-panel strong { font-weight: 600; }
+.refusal-text { min-width: 13em; overflow-wrap: anywhere; }
 .collection-profile { padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--sidebar-bg); }
 .collection-profile .section-heading > span { font-size: 12px; }
 .health-ring { display: grid; width: clamp(126px, 12vw, 170px); aspect-ratio: 1; margin: 19px auto 18px; padding: 11px; border-radius: 50%; background: conic-gradient(var(--health-ok) 0 var(--healthy-end), var(--health-error) var(--healthy-end) var(--error-end), var(--health-stale) var(--error-end) 100%); }
@@ -183,7 +184,9 @@ input[type=search] { padding-inline: 12px; }
 .severity-medium { --severity-color: var(--accent); }
 .severity-low { --severity-color: var(--ok); }
 .severity-unscored { --severity-color: var(--muted); }
-.vulnerability-overview-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.vulnerability-gaps { margin: 16px 0 0; overflow-wrap: anywhere; }
+.vulnerability-gaps p { margin: 0 0 6px; }
+.vulnerability-overview-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .vulnerability-overview-links a { display: flex; align-items: baseline; gap: 8px; padding: 11px 12px; border-left: 3px solid var(--warn); background: var(--sidebar-bg); color: var(--text); font-size: 12px; text-decoration: none; }
 .vulnerability-overview-links a:last-child { border-left-color: var(--err); }
 .vulnerability-overview-links a:hover { background: var(--selected); }
@@ -287,7 +290,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .list-workspace .asset-owner-cell { width: 9em; max-width: 100%; }
 .ip-range-dialog { width: min(760px, calc(100vw - 32px)); }
 .ip-range-dialog > .hint { margin-bottom: 14px; }
-.ip-range-list { display: grid; max-height: 240px; overflow: auto; border-top: 1px solid var(--line); }
+.ip-range-list { display: grid; max-height: 270px; overflow: auto; border-top: 1px solid var(--line); }
 .ip-range-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--line); }
 .ip-range-row > div { display: grid; min-width: 0; gap: 2px; }
 .ip-range-row code, .ip-range-row .muted { overflow-wrap: anywhere; font-size: 12px; }

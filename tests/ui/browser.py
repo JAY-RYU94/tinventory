@@ -133,6 +133,11 @@ SPILLED_CELLS_JS = """() => {
 }"""
 
 
+def dialog_removed(page) -> None:
+    """창이 문서에서 지워질 때까지 기다린다. 닫힌 창은 바로 보이지 않게 되지만 다음 프레임까지 문서에 남는다."""
+    expect(page.locator("dialog.editor-dialog")).to_have_count(0)
+
+
 def log_in(page, username: str, password: str) -> None:
     page.get_by_label("ID", exact=True).fill(username)
     page.get_by_label("비밀번호", exact=True).fill(password)

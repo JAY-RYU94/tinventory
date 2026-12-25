@@ -15,7 +15,7 @@ import pytest
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.ui.account_site import assert_usable, now, running_accounts
-from tests.ui.browser import choose_grid_option, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
 
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
@@ -520,6 +520,7 @@ def test_a_collection_token_without_a_host_enrolls_servers(server, make_page, wi
     assert not server.report(host, token), "등록 토큰으로는 수집을 보낼 수 없다"
     assert server.enroll(host, token)
     form.get_by_role("button", name="닫기").click()
+    dialog_removed(page)
     row = row_of(page, f"12월 설치 {width}")
     expect(row).to_contain_text("등록 토큰")
     assert token not in page.content() and token not in str(page.evaluate("() => ({...sessionStorage, ...localStorage})"))

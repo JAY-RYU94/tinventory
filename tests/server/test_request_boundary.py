@@ -289,6 +289,13 @@ def test_slow_body_times_out_where_no_token_is_needed(make_app, monkeypatch, met
         assert raw.seconds_until_closed(5) < 3
 
 
+def test_chunk_that_does_not_end_where_it_says_is_refused(app):
+    """받으면 앞단 프록시와 본문의 끝을 다르게 볼 수 있어, 본문에 숨긴 요청이 따로 실행된다. h11 은 0.16 부터 확인한다."""
+    with live_server(app) as port, Raw(port) as raw:
+        raw.request("/v1/auth/login", "Transfer-Encoding: chunked\r\n", b"2\r\n{}XX0\r\n\r\n")
+        assert raw.status() == 400
+
+
 def test_refused_sender_can_finish_before_the_connection_closes(app):
     """받다 말고 닫으면 보내던 쪽의 연결이 끊긴다. nginx 는 그것을 502 로 바꾸고, 에이전트는 거절을 서버 장애로 안다."""
     with live_server(app) as port, Raw(port) as raw:

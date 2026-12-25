@@ -11,7 +11,7 @@ const EXPOSURE = { any: ["모든 인터페이스", "warn"], specific: ["특정 �
 export const STATUS = { ok: ["정상", "ok"], error: ["수집 오류", "warn"], stale: ["수집 끊김", "err"] };
 export const STATUS_ORDER = { stale: 0, error: 1, ok: 2 }; // 정렬할 때 문제 있는 쪽이 먼저 오게
 const COLLECTOR_STATE = { ok: ["성공", "ok"], failed: ["실패", "err"], disabled: ["꺼짐·해당 없음", ""] };
-const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
+export const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
 export const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
 export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
 // 자산 대장의 항목. 이름과 차례는 내보내는 CSV 의 열과 같다.
@@ -34,10 +34,14 @@ export const APPROVAL_STATUS = {
   active: ["승인됨", "ok"], not_active: ["미승인", "warn"], not_required: ["대상 제외", ""], classification_required: ["분류 확인 필요", "warn"],
 };
 const APPROVAL_PERIOD = { active: ["유효", "ok"], scheduled: ["시작 전(갱신)", "neutral"], expired: ["만료", ""], revoked: ["취소됨", ""] };
+// 급한 순서다. 한 서버나 제품에 여럿이 걸리면 앞의 것으로 본다.
 export const IMPACT_STATUS = {
   confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"], pending: ["재판정 대기", "warn"],
-  no_observed_match: ["확정 일치 없음", "neutral"], not_assessed: ["미평가", ""],
-  not_affected: ["영향 없음 판정", "ok"],
+  no_observed_match: ["확정 일치 없음", "neutral"], not_affected: ["영향 없음 판정", "ok"], not_assessed: ["미평가", ""],
+};
+const SEVERITY = {
+  CRITICAL: ["치명", "err"], HIGH: ["높음", "warn"], MEDIUM: ["보통", "neutral"], LOW: ["낮음", "neutral"], NONE: ["없음", ""],
+  UNSCORED: ["심각도 없음", ""],
 };
 // 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).
 export const TOKEN_STATUS = {
@@ -104,6 +108,8 @@ export const exposureBadge = (exposure) => badge(...entryOf(EXPOSURE, exposure))
 export const exposureCell = (port) => <>{exposureBadge(port.exposure)}{port.notable && <span className="badge err" title={port.notable_reason}>주의</span>}</>;
 export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0];
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
+const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue: ["밀림"], stale: ["오래됨"] };
+export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));
@@ -115,5 +121,16 @@ export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 
 export const requestLabel = (value) => value ? entryOf(REQUEST_STATUS, value)[0] : "요청 없음";
 export const approvalLabel = (value) => entryOf(APPROVAL_STATUS, value)[0];
 export const approvalPeriodBadge = (state) => badge(...entryOf(APPROVAL_PERIOD, state));
+export const impactOrder = (status) => Object.keys(IMPACT_STATUS).indexOf(status);
+// link 를 주면 배지가 링크가 된다: { href, title, … }
+export const impactBadge = (status, link) => {
+  const [label, tone] = entryOf(IMPACT_STATUS, status);
+  return link ? <a className={`badge ${tone}`} {...link}>{label}</a> : badge(label, tone);
+};
+// 공지에는 점수 없이 등급만, NVD 의 오래된 자료에는 등급 없이 점수만 있기도 하다.
+export const severityBadge = ({ cvss_score: score, cvss_severity: severity }) => {
+  const [label, tone] = score && !severity ? ["CVSS", "neutral"] : entryOf(SEVERITY, severity || "UNSCORED");
+  return badge([label, score].filter(Boolean).join(" "), tone);
+};
 export const impactLabel = (value) => value === "affected" ? "영향 확인·확인 필요·재판정 대기"
   : value ? entryOf(IMPACT_STATUS, value)[0] : "판정 정보 없음";

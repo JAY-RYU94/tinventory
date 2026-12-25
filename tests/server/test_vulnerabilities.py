@@ -63,8 +63,8 @@ def test_kev_nvd_sync_retains_official_metadata_and_exact_install_evidence(repo,
     assert (confirmed["items"][0]["host_count"], confirmed["items"][0]["confirmed_host_count"]) == (1, 1)
     detail = client.get("/v1/vulnerabilities/CVE-2026-4242", headers=RD).json()
     assert detail["configurations"][0]["nodes"][0]["cpeMatch"][0]["versionEndExcluding"] == "1.2.4"
-    assert detail["matches"][0]["installations"][0]["host_id"] == "desk-1"
-    assert detail["matches"][0]["installations"][0]["version"] == "1.2.3"
+    assert detail["matches"][0]["observed_installations"][0]["host_id"] == "desk-1"
+    assert detail["matches"][0]["observed_installations"][0]["version"] == "1.2.3"
     scoped = client.get("/v1/vulnerabilities", headers=RD, params={"host": "desk-1"})
     assert scoped.status_code == 200 and scoped.json()["total"] == 1
     assert scoped.json()["items"][0]["host_count"] == 1
@@ -188,7 +188,7 @@ def test_existing_varchar64_feed_status_is_migrated_without_losing_rows(repo):
         )"""))
         conn.execute(text("""INSERT INTO vulnerability_feed_status
             (source,state,last_success_at,last_attempt_at,last_error,data_version,records)
-            VALUES ('nvd','partial',NULL,'2026-01-02T00:00:00Z','','{"scope":"legacy"}',200)"""))
+            VALUES ('cisa_kev','partial',NULL,'2026-01-02T00:00:00Z','','{"scope":"legacy"}',200)"""))
 
     # 새 프로세스가 시작될 때 constructor migration을 반복 실행해도 안전해야 한다.
     from swinventory.server.repo.sql import SqlInventoryRepository
@@ -201,7 +201,7 @@ def test_existing_varchar64_feed_status_is_migrated_without_losing_rows(repo):
     else:
         # SQLite 는 VARCHAR(n) 길이를 강제하지 않으므로 기존 테이블을 재작성하지 않는다.
         assert columns["data_version"]["type"].length == 64
-    migrated = {row["source"]: row for row in repo.vulnerability_feed_status()}["nvd"]
+    migrated = {row["source"]: row for row in repo.vulnerability_feed_status()}["cisa_kev"]     # 나머지 피드의 옛 상태는 m0100 이 지운다
     assert migrated["data_version"] == '{"scope":"legacy"}'
     assert migrated["last_attempt_at"] == "2026-01-02T00:00:00Z" and migrated["records"] == 200
     repo.record_vulnerability_feed("nvd", "partial", "2026-01-03T00:00:00Z", None, "",

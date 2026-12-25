@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useFeedback } from "./form-controls";
 import { HostGroups, orderGroups } from "./host-groups";
+import { Lazy } from "./lazy";
 import { GridFrame, GridSearch, HostGroupSort, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
 
-function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emptyMessage }) {
+// itemsOf 가 있으면 rows 는 서버마다의 요약이고, 내용은 펼친 서버의 것만 받는다.
+function GroupItems({ hostId, itemsOf, label, columns }) {
+  const load = useCallback(() => itemsOf(hostId), [itemsOf, hostId]);
+  return <Lazy what={`${label} 목록을`} load={load}>{(items) => <SortableGrid columns={columns} rows={items} />}</Lazy>;
+}
+
+function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, error, emptyMessage }) {
   const [sort, setSort] = useState("");
   const byHost = new Map();
   for (const row of rows) {
@@ -12,14 +19,16 @@ function GroupedGrid({ frame, groups, rows, columns, toolbar, notice, error, emp
     byHost.get(row.host_id).push(row);
   }
   const entries = [...byHost.values()].map((items) => ({
-    host: items[0], items, count: items.length, preview: groups.preview?.(items),
+    host: items[0], items, count: groups.count?.(items) ?? items.length, preview: groups.preview?.(items),
   }));
   return <GridFrame count={rows.length} {...frame} toolbar={<>
     <HostGroupSort value={sort} onChange={setSort} />{toolbar}
   </>}>
     {error || notice}
     {!error && <HostGroups entries={orderGroups(entries, sort)} {...groups} emptyMessage={emptyMessage}
-      renderGroup={({ items }) => <SortableGrid columns={columns} rows={items} />} />}
+      renderGroup={({ host, items }, open, opened) => opened && (itemsOf
+        ? <GroupItems hostId={host.host_id} itemsOf={itemsOf} label={groups.label} columns={columns} />
+        : <SortableGrid columns={columns} rows={items} />)} />}
   </GridFrame>;
 }
 
@@ -113,9 +122,10 @@ export function CollectionGrid({
     {title && <div className="page-heading"><h1 className={titleClass}><Icon name={frame.icon} />{title}</h1></div>}
     {tabs}
     {summary}
-    {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} columns={resolvedColumns} toolbar={tools}
+    {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={emptyMessage} /> :
-      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools} options={options}
+      <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
+        options={typeof options === "function" ? options(criteria) : options}
         beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, emptyMessage)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}

@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
 from tests.ui.account_site import assert_usable, heading, phone, running_accounts
-from tests.ui.browser import choose_grid_option, expect, grid_trigger, hash_query, log_in, open_route
+from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, log_in, open_route
 from tests.ui.site import ADM, call, sign_in
 
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
@@ -98,7 +98,7 @@ def test_a_new_user_starts_with_a_password_the_admin_can_hand_over(server, make_
     expect(dialog(page).get_by_role("button", name="ID와 임시 비밀번호 복사")).to_be_focused()
     assert_usable(page)
     dialog(page).get_by_role("button", name="닫기").click()
-    expect(dialog(page)).to_have_count(0)
+    dialog_removed(page)
     expect(row_of(page, username)).to_contain_text("임시 비밀번호")
     assert password not in page.content()
     assert_usable(page)

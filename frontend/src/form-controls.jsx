@@ -28,12 +28,15 @@ export function FormMessage({ message = {} }) {
   </span>;
 }
 
-export function CopyButton({ text, label, ...button }) {
+// https 가 아닌 주소에서는 브라우저가 클립보드를 주지 않는다. 그때 source(ref)가 있으면 그 글자를 선택해 두고, 없으면 failed 로 다른 방법을 알린다.
+export function CopyButton({ text, label, source, failed = "복사하지 못했습니다. 직접 선택해 복사하세요.", ...button }) {
   const [result, setResult] = useState("");
   return <><button type="button" {...button} onClick={async () => {
-    // https 가 아닌 주소에서는 브라우저가 클립보드를 주지 않는다.
     try { await navigator.clipboard.writeText(text); setResult("복사했습니다."); }
-    catch { setResult("복사하지 못했습니다. 직접 선택해 복사하세요."); }
+    catch {
+      if (source) document.getSelection().selectAllChildren(source.current);
+      setResult(source ? "복사하지 못해 선택해 두었습니다. Ctrl+C 로 복사하세요." : failed);
+    }
   }}>{label}</button><span className="muted" role="status">{result}</span></>;
 }
 

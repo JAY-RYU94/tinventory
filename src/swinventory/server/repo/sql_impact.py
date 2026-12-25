@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select,
                         union, union_all)
 
+from swinventory.common.versioning import version_key
 from swinventory.server.impact import (CONFIRMED, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, WINDOWS_SOURCE,
                                        WITHOUT_FINDING, Unassessed, ecosystem)
 from swinventory.server.repo import schema as S
@@ -22,7 +23,6 @@ from swinventory.server.repo.sql_query import table_of
 
 _LOOKUP, _FINDING = S.vulnerability_lookups, S.vulnerability_findings
 _PERSON, _DECIDED = S.vulnerability_product_matches, S.vulnerability_match_versions  # 사람의 판정과 그 판정이 정한 버전
-_BY_PERSON = _PERSON.c.match_source == "manual"
 _RANKS = {status: rank for rank, status in enumerate(IMPACTS)}
 _SHOWN_CVES = 100
 
@@ -99,11 +99,13 @@ class _Answers:
 class _Person:
     """제품 하나에 대한 사람의 판정. versions 는 영향이 있는지(affected_confirmed) 없는지(not_affected) 정해 둔 버전이다."""
 
-    status: str
+    status: str | None  # 문구만 고치고 판정은 피드에 맡겼으면 None 이다
     versions: dict[str, str]
 
     def judge(self, version: str, feed: int) -> int:
         """사람이 정하지 않은 버전은 피드를 따른다."""
+        if self.status is None:
+            return feed
         if self.status != "affected_confirmed":
             return NOT_AFFECTED if self.status == "not_affected" else NEEDS_REVIEW
         if version in self.versions:
@@ -136,8 +138,8 @@ class ProductImpact:
 class Impacts:
     """연결 하나와 설치 범위 하나에서 쓰는 판정.
 
-    피드는 어느 배포판, 어느 버전에서 걸렸든 이름이 같은 제품을 그 취약점에 연결하고, 사람은 arch 까지 같은 제품을 연결한다. 연결된 제품 버전마다
-    판정이 하나씩 정해지고(_judged), 나머지는 그것을 취약점·제품·서버 단위로 모은다.
+    피드는 어느 배포판, 어느 버전에서 걸렸든 이름이 같은 제품을 그 취약점에 연결하고, 사람은 arch 까지 같은 제품을 연결한다(문구만 고쳐도 그렇다).
+    연결된 제품 버전마다 판정이 하나씩 정해지고(_judged), 나머지는 그것을 취약점·제품·서버 단위로 모은다.
     """
 
     def __init__(self, conn: Connection, scope: Scope = Scope()):
@@ -171,6 +173,16 @@ class Impacts:
     def names(self) -> set[_Name]:
         """범위 안에 설치된 제품의 이름."""
         return {variant[:2] for variant in self._variants}
+
+    def versions(self, products: Collection[_Product]) -> dict[_Product, list[dict[str, Any]]]:
+        """제품마다 설치된 버전과 그 서버 수. 새 버전부터다."""
+        found: dict[_Product, list[dict[str, Any]]] = {product: [] for product in products}
+        for stmt in self._installed("source", "name", "arch", "version", names={product[:2] for product in products}):
+            installed = stmt.subquery().c
+            for *product, version, hosts in self._conn.execute(select(*installed, func.count()).group_by(*installed)):
+                if tuple(product) in found:
+                    found[tuple(product)].append({"version": version, "host_count": hosts})
+        return {product: sorted(rows, key=lambda row: version_key(row["version"]), reverse=True) for product, rows in found.items()}
 
     def _servers(self, names: Iterable[_Name] | None = None) -> dict[_Variant, int]:
         """제품 버전마다 설치된 서버의 집합. 집합을 정수의 비트로 나타내 서버 수천 대의 합집합을 취약점 수만 건마다 구해도 빠르다."""
@@ -211,9 +223,10 @@ class Impacts:
         return self._answers() if self._scope == Scope() else self._answers(self.names())
 
     def _people(self, cve_ids: Collection[str] | None = None) -> dict[str, dict[_Product, _Person]]:
-        """취약점마다 사람이 판정한 제품. None 이면 모든 취약점이다."""
+        """취약점마다 사람이 판정하거나 문구를 고친 제품. None 이면 모든 취약점이다."""
         people: dict[str, dict[_Product, _Person]] = defaultdict(dict)
-        judged = select(_PERSON.c.cve_id, _PERSON.c.source, _PERSON.c.name, _PERSON.c.arch, _PERSON.c.status).where(_BY_PERSON)
+        judged = select(_PERSON.c.cve_id, _PERSON.c.source, _PERSON.c.name, _PERSON.c.arch,
+                        case((_PERSON.c.match_source == "manual", _PERSON.c.status), else_=None).label("status"))
         decided = select(_DECIDED.c.cve_id, _DECIDED.c.source, _DECIDED.c.name, _DECIDED.c.arch, _DECIDED.c.version, _DECIDED.c.status)
         if cve_ids is not None:
             judged, decided = judged.where(_PERSON.c.cve_id.in_(cve_ids)), decided.where(_DECIDED.c.cve_id.in_(cve_ids))
@@ -227,7 +240,7 @@ class Impacts:
     def _linked_names(self, cve_ids: Collection[str]) -> set[_Name]:
         """피드나 사람이 이 취약점들에 연결한 제품 이름."""
         by_feed = select(_LOOKUP.c.source, _LOOKUP.c.name).where(_LOOKUP.c.finding_set.in_(select(_FINDING.c.finding_set).where(_FINDING.c.cve_id.in_(cve_ids))))
-        by_person = select(_PERSON.c.source, _PERSON.c.name).where(_BY_PERSON, _PERSON.c.cve_id.in_(cve_ids))
+        by_person = select(_PERSON.c.source, _PERSON.c.name).where(_PERSON.c.cve_id.in_(cve_ids))
         return {tuple(row) for row in self._conn.execute(union(by_feed, by_person))}
 
     # ---- 판정
@@ -254,7 +267,7 @@ class Impacts:
     def _judged(self, cve_ids: Collection[str] | None, variants: Iterable[_Variant], answers: _Answers) -> Iterator[tuple[str, _Variant, int, int]]:
         """취약점과 거기 연결된 제품 버전의 조합마다 판정과, 사람의 판정을 빼고 본 피드의 판정. cve_ids 가 None 이면 사람이 판정한 취약점 전부다."""
         people = self._people(cve_ids)
-        wanted = select(_PERSON.c.cve_id).where(_BY_PERSON) if cve_ids is None else cve_ids
+        wanted = select(_PERSON.c.cve_id) if cve_ids is None else cve_ids
         found: dict[str, dict[int | None, int]] = defaultdict(dict)
         for cve_id, finding_set, status in self._conn.execute(
                 select(_FINDING.c.cve_id, _FINDING.c.finding_set, _FINDING.c.status).where(_FINDING.c.cve_id.in_(wanted))):
@@ -394,14 +407,18 @@ class Impacts:
         return any(self._conn.execute(stmt.limit(1)).first() for stmt in self._installed("host_id"))
 
     @cached_property
-    def _judged_products(self) -> set[_Product]:
-        """사람이 취약점 하나라도 판정한 제품."""
-        return {product for products in self._people().values() for product in products}
+    def _by_person(self) -> dict[_Product, set[str | None]]:
+        """사람이 취약점에 연결한 제품과 거기 내린 판정들. 문구만 고친 것은 None 이다."""
+        found: dict[_Product, set[str | None]] = defaultdict(set)
+        for products in self._people().values():
+            for product, person in products.items():
+                found[product].add(person.status)
+        return found
 
     def _waits(self, variant: _Variant) -> bool:
         """피드의 답을 기다리는 제품 버전인가. 취약점에 연결된 적이 없는 제품의 새 버전은 기다리는 것이 아니라 평가하지 않은 것으로 본다."""
         answer = self._known.of(variant)
-        return answer.otherwise == PENDING and bool(answer.checked_at or variant[:3] in self._judged_products or self._known.sets(variant[:2]))
+        return answer.otherwise == PENDING and bool(answer.checked_at or variant[:3] in self._by_person or self._known.sets(variant[:2]))
 
     def waiting_host_count(self) -> int:
         """재판정을 기다리는 제품 버전이 하나라도 설치된 서버 수."""
@@ -422,8 +439,8 @@ class Impacts:
     def unassessed_sources(self) -> list[dict[str, Any]]:
         """평가하지 않은 소프트웨어(제품 버전)를 출처별로 센다. 피드가 다루지 않거나, 조회를 끄거나 제외했거나, 아직 조회하지 않은 것이다."""
         def is_unassessed(variant: _Variant) -> bool:
-            answer = self._known.of(variant)
-            return (answer.finding_set is None and answer.otherwise != NO_MATCH and variant[:3] not in self._judged_products and not self._waits(variant))
+            answer, judged = self._known.of(variant), self._by_person.get(variant[:3], set()) - {None}
+            return answer.finding_set is None and answer.otherwise != NO_MATCH and not judged and not self._waits(variant)
 
         counts = Counter(source for source, *_ in {variant[:4] for variant in self._variants if is_unassessed(variant)})
         return [{"source": source, "software_count": number} for source, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]

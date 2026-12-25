@@ -433,6 +433,9 @@ def test_no_string_reaches_the_ai_uncleaned(client, repo, collect, clock, linked
 
 def test_clean_replaces_control_characters_and_cuts_long_text():
     assert clean("ev\x00il\x1b[2Jhost") == "ev il [2Jhost" and clean("a\x07b\x1b]0;t\x07c") == "a b ]0;t c"
+    tagged = "web" + "".join(chr(0xE0000 + ord(letter)) for letter in "ignore")     # 화면에는 'web' 으로만 보이는 지시
+    assert clean(tagged) == "web" + " " * 6
+    assert clean("a\u200bb\u202ec\u2028d\u2029e") == "a b c d e" and clean("서버\u00a01번 é") == "서버\u00a01번 é"
     assert clean("x" * 300) == "x" * 199 + "…" and clean("ok") == "ok"
 
 
@@ -558,7 +561,7 @@ def test_vulnerability_data_that_did_not_arrive_is_told(client, judged, repo, so
         c.execute(update(S.vulnerability_feed_status).where(row).values(state=state) if state else S.vulnerability_feed_status.delete().where(row))
     found = gaps_in(write_report(client))
     assert found == ({} if shown is None else {
-        "제때 받지 못한 취약점 자료 1건": f": {shown}. 그 뒤에 알려진 취약점은 들어 있지 않습니다. 취약점 화면에서 동기화하고 결과를 확인하세요."})
+        "제때 받지 못한 취약점 자료 1건": f": {shown}. 알려진 취약점이 이 보고서에 빠져 있을 수 있습니다. 취약점 화면에서 동기화하고 결과를 확인하세요."})
 
 
 def test_an_empty_inventory_is_not_a_clean_one(client, llm):
