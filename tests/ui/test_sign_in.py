@@ -17,7 +17,6 @@ from tests.ui.site import call, sign_in
 
 TOKEN_IN_TAB = "() => sessionStorage.getItem('swinv.token')"
 WRONG = "wrong battery staple horse"
-BUSY = "비밀번호를 확인할 요청이 몰려 있습니다. 잠시 뒤 다시 시도하세요."
 
 
 @pytest.fixture(scope="module")
@@ -120,6 +119,21 @@ def test_a_refused_change_says_why_and_puts_the_cursor_on_the_field_to_fix(relax
     expect(page.locator("#role")).to_be_visible()
 
 
+@pytest.mark.parametrize("status, code, told", [
+    (503, "busy", "요청이 몰려 있습니다."),
+    (500, "unexpected", "예상하지 못한 오류가 났습니다. 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요."),
+])
+def test_only_a_change_that_may_have_been_made_is_called_that(relaxed, make_page, status, code, told):
+    """계산할 차례가 오지 않은 것은 바뀌지 않았다. 서버가 예상하지 못한 오류는 저장한 뒤에 난 것일 수도 있다."""
+    relaxed.invite(f"told-{code}")
+    page = make_page(token=None)
+    page.goto(relaxed.base + "/")
+    log_in(page, f"told-{code}", TEMPORARY)
+    page.route("**/v1/auth/password", lambda route: route.fulfill(status=status, json={"detail": told.split(" 비밀번호는")[0], "code": code}))
+    change_password(page, TEMPORARY, PASSWORD)
+    expect(problem(page)).to_have_text(told)
+
+
 def test_a_lost_answer_to_the_new_password_says_which_one_to_use(relaxed, make_page):
     """바뀌었는데 답만 잃으면 쓰던 로그인은 이미 끝났다. 실패한 줄 알고 임시 비밀번호로 다시 로그인하면 몇 번 만에 잠긴다."""
     relaxed.invite("cut-off")
@@ -130,9 +144,6 @@ def test_a_lost_answer_to_the_new_password_says_which_one_to_use(relaxed, make_p
     page.get_by_label("현재 비밀번호").fill(TEMPORARY)
     page.get_by_label("새 비밀번호", exact=True).fill(PASSWORD)
     change = page.get_by_role("button", name="비밀번호 변경")
-    page.route("**/v1/auth/password", lambda route: route.fulfill(status=503, json={"detail": BUSY, "code": "busy"}), times=1)
-    change.click()
-    expect(problem(page)).to_have_text(BUSY)                                    # 계산할 차례가 오지 않은 것은 바뀌지 않았다
     change.click()
     expect(problem(page)).to_have_text("서버에 연결할 수 없습니다(잠시 후 다시 시도). 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.")
     page.unroute("**/v1/auth/password")
