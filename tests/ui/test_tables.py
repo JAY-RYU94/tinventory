@@ -1,4 +1,4 @@
-"""모든 표에서 지켜져야 하는 모양과 빈 표의 안내, 표를 거르는 칸의 글쇠."""
+"""모든 표에서 지켜져야 하는 모양과 빈 표의 안내, 글쇠로 표를 지나고 거르기."""
 from __future__ import annotations
 
 import pytest
@@ -15,6 +15,21 @@ def test_no_cell_spills_over_its_neighbour(site, make_page):
             if cells := spilled_cells(page):
                 spilled[route, width] = cells[:3]
     assert spilled == {}
+
+
+def test_going_back_with_the_keyboard_never_hides_the_focus_under_the_heading(site, make_page):
+    """고정 머리글이 덮으면 지금 어느 줄에 있는지 보이지 않는다."""
+    page, hidden = make_page(), []
+    open_route(page, site.base, "#/assets")
+    links = page.locator("tbody a")
+    links.last.focus()
+    for _ in range(links.count() - 1):
+        page.keyboard.press("Shift+Tab")
+        hidden += page.evaluate("""() => {
+          const link = document.activeElement, heading = link.closest("table").querySelector("th");
+          return link.getBoundingClientRect().top < heading.getBoundingClientRect().bottom ? [link.textContent] : [];
+        }""")
+    assert hidden == []
 
 
 def test_a_filter_is_chosen_with_the_keyboard(site, make_page):

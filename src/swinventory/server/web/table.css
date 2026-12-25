@@ -14,7 +14,8 @@
 .table-wrap, .server-groups { min-width: 0; }
 .table-wrap > .scroll { max-width: 100%; overflow: auto; }
 .table-wrap > .scroll:focus-visible { outline-offset: -2px; }
-.table-wrap > .scroll.tall { max-height: 75vh; }
+/* 글쇠로 옮긴 초점이 고정 머리글에 덮이지 않게 한다 */
+.table-wrap > .scroll.tall { max-height: 75vh; scroll-padding-block-start: calc(var(--grid-heading-height) + 6px); }
 .data-grid { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .grid-fixed { table-layout: fixed; }
 .grid-cell {
