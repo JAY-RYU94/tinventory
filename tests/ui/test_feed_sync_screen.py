@@ -196,6 +196,8 @@ def test_pressing_after_someone_else_started_joins_that_run(launch, make_page):
     expect(button(panel(page))).to_be_disabled()
     expect(panel(page).get_by_role("alert").filter(has_text="동기화")).to_have_count(0)
     server.advance(JobResult("ok", steps()))
+    poll(page)
+    expect(panel(page)).to_contain_text("마지막 동기화를 마쳤습니다")
     assert server.sync.runs == 1
 
 
