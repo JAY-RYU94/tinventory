@@ -294,6 +294,23 @@ def test_a_button_that_went_away_behind_the_window_does_not_break_what_follows(o
     expect(row.get_by_role("link", name="CorpModel")).to_be_focused()
 
 
+@pytest.mark.parametrize("meanwhile", ["lost", "released"])
+def test_an_entry_that_is_no_longer_allowed_leaves_the_list(office, make_page, meanwhile):
+    """해제되고 답만 잃었거나 다른 관리자가 먼저 해제했다. 실패했다고만 하고 줄을 남기면 아직 모든 호스트에 허용된 줄 안다."""
+    entry = office.post("alice", "/v1/software-preapprovals", product("CorpGone")).json()["id"]
+    page = make_page(token(office, "alice"))
+    page.on("dialog", lambda question: question.accept())
+    open_route(page, office.base, "#/business-apps/allowlist?q=CorpGone")
+    if meanwhile == "lost":
+        page.route(f"**/v1/software-preapprovals/{entry}", lambda route: (route.fetch(), route.abort()))
+    else:
+        assert office.client.delete(f"/v1/software-preapprovals/{entry}", headers=office.headers("bob")).status_code == 200
+    page.get_by_role("button", name="허용 해제").click()
+    expect(page.locator(".feedback")).to_contain_text("서버에 연결할 수 없습니다" if meanwhile == "lost" else "유효한 중앙 허용 항목을 찾을 수 없습니다.")
+    expect(page.locator(".empty")).to_have_text("조건에 맞는 중앙 사전 허용 항목이 없습니다.")
+    expect(page.get_by_role("region", name="표 데이터")).to_be_focused()
+
+
 def test_a_classification_whose_answer_was_lost_is_finished_by_another_try(office, make_page):
     """저장은 됐고 답만 잃었다. 다시 누르면 다른 관리자가 바꿨다고 해, 창을 닫고 다시 써야 하는 줄 알았다."""
     page = make_page(token(office, "alice"))
