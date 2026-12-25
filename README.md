@@ -144,13 +144,13 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 
 ### 계정
 
-- **비밀번호**: 12~128자. 사용자 ID·제품 이름·흔한 말·이어지는 글자를 빼고 나면 남는 것이 거의 없는 값은 거절한다. 대문자나 기호를 섞으라고 하지는 않는다. 지금 것과 바로 전 것은 다시 쓸 수 없다. PBKDF2-HMAC-SHA256 600,000회와 사용자별 salt 로 저장한다.
+- **비밀번호**: 12~128자. 사용자 ID·제품 이름·흔한 말·이어지는 글자를 빼고 나면 남는 것이 거의 없는 값은 거절한다. 대문자나 기호를 섞으라고 하지는 않는다. 지금 것과 본인이 바로 전에 쓰던 것은 다시 쓸 수 없다. PBKDF2-HMAC-SHA256 600,000회와 사용자별 salt 로 저장한다.
 - **관리자가 정한 비밀번호**(새 계정, 초기화)로 로그인하면 본인이 새 비밀번호로 바꾸기 전까지 다른 기능을 쓸 수 없다.
 - **다중 인증**: **내 계정**에서 인증 앱(RFC 6238, 6자리·30초)을 등록하고 복구 코드 10개를 받는다. `SWINV_REQUIRE_MFA=admin`(또는 `all`)이면 등록하지 않은 사람은 등록 화면만 쓸 수 있다.
   필수로 바꾸기 전에 관리자부터 등록한다. 아직 등록하지 않은 계정에는 비밀번호를 아는 누구나 먼저 등록할 수 있다.
 - **로그인한 곳**: 내 계정에서 어디서 로그인돼 있는지 보고 끝낼 수 있다. 관리자는 다른 사용자의 로그인을 모두 끝낼 수 있다. 로그인은 8시간 뒤 끝난다.
 - 비밀번호·권한·활성 상태를 바꾸면 그 사용자의 로그인과 API 토큰이 다음 요청부터 모두 무효가 된다. 요청자를 다른 권한으로 바꾸면 지정해 둔 서버 범위도 비워진다. 마지막 활성 관리자는 낮추거나 끌 수 없다.
-- **틀린 로그인**: 한 주소에서 같은 ID 로 5번, 또는 여러 ID 로 모두 30번 틀리면 그 주소만 15분 막는다. 다른 곳에서 누가 틀려도 본인은 자기 자리에서 로그인할 수 있다. 대신 그 ID 의 실패가 쌓이면 응답이 최대 8초까지 늦어진다. 인증 코드는 15분에 10번까지 틀릴 수 있다. 관리자가 비밀번호를 초기화하면 모두 바로 풀린다.
+- **틀린 로그인**: 한 주소에서 같은 ID 로 5번 틀리면 그 주소에서 그 ID 만, 여러 ID 로 모두 30번 틀리면 그 주소를 15분 막는다. 다른 곳에서 누가 틀려도 본인은 자기 자리에서 로그인할 수 있다. 대신 그 ID 의 실패가 쌓이면 응답이 최대 8초까지 늦어진다. 인증 코드는 여러 주소를 합해 15분에 10번까지 틀릴 수 있다. 관리자가 비밀번호를 초기화하면 그 ID 로 막힌 것은 바로 풀린다.
 
 **인증 앱과 복구 코드를 모두 잃었으면** 다른 관리자가 사용자 관리에서 다중 인증을 초기화한다. 관리자가 한 명뿐이면 `SWINV_ADMIN_TOKENS` 에 토큰을 넣어 서버를 다시 띄우고, `GET /v1/users` 로 찾은 ID 로 `DELETE /v1/users/{id}/mfa` 를 부른 뒤 그 토큰을 지운다.
 
@@ -158,7 +158,7 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 
 - **수집 토큰**은 서버마다 하나이고 그 서버의 수집에만 쓸 수 있으며 만료가 없다. 에이전트를 설치할 때 등록 토큰을 주면 저절로 바뀌어 저장된다([서버 등록](#서버-등록--linuxwindows-를-한-줄로)).
 - **등록 토큰이 샜으면** API 토큰 화면에서 그 토큰을 회수하면서 그것으로 등록한 서버의 토큰도 함께 회수할지 고른다. 함께 회수한 서버는 다시 등록해야 한다. `SWINV_INGEST_TOKENS` 에 적은 토큰은 환경변수에서 지우고, 그것으로 등록한 서버는 `#/tokens?enrolled_with=env` 에서 찾아 회수한다.
-- **조회·관리자 토큰**은 **API 토큰** 화면에서 사용자를 골라 발급한다(1~720시간). 그 사용자의 권한을 넘지 못한다. 발급은 ID·비밀번호로 로그인했거나 환경변수의 관리자 토큰을 쓸 때만 된다. 새 사용자의 토큰은 그 사람이 첫 로그인에서 비밀번호를 바꾼 뒤에 발급한다. 요청자에게는 발급하지 않는다.
+- **조회·관리자 토큰**은 **API 토큰** 화면에서 사용자를 골라 발급한다(1~720시간). 그 사용자의 권한을 넘지 못한다. 발급과 사용자 추가·변경·다중 인증 초기화는 ID·비밀번호로 로그인했거나 환경변수의 관리자 토큰을 쓸 때만 된다. 새 사용자의 토큰은 그 사람이 첫 로그인에서 비밀번호를 바꾼 뒤에 발급한다. 요청자에게는 발급하지 않는다.
 - 원문은 발급할 때 한 번만 보여 주고 DB 에는 해시만 남긴다. 회수하면 다음 요청부터 401 이다.
 - **환경변수 토큰**(`SWINV_INGEST_TOKENS`·`SWINV_READ_TOKENS`·`SWINV_ADMIN_TOKENS`)은 계정과 별개인 배포 자격증명이다. 바꾸거나 없앨 때는 환경변수를 고치고 다시 띄운다. 한 주소에서 15분에 100번 틀린 토큰을 보내면 그 주소에서는 환경변수 토큰을 받지 않는다. 발급한 토큰은 계속 받는다.
 - 토큰은 HS256 으로 서명하고 서명·발급자·대상·만료와 DB 의 회수 상태를 모두 확인한다. 서명 키는 `SWINV_JWT_SECRET`(32바이트 이상)이고, 없으면 암호화 키에서 따로 만들어 쓴다. 서버를 여러 개 띄우면 같은 DB 와 키를 쓴다.
@@ -654,7 +654,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/v1/software-products?q=&category=&sort=&direction=&page=` | 제품과 분류의 목록 |
-| GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(관리자) |
+| GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(로그인한 관리자) |
 | GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력 |
 | GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch,version}], purpose}` 로 신청. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
 | GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 요청자·관리자, 승인 결정은 로그인한 관리자만 |
@@ -663,7 +663,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET, POST, DELETE | `/v1/software-preapprovals?q=&sort=&direction=&page=` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록(요청자 가능) / 정확한 버전 등록·해제(로그인한 관리자) |
 | GET | `/v1/software-approvals/unapproved?category=&source=&host=&q=&sort=&direction=&page=&format=csv` , `/v1/software-approvals/unapproved/hosts` | 승인 없이 쓰는 소프트웨어 / 그 서버 |
 | GET | `/v1/software-approvals/expiring?days=&host=&q=&sort=&direction=&page=&format=csv` | 곧 끝나는 승인. 요청자 가능 |
-| GET, PUT | `/v1/software-request-scopes/{user_id}` | 요청자에게 지정한 서버. 관리자 |
+| GET, PUT | `/v1/software-request-scopes/{user_id}` | 요청자에게 지정한 서버(관리자) / 바꾸기(로그인한 관리자) |
 | GET | `/v1/software-request-scopes/me` , `/v1/software-request-scopes/{user_id}/history` | 내가 신청할 수 있는 서버(요청자 가능) / 지정 이력(관리자) |
 
 ### 취약점
