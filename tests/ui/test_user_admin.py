@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
 from tests.ui.account_site import heading, now, phone, running_accounts
-from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, log_in, open_route
+from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, held_answer, log_in, open_route
 from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, ING, call, host_snapshot, sign_in
 
@@ -301,26 +301,33 @@ def test_the_place_in_the_list_is_kept_when_the_pressed_button_is_gone(server, m
         edit(page, name)
         toggle = dialog(page).get_by_label("계정 활성" if change == "비활성" else "비밀번호 초기화")
         toggle.uncheck() if change == "비활성" else toggle.check()
-        dialog(page).get_by_role("button", name="변경 적용").click()
-        expect(row_of(page, name)).to_have_count(0)
-        if change == "잠금 해제":                                              # 임시 비밀번호를 옮겨 적는 동안 목록이 먼저 바뀌었다
+        apply = dialog(page).get_by_role("button", name="변경 적용")
+        if change == "비활성":                                                 # 창이 닫혀 초점이 그 단추로 돌아온 뒤에 목록이 온다
+            with held_answer(page, "**/v1/users") as release:
+                apply.click()
+                dialog_removed(page)
+            release()
+        else:                                                                  # 임시 비밀번호를 옮겨 적는 동안 목록이 먼저 바뀌었다
+            apply.click()
+            expect(row_of(page, name)).to_have_count(0)
             dialog(page).get_by_role("button", name="닫기").click()
     dialog_removed(page)
+    expect(row_of(page, name)).to_have_count(1 if change == "다중 인증 초기화" else 0)
     expect(page.get_by_role("region", name="표 데이터")).to_be_focused()
 
 
 def test_reading_the_list_again_does_not_take_the_focus_from_the_search(server, make_page):
     sign_in(server.base, "typing-meanwhile", "read")
-    page, held = make_page(), []
+    page = make_page()
     open_route(page, server.base, "#/users")
-    page.route("**/v1/users", held.append, times=1)
-    edit(page, "typing-meanwhile")
-    dialog(page).get_by_label("계정 활성").uncheck()
-    dialog(page).get_by_role("button", name="변경 적용").click()
+    with held_answer(page, "**/v1/users") as release:
+        edit(page, "typing-meanwhile")
+        dialog(page).get_by_label("계정 활성").uncheck()
+        dialog(page).get_by_role("button", name="변경 적용").click()
     dialog_removed(page)
     search = page.get_by_role("searchbox", name="사용자 검색")
     search.press_sequentially("typing")
-    held.pop().continue_()
+    release()
     expect(row_of(page, "typing-meanwhile")).to_contain_text("비활성")
     expect(search).to_be_focused()
     expect(search).to_have_value("typing")
@@ -330,20 +337,17 @@ def test_a_late_list_does_not_bring_back_what_was_just_changed(server, make_page
     """계정 둘을 이어서 막을 때 앞의 목록이 늦게 오면, 방금 막은 계정이 다시 활성으로 보였다."""
     for name in ("late-first", "late-second"):
         sign_in(server.base, name, "read")
-    page, held = make_page(), []
+    page = make_page()
     open_route(page, server.base, "#/users?q=late-")
-    page.route("**/v1/users", lambda route: held.append((route, route.fetch())), times=1)
-    for name in ("late-first", "late-second"):
-        edit(page, name)
-        dialog(page).get_by_label("계정 활성").uncheck()
-        dialog(page).get_by_role("button", name="변경 적용").click()
-        dialog_removed(page)
+    with held_answer(page, "**/v1/users") as release:
+        for name in ("late-first", "late-second"):
+            edit(page, name)
+            dialog(page).get_by_label("계정 활성").uncheck()
+            dialog(page).get_by_role("button", name="변경 적용").click()
+            dialog_removed(page)
     states = page.locator("tbody .user-status")
     expect(states).to_have_text(["비활성", "비활성"])
-    route, response = held.pop()
-    with page.expect_response("**/v1/users"):
-        route.fulfill(response=response)
-    page.wait_for_timeout(300)
+    release()
     expect(states).to_have_text(["비활성", "비활성"])
 
 
