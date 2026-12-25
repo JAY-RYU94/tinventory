@@ -205,7 +205,7 @@ async function viewExpiring(q) {
     filters={(criteria, _go, apply) => <GridSelect label="기간" ariaLabel="기간 필터" value={criteria.days} options={periods}
       onChange={(value) => apply({ days: value, page: 1 })} />}
     options={{ ariaLabel: "곧 끝나는 승인 목록", rowKey: (row) => JSON.stringify([row.host_id, row.source, row.name, row.arch, row.version]) }}
-    emptyMessage="이 기간에 끝나는 승인이 없습니다." />;
+    emptyMessage={(criteria) => criteria.q ? "조건에 맞는 승인이 없습니다." : "이 기간에 끝나는 승인이 없습니다."} />;
 }
 
 // 신청 상태는 관리자와 그 신청을 낸 사람에게만 온다. approved 는 지금 끝나 가는 승인의 신청이다.

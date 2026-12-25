@@ -232,7 +232,7 @@ def test_a_deadline_that_passed_meanwhile_does_not_make_the_new_request_late(des
     expect(page.locator(".detail-list")).to_contain_text("alice · 미지정")
     expect(page.locator(".detail-list")).not_to_contain_text(late)
     admin = opened(desk, make_page, "alice", "#/sw-requests?scope=overdue")
-    expect(admin.locator(".empty")).to_have_text("승인 요청이 없습니다.")
+    expect(admin.locator(".empty")).to_have_text("조건에 맞는 승인 요청이 없습니다.")
 
 
 def test_the_latest_reason_is_offered_when_it_has_to_be_improved_again(desk, make_page):
@@ -313,6 +313,32 @@ def test_a_request_that_is_not_accepted_says_why_and_keeps_the_purpose(desk, mak
     dialog_of(page).get_by_role("button", name="승인 요청 제출").click()
     expect(page.locator(".batch-item-table")).to_contain_text("CorpNotes")
     expect(page.locator("#app")).to_contain_text(purpose)
+
+
+@pytest.mark.parametrize("reason", ["도면수정", "도면수정    "])
+def test_a_short_reason_for_one_product_is_refused_by_its_name(desk, make_page, reason):
+    """접어 둔 칸의 잘못은 브라우저가 가리키지 못한다. 맡겨 두면 제출을 눌러도 아무 일이 없는 창이 된다."""
+    desk.install("win2", unclassified("CorpDraw"), unclassified("CorpPaint"), sources=("win_registry",))
+    page = opened(desk, make_page, "alice", "#/hosts/win2?section=software")
+    page.get_by_role("button", name="현재 화면에 보이는 항목 선택").click()
+    page.get_by_role("button", name="선택 항목 승인 요청").click()
+    dialog = dialog_of(page)
+    dialog.get_by_role("textbox", name="요청 사유", exact=True).fill("설계팀 업무에 씁니다.")
+    dialog.get_by_role("radio", name="SW별로 신청").check()
+    unfold = dialog.get_by_text("SW별 사유 입력 (선택)", exact=True)
+    unfold.click()
+    own = dialog.get_by_role("textbox", name="CorpPaint 1.0 개별 사유")
+    own.press_sequentially(reason)
+    unfold.click()
+    dialog.get_by_role("button", name="승인 요청 제출").click()
+    expect(dialog.get_by_role("alert")).to_have_text("CorpPaint 1.0의 개별 사유는 5자 이상 적거나 비워 두세요. 앞뒤 빈칸은 세지 않습니다.")
+    unfold.click()
+    own.fill("도면 수정")
+    dialog.get_by_role("button", name="승인 요청 제출").click()
+    expect(page.get_by_role("dialog", name="SW별 신청 2건 접수")).to_be_visible()
+    sent = desk.get("alice", "/v1/software-requests", q="Corp", page_size=50)["items"]
+    assert {row["name"]: row["purpose"] for row in sent if row["source"] == "win_registry"} == {
+        "CorpDraw": "설계팀 업무에 씁니다.", "CorpPaint": "도면 수정"}
 
 
 def test_a_typed_reason_is_kept_however_often_escape_is_pressed(office, make_page):

@@ -276,6 +276,32 @@ def test_the_renewal_link_leads_to_a_request_that_can_be_sent(office, make_page)
     expect(chosen).to_be_enabled()
 
 
+def test_a_period_in_which_no_approval_ends_says_so(site, make_page):
+    page = make_page()
+    open_route(page, site.base, EXPIRING)
+    expect(page.locator(".empty")).to_have_text("이 기간에 끝나는 승인이 없습니다.")
+
+
+def test_hosts_with_the_same_name_are_told_apart_when_choosing_one(office, make_page):
+    hosts = [{**host, "hostname": "web01"} for host in office.get("alice", "/v1/hosts") if host["host_id"] != "app3"]
+    page = make_page(token(office, "alice"))
+    page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
+    open_route(page, office.base, "#/business-apps?q=CorpDesk")
+    page.get_by_role("button", name="사용 승인 요청", exact=True).click()
+    expect(page.get_by_role("dialog", name="호스트별 사용 승인 요청").get_by_role("link")).to_have_text(["web01 (app1)", "web01 (app2)", "app3"])
+
+
+def test_blanks_are_not_taken_for_values(office, make_page):
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, "#/business-apps/allowlist")
+    page.get_by_role("button", name="사전 허용 등록").click()
+    dialog = page.get_by_role("dialog", name="중앙 사전 허용 등록")
+    for label, value in (("패키지명", "corp-tool"), ("출처", "  "), ("아키텍처", " "), ("버전", " ")):
+        dialog.get_by_label(label, exact=True).fill(value)
+    dialog.get_by_role("button", name="사전 허용 등록").click()
+    expect(dialog.get_by_role("alert")).to_have_text("빈칸만 적은 칸이 있습니다: 출처, 버전")
+
+
 @pytest.mark.parametrize("width", [1360, 390])
 def test_hostile_names_stay_inside_their_cells(office, make_page, width):
     page = make_page(token(office, "alice"), width=width)

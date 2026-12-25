@@ -145,7 +145,7 @@ def test_switching_the_scope_right_after_typing_keeps_the_search(site, make_page
     page.clock.resume()
     settle(page)
     expect(search).to_have_value("없는 이름")
-    expect(page.locator(".empty")).to_have_text("승인 요청이 없습니다.")
+    expect(page.locator(".empty")).to_have_text("조건에 맞는 승인 요청이 없습니다.")
 
 
 def test_a_page_emptied_by_processing_does_not_read_as_no_requests(site, make_page, batches):
