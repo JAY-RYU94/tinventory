@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { draftProps, useFeedback } from "./form-controls";
 import { badge, roleLabel } from "./labels";
+import { useLatest } from "./latest";
 import { enc, optionFrom, replaceQuery } from "./navigation";
 import { api, errMsg, isAdminSession, loginOnlyReason, session } from "./session";
 import { fmtClock } from "./time";
@@ -34,7 +35,7 @@ export function UserList({ initialRows, initial }) {
   const [notify, feedback] = useFeedback();
   const loginOnly = loginOnlyReason();
   const list = useRef(null);
-  const shownSince = useRef(0); // 지금 보이는 목록을 물은 때
+  const show = useLatest((latest) => flushSync(() => setRows(latest)));
   function filter(patch) {
     const next = { ...criteria, ...patch };
     setCriteria(next);
@@ -43,16 +44,11 @@ export function UserList({ initialRows, initial }) {
   // 누른 단추는 거른 조건에서 벗어난 행과 함께 사라지기도 한다. 초점을 표에 두어 이어서 쓴다.
   const focusTable = () => list.current?.querySelector("[role=region]").focus({ preventScroll: true });
   async function reread(notice = "") {
-    const asked = performance.now();
-    let latest;
-    try { latest = await loadUserList(); }
+    try { await show(loadUserList()); }
     catch (failure) {
       notify(`${notice}목록은 새로 불러오지 못했습니다. ${errMsg(failure)}`, "alert");
       return;
     }
-    if (asked < shownSince.current) return; // 나중에 물은 답이 먼저 왔다
-    shownSince.current = asked;
-    flushSync(() => setRows(latest));
     if (document.activeElement === document.body) focusTable();
   }
   // 바꾼 것은 이미 저장됐다. 임시 비밀번호를 보여 주는 창은 이 답을 기다리지 않고, 목록을 읽지 못해도 저장의 실패로 보이지 않게 한다.

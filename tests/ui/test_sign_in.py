@@ -122,9 +122,10 @@ def test_a_refused_change_says_why_and_puts_the_cursor_on_the_field_to_fix(relax
 @pytest.mark.parametrize("status, code, told", [
     (503, "busy", "요청이 몰려 있습니다."),
     (500, "unexpected", "예상하지 못한 오류가 났습니다. 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요."),
+    (504, 504, "시간이 초과됐습니다. 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요."),
 ])
 def test_only_a_change_that_may_have_been_made_is_called_that(relaxed, make_page, status, code, told):
-    """계산할 차례가 오지 않은 것은 바뀌지 않았다. 서버가 예상하지 못한 오류는 저장한 뒤에 난 것일 수도 있다."""
+    """계산할 차례가 오지 않은 것은 바뀌지 않았다. 서버가 예상하지 못한 오류와 앞단이 대신 준 답은 저장한 뒤의 것일 수도 있다."""
     relaxed.invite(f"told-{code}")
     page = make_page(token=None)
     page.goto(relaxed.base + "/")
@@ -148,6 +149,7 @@ def test_a_lost_answer_to_the_new_password_says_which_one_to_use(relaxed, make_p
     expect(problem(page)).to_have_text("서버에 연결할 수 없습니다(잠시 후 다시 시도). 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.")
     page.unroute("**/v1/auth/password")
     change.click()
+    expect(page.locator(".login > .error")).to_contain_text("비밀번호는 이미 바뀌었을 수 있습니다. 새 비밀번호부터 써 보세요.")
     log_in(page, "cut-off", PASSWORD)
     expect(page.locator("#role")).to_have_text("조회 전용")
 

@@ -226,17 +226,24 @@ def test_a_screen_opened_while_the_password_is_changing_is_read_with_the_new_log
     expect(page.get_by_role("heading", name="개요", exact=True)).to_be_visible()
 
 
-def test_a_login_that_ends_while_the_password_is_changing_is_still_noticed(site, make_page):
-    """바꾸지 못했으면 다른 요청이 거절된 까닭은 로그인이 끝난 것이다."""
-    token = sign_in(site.base, "locked-out", "read")
+@pytest.mark.parametrize("lost", [False, True], ids=["refused", "lost"])
+def test_a_login_that_ends_while_the_password_is_changing_is_still_noticed(site, make_page, lost):
+    """바꾸지 못했으면 다른 요청이 거절된 까닭은 로그인이 끝난 것이다. 바뀌고 답만 잃었으면 양식은 이미 없으므로 어느 비밀번호를 쓸지 로그인 화면이 알린다."""
+    token = sign_in(site.base, f"locked-out-{lost}".lower(), "read")
     page = make_page(token=token)
     open_route(page, site.base, "#/accounts")
     change = send_new_password(page, hold_first(page, "auth/password"))
-    call(site.base, "/v1/auth/logout", token, "POST")
+    if lost:
+        change.fetch()
+    else:
+        call(site.base, "/v1/auth/logout", token, "POST")
     with page.expect_response("**/v1/overview"):
         page.get_by_role("link", name="개요", exact=True).click()
-    change.abort()
-    expect(page.locator(".login > .error")).to_have_text(ENDED)
+    if lost:
+        change.abort()
+    else:
+        change.fulfill(status=503, json={"detail": "요청이 몰려 있습니다.", "code": "busy"})
+    expect(page.locator(".login > .error")).to_have_text(ENDED + " 비밀번호는 이미 바뀌었을 수 있습니다. 새 비밀번호부터 써 보세요." * lost)
 
 
 @pytest.mark.parametrize("next_login", [False, True])

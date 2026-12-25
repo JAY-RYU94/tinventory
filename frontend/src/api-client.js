@@ -2,13 +2,14 @@ import { saveFile } from "./save-file";
 import { fmtClock } from "./time";
 
 const NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도).";
+// 서버가 까닭을 알고 처리하지 않은 5xx 의 code. 여기에 없는 5xx 는 저장한 뒤에 났거나 앞단의 프록시가 대신 답한 것일 수도 있다.
+const NOT_PROCESSED = new Set(["busy", "mfa_unavailable", "ai_settings"]);
 
 // code 는 서버가 문구 대신 구분하라고 붙인 이름이다. 대부분의 거절에는 없다.
 export class ApiError extends Error {
   constructor(status, message, code = "") { super(message); this.status = status; this.code = code; }
-  // 서버가 처리하고 답만 잃었을 수도 있는가. 이때 실패했다고 단정하면 틀린다. 서버가 까닭을 알고(code) 거절한 것은 처리하지 않은
-  // 것이지만, 예상하지 못한 오류(unexpected)는 저장한 뒤에 난 것일 수도 있다.
-  get unanswered() { return this.status === 0 || (this.status >= 500 && (!this.code || this.code === "unexpected")); }
+  // 서버가 처리하고 답만 잃었을 수도 있는가. 이때 실패했다고 단정하면 틀린다.
+  get unanswered() { return this.status === 0 || (this.status >= 500 && !NOT_PROCESSED.has(this.code)); }
 }
 
 // 형식 오류 하나. 서버가 문구를 정하지 않은 것은 영어로 오고, 정한 것에도 앞에 영어가 붙어 온다.
