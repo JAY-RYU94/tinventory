@@ -24,12 +24,14 @@ NO_TEAM = "(태그 없음)"
 _LONG_TEXT = {"description": 500}
 _EVENT_DAYS = 7
 
+_INVISIBLE = {"Cc", "Cf", "Zl", "Zp"}  # 제어문자, 서식 문자(폭 없는 글자·방향 바꾸기·태그), 줄과 문단의 구분자
+
 type _Row = Mapping[str, Any]
 
 
 def clean(value: Any, limit: int = 200) -> str:
-    """제어문자(널·ESC 등)를 제거하고 길이를 제한한다."""
-    text = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in str(value))
+    """제어문자와 화면에 보이지 않는 글자를 빈칸으로 바꾸고 길이를 제한한다. 사람은 못 보고 AI 만 읽는 지시를 숨길 수 없게 한다."""
+    text = "".join(" " if unicodedata.category(ch) in _INVISIBLE else ch for ch in str(value))
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 

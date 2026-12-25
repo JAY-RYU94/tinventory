@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from swinventory.server.assetcsv import Change, Mode, plan_import
+from swinventory.server.assetcsv import Change, ImportPlan, Mode, plan_import
 from swinventory.server.assetledger import FIELDS, AssetConflict, AssetIn, AssetNotFound, Ledger, listed
 from swinventory.server.audit import AuditedChange, Recorder
 from swinventory.server.repo.base import InventoryRepository
@@ -53,6 +53,10 @@ class AssetLedgerService:
             self._repo.delete_asset(asset_id)
             record("asset.delete", "asset", asset_id, before=_audited(asset))
 
+    def preview_import(self, rows: Sequence[Mapping[str, str | int]], mode: Mode) -> dict[str, Any]:
+        """저장하지 않고 무엇이 바뀌는지만 알려 준다. 문제가 있으면 저장할 때와 똑같이 거절한다."""
+        return self._outcome(mode, plan_import(rows, mode, Ledger(self._repo.list_assets(), self._repo.host_ids())))
+
     def import_rows(self, rows: Sequence[Mapping[str, str | int]], mode: Mode, record: Recorder) -> dict[str, Any]:
         """고친 행만 저장한다. 한 행이라도 문제가 있으면 전부 취소한다. 저장하는 동안 SQLite 는 수집도 막으므로 파일을 먼저 검사한다."""
         assets = self._repo.list_assets()
@@ -62,11 +66,13 @@ class AssetLedgerService:
                 if (latest := self._repo.list_assets()) != assets:    # 검사하는 사이에 다른 요청이 대장을 바꿨다
                     plan = plan_import(rows, mode, Ledger(latest, self._repo.host_ids()))
                 self._apply(plan.changes, normalize_ts(self._clock()), record)
-        done = [{"line": change.row.line, "asset_no": change.values["asset_no"], "action": "updated" if change.before else "inserted"}
-                for change in plan.changes]
-        inserted = sum(row["action"] == "inserted" for row in done)
-        return {"mode": mode, "total": len(done), "inserted": inserted, "updated": len(done) - inserted,
-                "unchanged": plan.unchanged, "skipped": plan.skipped, "rows": done}
+        return self._outcome(mode, plan)
+
+    @staticmethod
+    def _outcome(mode: Mode, plan: ImportPlan) -> dict[str, Any]:
+        inserted = sum(change.before is None for change in plan.changes)
+        return {"mode": mode, "total": len(plan.rows), "inserted": inserted, "updated": len(plan.rows) - inserted,
+                "unchanged": plan.unchanged, "skipped": plan.skipped, "rows": plan.rows}
 
     def _apply(self, changes: Sequence[Change], at: str, record: Recorder) -> None:
         updated = [change for change in changes if change.before]

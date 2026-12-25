@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { assetCols, hostColumn, link } from "./cells";
+import { assetCols, hostColumn, interfaceName, interfaceState, link } from "./cells";
 import { CollectionGrid } from "./collection-grid";
 import { IpRangesManager } from "./ip-ranges";
 import { exposureCell } from "./labels";
@@ -33,18 +33,18 @@ async function ipsView(q) {
   const columns = [
     { title: "IP", mono: true, sort: (r) => r.cidr, render: (r) => r.cidr },
     { title: "지역", sort: (r) => r.region, render: (r) => r.region
-      ? <span title={`${r.region_cidr} 대역`}>{r.region}</span> : <span className="muted">미지정</span> },
+      ? <span title={`${r.region_cidr} 대역`}>{r.region}</span> : <span className="muted">{r.internal ? "-" : "미지정"}</span> },
     hostColumn, ...assetCols,
-    { title: "인터페이스", mono: true, sort: (r) => r.interface, render: (r) => r.interface },
+    { title: "인터페이스", mono: true, sort: (r) => r.interface, render: (r) => interfaceName(r.interface, r.internal) },
     { title: "MAC", mono: true, sort: (r) => r.mac, render: (r) => r.mac || "-" },
-    { title: "상태", sort: (r) => r.state, render: (r) => <span className={`badge ${r.state === "up" ? "ok" : ""}`}>
-      {r.state === "up" || r.state === "down" ? r.state : "?"}</span> },
+    { title: "상태", sort: (r) => r.state, render: (r) => interfaceState(r.state) },
     { title: "", srTitle: "충돌", sort: (r) => Number(!!r.duplicate), desc: true,
       render: (r) => r.duplicate && <span className="badge err">IP 충돌</span> },
   ];
   const preview = (items) => {
     const duplicate = items.find((item) => item.duplicate);
-    return <>{(duplicate || items[0]).cidr}{duplicate && <span className="badge err">IP 충돌</span>}</>;
+    const shown = duplicate || items.find((item) => !item.internal) || items[0];
+    return <>{shown.cidr}{duplicate && <span className="badge err">IP 충돌</span>}</>;
   };
   const actions = ({ refresh, notify }) => isAdmin() && <IpRangesManager refresh={refresh} notify={notify} />;
   return <CollectionGrid title="네트워크" tabs={netTabs("ips")} frame={{ title: "호스트별 IP·MAC", icon: "network", actions }}
@@ -69,7 +69,10 @@ async function ipsView(q) {
           toggleRef.current?.focus();
         }}>충돌 호스트 보기</button>}
       </div>;
-    }} />;
+    }}
+    after={({ rows }) => rows.some((r) => r.internal) && <p className="hint">
+      ‘내부용’은 docker0 처럼 서버 안에서만 쓰는 장치의 주소입니다. 여러 서버가 같은 값을 쓰는 것이 정상이라 IP 충돌로 세지 않습니다.
+    </p>} />;
 }
 
 function listeningColumns() {

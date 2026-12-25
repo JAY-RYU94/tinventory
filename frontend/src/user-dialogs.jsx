@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActionFormDialog, CopyButton, FormField } from "./form-controls";
+import { ActionFormDialog, CopyButton, FormField, useDraft } from "./form-controls";
 import { roleLabel } from "./labels";
 import { isAdminSession, session } from "./session";
 import { fmtClock, timeEl } from "./time";
@@ -34,21 +34,13 @@ const RoleField = ({ label, draft, change }) => <FormField label={label}>
   </select>
 </FormField>;
 
-// 비밀번호를 뺀 입력을 초안으로 남긴다. assignScope 는 이 창을 요청 호스트 범위 창으로 바꾼다.
-function useDraft(initial, remember) {
-  const [draft, setDraft] = useState(initial);
-  return [draft, (patch) => {
-    const next = { ...draft, ...patch };
-    setDraft(next);
-    remember(next);
-  }];
-}
-
+// assignScope 는 이 창을 요청 호스트 범위 창으로 바꾼다.
 export function NewUserDialog({ initial, remember, submit, assignScope, ...dialog }) {
   const [draft, change] = useDraft(initial, remember);
   return <ActionFormDialog title="사용자 추가" label="사용자 생성" {...dialog} submit={async (data) => {
     const password = data.get("password");
     const { username } = await submit({ username: draft.username.trim(), role: draft.role, password });
+    remember(null);
     return <><HandOver username={username} password={password} />{draft.role === "request" && <ScopeNext assignScope={assignScope} />}</>;
   }}>
     <FormField label="새 사용자 ID" hint="영문·숫자·점·밑줄·하이픈, 3~64자">
@@ -69,6 +61,7 @@ export function EditUserDialog({ user, initial, remember, submit, assignScope, .
     submit={async (data) => {
       const password = data.get("password");
       await submit(reset ? { ...changes, password } : changes);
+      remember(null);
       return (reset || changes.role === "request") && <>
         {reset && <HandOver username={user.username} password={password} />}
         {reset && <p className="hint full">로그인 제한도 풀렸습니다.{user.mfa_enabled

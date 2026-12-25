@@ -1,4 +1,4 @@
-import { viewMyAccount, viewTokens, viewUsers } from "./account-routes";
+import { viewMyAccount, viewUsers } from "./account-routes";
 import { ApiError } from "./api-client";
 import { viewSoftwareRequests } from "./approval-routes";
 import { viewAssets } from "./asset-routes";
@@ -17,6 +17,7 @@ import { api, endSession, loadIdentity, onSessionEnd, session } from "./session"
 import { viewSettings } from "./settings-routes";
 import { Login, unfinishedSignIn } from "./sign-in";
 import { viewSoftware } from "./software-routes";
+import { viewTokens } from "./token-routes";
 import { viewVulnerabilities } from "./vulnerability-routes";
 import { SCREEN_BROKEN, screenNames, updateWorkspace } from "./workspace";
 

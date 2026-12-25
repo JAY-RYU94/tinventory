@@ -14,6 +14,11 @@ const COLLECTOR_STATE = { ok: ["성공", "ok"], failed: ["실패", "err"], disab
 const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
 export const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
 export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
+// 자산 대장의 항목. 이름과 차례는 내보내는 CSV 의 열과 같다.
+export const ASSET_FIELDS = {
+  asset_no: "자산번호", kind: "구분", serial: "시리얼", hostname: "호스트명", domain: "도메인", ip: "IP", parent_asset_no: "상위 자산",
+  host_id: "수집 호스트", note: "비고", primary_owner: "담당자(정)", secondary_owner: "담당자(부)",
+};
 const FLAG_LABELS = { kind_mismatch: "구분", serial_mismatch: "시리얼", hostname_mismatch: "호스트명", ip_mismatch: "IP" };
 export const MATCH_LABELS = { explicit: "수동 지정", serial: "시리얼", hostname: "호스트명", ip: "IP" };
 export const PRODUCT_CATEGORIES = {
@@ -34,6 +39,11 @@ export const IMPACT_STATUS = {
   no_observed_match: ["확정 일치 없음", "neutral"], not_assessed: ["미평가", ""],
   not_affected: ["영향 없음 판정", "ok"],
 };
+// 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).
+export const TOKEN_STATUS = {
+  "유효": ["유효", "ok"], "회수됨": ["회수됨", ""], "만료": ["만료", "warn"], "계정 변경으로 무효": ["계정 변경으로 무효", "warn"], "키 변경으로 무효": ["키 변경으로 무효", "err"],
+};
+export const TOKEN_ALERT = { expiring: ["7일 안에 만료"], expired: ["만료 뒤 회수하지 않음"], key_changed: ["키 변경으로 무효"] };
 
 // 표에 없는 값은 모른다고 적는다.
 const entryOf = (labels, value) => (Object.hasOwn(labels, value) ? labels[value] : [value ? `알 수 없음(${value})` : "알 수 없음", ""]);
@@ -62,6 +72,7 @@ const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue
 export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
+export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => value ? entryOf(REQUEST_STATUS, value)[0] : "요청 없음";
 export const approvalLabel = (value) => entryOf(APPROVAL_STATUS, value)[0];

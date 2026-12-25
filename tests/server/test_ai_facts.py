@@ -188,6 +188,8 @@ def test_every_list_tells_how_many_there_are_in_all(crowded):
         "unapproved_software": 69, "expiring_approvals": 23, "teams": 24, "systems": 25, "running_kernels": 24, "version_spread": 23,
         "events.kernel_changes": 23}
     assert len(json.dumps(build_action_facts(crowded), ensure_ascii=False).encode()) < 100_000, "목록의 상한이 곧 AI 입력의 상한이다"
+    names = ", ".join(f"`gone-{n:02}`" for n in range(5))
+    assert any(gap.startswith(f"**커널 정보를 받지 못한 호스트 23대**: {names} 외 18대. ") for gap in describe_gaps(crowded))
 
 
 # --- 다른 화면과 같은 수 ---
@@ -230,6 +232,12 @@ def test_every_number_is_the_one_on_its_screen(mixed):
                "confirmed_cves": summary["confirmed_cve_count"], "needs_review_cves": summary["needs_review_cve_count"]}
     assert {name: facts[name]["count"] for name in counted} == counted
     assert len({*counted.values()}) == len(counted), "수가 모두 달라야 바뀐 것을 알아본다"
+    assert [(item["type"], item["count"], item["count_label"]) for item in build_action_facts(facts)["action_items"]] == [
+        ("confirmed_cve", counted["confirmed_cves"], "건"), ("cve_impact_review", counted["needs_review_cves"], "건"),
+        ("kernel_below_minimum", counted["noncompliant_hosts"], "호스트"), ("reboot_required", counted["reboot_required_hosts"], "호스트"),
+        ("collection_error", counted["error_hosts"], "호스트"), ("stale_host", counted["stale_hosts"], "호스트"),
+        ("identity_conflict", counted["identity_conflict_hosts"], "호스트"), ("clock_skew", counted["clock_skew_hosts"], "호스트"),
+        ("ip_conflict", counted["ip_conflicts"], "IP 주소"), ("notable_port_exposure", overview["notable_exposed_host_count"], "호스트")]
 
 
 def test_every_list_holds_the_hosts_on_its_screen(mixed):
@@ -248,8 +256,9 @@ def test_every_list_holds_the_hosts_on_its_screen(mixed):
     assert {name: [host["hostname"] for host in facts[name]["items"]] for name in expected} == expected
     assert len({*map(str, expected.values())}) == len(expected)
     assert {area: found["count"] for area, found in facts["hosts_without"].items()} == {"software": 0, "kernel": 0, "addresses": 14, "ports": 3}
-    exposed = {(row["proto"], row["port"]): row["exposed_count"] for row in get(mixed, "/v1/network/ports") if row["notable"]}
-    assert {(row["proto"], row["port"]): row["hosts"]["count"] for row in facts["notable_ports"]["items"]} == exposed == {("tcp", 6379): 13, ("udp", 161): 2}
+    exposed = {(row["proto"], row["port"], row["exposed_count"]) for row in get(mixed, "/v1/network/ports") if row["notable"]}
+    opened = [(row["proto"], row["port"], row["hosts"]["count"]) for row in facts["notable_ports"]["items"]]
+    assert opened == [("tcp", 6379, 13), ("udp", 161, 2)] and {*opened} == exposed, "서버가 많은 순서"
 
 
 def test_vulnerable_places_match_the_vulnerability_screen(mixed):
@@ -318,6 +327,8 @@ def test_the_lists_hold_what_is_needed_to_act(client, collect, clock, repo, link
             "hosts": whole("new", "old"), "products": whole({"source": "dpkg", "name": "openssl", "version": "3.0.2", "host_count": 2})}),
         "needs_review_cves": whole()}
     assert facts["hosts_without"] == {"software": whole(), "kernel": whole(), "addresses": whole(gone), "ports": whole(gone, new)}
+    assert facts["systems"] == whole({"os_name": "Ubuntu 22.04", "host_count": 2}, {"os_name": "Rocky Linux 9.4", "host_count": 1})
+    assert to_do(facts)["confirmed_cve"]["kev_count"] == 1 and to_do(facts)["stale_host"]["stale_after_hours"] == 48
     assert facts["events"] == {"since_days": 7, "counts": {"kernel_changed": 1}, "kernel_changes": whole(
         {"hostname": "old", "old_value": "5.15-91", "new_value": "5.15.0-91-generic", "occurred_at": normalize_ts(clock())})}
 
@@ -338,16 +349,27 @@ def test_version_spread_does_not_mix_packages_that_only_share_a_name(client, col
 
 
 def test_teams_are_ordered_by_what_they_have_to_do(client, collect, repo, clock):
-    collect("gone")
+    """열마다 수가 다르다. 두 열이 서로 바뀌어도 드러난다."""
+    collect("gone", reboot=None)
+    collect("lost")
     clock.advance(hours=50)
-    for host_id, snapshot in (("a", {"kernel": "4.4-1", "reboot": True}), ("b", {"reboot": None}), ("c", {"errors": {"hardware": "x"}}), ("d", {"collected": ["os"]})):
+    for host_id, snapshot in (("a", {"kernel": "4.4-1", "reboot": True}), ("b", {"kernel": "4.4-1"}), ("c", {"reboot": None, "errors": {"hardware": "x"}}),
+                              ("d", {"reboot": None}), ("e", {"collected": ["os"]})):
         collect(host_id, **snapshot)
-    for host_id, team in (("a", "infra"), ("b", "web"), ("c", "web"), ("gone", "web")):
+    for host_id, team in (("a", "infra"), ("b", "infra"), ("c", "web"), ("d", "web"), ("gone", "web"), ("lost", "web")):
         repo.set_tags(host_id, {"team": team})
     set_minimum(client, ("debian", "5.0"))
     numbers = ("host_count", "stale_count", "error_count", "noncompliant_count", "reboot_required_count", "reboot_unknown_count")
     assert [(row["team"], *(row[number] for number in numbers)) for row in facts_of(client)["teams"]["items"]] == [
-        ("infra", 1, 0, 0, 1, 1, 0), ("web", 3, 1, 1, 0, 0, 1), ("(태그 없음)", 1, 0, 0, 0, 0, 0)], "커널을 받지 못한 서버는 재부팅을 모르는 서버로 세지 않는다"
+        ("infra", 2, 0, 0, 2, 1, 0), ("web", 4, 2, 1, 0, 0, 3), ("(태그 없음)", 1, 0, 0, 0, 0, 0)], "커널을 받지 못한 서버는 재부팅을 모르는 서버로 세지 않는다"
+
+
+def test_events_are_those_of_the_last_week(client, collect, clock):
+    for kernel, days in (("1", 1), ("2", 8), ("3", 0)):
+        collect(kernel=kernel)
+        clock.advance(days=days)
+    events = facts_of(client)["events"]
+    assert events["counts"] == {"kernel_changed": 1} and [row["new_value"] for row in events["kernel_changes"]["items"]] == ["3"]
 
 
 def test_every_number_of_a_report_is_of_one_moment(file_repo, clock):
@@ -411,6 +433,9 @@ def test_no_string_reaches_the_ai_uncleaned(client, repo, collect, clock, linked
 
 def test_clean_replaces_control_characters_and_cuts_long_text():
     assert clean("ev\x00il\x1b[2Jhost") == "ev il [2Jhost" and clean("a\x07b\x1b]0;t\x07c") == "a b ]0;t c"
+    tagged = "web" + "".join(chr(0xE0000 + ord(letter)) for letter in "ignore")     # 화면에는 'web' 으로만 보이는 지시
+    assert clean(tagged) == "web" + " " * 6
+    assert clean("a\u200bb\u202ec\u2028d\u2029e") == "a b c d e" and clean("서버\u00a01번 é") == "서버\u00a01번 é"
     assert clean("x" * 300) == "x" * 199 + "…" and clean("ok") == "ok"
 
 
@@ -446,6 +471,14 @@ def test_hosts_whose_reports_cannot_be_taken_at_face_value_are_to_do(client, col
     found = to_do(facts_of(client))
     assert found["clock_skew"]["targets"]["items"] == [{"hostname": "fast", "team": "(태그 없음)", "clock_skew_seconds": 7200}]
     assert [row["hostnames"] for row in found["identity_conflict"]["targets"]["items"]] == [["web-a", "web-b"]]
+
+
+def test_without_a_minimum_the_minimum_is_what_is_missing(client, collect):
+    """기준을 정하지 않았으면 서버마다 판정하지 못했다고 적지 않는다."""
+    collect()
+    facts = facts_of(client)
+    assert facts["kernel_unjudged_hosts"]["count"] == get(client, "/v1/overview")["kernel_unjudged_count"] == 0
+    assert to_do(facts)["kernel_policy_missing"]["count"] == 1 and "targets" not in to_do(facts)["kernel_policy_missing"]
 
 
 @pytest.mark.parametrize("malicious", [True, False])
@@ -528,7 +561,7 @@ def test_vulnerability_data_that_did_not_arrive_is_told(client, judged, repo, so
         c.execute(update(S.vulnerability_feed_status).where(row).values(state=state) if state else S.vulnerability_feed_status.delete().where(row))
     found = gaps_in(write_report(client))
     assert found == ({} if shown is None else {
-        "제때 받지 못한 취약점 자료 1건": f": {shown}. 그 뒤에 알려진 취약점은 들어 있지 않습니다. 취약점 화면에서 동기화하고 결과를 확인하세요."})
+        "제때 받지 못한 취약점 자료 1건": f": {shown}. 알려진 취약점이 이 보고서에 빠져 있을 수 있습니다. 취약점 화면에서 동기화하고 결과를 확인하세요."})
 
 
 def test_an_empty_inventory_is_not_a_clean_one(client, llm):
@@ -547,11 +580,10 @@ def test_what_could_not_be_judged_follows_the_text_of_the_ai(client, judged, llm
     assert sent == report["facts"]["ai_input"] and [item["type"] for item in sent["action_items"]] == ["kernel_below_minimum"]
 
 
-def test_names_in_the_report_cannot_change_its_format(client, judged, collect):
+def test_names_in_the_report_cannot_change_its_format(client, judged):
     """이름은 서버가 정한다. 백틱을 닫고 굵은 글씨나 제목을 끼워 넣으면 안 된다."""
-    judged()
     for n in range(7):
-        collect(f"h{n}", hostname=f"a`{n}** \n# x", ports=None, interfaces=[iface(addresses=(f"10.1.0.{n}/24",))], packages=[OPENSSL])
-    (title, rest), = gaps_in(write_report(client)).items()
-    assert title == "열린 포트를 받지 못한 호스트 7대"
-    assert rest == ": " + ", ".join(f"`a'{n}**  # x`" for n in range(5)) + " 외 2대. 주의 포트를 판정하지 못했습니다."
+        judged(host_id=f"h{n}", hostname=f"a`{n}** \n# x", os=OsInfo("debian", "Corp`**", str(n)), ports=None, interfaces=[iface(addresses=(f"10.1.0.{n}/24",))])
+    found = gaps_in(write_report(client))
+    assert found["열린 포트를 받지 못한 호스트 7대"] == ": " + ", ".join(f"`a'{n}**  # x`" for n in range(5)) + " 외 2대. 주의 포트를 판정하지 못했습니다."
+    assert found["OS 의 취약점을 평가하지 못한 호스트 7대"].startswith(": " + ", ".join(f"`Corp'** {n}` 1대" for n in range(5)) + " 외 2대. ")

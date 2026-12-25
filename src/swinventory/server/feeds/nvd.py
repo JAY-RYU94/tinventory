@@ -93,7 +93,7 @@ class NvdFeed(DownloadFeed[dict[str, Any], Page]):
     def _fetch(self, report: Report) -> Iterator[dict[str, Any]]:
         self._cursor = NvdCursor.load(next((row["data_version"] for row in self._repo.vulnerability_feed_status()
                                             if row["source"] == self.source), ""))
-        stalls = 0
+        stalls, resumed = 0, self._cursor.end is not None
         while True:
             if self._cursor.end is None:
                 self._cursor = self._cursor.opened(self._started)
@@ -101,10 +101,10 @@ class NvdFeed(DownloadFeed[dict[str, Any], Page]):
             yield self._page(before.params())
             report(self._cursor.read, self._cursor.total)
             if self._cursor.end is None:
-                # 끝이 NVD 의 지금보다 뒤였다면 더 받을 구간이 없다.
-                if before.end == self._started or self._cursor.until < before.end:
+                # 끝이 NVD 의 지금보다 뒤였다면 더 받을 구간이 없다. 이어받은 구간이라면 그 '지금'은 지난 실행 때다.
+                if before.end == self._started or self._cursor.until < before.end and not resumed:
                     return
-                stalls = 0
+                stalls, resumed = 0, False
             elif self._cursor.read > before.read:
                 stalls = 0
             elif (stalls := stalls + 1) == _MAX_STALLS:
