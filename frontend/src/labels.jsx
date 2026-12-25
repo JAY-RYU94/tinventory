@@ -43,6 +43,7 @@ const SEVERITY = {
   CRITICAL: ["치명", "err"], HIGH: ["높음", "warn"], MEDIUM: ["보통", "neutral"], LOW: ["낮음", "neutral"], NONE: ["없음", ""],
   UNSCORED: ["심각도 없음", ""],
 };
+const JUDGED_BY = { osv: ["자동 판정 · OSV", ""], nvd_cpe: ["자동 판정 · NVD CPE", ""], manual: ["관리자 판정", "neutral"] };
 // 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).
 export const TOKEN_STATUS = {
   "유효": ["유효", "ok"], "회수됨": ["회수됨", ""], "만료": ["만료", "warn"], "계정 변경으로 무효": ["계정 변경으로 무효", "warn"], "키 변경으로 무효": ["키 변경으로 무효", "err"],
@@ -110,6 +111,7 @@ export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0]
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
 const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue: ["밀림"], stale: ["오래됨"] };
 export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
+export const number = (value) => value.toLocaleString("ko-KR"); // 12,345
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));
@@ -117,6 +119,7 @@ export const auditActionLabel = (action) => entryOf(AUDIT_ACTION, action)[0];
 export const auditTargetLabel = (type) => entryOf(AUDIT_TARGET, type)[0];
 export const auditFieldLabel = (field) => entryOf(AUDIT_FIELD, field)[0];
 export const auditActorLabel = (kind) => entryOf(AUDIT_ACTOR, kind)[0];
+export const judgedByLabel = (source) => entryOf(JUDGED_BY, source)[0];
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";
 export const requestLabel = (value) => value ? entryOf(REQUEST_STATUS, value)[0] : "요청 없음";
 export const approvalLabel = (value) => entryOf(APPROVAL_STATUS, value)[0];

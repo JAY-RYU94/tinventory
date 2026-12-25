@@ -353,6 +353,7 @@ def test_no_more_are_revoked_at_once_than_the_server_takes(fleet, make_page):
     open_route(page, fleet.base, "#/tokens")
     toolbar = page.get_by_role("group", name="고른 토큰")
     revoke = toolbar.get_by_role("button", name="고른 토큰 회수")
+    expect(page.locator(".pagination").get_by_role("status")).to_have_text("전체 1,200건 · 1–50건 · 1페이지")
     for number in range(1, 7):
         expect(page.get_by_text(f"{number}쪽 0", exact=True)).to_be_visible()
         toolbar.get_by_role("button", name="이 쪽 모두 고르기").click()

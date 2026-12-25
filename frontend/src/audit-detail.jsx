@@ -1,4 +1,4 @@
-import { AUDIT_FIELD, auditFieldLabel, impactLabel, kindLabel, productLabel, requestLabel, roleLabel } from "./labels";
+import { AUDIT_FIELD, auditFieldLabel, impactLabel, judgedByLabel, kindLabel, productLabel, requestLabel, roleLabel } from "./labels";
 import { epochIso, fmtTime } from "./time";
 import { expandCell } from "./ui-table";
 
@@ -14,7 +14,7 @@ const FORMAT = {
   role: roleLabel, kind: kindLabel, category: productLabel,
   expires_at: (seconds) => seconds === null ? "만료 없음" : fmtTime(epochIso(seconds)),
   status: (status, target) => (target === "vulnerability" ? impactLabel : requestLabel)(status),
-  match_source: named({ manual: "사람", osv: "OSV", nvd_cpe: "NVD" }),
+  match_source: (source) => source ? judgedByLabel(source) : NONE,
   trust_zone: named({ internal: "사내", external: "외부" }), api_key_source: named({ settings: "이 설정", env: "환경변수" }),
   enrolled_with: named({ env: "설정에 적은 등록 토큰" }),
 };
