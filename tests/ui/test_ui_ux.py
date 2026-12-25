@@ -371,7 +371,7 @@ def test_filtered_grids_share_controls_with_their_headers(site, make_page, route
     ("#/containers/list", "호스트별 컨테이너", True),
     ("#/network", "호스트별 IP·MAC", True),
     ("#/network/ports", "호스트별 열린 포트", True),
-    ("#/business-apps", "업무용 앱", False),
+    ("#/business-apps", "제품 목록", False),
     ("#/business-apps/allowlist", "중앙 허용 목록", False),
 ])
 def test_inventory_lists_keep_heading_toolbar_and_rows_in_one_grid(site, make_page, route, heading, grouped):

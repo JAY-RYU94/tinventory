@@ -128,6 +128,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
   const label = hostInfo?.host?.hostname || hostInfo?.hostname || "선택한 호스트";
   const assetNo = hostInfo?.asset?.asset_no || hostInfo?.asset_no;
   const actions = <>
+    <a className="button-link" href="#/business-apps/expiring">곧 끝나는 승인</a>
     <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
     {canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
   </>;

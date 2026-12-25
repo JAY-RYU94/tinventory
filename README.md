@@ -266,7 +266,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 |---|---|---|
 | 계열 | `debian`, `rhel`, `windows` | 그 계열 전체. `debian` 은 Ubuntu 를, `rhel` 은 Rocky·Alma·Oracle·Amazon·Fedora 를 포함한다 |
 | 배포판 | `ubuntu`, `centos`, `rocky`, `almalinux`, `oracle`, `fedora`, `amazon` | 그 배포판만 |
-| 버전까지 | `rhel:8`, `rhel:9`, `ubuntu:22.04`, `windows:2022` | 그 버전만. `rhel:8` 은 8.10 도 포함한다 |
+| 버전까지 | `rhel:8`, `rhel:9`, `ubuntu:22.04`, `windows:2022`, `windows:2012r2` | 그 버전만. `rhel:8` 은 8.10 도 포함한다. `windows:2012` 는 2012 R2 를 포함하지 않는다 |
 | 나머지 | `*` | 위 규칙에 걸리지 않는 모든 서버 |
 
 - 여러 규칙이 맞으면 더 자세한 것을 쓴다(버전 → 배포판 → 계열 → `*`). RHEL 8 과 9 를 함께 쓰면 `rhel:8` 에 `4.18.0-553`, `rhel:9` 에 `5.14.0-427` 처럼 나눠 적는다.
@@ -310,6 +310,13 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | Windows 7 이상과 Windows Server 의 OS | NVD 에 적힌 빌드 범위 |
 
 **RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 센다.
+
+배포판마다 공지를 읽는 법이 다르다.
+
+- **Rocky Linux·AlmaLinux 의 모듈**(`nodejs:20`, `postgresql:15` 등): 설치한 스트림의 공지로만 확정한다. 다른 스트림에서만 고친 취약점은 이 스트림에 해당하지 않는지, 지원이 끝나 고치지 않았는지 공지로는 알 수 없어 "확인 필요"로 남긴다.
+- **Ubuntu 장기 지원판**: Ubuntu Pro(ESM)의 공지까지 본다. 표준 지원이 끝난 18.04·20.04 의 취약점과 ESM 으로 고친 버전이 거기에 있다.
+- **지원이 끝난 Debian(11 이하)과 Ubuntu 중간판**: 공지가 더 나오지 않으므로, 걸린 취약점이 없는 패키지는 "확정 일치 없음"이 아니라 "평가하지 않음"이다.
+- **Debian 백포트**(`~bpo`): 버전을 옮겨 온 다음 릴리스의 공지로 판정한다.
 
 ### 판정
 
@@ -476,7 +483,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | `collect`(기본) | 한 번 수집해 보낸다. 서버에 닿지 못하면 보관하고 다음에 보낸다. `--require-delivery` 를 주면 보관만 했을 때 5 로 끝난다 |
 | `print` · `collect --json-dir <폴더>` | 서버로 보내지 않고 화면이나 파일로 낸다(토큰이 없어도 된다) |
 | `flush` | 보관한 것을 모두 보낸다 |
-| `run --interval 3600` | 계속 돌며 주기적으로 수집한다. 운영에서는 설치 스크립트가 등록하는 systemd timer 를 권장한다 |
+| `run --interval 3600` | 계속 돌며 주기적으로 수집한다(1초~7일). 운영에서는 설치 스크립트가 등록하는 systemd timer 를 권장한다 |
 | `enroll --token-stdin` | 표준 입력으로 받은 등록 토큰을 이 서버에만 쓰는 토큰으로 바꿔 표준 출력에 낸다(설치 스크립트가 쓴다) |
 
 설정은 `agent.json` < 환경변수 `SWINV_<KEY>` < 명령 옵션 순으로 뒤의 것이 이긴다.
@@ -489,7 +496,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 - `server_url` 과 `json_dir`, `token` 과 `token_file` 은 하나만 쓴다. 같은 곳에 둘 다 적으면 설정 오류이고, 명령 옵션이나 환경변수로 하나를 정하면 설정 파일의 다른 쪽은 무시한다.
 - 토큰 파일에는 토큰 한 줄만 둔다.
-- `server_url` 은 https 만 허용한다(실험실 전용 `allow_insecure_http`). 사설 CA(`ca_file`)와 mTLS 를 지원하고, 호스트명 검증은 항상 켜져 있다.
+- `server_url` 은 https 만 허용한다(실험실 전용 `allow_insecure_http`). 사설 CA(`ca_file`)와 mTLS 를 지원하고, 호스트명 검증은 항상 켜져 있다. `ca_file` 에는 루트 CA 까지 넣는다. 중간 CA 나 서버 인증서만 넣으면 Windows 와 Python 3.12 이하에서 거부한다.
   ⚠️ Python 3.13 부터는 인증서를 엄격하게 검사해서 **basicConstraints·keyUsage 가 없는 사설 CA 를 거부**한다(3.9~3.12 는 통과). 올바른 확장을 넣어 CA 를 만든다.
 - `host_id` 는 `/etc/machine-id`(비었거나 없으면 `/var/lib/dbus/machine-id`)다. 둘 다 없으면 `systemd-machine-id-setup` 안내와 함께 실패한다(복제한 이미지나 컨테이너에서 생긴다).
 - **수집기 하나가 실패해도 나머지는 계속한다.** 실패는 `snapshot.errors[이름]` 에, 일부만 수집한 사유는 `snapshot.warnings[이름]` 에 적는다.
@@ -598,7 +605,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/hosts/{id}/snapshots?limit=` | 이 서버의 수집을 언제 어느 토큰·주소로 받았는지. 관리자 |
 | PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제(신청·승인 이력은 남는다). 관리자 |
 | GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정 |
-| GET | `/v1/events?host=&type=&since=&limit=&page=&page_size=&format=csv` | 변경 이력. 요청자 가능 |
+| GET | `/v1/events?host=&type=&since=&until=&sort=&direction=&page=&page_size=&format=csv` | 변경 이력(`until` 은 그 시각 전까지). 요청자 가능 |
 
 ### 소프트웨어
 
@@ -635,7 +642,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체) / 상세와 설치된 서버. 요청자는 지정된 서버를 `host` 로 골라야 한다 |
 | GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품 찾기 |
 | PUT, POST | `/v1/vulnerabilities/matches` , `/v1/vulnerabilities/matches/revert` | 제품의 영향 판정과 근거 저장 / 사람이 고친 판정을 지우고 자동 판정으로 되돌리기. 로그인한 관리자 |
-| GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태와 진행 중인 작업 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
+| GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업, 자동 동기화 간격 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
 
 ### 네트워크·컨테이너
 
@@ -676,7 +683,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   - `--token-days 90` 은 만료되거나 회수된 지 그만큼 지난 토큰의 행을 지운다. 감사 기록은 지우지 않는다.
 - **서버의 토큰 교체**: **API 토큰** 화면에서 그 서버의 수집 토큰을 회수하고, 대상 서버에서 설치 명령을 새 등록 토큰으로 다시 실행한다(Ansible 은 `-e swinv_force=true --limit 서버`). 회수한 동안의 스냅샷은 보관됐다가 다시 등록하면 전송된다.
 - **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
-- **업그레이드**: 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다. 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+- **업그레이드**: 서버를 먼저 올리고 에이전트는 그 뒤에 올린다. 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
 
 ### 예약 실행
 
@@ -782,7 +789,7 @@ make web-lint               # 화면 소스 검사
 | `make k8s-e2e` | k3s 노드에 설치해 클러스터·파드 수집과 권한 분리 |
 | `make windows-e2e` | Windows 에이전트를 Linux 용으로 빌드해 실제 서버와 등록·전송·진단 |
 
-GitHub Actions(`.github/workflows/check.yml`)는 푸시와 PR 마다 이 시험들과 함께 선언한 최소 버전, Python 3.9 의 에이전트, 실제 Windows Server 2022·2025 의 설치부터 제거까지를 돌린다.
+GitHub Actions(`.github/workflows/check.yml`)는 푸시와 PR 마다 이 시험들과 함께 선언한 최소 버전, 배포판에 기본으로 든 Python(3.9~3.13)마다의 Linux 에이전트, 실제 Windows Server 2022·2025 의 설치부터 제거까지를 돌린다.
 
 ### 외부 의존성 올리기
 
@@ -827,7 +834,7 @@ tests/          agent/ common/ server/ ui/ 와 층을 잇는 시험
 - 포트의 노출은 바인딩 주소만으로 본다. 방화벽·보안 그룹·NAT 은 반영되지 않는다. 포트를 연 프로세스는 root 가 있어야 알 수 있어 수집하지 않는다.
 - RHEL 7·8 에 기본으로 든 Python 3.6 에서는 Linux 에이전트가 돌지 않는다. 3.9 이상을 따로 설치해야 한다.
 - Ubuntu 에서 이름이 그대로인 커널 패키지만 갱신되면 재부팅이 필요한지 알 수 없다(Ubuntu 는 보통 갱신마다 이름의 번호를 올린다).
-- 호스트명까지 같은 복제본은 식별자가 겹쳐도 알아내지 못한다.
+- 호스트명까지 같거나 48시간보다 드물게 보고하는 복제본은 식별자가 겹쳐도 알아내지 못한다.
 - 상한을 늘 넘는 수집기는 비교할 온전한 회차가 없어 변경 이력이 남지 않는다.
 - 등록 토큰으로도 수집을 받게 하면(`SWINV_REQUIRE_SCOPED_INGEST=false`) 시간당 횟수는 세지 않고, 접속 주소마다 동시 3건만 막는다.
 

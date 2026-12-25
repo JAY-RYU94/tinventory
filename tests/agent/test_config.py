@@ -122,6 +122,7 @@ def test_usual_addresses_are_accepted(tmp_path, url):
 @pytest.mark.parametrize(("content", "problem"), [
     ("[1, 2]", "객체"), ('"text"', "객체"), ("{broken", "읽지 못했습니다"), ('{"sever_url": "https://a"}', "sever_url"),
     ('{"server_url": 5}', "server_url"), ('{"timeout": "soon"}', "숫자"), ('{"spool_max_items": 0}', "1 이상"),
+    ('{"timeout": 0}', "3600 이하"), ('{"timeout": NaN}', "3600 이하"), ('{"timeout": 30000}', "3600 이하"),      # 밀리초로 적은 값
 ])
 def test_config_file_mistakes_are_config_errors(tmp_path, content, problem):
     path = tmp_path / "agent.json"

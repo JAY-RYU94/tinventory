@@ -140,7 +140,7 @@ def host_batch_site(tmp_path):
         approved = client.post(f"/v1/software-request-batches/{seeded_batch.json()['id']}/actions",
             headers=admin_headers, json={
                 "action": "approve", "reason": "테스트용 승인",
-                "approval_until": "2026-12-23T12:00:00+09:00",
+                "approval_until": "2027-06-30T12:00:00+09:00",
                 "items": [{"request_id": approved_child["id"], "expected_revision": approved_child["revision"]}],
             })
         assert approved.status_code == 200, approved.text

@@ -11,7 +11,7 @@ from swinventory.server.impact import LIBRARY_ECOSYSTEMS, Product, ecosystem
 type Query = tuple[str, str, str]  # (생태계, 공지에 적힌 패키지 이름, 버전)
 type Package = tuple[str, str]     # 소스 패키지의 (이름, 버전)
 
-_LOWEST = "0"  # 어느 버전보다도 낮아 그 패키지의 공지가 모두 걸린다
+_LOWEST = "0~0"  # 어느 버전보다도 낮아 그 패키지의 공지가 모두 걸린다. 0 은 0-0.25.20130910svn 보다 낮지 않다
 _LONG_EPOCH = re.compile(r"[0-9]+([0-9]):(.+)")
 _SIGNED_KERNEL = re.compile(r"linux-signed(?P<flavour>-.+?)??(?:-(?:amd64|arm64|i386|armhf|ppc64el|s390x|riscv64))?")
 _BACKPORT = re.compile(r"(?P<version>.+)~bpo(?P<release>[0-9]+)\+.*")

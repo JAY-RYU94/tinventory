@@ -189,6 +189,15 @@ def test_ip_inventory_search_duplicates_and_csv(client):
     assert {"ip", "cidr", "interface", "mac", "hostname", "duplicate"} <= set(csvrows[0]) and len(csvrows) == 4
 
 
+@pytest.mark.parametrize("only_web01", [{"tag": "team:infra"}, {"host": "a"}])
+def test_a_conflict_with_a_host_outside_the_filter_is_still_marked(client, only_web01):
+    """dup01 은 목록에 없지만 web01 의 10.0.0.5 는 여전히 겹친 주소다."""
+    seed(client)
+    found = client.get("/v1/network/ips", params=only_web01, headers=RD).json()
+    assert {(r["hostname"], r["ip"], r["duplicate"]) for r in found} == {("web01", "10.0.0.5", True), ("web01", "2001:db8::5", False)}
+    assert [r["ip"] for r in client.get("/v1/network/ips", params={**only_web01, "conflicts": "true"}, headers=RD).json()] == ["10.0.0.5"]
+
+
 def test_same_ip_on_two_interfaces_of_one_host_is_not_a_conflict(client):
     """가상 IP·본딩·컨테이너 브리지로 한 호스트의 여러 인터페이스가 같은 IP 를 가질 수 있다. 충돌은 '다른 호스트'가 쓸 때만이다."""
     push(client, host_id="x", hostname="vip01", interfaces=[iface("eth0", "aa:00:00:00:00:10", ("10.0.0.9/24",)),

@@ -45,7 +45,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-pin-first .grid-value:first-child { z-index: 2; background: var(--panel); }
 .grid-pin-first .grid-column:first-child { z-index: 3; }
 .grid-column .icon { width: 13px; height: 13px; }
-.grid-column-label { display: inline-flex; align-items: center; gap: 5px; }
+.grid-column-label { display: inline-flex; vertical-align: middle; align-items: center; gap: 5px; }
 .grid-column button.sort {
   position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 23px;
   padding: 0; border: 0; background: transparent; color: inherit; font: inherit; white-space: nowrap; cursor: pointer;
@@ -56,6 +56,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
   position: absolute; inset-inline-start: 100%; width: var(--grid-cell-padding); overflow: hidden; font-size: 10px; text-align: center;
 }
 .sort:is(:hover, :focus-visible) .arrow:empty::before { content: "↕"; }
+.data-grid .version-value { max-width: 36ch; } /* 아주 긴 버전이 다른 열을 화면 밖으로 밀어내지 않게 한다 */
 .data-grid:not(.grid-fixed) time { white-space: nowrap; } /* 너비를 정해 둔 표에서는 날짜와 시각 사이에서 줄을 바꾼다 */
 .data-grid a:not(.badge) { text-decoration: none; }
 .data-grid a.record-link, .data-grid .grid-value:first-child > a:not(.badge) { color: var(--text); font-weight: 600; }
