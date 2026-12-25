@@ -1,4 +1,4 @@
-import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS } from "./labels";
+import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS, number } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
 import { canOpenScreen } from "./session";
 import { stamp, timeEl } from "./time";
@@ -77,7 +77,7 @@ const interfaceAddresses = (hostId, { name, addresses }) => {
   const shown = addresses.length > 4 ? addresses.slice(0, 3) : addresses;
   const rest = addresses.length - shown.length;
   return <>{shown.map((address) => <div key={address}>{address}</div>)}
-    {rest > 0 && link(`외 ${rest.toLocaleString("ko-KR")}개`, hashOf("#/network", { host: hostId, q: name }))}</>;
+    {rest > 0 && link(`외 ${number(rest)}개`, hashOf("#/network", { host: hostId, q: name }))}</>;
 };
 export const interfaceColumns = (hostId) => [
   { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
@@ -93,7 +93,7 @@ const EVENT_SUBJECTS = {
 const EVENT_CHANGES = {
   identity_conflict: (e) => `${e.old_value}, ${e.new_value} 이름으로 번갈아 보고함`,
   collector_disabled: () => "수집하지 않게 되어 이전 값을 지움",
-  events_omitted: (e) => `하루 한도를 넘어 ${Number(e.new_value).toLocaleString("ko-KR")}건 생략. 현재 상태는 맞음`,
+  events_omitted: (e) => `하루 한도를 넘어 ${number(Number(e.new_value))}건 생략. 현재 상태는 맞음`,
 };
 // 서버 하나의 화면에서는 withHost 를 끈다. serverSort 는 전체를 서버가 정렬하는 목록에서 쓴다.
 export function eventColumns(withHost = true) {

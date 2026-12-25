@@ -46,13 +46,13 @@ def _names(row: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def select(rows: Iterable[dict[str, Any]], *, active: bool = False, state: str | None = None, cluster: str | None = None, namespace: str | None = None,
-           host: str | None = None, runtime: str | None = None, image: str | None = None, q: str = "") -> list[dict[str, Any]]:
+           runtime: str | None = None, image: str | None = None, q: str = "") -> list[dict[str, Any]]:
     """조건에 맞는 컨테이너. active 는 종료된 것을 빼고, image 는 이미지 하나를 가리키는 이름이며, q 만 이름의 일부로 찾는다."""
     needle = q.strip().lower()
     return [r for r in rows
             if not (active and r["state"] == "exited") and (state is None or r["state"] == state)
             and (cluster is None or r["cluster_id"] == cluster) and (namespace is None or r["namespace"] == namespace)
-            and (host is None or r["host_id"] == host) and (runtime is None or r["runtime"] == runtime)
+            and (runtime is None or r["runtime"] == runtime)
             and (image is None or image in _names(r))
             and (not needle or needle in f"{r['name']} {r['image']} {r['pod']} {r['namespace']} {r['hostname']}".lower())]
 
