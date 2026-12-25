@@ -86,7 +86,7 @@ function BelowForm({ open }) {
     if (below) open(below);
   }}>
     <label htmlFor="below-version">이 버전 미만 호스트 보기</label>
-    <input type="text" id="below-version" name="below" placeholder="예: 3.0.11" size={14} maxLength={256} />
+    <input type="text" id="below-version" name="below" required placeholder="예: 3.0.11" size={14} maxLength={256} />
     <button type="submit">조회</button>
   </form>;
 }
