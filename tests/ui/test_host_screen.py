@@ -332,4 +332,5 @@ def test_an_interface_with_thousands_of_addresses_is_summed_up(tmp_path, make_pa
             settle(page)
             assert hash_query(page) == {"host": ["node"], "q": ["kube-ipvs0"]}
             expect(page.locator(".grid-toolbar-count")).to_have_text("9,994개")
+            expect(page.locator(".server-count")).to_have_text("네트워크 주소 9,994개")
         assert page.problems == []

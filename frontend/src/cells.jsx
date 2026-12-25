@@ -71,7 +71,7 @@ const interfaceAddresses = (hostId, { name, addresses }) => {
   const shown = addresses.length > 4 ? addresses.slice(0, 3) : addresses;
   const rest = addresses.length - shown.length;
   return <>{shown.map((address) => <div key={address}>{address}</div>)}
-    {rest > 0 && <a href={hashOf("#/network", { host: hostId, q: name })}>외 {rest.toLocaleString()}개 보기</a>}</>;
+    {rest > 0 && <a href={hashOf("#/network", { host: hostId, q: name })}>외 {rest.toLocaleString("ko-KR")}개 보기</a>}</>;
 };
 export const interfaceColumns = (hostId) => [
   { title: "인터페이스", mono: true, sort: (row) => row.name, render: (row) => interfaceName(row.name, row.internal) },
