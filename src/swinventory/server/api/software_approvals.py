@@ -1,6 +1,7 @@
 """승인 없이 설치된 소프트웨어와 곧 끝나는 승인을 서버 전체에서 모아 보는 조회 API."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Iterator
@@ -61,7 +62,8 @@ class Listing:
     def respond(self, found: Rows, columns: tuple[str, ...], filename: str, assets: AssetService | None = None) -> Response | dict[str, Any]:
         """assets 를 주면 서버 행에 자산 번호와 담당자를 붙인다."""
         if self.fmt == "csv":
-            return csv_response(_with_assets(assets, found.every()) if assets else found.every(), columns, filename)
+            with closing(found.every()) as rows:
+                return csv_response(_with_assets(assets, rows) if assets else rows, columns, filename)
         total, rows = found.page((self.page - 1) * self.page_size, self.page_size)
         if assets:
             annotate_hosts(assets, rows)
