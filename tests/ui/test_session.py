@@ -13,6 +13,7 @@ UNCONFIRMED = ("이 탭에서는 로그아웃했지만 서버의 로그인도 �
 UNCONFIRMED_TOKEN = "이 탭에서는 로그아웃했지만 토큰이 회수됐는지는 확인하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 확인하고 회수해야 합니다."
 ENDED = "토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요."
 NEW = "another-long-secret-42!"
+KEPT_TOKEN = "이 탭에서는 로그아웃했습니다. 접속에 쓴 토큰은 회수하지 않았습니다. 더 쓰지 않을 토큰이면 관리자에게 회수를 요청하세요."
 TOKEN_IN_TAB = "() => sessionStorage.getItem('swinv.token')"
 
 
@@ -96,7 +97,7 @@ def issued(site, personal) -> str:
 def test_an_issued_token_that_could_not_be_revoked_is_named_as_a_token(site, make_page, issued):
     page = make_page(token=issued)
     open_route(page, site.base, "#/hosts")
-    page.route("**/v1/auth/logout", lambda route: route.abort())
+    page.route("**/v1/auth/logout?revoke=true", lambda route: route.abort())
     page.once("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="로그아웃").click()
     expect(page.locator(".login > .error")).to_have_text(UNCONFIRMED_TOKEN)
@@ -119,10 +120,30 @@ def test_logging_out_with_an_issued_token_asks_first_because_it_revokes_the_toke
         call(site.base, "/v1/auth/me", issued)
 
 
-def test_a_shared_token_has_nothing_left_on_the_server(site, make_page):
+@pytest.mark.parametrize("kind", ["issued", "session"])
+def test_leaving_before_the_kind_of_login_is_known_ends_a_login_but_not_a_token(site, make_page, issued, kind):
+    """새로 고친 직후에는 무엇으로 접속했는지 아직 모른다. 묻지 않고 회수하면 같은 토큰을 쓰는 프로그램이 끊긴다."""
+    token = issued if kind == "issued" else sign_in(site.base, "hurried", "read")
+    page = make_page(token=token)
+    page.route("**/v1/auth/me", lambda route: None)
+    page.goto(fresh_url(site.base, "#/hosts"))
+    expect(page.get_by_text("불러오는 중…")).to_be_visible()
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.get_by_label("ID", exact=True)).to_be_visible()
+    if kind == "issued":
+        expect(page.locator(".login > .error")).to_have_text(KEPT_TOKEN)
+        assert call(site.base, "/v1/auth/me", token)["kind"] == "api"
+    else:
+        expect(page.locator(".login > .error")).to_have_count(0)
+        with pytest.raises(HTTPError, match="401"):
+            call(site.base, "/v1/auth/me", token)
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_shared_token_has_nothing_left_on_the_server(site, make_page, answered):
     page = make_page(token=ADM)
     open_route(page, site.base, "#/hosts")
-    page.route("**/v1/auth/logout", lambda route: route.abort())
+    page.route("**/v1/auth/logout", lambda route: route.continue_() if answered else route.abort())
     page.get_by_role("button", name="로그아웃").click()
     expect(page.locator(".login")).to_be_visible()
     expect(page.locator(".login > .error")).to_have_count(0)

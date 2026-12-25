@@ -168,7 +168,7 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 | 메서드 | 경로 | 권한·동작 |
 |---|---|---|
 | POST | `/v1/auth/login` | `{username,password,code?}` → `{id,access_token,token_type,expires_in,expires_at,role,pending}`. `code` 는 인증 앱이나 복구 코드. `pending` 은 먼저 끝내야 하는 일(`password_change_required`·`mfa_setup_required`) |
-| GET, POST | `/v1/auth/me` , `/v1/auth/logout` | 내 정보와 다중 인증 상태 / 지금 로그인 끝내기(발급한 API 토큰이면 그 토큰을 회수) |
+| GET, POST | `/v1/auth/me` , `/v1/auth/logout` | 내 정보와 다중 인증 상태 / 지금 로그인 끝내기(발급한 API 토큰은 `?revoke=true` 일 때만 회수. 응답의 `kept` 는 접속에 쓴 토큰이 그대로 남았다는 뜻) |
 | POST | `/v1/auth/password` | `{current_password,new_password}` → 이어서 쓸 새 로그인. 이전 로그인과 토큰은 무효 |
 | GET, DELETE | `/v1/auth/sessions` , `/v1/auth/sessions/{id}` | 로그인한 곳 목록 / 지금 것을 뺀 모두·하나 끝내기 |
 | POST | `/v1/auth/mfa/setup` , `/v1/auth/mfa/enable` , `/v1/auth/mfa/disable` | 다중 인증 준비(비밀번호 확인) / 켜기(복구 코드는 이때 한 번만) / 끄기 |

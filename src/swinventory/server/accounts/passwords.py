@@ -13,6 +13,8 @@ from anyio import to_thread
 from anyio.lowlevel import RunVar
 from fastapi import HTTPException
 
+from swinventory.server.errors import CodedError
+
 T = TypeVar("T")
 ITERATIONS = 600_000
 WORKERS = max(1, min(4, (os.process_cpu_count() or 2) // 2))  # 동시에 도는 계산. 나머지 코어는 다른 요청의 몫이다
@@ -32,7 +34,7 @@ async def compute(work: Callable[..., T], *args: object) -> T:
         _turns.set(turns)
     with anyio.move_on_after(QUEUE_SECONDS):  # 차례를 기다리는 동안에만 끊긴다. 시작한 일은 끝까지 간다
         return await to_thread.run_sync(work, *args, limiter=turns)
-    raise HTTPException(503, "비밀번호를 확인할 요청이 몰려 있습니다. 잠시 뒤 다시 시도하세요.", headers={"Retry-After": "5"})
+    raise CodedError(503, "busy", "비밀번호를 확인할 요청이 몰려 있습니다. 잠시 뒤 다시 시도하세요.", {"Retry-After": "5"})
 
 
 def password_hash(password: str) -> str:

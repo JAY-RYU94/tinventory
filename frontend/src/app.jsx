@@ -135,18 +135,21 @@ const LOGOUT_UNCONFIRMED = {
     + "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.",
   api: "이 탭에서는 로그아웃했지만 토큰이 회수됐는지는 확인하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 확인하고 회수해야 합니다.",
 };
+const TOKEN_KEPT = "이 탭에서는 로그아웃했습니다. 접속에 쓴 토큰은 회수하지 않았습니다. 더 쓰지 않을 토큰이면 관리자에게 회수를 요청하세요.";
 const LEAVE_WITH_TOKEN = "발급받은 API 토큰으로 접속했습니다. 로그아웃하면 이 토큰이 회수되어 다시 쓸 수 없고, 같은 토큰을 쓰는 다른 프로그램도 바로 끊깁니다. "
   + "토큰을 남기려면 취소한 뒤 이 탭을 닫으세요. 로그아웃할까요?";
 async function logout() {
   if (unsavedAsset.current?.isDirty() && !confirm("저장하지 않은 자산 변경 내용이 있습니다. 로그아웃할까요?")) return;
-  if (session.authKind === "api" && !confirm(LEAVE_WITH_TOKEN)) return;
+  const { authKind } = session; // 새로 고친 직후처럼 아직 읽지 못했으면 비어 있다. 그때는 회수할지 묻지 못했으므로 토큰은 남긴다
+  if (authKind === "api" && !confirm(LEAVE_WITH_TOKEN)) return;
   session.leaving = true;
   let notice;
   try {
-    await api("/v1/auth/logout", { method: "POST", signal: AbortSignal.timeout(5000) });
+    const { kept } = await api(`/v1/auth/logout${authKind === "api" ? "?revoke=true" : ""}`, { method: "POST", signal: AbortSignal.timeout(5000) });
+    if (kept && !authKind) notice = TOKEN_KEPT;
   } catch (err) {
     // 401 은 이미 끝난 로그인이고, 공용 토큰(legacy)은 로그아웃해도 서버에서 끝나는 것이 없다.
-    if (err.status !== 401 && session.authKind !== "legacy") notice = LOGOUT_UNCONFIRMED[session.authKind === "api" ? "api" : "session"];
+    if (err.status !== 401 && authKind !== "legacy") notice = LOGOUT_UNCONFIRMED[authKind === "api" ? "api" : "session"];
   }
   forgetDrafts();
   endSession(notice);

@@ -17,6 +17,7 @@ from tests.ui.site import call, sign_in
 
 TOKEN_IN_TAB = "() => sessionStorage.getItem('swinv.token')"
 WRONG = "wrong battery staple horse"
+BUSY = "비밀번호를 확인할 요청이 몰려 있습니다. 잠시 뒤 다시 시도하세요."
 
 
 @pytest.fixture(scope="module")
@@ -129,6 +130,9 @@ def test_a_lost_answer_to_the_new_password_says_which_one_to_use(relaxed, make_p
     page.get_by_label("현재 비밀번호").fill(TEMPORARY)
     page.get_by_label("새 비밀번호", exact=True).fill(PASSWORD)
     change = page.get_by_role("button", name="비밀번호 변경")
+    page.route("**/v1/auth/password", lambda route: route.fulfill(status=503, json={"detail": BUSY, "code": "busy"}), times=1)
+    change.click()
+    expect(problem(page)).to_have_text(BUSY)                                    # 계산할 차례가 오지 않은 것은 바뀌지 않았다
     change.click()
     expect(problem(page)).to_have_text("서버에 연결할 수 없습니다(잠시 후 다시 시도). 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.")
     page.unroute("**/v1/auth/password")

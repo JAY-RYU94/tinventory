@@ -2,7 +2,7 @@
 from typing import Literal
 
 from anyio import sleep
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -97,16 +97,19 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
         return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None, "pending": None, "mfa": None}
 
     @router.post("/auth/logout")
-    def logout(caller: Caller = Depends(access.entering), record: Recorder = Depends(access.audited)):
-        """지금 쓰는 로그인을 끝낸다. 발급한 API 토큰이면 그 토큰을 회수하고 감사 기록에 남긴다."""
-        if caller.principal:
-            ids = [caller.principal["id"]]
-            with accounts.repo.auth_lock():
-                if caller.kind == "api":
-                    accounts.tokens.revoke(record, ids=ids)
-                else:
-                    accounts.repo.revoke_tokens(accounts.at(), ids=ids)
-        return {"ok": True}
+    def logout(revoke: bool = Query(False, description="발급한 API 토큰으로 접속했으면 그 토큰을 회수한다"),
+               caller: Caller = Depends(access.entering), record: Recorder = Depends(access.audited)):
+        """지금 쓰는 로그인을 끝낸다. 발급한 API 토큰은 다른 프로그램도 쓸 수 있어 revoke 를 보낼 때만 회수하고 감사 기록에 남긴다.
+        kept 는 접속에 쓴 토큰이 그대로 남았다는 뜻이다."""
+        if not caller.principal or (caller.kind == "api" and not revoke):
+            return {"kept": True}
+        ids = [caller.principal["id"]]
+        with accounts.repo.auth_lock():
+            if caller.kind == "api":
+                accounts.tokens.revoke(record, ids=ids)
+            else:
+                accounts.repo.revoke_tokens(accounts.at(), ids=ids)
+        return {"kept": False}
 
     @router.post("/auth/password", dependencies=[Depends(access.changing_password)])
     async def password(body: Password, authorization: str | None = Header(None), origin: Origin = Depends(origin_of),

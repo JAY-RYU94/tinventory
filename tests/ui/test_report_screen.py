@@ -160,14 +160,34 @@ def test_a_failure_the_settings_can_mend_leads_to_them(site, make_page, scheme, 
     assert_usable(page)
 
 
-@pytest.mark.parametrize(("answer", "said"), [
-    ({"status": 429, "json": {"detail": "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."}}, "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."),
-    ({"status": 502, "body": "<html>Bad Gateway</html>"}, "서버에 연결할 수 없습니다(잠시 후 다시 시도)."),
-], ids=["busy", "proxy"])
-def test_a_failure_that_has_nothing_to_do_with_the_settings_does_not_send_people_there(site, make_page, answer, said):
-    alert = generate(make_page(ADM), site, **answer)
-    expect(alert).to_have_text(said)
+def test_a_failure_that_has_nothing_to_do_with_the_settings_does_not_send_people_there(site, make_page):
+    busy = "다른 리포트를 만드는 중입니다. 끝난 뒤 다시 시도하세요."
+    expect(generate(make_page(ADM), site, status=429, json={"detail": busy})).to_have_text(busy)
+
+
+def test_a_report_whose_answer_was_lost_is_looked_for_before_making_another(site, make_page):
+    """AI 의 답은 몇 분씩 걸려 앞의 프록시가 먼저 끊기도 한다. 서버는 리포트를 마저 만드는데, 실패했다고만 하면 같은 것을 또 만든다."""
+    def answer(route) -> None:
+        if route.request.method == "POST":
+            finish()
+            route.fulfill(status=504, body="<html>Gateway Time-out</html>")
+        else:
+            route.fulfill(json=reports)
+
+    page, reports = make_page(ADM, width=390, height=800), call(site.base, "/v1/reports")
+    finish = lambda: reports.insert(0, {**reports[0], "id": reports[0]["id"] + 1})
+    page.route("**/v1/reports", answer)
+    open_route(page, site.base, "#/reports")
+    rows, alert, before = page.locator("tbody tr"), page.locator("#app [role=alert]"), len(reports)
+    page.get_by_role("button", name="AI 리포트 생성").click()
+    expect(alert).to_contain_text("서버에 연결할 수 없습니다(잠시 후 다시 시도). 리포트는 아직 만드는 중이거나 이미 만들어졌을 수 있습니다. 다시 만들기 전에 생성 이력을 확인하세요.")
     expect(alert.get_by_role("link")).to_have_count(0)
+    expect(rows).to_have_count(before + 1)
+    page.problems.clear()                                                # 만들기가 실패했다는 브라우저의 기록
+    assert_usable(page)
+    finish()
+    alert.get_by_role("button", name="새로 고침").click()
+    expect(rows).to_have_count(before + 2)
 
 
 def test_trying_again_takes_the_last_failure_away(site, make_page):

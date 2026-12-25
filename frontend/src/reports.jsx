@@ -98,15 +98,20 @@ export function ReportMarkdown({ text }) {
   return <div className="md">{blocks.map((block, index) => <Fragment key={index}>{block}</Fragment>)}</div>;
 }
 
-export function ReportsList({ rows, columns, create }) {
+export function ReportsList({ initial, load, columns, create }) {
   const disabledReason = adminOnlyReason();
+  const [rows, setRows] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
+  const refresh = () => load().then(setRows, setFailure);
   async function generate() {
     setBusy(true);
     setFailure(null);
     try { await create(); }
-    catch (error) { setFailure(error); }
+    catch (error) {
+      setFailure(error);
+      if (error.unanswered) refresh(); // AI 의 답이 오래 걸려 앞의 프록시가 끊어도 서버는 리포트를 마저 만들어 저장한다
+    }
     finally { setBusy(false); }
   }
   const actions = <>
@@ -120,7 +125,10 @@ export function ReportsList({ rows, columns, create }) {
       보낸 내용은 리포트마다 남습니다. 조치할 항목이 없으면 AI 를 부르지 않습니다. 판정하지 못한 부분은 서버가 리포트 끝에 적습니다.</div>
     <AdminNote />
     {busy && <p className="muted" role="status">생성 중… 수십 초에서 몇 분까지 걸릴 수 있습니다.</p>}
-    {failure && <div className="error" role="alert">{errMsg(failure)}{failure.code === "ai_settings" && <> <a href="#/settings">AI 설정 열기</a></>}</div>}
+    {failure && <div className="error" role="alert">{errMsg(failure)}{failure.code === "ai_settings" && <> <a href="#/settings">AI 설정 열기</a></>}
+      {failure.unanswered && <> 리포트는 아직 만드는 중이거나 이미 만들어졌을 수 있습니다. 다시 만들기 전에 생성 이력을 확인하세요. <button
+        type="button" onClick={refresh}>새로 고침</button></>}
+    </div>}
     <SortableGrid frame={{ title: "생성 이력", icon: "reports", actions }} columns={columns} rows={rows}
       emptyMessage={`생성된 리포트가 없습니다.${disabledReason ? "" : " 위 버튼으로 첫 리포트를 만드세요."}`} />
   </div>;

@@ -9,7 +9,8 @@ import { Icon } from "./workspace";
 export async function viewReports(rest, _query, alive) {
   if (rest[0] === "facts") return reportFacts();
   if (rest[0]) return reportDetail(rest[0], alive);
-  const reports = await api("/v1/reports");
+  const load = () => api("/v1/reports");
+  const initial = await load();
   const columns = [
     { title: "생성 시각", desc: true, sort: (r) => stamp(r.created_at),
       render: (r) => <a href={`#/reports/${r.id}`} title={fmtFull(r.created_at)}>{fmtTime(r.created_at)}</a> },
@@ -17,7 +18,7 @@ export async function viewReports(rest, _query, alive) {
     { title: "토큰(입력/출력)", desc: true, sort: (r) => r.prompt_tokens,
       render: (r) => r.prompt_tokens == null ? "-" : `${number(r.prompt_tokens)} / ${r.completion_tokens == null ? "-" : number(r.completion_tokens)}` },
   ];
-  return <ReportsList rows={reports} columns={columns} create={async () => {
+  return <ReportsList initial={initial} load={load} columns={columns} create={async () => {
     const result = await api("/v1/reports", { method: "POST" });
     if (alive()) location.hash = `#/reports/${result.id}`;
   }} />;

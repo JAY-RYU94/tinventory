@@ -325,13 +325,16 @@ def test_change_is_rolled_back_when_the_record_cannot_be_written(app, client, re
 def test_logging_out_with_an_issued_token_is_recorded_as_its_revocation(client, world):
     issued = client.post("/v1/tokens", headers=world["admin"], json={"name": "backup", "role": "admin", "user_id": world["people"]["admin-b"]["id"]}).json()
     before = _entries(client)["total"]
-    assert client.post("/v1/auth/logout", headers=bearer(issued["access_token"])).status_code == 200
+    leave = lambda query="": client.post(f"/v1/auth/logout{query}", headers=bearer(issued["access_token"])).json()
+    assert leave() == {"kept": True} and _entries(client)["total"] == before, "다른 프로그램도 쓰는 토큰이라, 회수하라고 할 때만 회수한다"
+    assert leave("?revoke=true") == {"kept": False}
     page = _entries(client)
     entry = page["items"][0]
     assert page["total"] == before + 1
     assert (entry["action"], entry["target_id"], entry["actor_name"], entry["actor_kind"]) == ("token.revoke", issued["id"], "admin-b (backup)", "api")
     assert entry["detail"]["before"]["name"] == "backup"
-    client.post("/v1/auth/logout", headers=world["admin"])
+    assert client.post("/v1/auth/logout", headers=world["admin"]).json() == {"kept": False}
+    assert client.post("/v1/auth/logout?revoke=true", headers=bearer(STATIC["admin"])).json() == {"kept": True}
     assert _entries(client)["total"] == before + 1
 
 
