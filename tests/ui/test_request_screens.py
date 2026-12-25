@@ -152,9 +152,13 @@ def test_a_request_closed_by_removing_its_host_says_so(office, make_page):
     page = opened(office, make_page, "alice", f"#/sw-requests/{office.gone}")
     assert history_rows(page)[-1] == ["서버", "호스트 삭제로 종료", "검토 중 → 철회", "대상 서버가 삭제되었습니다."]
     expect(page.locator(".detail-list")).to_contain_text("app9.example (삭제됨)")
+    expect(page.locator(".detail-list")).not_to_contain_text("보안 영향")           # 어느 OS 였는지 모르므로 판정할 수 없다
     assert page.locator('#app a[href*="/hosts/app9"]').count() == 0        # 열 화면이 없다
     open_route(page, office.base, batch_route(office, office.gone))
     expect(page.locator(".batch-detail-context")).to_contain_text("app9.example (삭제됨)")
+    expect(page.locator("tbody .batch-item-impact")).to_have_text("-")
+    expect(page.get_by_text("요청한 소프트웨어의 보안 영향")).to_have_count(0)
+    expect(page.get_by_role("list", name="판정하지 못한 소프트웨어")).to_have_count(0)
     assert page.locator('#app a[href*="/hosts/app9"]').count() == 0
     open_route(page, office.base, "#/sw-requests?scope=all")
     expect(queue(page).filter(has_text="app9.example")).to_contain_text("삭제된 호스트")

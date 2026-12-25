@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { ApprovalActionDialog } from "./approval-request-dialog";
 import { hostLink, softwareLink } from "./cells";
 import { useFeedback } from "./form-controls";
@@ -10,9 +10,7 @@ import { api } from "./session";
 import { deadlineEl, timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
-import { ProductImpact, UnjudgedNotes } from "./vulnerability-status";
-
-const LISTED_CVES = 3; // 표 칸에 적는 CVE 수. 나머지는 취약점 목록에서 본다
+import { impactNote, ProductImpact, UnjudgedNotes } from "./vulnerability-status";
 
 // 섞여 있는 상태를 모두 적는다. 하나만 고르면 관리자가 처리할 신청이 다른 상태에 가려진다.
 export function batchStatusSummary(batch) {
@@ -21,9 +19,16 @@ export function batchStatusSummary(batch) {
   return batch.terminal_count === batch.item_count ? `처리 완료 · ${summary}` : summary;
 }
 
-// 서버가 급한 판정부터 준다.
-export const ImpactCounts = ({ counts }) => <span className="badges">{Object.entries(counts).filter(([, count]) => count).map(([status, count]) =>
-  <span className="nobreak" key={status}>{impactBadge(status)} {count}개</span>)}</span>;
+// 서버가 급한 판정부터 준다. shown 개를 넘는 판정은 묶어 적어, 표의 행이 판정 수만큼 길어지지 않는다.
+export function ImpactCounts({ counts, shown = Infinity }) {
+  const present = Object.entries(counts).filter(([, count]) => count);
+  const rest = present.slice(shown);
+  return <span className="badges">
+    {present.slice(0, shown).map(([status, count]) => <span className="nobreak" key={status}>{impactBadge(status)} {count}개</span>)}
+    {rest.length > 0 && <span className="nobreak muted" title={rest.map(([status, count]) => `${impactLabel(status)} ${count}개`).join(", ")}>
+      외 {rest.reduce((sum, [, count]) => sum + count, 0)}개</span>}
+  </span>;
+}
 
 const danger = (action) => action === "reject" || action === "revoke_approval";
 const permitted = (item, action) => item.allowed_actions.includes(action);
@@ -87,15 +92,21 @@ function useDecisions(initial, path, admins, onDecided) {
   </> };
 }
 
-function CveLinks({ item, scope }) {
-  if (!item.impact_cves.length) return "-";
-  return <span className="batch-cve-list">
-    {item.impact_cves.slice(0, LISTED_CVES).map((cve) => <span className="batch-cve-item" key={cve.cve_id}>
-      {cve.is_kev && <span className="batch-kev">KEV</span>}
+// 다른 화면의 판정과 같은 도우미로 그리도록 이름을 맞춘다. 삭제한 호스트는 어느 OS 였는지 모르므로 판정을 보이지 않는다.
+const withImpact = ({ security_impact: { status, cve_count, unassessed_reason }, ...item }) => (
+  { ...item, impact_status: status, impact_cve_count: cve_count, unassessed_reason });
+
+// 걸린 취약점을 급한 것부터 shown 개까지. 서버도 앞부분만 보내므로 나머지는 수를 적지 않고 목록으로 잇는다.
+function CveLinks({ item, hostId, shown }) {
+  const scope = installationScope(hostId, item);
+  return <span className="cve-links">
+    {item.impact_cves.slice(0, shown).map((cve, index) => <Fragment key={cve.cve_id}>
+      {index > 0 && " · "}
       <a href={hashOf(`#/cves/${enc(cve.cve_id)}`, { return: location.hash, impact: cve.impact_status, ...scope }, PRODUCT_SCOPE)}>{cve.cve_id}</a>
-      <span className="batch-cve-impact"> · {impactLabel(cve.impact_status)}</span>
-    </span>)}
-    {item.impact_cves.length > LISTED_CVES && <a href={hashOf("#/cves", { impact: "all", ...scope }, PRODUCT_SCOPE)}>모두 보기</a>}
+      {cve.impact_status !== item.impact_status && `(${impactLabel(cve.impact_status)})`}
+      {cve.is_kev && <span className="is-urgent"> KEV</span>}
+    </Fragment>)}
+    {item.impact_cves.length > shown && <> · <a className="nobreak" href={hashOf("#/cves", { impact: "all", ...scope }, PRODUCT_SCOPE)}>모두 보기</a></>}
   </span>;
 }
 
@@ -104,10 +115,7 @@ export function BatchDetail({ initial, path, admins, back }) {
   const { subject: batch, heading, open, overlay } = useDecisions(initial, path, admins,
     (ids) => setSelected((previous) => previous.filter((id) => !ids.includes(id))));
   const { host } = batch;
-  const hostId = host.deleted ? "" : batch.host_id;
-  const items = batch.items.map(({ security_impact: { status, cve_count, unassessed_reason }, ...item }) => ({
-    ...item, impact_status: status, impact_cve_count: cve_count, unassessed_reason,
-  }));
+  const items = batch.items.map(withImpact);
   const selectable = items.filter((item) => item.allowed_actions.length);
   const chosen = selectable.filter((item) => selected.includes(item.id));
   const title = (item) => item.product_name || item.name;
@@ -137,8 +145,10 @@ export function BatchDetail({ initial, path, admins, back }) {
       {approvalLabel(row.approval_status)}
       {row.current_approval_until && <span className="batch-item-sub">{timeEl(row.current_approval_until)}까지</span>}
     </> },
-    { title: "보안 영향", cls: "batch-item-impact", render: (row) => <ProductImpact hostId={hostId} row={row} /> },
-    { title: "CVE", cls: "batch-item-cves", render: (row) => <CveLinks item={row} scope={installationScope(hostId, row)} /> },
+    { title: "보안 영향", cls: "batch-item-impact", render: (row) => host.deleted ? "-" : <>
+      <ProductImpact hostId={host.host_id} row={row} />
+      {row.impact_cves.length > 0 && <span className="batch-item-sub"><CveLinks item={row} hostId={host.host_id} shown={1} /></span>}
+    </> },
     { title: "담당 / 기한", cls: "batch-item-assignment", render: (row) => <>
       {row.assignee_name || "미배정"}<span className="batch-item-sub">{deadlineEl(row.due_at)}</span>
     </> },
@@ -181,8 +191,10 @@ export function BatchDetail({ initial, path, admins, back }) {
       </div>
     </div>
     <section className="batch-detail-reasons"><h2>처음 제출한 요청 사유</h2><p>{batch.purpose || "기록 없음"}</p></section>
-    <div className="batch-security-summary">요청한 소프트웨어의 보안 영향: <ImpactCounts counts={batch.security_impact_counts} /></div>
-    <UnjudgedNotes rows={items} />
+    {!host.deleted && <>
+      <div className="batch-security-summary">요청한 소프트웨어의 보안 영향: <ImpactCounts counts={batch.security_impact_counts} /></div>
+      <UnjudgedNotes rows={items} />
+    </>}
     <SortableGrid frame={{ title: "소프트웨어별 요청 상태", icon: "sw-requests" }} columns={columns} rows={items}
       beforeRows={() => selectionTools} options={{ fixed: true, wrapClass: "batch-item-grid", rowKey: (row) => row.id,
         tableClass: visibleActions(items).length ? "batch-item-table batch-item-table-with-actions" : "batch-item-table",
@@ -222,7 +234,9 @@ const historyColumns = [
 ];
 
 export function RequestDetail({ initial, path, admins, back }) {
-  const { subject: item, heading, open, overlay } = useDecisions(initial, path, admins);
+  const { subject, heading, open, overlay } = useDecisions(initial, path, admins);
+  const item = withImpact(subject);
+  const [host] = item.hosts;
   return <div className="grid-stack">
     <div className="page-heading"><div><h1 ref={heading} tabIndex={-1}>{item.request_no}</h1>
       <p className="muted">{item.product_name || item.name} · {item.version || "버전 미기록"}</p></div>
@@ -239,11 +253,13 @@ export function RequestDetail({ initial, path, admins, back }) {
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
         <dt>제품</dt><dd>{softwareLink(item.product_name || item.name, item)} · {item.source}{item.arch && ` · ${item.arch}`}</dd>
         <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
-        <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <span key={host.host_id}>{hostLink(host)}</span>)}</dd>
+        <dt>대상 호스트</dt><dd>{hostLink(host)}</dd>
+        {!host.deleted && <><dt>보안 영향</dt><dd><ProductImpact hostId={host.host_id} row={item} /> <CveLinks item={item} hostId={host.host_id} shown={3} />
+          <div className="cell-note">{impactNote(item)}</div></dd></>}
         <dt>요청 사유</dt><dd>{item.purpose}</dd>
         <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {deadlineEl(item.due_at)}</dd>
         <dt>승인 유효 기한</dt><dd>{timeEl(item.approval_until)}</dd>
-        <dt>최근 판정 사유</dt><dd>{item.decision_reason || "-"}</dd>
+        <dt>최근 처리 사유</dt><dd>{item.decision_reason || "-"}</dd>
         <dt>생성 / 갱신</dt><dd>{timeEl(item.created_at)} · {timeEl(item.updated_at)}</dd>
       </dl></section>
       <SortableGrid frame={{ title: "승인 기록", icon: "sw-requests" }} columns={approvalColumns} rows={item.approvals}

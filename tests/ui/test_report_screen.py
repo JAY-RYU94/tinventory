@@ -107,6 +107,16 @@ def test_a_failure_that_has_nothing_to_do_with_the_settings_does_not_send_people
     expect(alert.get_by_role("link")).to_have_count(0)
 
 
+def test_trying_again_takes_the_last_failure_away(site, make_page):
+    page, held = make_page(ADM), []
+    alert = generate(page, site, status=502, json={"detail": CUT_OFF, "code": SETTINGS})
+    page.route("**/v1/reports", lambda route: held.append(route))
+    page.get_by_role("button", name="AI 리포트 생성").click()
+    expect(page.get_by_text("생성 중…")).to_be_visible()
+    expect(alert).to_have_count(0)
+    held[0].abort()
+
+
 def test_the_screen_says_what_leaves_the_server(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/reports")
