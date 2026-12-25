@@ -238,11 +238,11 @@ class WinPorts(PortCollector):
         return (run_checked(self._runner, TCP_LISTEN_CMD, timeout=120.0).stdout,
                 run_checked(self._runner, UDP_ENDPOINT_CMD, timeout=120.0).stdout)
 
-    def _parse(self, raw: Any) -> list[ListeningPort]:
+    def _parse(self, raw: Any) -> list[ListeningPort] | Partial[list[ListeningPort]]:
         found = {ListeningPort("tcp", int(r["LocalPort"]), str(r["LocalAddress"]).split("%", 1)[0]) for r in _ps_json_list(raw[0])}
         found |= {ListeningPort("udp", int(r["LocalPort"]), str(r["LocalAddress"]).split("%", 1)[0])
                   for r in _ps_json_list(raw[1]) if int(r["LocalPort"]) < WIN_EPHEMERAL_START}  # 동적 포트는 클라이언트 소켓
-        return sorted(found, key=lambda p: (p.proto, p.port, p.bind))
+        return self._listed(found)
 
 
 class WinHardware(HardwareCollector):

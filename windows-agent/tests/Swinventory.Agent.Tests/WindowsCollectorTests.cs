@@ -401,6 +401,23 @@ public class WindowsCollectorTests
     }
 
     [Fact]
+    public void Ports_are_cut_one_past_what_the_server_takes()
+    {
+        var addresses = Enumerable.Range(1024, 10_001).SelectMany(port => new[] { new ProbeEndpoint("127.0.0.1", port), new ProbeEndpoint("127.0.0.2", port) }).ToList();
+        (CollectorResult Result, SnapshotBuilder Builder) Collect(int count)
+        {
+            var p = new FakeProbe();
+            p.Tcp.AddRange(addresses.Take(count));
+            return Run(new WinPorts(p));
+        }
+        var (full, all) = Collect(20_001);
+        Assert.Equal((null, 20_001), (full.Warning, all.Ports.Count));
+        var (cut, sent) = Collect(20_002);
+        Assert.Equal("열린 포트 20002개 가운데 20001개만 보냄", cut.Warning);
+        Assert.Equal(all.Ports, sent.Ports);
+    }
+
+    [Fact]
     public void Ipv4_mapped_addresses_are_normalized_to_ipv4()
     {
         var p = new FakeProbe();

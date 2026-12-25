@@ -175,6 +175,7 @@ mutate "수집: 프로그램의 종류를 알리지 않음" $COLLECTORS '"applic
 mutate "수집: 핫픽스의 종류를 알리지 않음" $COLLECTORS '"", "", "os", "unknown"' '"", "", "", "unknown"'
 mutate "수집: 터널의 8바이트 주소를 MAC 으로 보냄" $COLLECTORS 'bytes is { Length: 6 }' 'bytes is not null'
 mutate "수집: SystemComponent 를 프로그램으로 셈" $COLLECTORS 'if (Values.Str(values, "SystemComponent") is "1" || Values.Str(values, "ParentKeyName") is not "") continue;' ''
+mutate "수집: 연 포트를 모두 보냄" $COLLECTORS '.Take(Most)' '.Take(int.MaxValue)'
 mutate "수집: UDP 임시 포트를 넣음" $COLLECTORS 'raw.Udp.Where(e => e.Port < ephemeralStart)' 'raw.Udp.Where(e => e.Port < ephemeralStart || e.Port >= 0)'
 mutate "수집: 루프백 장치를 넣음" $COLLECTORS 'if (pi.InterfaceType == "Loopback") continue;' ''
 mutate "수집: 링크 로컬 주소를 넣음" $COLLECTORS '!IPAddress.IsLoopback(a.Ip) && !NetUtil.IsLinkLocal(a.Ip)' '!IPAddress.IsLoopback(a.Ip)'

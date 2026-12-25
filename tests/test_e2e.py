@@ -12,9 +12,11 @@ from fastapi.testclient import TestClient
 from swinventory.agent.cli import main
 from swinventory.agent.collectors import project_dependencies
 from swinventory.agent.collectors.lockfiles import Lockfile, parse_lockfile
+from swinventory.agent.collectors.network import PortCollector
 from swinventory.agent.transport.base import to_json
 from swinventory.agent.transport.http import HttpClient, HttpResponse
 from swinventory.agent.transport.spool import SqliteSpool
+from swinventory.common.models import ListeningPort
 from swinventory.server import sender_limits
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -61,16 +63,22 @@ def test_a_hostile_lockfile_costs_only_its_own_entries(tmp_path):
     assert SqliteSpool(spool).count() == SqliteSpool(spool).rejected_count() == 0
 
 
-def test_no_lockfile_makes_a_snapshot_the_server_refuses():
-    """서버는 본문의 크기와 쉼표·여는 괄호의 수로 스냅샷 전체를 거절한다. 어느 글자로 채운 이름을 상한까지 실어도 그 안이어야 한다."""
-    accepted, most = "", project_dependencies._MAX_PACKAGES
+def test_no_user_makes_a_snapshot_the_server_refuses():
+    """서버는 본문의 크기와 쉼표·여는 괄호의 수로 스냅샷 전체를 거절한다. 일반 사용자가 정하는 값(잠금 파일의 이름과 버전, 여는 포트)을
+    어느 글자로 상한까지 실어도 그 안이어야 한다."""
+    def cost(item):
+        text = f"{to_json(item.to_dict())}, ".encode()
+        return len(text), sender_limits.values_in(text)
+
+    port = cost(ListeningPort("tcp", 65535, "2001:0db8:1111:2222:3333:4444:5555:6666"))
+    accepted = ""
     for letter in map(chr, range(0x21, 0x7f)):
         lockfile = {"lockfileVersion": 3, "packages": {f"node_modules/{letter * 256}": {"version": "1" * 128}}}
         for package in parse_lockfile(Lockfile("package-lock.json", json.dumps(lockfile)))[0]:
             accepted += letter
-            item = f"{to_json(package.to_dict())}, ".encode()
-            assert len(item) * most < 0.9 * ApiSettings().max_body_bytes, letter  # 나머지는 다른 수집기의 몫이다
-            assert sender_limits.values_in(item) * most < 0.9 * sender_limits.MOST_VALUES, letter
+            size, values = (of_package * project_dependencies._MAX_PACKAGES + of_port * PortCollector.MOST for of_package, of_port in zip(cost(package), port))
+            assert size < 0.9 * ApiSettings().max_body_bytes, letter  # 나머지는 다른 수집기의 몫이다
+            assert values < 0.9 * sender_limits.MOST_VALUES, letter
     assert {*"@/:.-_", *string.ascii_letters, *string.digits} <= set(accepted)
 
 
