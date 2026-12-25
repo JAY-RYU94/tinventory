@@ -426,7 +426,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                 raise HTTPException(404, "요청 권한이 있는 사용자를 찾을 수 없습니다.")
             previous = repo.get_software_request_scope(user_id)
             if expected is not None and previous != expected and set(previous) != set(host_ids):    # 이미 같으면 답만 잃고 다시 보낸 것이다
-                raise HTTPException(409, "저장하지 않았습니다. 그사이 다른 관리자가 이 사용자의 호스트 범위를 바꿨습니다. 창을 다시 열어 지금 범위를 확인하고 저장하세요.")
+                raise HTTPException(409, "저장하지 않았습니다. 그사이 다른 관리자가 이 사용자의 호스트 범위를 바꿨습니다. 지금 범위를 확인하고 다시 저장하세요.")
             repo.replace_software_request_scope(user_id, host_ids, actor["user_id"], normalize_ts(clock()))
             record("request_scope.update", "user", user_id, before={"host_ids": sorted(previous)}, after={"host_ids": sorted(host_ids)})
         return {"user_id": user_id, "host_ids": sorted(host_ids)}

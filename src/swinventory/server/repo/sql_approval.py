@@ -194,7 +194,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             c.execute(delete(t).where(t.c.user_id == user_id))
             if host_ids:
                 c.execute(insert(t), [dict(user_id=user_id, host_id=h, granted_by=actor_id, granted_at=at) for h in host_ids])
-            if old != sorted(host_ids):
+            if set(old) != set(host_ids):  # DB 의 정렬은 파이썬과 다를 수 있다
                 c.execute(insert(events).values(user_id=user_id, actor_id=actor_id,
                     old_host_ids=json.dumps(old), new_host_ids=json.dumps(sorted(host_ids)), occurred_at=at))
 

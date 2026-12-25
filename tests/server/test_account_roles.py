@@ -99,6 +99,16 @@ def test_hosts_cannot_be_assigned_to_someone_who_just_stopped_being_a_requester(
     assert late.status_code == 404 and repo.get_software_request_scope(asker) == []
 
 
+def test_saving_the_same_scope_again_is_not_a_change(client, people, service):
+    """대소문자가 섞인 호스트 ID 는 DB 마다 다른 순서로 읽힌다(PostgreSQL 의 en_US 에서는 a1, B2, c3)."""
+    for host_id in ("a1", "B2", "c3"):
+        service.ingest(make_snapshot(host_id=host_id, hostname=f"{host_id}.example"))
+    path, admin = f"/v1/software-request-scopes/{people['asker']}", session(client, "admin-a")
+    for _ in range(2):
+        assert client.put(path, headers=admin, json={"host_ids": ["a1", "B2", "c3"]}).status_code == 200
+    assert len(client.get(f"{path}/history", headers=admin).json()) == 1
+
+
 def test_emptied_scope_is_audited_with_the_role_change(client, people, pending_request):
     assert change(client, people["asker"], role="read").status_code == 200
     scope, role = client.get("/v1/audit", headers=ADMIN).json()["items"][:2]

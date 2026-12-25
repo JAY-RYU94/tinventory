@@ -108,10 +108,11 @@ export const ResetMfaDialog = ({ user, ...dialog }) => <ActionFormDialog title={
 const MOST_IN_SCOPE = 1000; // 서버가 한 번에 받는 수
 const SHOWN = 200;
 
-export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialog }) {
-  const [selected, setSelected] = useState(() => new Set(initialIds));
+export function ScopeDialog({ user, hosts, initial, load, submit, ...dialog }) {
+  const [saved, setSaved] = useState(initial);
+  const [selected, setSelected] = useState(() => new Set(initial.host_ids));
   const [search, setSearch] = useState("");
-  const assigned = new Set(initialIds);
+  const assigned = new Set(saved.host_ids);
   const found = findHosts(hosts, search).sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
   const columns = [
     { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
@@ -119,8 +120,25 @@ export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialo
     { title: "이전 범위", render: (row) => `${number(row.old_host_ids.length)}대` },
     { title: "새 범위", render: (row) => `${number(row.new_host_ids.length)}대` },
   ];
+  // 다른 관리자가 그사이 바꿨으면 그 범위에 여기서 넣고 뺀 것만 다시 적용한다. 고른 것을 그대로 두면 다음 저장이 그 변경을 되돌린다.
+  async function catchUp() {
+    const latest = await load();
+    const next = new Set(latest.host_ids);
+    for (const id of selected) if (!assigned.has(id)) next.add(id);
+    for (const id of assigned) if (!selected.has(id)) next.delete(id);
+    setSaved(latest);
+    setSelected(next);
+  }
+  async function save() {
+    try { await submit([...selected], saved.host_ids); }
+    catch (failure) {
+      if (failure.status !== 409) throw failure;
+      await catchUp();
+      throw new Error("저장하지 않았습니다. 그사이 다른 관리자가 바꾼 범위에 여기서 넣고 뺀 호스트를 합쳤습니다. 확인하고 다시 저장하세요.");
+    }
+  }
   return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} label="범위 저장" {...dialog} canSubmit={selected.size <= MOST_IN_SCOPE}
-    submit={() => submit([...selected])}>
+    submit={save}>
     <div className="full">
       <p className="hint">요청 가능한 호스트를 지정합니다. 업무용 앱은 지정된 호스트에서 승인 요청할 수 있습니다.</p>
       <input type="search" aria-label="호스트 범위 검색" placeholder="호스트명·호스트 ID·자산번호·IP 검색"
@@ -141,7 +159,7 @@ export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialo
         </label>)}
       </div>
       <details className="scope-history"><summary>권한 변경 이력 보기</summary>
-        <SortableGrid frame={{ title: "범위 변경 이력", icon: "events" }} columns={columns} rows={history}
+        <SortableGrid frame={{ title: "범위 변경 이력", icon: "events" }} columns={columns} rows={saved.history}
           emptyMessage="범위 변경 이력이 없습니다." />
       </details>
     </div>

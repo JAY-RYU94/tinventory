@@ -367,33 +367,61 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     assert page.problems == []
 
 
+def scope_choice(page, host_id: str):
+    return dialog(page).get_by_role("checkbox", name=re.compile(rf"\({re.escape(host_id)}\)$"))
+
+
 def test_a_scope_window_left_open_does_not_undo_another_admins_change(site, make_page):
+    """저장이 거절되면 여기서 넣고 뺀 것만 지금 범위에 합친다. 창을 다시 열게 하면 고르던 것을 모두 잃는다."""
     other = sign_in(site.base, "quicker-admin", "admin")
-    requester = call(site.base, "/v1/users", method="POST", body={"username": "shared-scope", "password": TEMPORARY, "role": "request"})
-    path = f"/v1/software-request-scopes/{requester['id']}"
-    removed, wanted = [host["host_id"] for host in call(site.base, "/v1/hosts")][:2]
-    call(site.base, path, other, "PUT", {"host_ids": [removed]})
+    sign_in(site.base, "shared-scope", "request")
+    path = f"/v1/software-request-scopes/{user_of(site.base, 'shared-scope')['id']}"
+    removed, kept, dropped, wanted = (host["host_id"] for host in call(site.base, "/v1/hosts")[:4])
+
+    def quicker_admin_gives(*host_ids: str) -> None:
+        call(site.base, path, other, "PUT", {"host_ids": list(host_ids)})
+
+    quicker_admin_gives(removed, kept, dropped)
     page = make_page(token=sign_in(site.base, "slower-admin", "admin"))
     open_route(page, site.base, "#/users?q=shared-scope")
+    row_of(page, "shared-scope").get_by_role("button", name="요청 호스트 범위").click()
+    save = dialog(page).get_by_role("button", name="범위 저장")
+    scope_choice(page, wanted).check()
+    scope_choice(page, dropped).uncheck()
+    quicker_admin_gives(kept, dropped)
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(
+        "저장하지 않았습니다. 그사이 다른 관리자가 바꾼 범위에 여기서 넣고 뺀 호스트를 합쳤습니다. 확인하고 다시 저장하세요.")
+    assert [scope_choice(page, host_id).is_checked() for host_id in (removed, kept, dropped, wanted)] == [False, True, False, True]
+    assert call(site.base, path, other)["host_ids"] == sorted([kept, dropped])
+    dialog(page).get_by_text("권한 변경 이력 보기").click()
+    expect(dialog(page).locator("tbody tr")).to_have_count(2)               # 누가 바꿨는지 여기서 본다
 
-    def add_wanted() -> None:
-        dialog(page).get_by_label("호스트 범위 검색").fill(wanted)
-        dialog(page).get_by_role("checkbox").check()
-        dialog(page).get_by_role("button", name="범위 저장").click()
-
-    scope = row_of(page, "shared-scope").get_by_role("button", name="요청 호스트 범위")
-    scope.click()
-    expect(dialog(page)).to_contain_text("선택 1대")
-    call(site.base, path, other, "PUT", {"host_ids": []})
-    add_wanted()
-    expect(dialog(page).get_by_role("alert")).to_contain_text("그사이 다른 관리자가")
-    assert call(site.base, path, other)["host_ids"] == []
-    dialog(page).get_by_role("button", name="취소").click()
-    scope.click()
-    expect(dialog(page)).to_contain_text("선택 0대")
-    add_wanted()
+    quicker_admin_gives(removed, kept, dropped)
+    save.click()
+    expect(scope_choice(page, removed)).to_be_checked()
+    save.click()
     expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
-    assert call(site.base, path, other)["host_ids"] == [wanted]
+    assert call(site.base, path, other)["host_ids"] == sorted([removed, kept, wanted])
+
+
+def test_a_scope_whose_answer_was_lost_is_not_called_someone_elses_change(site, make_page):
+    manager = sign_in(site.base, "unlucky-admin", "admin")
+    sign_in(site.base, "lost-scope", "request")
+    path = f"/v1/software-request-scopes/{user_of(site.base, 'lost-scope')['id']}"
+    host_id = call(site.base, "/v1/hosts")[0]["host_id"]
+    page = make_page(token=manager)
+    open_route(page, site.base, "#/users?q=lost-scope")
+    row_of(page, "lost-scope").get_by_role("button", name="요청 호스트 범위").click()
+    save = dialog(page).get_by_role("button", name="범위 저장")
+    scope_choice(page, host_id).check()
+    page.route("**" + path, lambda route: (route.fetch(), route.abort()), times=1)
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
+    save.click()
+    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    assert call(site.base, path, manager)["host_ids"] == [host_id]
+    assert len(call(site.base, path + "/history", manager)) == 1
 
 
 def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
