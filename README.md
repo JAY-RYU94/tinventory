@@ -75,6 +75,7 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 
 - **복제한 서버**: 서버는 Linux `/etc/machine-id`, Windows `MachineGuid` 로 구분한다. 템플릿을 복제한 뒤 이 값을 새로 만들고 나서 설치한다. 에이전트까지 든 템플릿은 만들지 않는다.
 - **무결성**: 명령은 설치 스크립트와 에이전트의 SHA-256 을 각각 확인한다. 서버의 배포 파일이 바뀌면 명령을 새로 만든다. 해시도 같은 서버가 알려 주는 값이므로, 배포 서버를 따로 검증해야 하면 아래 Ansible 의 서명된 목록이나 Windows 의 `-SignerThumbprint`(Authenticode 서명자 지문)를 쓴다.
+- **클라이언트 인증서를 요구하는 서버**에서는 이 명령이 파일을 내려받지 못한다. 설치 스크립트와 에이전트 파일을 대상 서버로 옮겨 `--pyz`(Windows 는 `-ExePath`)로 설치하면서 `--client-cert`·`--client-key`(`-ClientCert`·`-ClientKey`)를 준다.
 - **내려받기는 무인증**이다. 정해진 파일만 내보내고 비밀은 들어 있지 않다. 나머지 정보는 모두 토큰이 필요하다.
 - **대상 서버**: Linux 는 Python 3.9 이상과 root 권한(설치할 때만), 권장 iproute2. curl·wget 이 없어도 된다. Windows 는 관리자 PowerShell 5.1 이상(.NET 설치 불필요).
 - **서버에 담긴 파일**: Docker 이미지가 `swinventory-agent.pyz`·`install.sh`·`install.ps1` 과 Windows exe 를 담는다(`SWINV_AGENT_DIR`, 기본 `/opt/swinventory/agents`). exe 빌드에는 몇 분이 걸리며 `WITH_WINDOWS=0 docker compose up -d --build` 로 건너뛸 수 있다. 개발에서는 `make agents` 가 `dist/agents` 를 만든다.
@@ -91,7 +92,7 @@ sh install.sh --help                                    # 모든 옵션
 - **순서**: 받은 파일 확인 → 토큰 교환 → 파일 교체 → 타이머 등록 → 첫 수집 확인. 토큰 교환까지 실패하면 이미 설치된 에이전트와 설정은 바뀌지 않는다.
 - **권한**: 수집은 로그인할 수 없는 전용 계정(`swinventory`, `--user` 로 변경)이 한다. 토큰과 설정은 `0640 root:swinventory`, 스풀은 `0600` 이다. systemd 는 capability 를 비우고 쓰기를 `/var/lib/swinventory` 로 제한한다. 이미 있는 계정은 홈·셸·기본 그룹이 전용 계정의 조건과 같을 때만 쓴다.
 - **주기**: 기본은 1시간마다(`hourly`)이고 `--interval` 로 바꾼다. systemd 의 `OnCalendar` 표기다(예: `*:0/30`, `*-*-* 02:00:00`).
-- **컨테이너 수집**은 `crictl` 이나 `docker` 가 있으면 켜지고 root 로 도는 조회 헬퍼가 함께 설치된다. 끄려면 `--no-containers` 를 준다. 다시 설치해도 꺼진 채로 있고 `--containers` 로 다시 켠다.
+- **컨테이너 수집**은 `crictl` 이나 `docker` 가 있으면 켜지고 root 로 도는 조회 헬퍼가 함께 설치된다. 끄려면 `--no-containers` 를 준다. 다시 설치해도 꺼진 채로 있고 `--containers` 로 다시 켠다. 켜 둔 것은 런타임이 멈춰 있을 때 다시 설치해도 그대로다.
 - systemd 가 없으면(또는 `--no-systemd` 를 주면) 정기 수집을 등록하지 않고 cron 에 넣을 명령을 알려 준다. 컨테이너를 수집하는 서버이면 root 로 15분마다 실행할 조회 명령도 함께 알려 준다. `--no-systemd` 는 기억하지 않으므로 다시 설치할 때도 준다.
 
 | 종료 코드 | 뜻 |
