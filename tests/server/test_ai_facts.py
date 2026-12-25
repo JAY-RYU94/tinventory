@@ -592,7 +592,9 @@ def test_what_could_not_be_judged_follows_the_text_of_the_ai(client, judged, llm
     ("```markdown\n## 요약\n```\n위와 같습니다.", "## 요약\n위와 같습니다."),
     ("```markdown\n## 요약\n```sh\nreboot", "## 요약\n```sh\nreboot\n```"),
     ("```markdown\n```", None),
-], ids=["닫지 않음", "언어를 적은 줄은 닫지 않는다", "물결표", "닫음", "긴 울타리", "답 전체를 감쌈", "감싼 안의 코드", "감싼 뒤의 글", "감쌌는데 안쪽을 닫지 않음", "빈 껍데기"])
+    ("````markdown\n```", "````markdown\n```\n````"),
+], ids=["닫지 않음", "언어를 적은 줄은 닫지 않는다", "물결표", "닫음", "긴 울타리", "답 전체를 감쌈", "감싼 안의 코드", "감싼 뒤의 글", "감쌌는데 안쪽을 닫지 않음", "빈 껍데기",
+        "닫지 않은 빈 껍데기"])
 def test_code_the_ai_leaves_open_does_not_cover_what_the_server_adds(client, judged, llm, written, kept):
     """모델은 코드 블록을 닫지 않거나 답 전체를 ```markdown 으로 감싸기도 한다. 그대로 이으면 판정하지 못한 부분까지 코드가 된다."""
     llm.text = written
