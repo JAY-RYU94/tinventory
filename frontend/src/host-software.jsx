@@ -8,7 +8,7 @@ import { enc, hashOf } from "./navigation";
 import { isAdminSession, session } from "./session";
 import { fmtTime, remaining, timeEl } from "./time";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
-import { PRODUCT_SCOPE } from "./vulnerabilities";
+import { installationScope, PRODUCT_SCOPE } from "./vulnerabilities";
 import { impactNote, UnjudgedNotes } from "./vulnerability-status";
 
 const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
@@ -59,8 +59,7 @@ function softwareColumns(hostId, onPreapproved) {
       render: (row) => {
         if (!row.impact_cve_count) return <span title={impactNote(row)}>{impactBadge(row.impact_status)}</span>;
         const count = `연결된 CVE ${row.impact_cve_count}건`;
-        const href = hashOf("#/cves", { impact: row.impact_status, host: hostId, product_source: row.source, product_name: row.name,
-          product_arch: row.arch, product_version: row.version }, PRODUCT_SCOPE);
+        const href = hashOf("#/cves", { impact: row.impact_status, ...installationScope(hostId, row) }, PRODUCT_SCOPE);
         return impactBadge(row.impact_status, { href, title: count, "aria-label": `${impactLabel(row.impact_status)}, ${count}` });
       } },
   ];

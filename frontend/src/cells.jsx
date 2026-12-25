@@ -4,7 +4,8 @@ import { session } from "./session";
 import { stamp, timeEl } from "./time";
 
 export const link = (text, hash, cls) => <a href={hash} className={cls}>{text}</a>;
-export const hostLink = (row, cls) => link(row.hostname || row.host_id, `#/hosts/${enc(row.host_id)}`, cls);
+export const hostLink = (row, cls, params = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
+  : link(row.hostname || row.host_id, hashOf(`#/hosts/${enc(row.host_id)}`, params), cls));
 export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));

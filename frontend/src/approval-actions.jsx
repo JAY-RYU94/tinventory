@@ -44,11 +44,7 @@ export function openHostRequest(hostId, hostname, assetNo, items, opener, onClea
       if (!opener.isConnected || items.some((row) => !requestableSoftware(row))) {
         throw new Error("설치 상태가 바뀌었습니다. 호스트의 소프트웨어 목록을 새로고침한 뒤 다시 선택하세요.");
       }
-      try {
-        return await api("/v1/software-request-batches", { method: "POST", body: JSON.stringify({ host_id: hostId, ...payload }) });
-      } catch (err) {
-        throw new Error(err.status === 403 ? err.message : errMsg(err));
-      }
+      return api("/v1/software-request-batches", { method: "POST", body: JSON.stringify({ host_id: hostId, ...payload }) });
     }}
     onAccepted={(result) => {
       if (result.batches) onClear();
