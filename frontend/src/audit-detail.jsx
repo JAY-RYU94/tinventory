@@ -2,7 +2,8 @@ import { AUDIT_FIELD, auditFieldLabel, impactLabel, kindLabel, productLabel, req
 import { epochIso, fmtTime } from "./time";
 import { expandCell } from "./ui-table";
 
-const LINES = 2, ITEMS = 3, CHARS = 60; // 표 칸에 보이는 양. 나머지는 행을 펼쳐 본다
+const LINES = 2, ITEMS = 3; // 표 칸에 보이는 양. 나머지는 행을 펼쳐 본다
+const ROOM = 310; // 칸이 가장 좁을 때(components.css 의 .audit-change) 한 줄에서 항목의 이름과 값이 쓰는 너비(px)
 const NONE = "없음";
 const ORDER = Object.keys(AUDIT_FIELD);
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
@@ -24,24 +25,22 @@ function text(value) {
   if (typeof value === "object") return PARTS.map((part) => value[part]).filter(Boolean).join(" ") || JSON.stringify(value);
   return TIMESTAMP.test(value) ? fmtTime(value) : String(value);
 }
-const short = (value) => value.length > CHARS ? `${value.slice(0, CHARS)}…` : value;
 
-// groups: [앞에 붙일 말, 값들]. cut 은 표 칸(brief)에 다 담지 못했다는 뜻이다
-function listed(groups) {
-  const brief = groups.map(([word, values]) => word + values.slice(0, ITEMS).map(short).join(", ") + (values.length > ITEMS ? ` 외 ${values.length - ITEMS}개` : ""));
-  return { brief: brief.join(" · ") || NONE, full: groups.flatMap(([word, values]) => values.map((value) => word + value)).join("\n") || NONE,
-    cut: groups.some(([, values]) => values.length > ITEMS || values.some((value) => value.length > CHARS)) };
-}
+// 값마다 표 칸에 적을 한 줄(line)과 펼친 행에 적을 글자(full)를 만든다. 목록이 길면 한 줄에는 개수(counted)만 적는다.
+const single = (value) => ({ line: value, full: value });
+const listed = (groups) => ({ // groups: [앞에 붙일 말, 값들]
+  line: groups.map(([word, values]) => word + (values.length > ITEMS ? `${values.length}개` : values.join(", "))).join(" · ") || NONE,
+  full: groups.flatMap(([word, values]) => values.map((value) => word + value)).join("\n") || NONE,
+  counted: groups.some(([, values]) => values.length > ITEMS),
+});
+const missingFrom = (others, values) => { const seen = new Set(others); return values.filter((value) => !seen.has(value)); };
 
 function described(before, after, format) {
-  if (![before, after].some(Array.isArray)) {
-    const values = [before, after].filter((value) => value !== undefined).map(format);
-    return { brief: values.map(short).join(" → "), full: values.join(" → "), cut: values.some((value) => value.length > CHARS) };
-  }
+  if (![before, after].some(Array.isArray)) return single([before, after].filter((value) => value !== undefined).map(format).join(" → "));
   const [old, now] = [before, after].map((value) => value === undefined ? undefined : [value ?? []].flat().map(text));
   if (!old || !now) return listed([["", old || now]]);
-  const groups = [["추가 ", now.filter((item) => !old.includes(item))], ["제외 ", old.filter((item) => !now.includes(item))]].filter(([, values]) => values.length);
-  return groups.length ? listed(groups) : { brief: "순서만 바뀜", full: "순서만 바뀜" };
+  const groups = [["추가 ", missingFrom(old, now)], ["제외 ", missingFrom(now, old)]].filter(([, values]) => values.length);
+  return groups.length ? listed(groups) : single("순서만 바뀜");
 }
 
 const empty = (value) => value == null || value === "" || Array.isArray(value) && !value.length;
@@ -58,14 +57,21 @@ function changesOf({ action, target_type: target, detail: { before, after } }) {
   });
 }
 
+// 글꼴은 컴퓨터마다 달라 글자 수로는 한 줄에 들어가는지 알 수 없다. 표에서는 숫자의 폭이 모두 같다(tabular-nums).
+const pen = document.createElement("canvas").getContext("2d");
+function fits({ label, line, counted }) {
+  pen.font = `13px ${window.getComputedStyle(document.body).fontFamily}`;
+  return !counted && pen.measureText((label + line).replace(/\d/g, "0")).width <= ROOM;
+}
+
 const Lines = ({ changes, part }) => <dl className="audit-changes">
   {changes.map((change) => <div key={change.field}><dt>{change.label}</dt><dd>{change[part]}</dd></div>)}
 </dl>;
 
 const unfold = expandCell(() => "모두 보기");
 export function changeCell(entry, state) {
-  const changes = changesOf(entry);
-  return <div className="audit-summary"><Lines changes={changes.slice(0, LINES)} part="brief" />
-    {(changes.length > LINES || changes.some((change) => change.cut)) && unfold(entry, state)}</div>;
+  const changes = changesOf(entry), shown = changes.slice(0, LINES);
+  return <div className="audit-summary"><Lines changes={shown} part="line" />
+    {(changes.length > shown.length || !shown.every(fits)) && unfold(entry, state)}</div>;
 }
 export const allChanges = (entry) => <Lines changes={changesOf(entry)} part="full" />;

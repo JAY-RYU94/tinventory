@@ -56,7 +56,7 @@ def change_password(page, current: str = TEMPORARY, new: str = PASSWORD) -> None
 
 def test_a_first_login_asks_only_for_a_new_password_and_then_goes_on(relaxed, make_page):
     relaxed.invite("newcomer")
-    page = make_page(token=None, width=390)
+    page = make_page(token=None)
     page.goto(relaxed.base + "/#/kernels")
     held = []
     page.route("**/v1/auth/me", lambda route: route.continue_() if held else held.append(route))
