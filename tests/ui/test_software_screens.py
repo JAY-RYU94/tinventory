@@ -162,6 +162,8 @@ def test_comparing_versions_waits_for_the_source(software, make_page):
     choose_grid_option(page, "출처 필터", "rpm")
     expect(page.locator("tbody tr")).to_have_count(2)
     assert hash_query(page) == {"source": ["rpm"]}
+    page.get_by_role("button", name="조회", exact=True).click()                 # 빈칸으로 누르면 적을 칸을 가리킨다
+    expect(below).to_be_focused()
     below.fill("3.2.2")
     below.press("Enter")
     # 1: 을 적지 않아도 이미 3.2.2 인 서버는 나오지 않는다
