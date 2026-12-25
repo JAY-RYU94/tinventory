@@ -182,6 +182,15 @@ def test_asset_revision_rejects_a_stale_full_form_update(client):
     assert latest["asset"] == current.json()
 
 
+def test_a_save_sent_again_after_its_answer_was_lost_is_not_someone_elses_change(client):
+    """서버가 다듬어 저장하는 값(도메인의 대소문자와 끝의 점, IPv6 를 적은 모양)이 있어도 같은 것을 다시 보낸 것이다."""
+    created = add(client, asset_no="REV-1").json()
+    body = {"asset_no": "REV-1", "kind": "physical", "domain": "Corp.Example.com.", "ip": "2001:DB8:0::5", "expected_revision": created["revision"]}
+    saved, again = (client.put(f"/v1/assets/{created['id']}", headers=AD, json=body) for _ in range(2))
+    assert (saved.status_code, again.status_code) == (200, 200), again.text
+    assert (again.json()["domain"], again.json()["ip"]) == ("corp.example.com", "2001:db8::5")
+
+
 def test_registered_asset_card_scope_matches_its_summary_count(client):
     seed_hosts(client)
     add(client, asset_no="REG-1", serial="SN-ESX01")

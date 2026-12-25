@@ -260,7 +260,8 @@ def test_a_save_whose_answer_was_lost_is_finished_by_another_try(fleet, make_pag
     page = make_page()
     asset_id = fleet.call("/v1/assets", "POST", {"asset_no": "P-lost-answer", "kind": "physical"})["id"]
     open_route(page, fleet.base, f"#/assets/{asset_id}/edit")
-    page.get_by_label("비고").fill(NOTE)
+    for label, value in (("비고", NOTE), ("도메인", "Corp.Example.com."), ("관리 IP", "2001:DB8:0::5")):    # 서버가 다듬어 저장한다
+        page.get_by_label(label).fill(value)
     page.route(f"**/v1/assets/{asset_id}", lambda route: (route.fetch(), route.abort()), times=1)
     save = page.get_by_role("button", name="저장", exact=True)
     save.click()
