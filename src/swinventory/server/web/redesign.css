@@ -219,6 +219,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .login .token-login { border-top: 1px solid var(--line); }
 .login .token-login summary { margin-bottom: 0; }
 .login form > button { margin-top: 5px; }
+.login > .link { margin-top: 14px; }
 @media (min-width: 901px) and (max-width: 1150px) {
   :root { --lte-sidebar-width: 192px; }
 }

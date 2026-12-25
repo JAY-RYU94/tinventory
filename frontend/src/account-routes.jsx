@@ -1,19 +1,14 @@
 import { IssueTokenDialog, RevokeTokenDialog, ScopeDialog, UserDialog } from "./account-dialogs";
-import { AccountGrid, PersonalAccount } from "./account-settings";
+import { AccountGrid } from "./account-settings";
 import { roleLabel } from "./labels";
+import { loadMyAccount, MyAccount } from "./my-account";
 import { enc, replaceQuery } from "./navigation";
 import { formDrafts } from "./screen-state";
-import { ADMIN_ONLY, api, endSession, errMsg, isAdmin, isAdminSession } from "./session";
+import { ADMIN_ONLY, api, errMsg, isAdmin, isAdminSession } from "./session";
 import { timeEl } from "./time";
 import { closeDialog, showDialog } from "./workspace";
 
-export async function viewMyAccount() {
-  const me = await api("/v1/auth/me");
-  return <PersonalAccount account={me} changePassword={async (data) => {
-    await api("/v1/auth/password", { method: "POST", body: JSON.stringify(data) });
-    endSession("비밀번호를 변경했습니다. 새 비밀번호로 로그인하세요.");
-  }} />;
-}
+export const viewMyAccount = async () => <MyAccount initial={await loadMyAccount()} />;
 
 export async function viewUsers(_, q, alive) {
   if (!isAdmin()) return <div><h1>사용자 관리</h1><div className="panel">{ADMIN_ONLY}</div></div>;

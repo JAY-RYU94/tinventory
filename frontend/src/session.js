@@ -1,15 +1,17 @@
-import { ApiError, createApiClient, NET_DOWN } from "./api-client";
+import { ApiError, createApiClient, send } from "./api-client";
 import { reloadScreen } from "./navigation";
 
 const TOKEN_KEY = "swinv.token";
-const signedOut = { token: "", role: "", authKind: "", userId: null };
+// pending 은 로그인했지만 먼저 끝내야 하는 일의 이름이다. 끝낼 때까지 서버는 그 일의 요청만 받는다.
+const PENDING = ["password_change_required", "mfa_setup_required"];
+const signedOut = { token: "", role: "", authKind: "", userId: null, username: "", pending: null };
 
-// role(admin·request·read)·authKind·userId 는 서버에 물어 채우기 전까지 비어 있다.
+// role(admin·request·read)·authKind·userId·username 은 서버에 물어 채우기 전까지 비어 있다.
 export const session = { ...signedOut, token: sessionStorage.getItem(TOKEN_KEY) || "" };
 
-// 권한 부족(403)과 '관리자 전용 컨트롤을 끈 이유'는 이 문구 하나로 통일한다.
+// 권한 부족(403)과 '관리자 전용 컨트롤을 끈 이유'는 이 문구 하나로 통일한다. code 가 붙은 403 은 권한이 아닌 다른 이유라 서버의 문구를 보인다.
 export const ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다";
-export const errMsg = (err, prefix) => (err.status === 403 ? ADMIN_ONLY : prefix ? `${prefix}: ${err.message}` : err.message);
+export const errMsg = (err, prefix) => (err.status === 403 && !err.code ? ADMIN_ONLY : prefix ? `${prefix}: ${err.message}` : err.message);
 
 export const isAdmin = () => session.role === "admin";
 export const adminOnlyReason = () => (isAdmin() ? undefined : ADMIN_ONLY); // 꺼진 컨트롤의 title 로 쓴다
@@ -25,16 +27,25 @@ export function endSession(message) {
   showLogin(message);
 }
 
-export const { api, download } = createApiClient({ getToken: () => session.token, onUnauthorized: endSession });
+function onRefused({ status, code }) {
+  if (status === 401) endSession("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요.");
+  else if (PENDING.includes(code) && session.pending !== code) {
+    session.pending = code;
+    reloadScreen();
+  }
+}
+export const { api, download } = createApiClient({ getToken: () => session.token, onRefused });
 
-// 지금 토큰의 역할과 로그인 종류를 읽는다. 쓸 수 없는 토큰이면 로그인 화면으로 보내고 false 를 돌려준다.
+const identityOf = (me) => ({ authKind: me.kind, userId: me.user_id, username: me.username, pending: me.pending });
+
+// 지금 토큰의 주인과 먼저 끝낼 일을 읽는다. 쓸 수 없는 토큰이면 로그인 화면으로 보내고 false 를 돌려준다.
 export async function loadIdentity() {
   const { token } = session;
   try {
     const [{ role }, me] = await Promise.all([api("/v1/whoami"), api("/v1/auth/me")]);
     if (session.token !== token) return false; // 기다리는 동안 로그아웃했거나 다른 계정으로 로그인했다
     // 한꺼번에 넣는다. 역할만 먼저 넣으면 그 사이에 옮긴 화면이 개인 로그인인 줄 모른다.
-    Object.assign(session, { role, authKind: me.kind, userId: me.user_id });
+    Object.assign(session, { role, ...identityOf(me) });
   } catch (err) {
     if (err.status === 401) return false; // api 가 이미 세션을 끝냈다
     if (err.status === 403) { endSession("이 토큰으로는 조회할 수 없습니다(수집 전용)."); return false; }
@@ -53,30 +64,34 @@ function startSession(identity) {
 async function identify(token) {
   // 헤더 값에는 ASCII 만 넣을 수 있다 — 한글 등이 섞이면 fetch 가 TypeError 를 던져 '서버 연결 실패'로 오해하게 된다. 서버에 보내기 전에 잘못된 토큰으로 판정한다.
   if (!/^[\x20-\x7e]+$/.test(token)) throw new ApiError(401, "invalid token");
-  const read = async (path) => {
-    const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) throw new ApiError(res.status, res.statusText);
-    return res.json();
-  };
-  const { role } = await read("/v1/whoami");
-  const me = await read("/v1/auth/me");
-  return { token, role, authKind: me.kind, userId: me.user_id };
+  const { role } = await send("/v1/whoami", { token });
+  return { token, role, ...identityOf(await send("/v1/auth/me", { token })) };
 }
 
 export async function signInWithToken(token) {
   try {
     startSession(await identify(token));
   } catch (err) {
-    Object.assign(session, signedOut);
-    throw new Error(err.status === 401 ? "토큰이 올바르지 않습니다."
-      : err.status === 403 ? "이 토큰으로는 조회할 수 없습니다(수집 전용)." : NET_DOWN);
+    if (err.status === 401) throw new ApiError(401, "토큰이 올바르지 않습니다.");
+    if (err.status === 403) throw new ApiError(403, "이 토큰으로는 조회할 수 없습니다(수집 전용).");
+    throw err;
   }
 }
 
-export async function signInWithAccount(username, password) {
-  const res = await fetch("/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }) }).catch(() => { throw new Error(NET_DOWN); });
-  const result = await res.json().catch(() => { throw new Error(NET_DOWN); });
-  if (!res.ok) throw new Error(typeof result.detail === "string" ? result.detail : "로그인에 실패했습니다.");
-  startSession({ token: result.access_token });
+// credentials: { username, password, code }. 다중 인증을 켠 사람이 code 없이 보내면 code 가 'mfa_required' 인 ApiError 를 던진다.
+export async function signInWithAccount(credentials) {
+  const login = await send("/v1/auth/login", { method: "POST", body: JSON.stringify(credentials) });
+  startSession({ token: login.access_token, pending: login.pending });
+}
+
+// 비밀번호를 바꾸면 쓰던 로그인도 끝나고, 이어서 쓸 새 로그인이 온다.
+export async function changePassword(passwords) {
+  const login = await api("/v1/auth/password", { method: "POST", body: JSON.stringify(passwords) });
+  Object.assign(session, { token: login.access_token, pending: login.pending });
+  sessionStorage.setItem(TOKEN_KEY, session.token);
+}
+
+// 먼저 끝낼 일이 생기거나 없어졌을 수 있을 때 서버에 다시 묻고, 그에 맞는 화면을 그린다.
+export async function resumeSession() {
+  if (await loadIdentity()) reloadScreen();
 }

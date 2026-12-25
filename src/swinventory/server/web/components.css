@@ -187,8 +187,13 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .token-login { margin-top: 20px; }
 .token-login > summary { padding: 10px 0; cursor: pointer; }
 .token-login form { margin-top: 10px; }
-.personal-form { margin-top: 14px; }
-.section-hint { margin-bottom: 14px; }
+.my-account > .panel { margin-bottom: 16px; }
+.my-account .form, .my-account .hint + button { margin-top: 12px; }
+.mfa-step > p, .mfa-step > .check { margin: 12px 0; }
+.mfa-step .check { display: flex; align-items: baseline; gap: 8px; }
+.qr-code { display: block; width: min(100%, 228px); }
+.recovery-codes { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 4px 16px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--toolbar-bg); list-style: none; }
+.recovery-codes li { white-space: nowrap; }
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .row-actions button, .button-link { white-space: nowrap; }
 .button-link { display: inline-flex; min-height: 34px; align-items: center; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); text-decoration: none; }

@@ -1,18 +1,39 @@
 """로그인과 로그아웃: 역할과 로그인 종류를 읽는 동안, 서버에 연결할 수 없을 때."""
 from __future__ import annotations
 
+from urllib.error import HTTPError
+
 import pytest
 from tests.ui.browser import expect, fresh_url, log_in, open_route, settle
 from tests.ui.site import ADM, PASSWORD, call, sign_in
 
-NOT_REVOKED = ("이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, "
-               "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 비밀번호를 바꾸세요.")
+NOT_ENDED = ("이 탭에서는 로그아웃했지만 서버의 로그인은 끝내지 못했습니다. 만료될 때까지 남아 있으니, "
+             "바로 끝내려면 서버에 다시 연결됐을 때 로그인해 내 계정의 '로그인한 곳'에서 끝내세요.")
+NOT_REVOKED = "이 탭에서는 로그아웃했지만 토큰은 회수하지 못했습니다. 더 쓰지 않을 토큰이면 관리자가 API 토큰 화면에서 회수해야 합니다."
 TOKEN_IN_TAB = "() => sessionStorage.getItem('swinv.token')"
 
 
 @pytest.fixture(scope="module")
 def personal(site) -> str:
     return sign_in(site.base, "session-admin", "admin")
+
+
+def test_logging_in_opens_the_wanted_screen_and_logging_out_ends_it_on_the_server(site, make_page):
+    sign_in(site.base, "commuter", "read")
+    page = make_page(token=None, width=390)
+    page.goto(site.base + "/#/kernels")
+    expect(page.get_by_label("ID", exact=True)).to_be_focused()
+    expect(page.get_by_label("비밀번호", exact=True)).to_have_attribute("autocomplete", "current-password")
+    log_in(page, "commuter", PASSWORD)
+    expect(page.get_by_role("heading", name="커널 버전", exact=True)).to_be_visible()
+    expect(page.locator("#role")).to_have_text("조회 전용")
+    token = page.evaluate(TOKEN_IN_TAB)
+    assert call(site.base, "/v1/auth/me", token)["username"] == "commuter"
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.get_by_label("ID", exact=True)).to_be_visible()
+    assert page.evaluate(TOKEN_IN_TAB) is None
+    with pytest.raises(HTTPError, match="401"):
+        call(site.base, "/v1/auth/me", token)
 
 
 @pytest.mark.parametrize("fail, wait", [
@@ -25,9 +46,28 @@ def test_logging_out_always_clears_the_tab_and_says_what_is_left_on_the_server(s
     open_route(page, site.base, "#/hosts")
     page.route("**/v1/auth/logout", fail)
     page.get_by_role("button", name="로그아웃").click()
-    expect(page.locator(".login > .error")).to_have_text(NOT_REVOKED, timeout=wait)
+    expect(page.locator(".login > .error")).to_have_text(NOT_ENDED, timeout=wait)
     assert page.evaluate(TOKEN_IN_TAB) is None
     expect(page.get_by_role("navigation", name="주 메뉴")).to_be_hidden()
+
+
+def test_logging_out_before_the_login_could_be_read_still_says_what_is_left(site, make_page, personal):
+    page = make_page(token=personal)
+    page.route("**/v1/**", lambda route: route.abort())
+    page.goto(fresh_url(site.base, "#/hosts"))
+    expect(page.get_by_role("button", name="다시 시도")).to_be_visible()
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.locator(".login > .error")).to_have_text(NOT_ENDED)
+
+
+def test_an_issued_token_that_could_not_be_revoked_is_named_as_a_token(site, make_page, personal):
+    owner = call(site.base, "/v1/auth/me", personal)["user_id"]
+    issued = call(site.base, "/v1/tokens", personal, "POST", {"name": "logout-check", "role": "read", "user_id": owner, "expires_hours": 1})
+    page = make_page(token=issued["access_token"])
+    open_route(page, site.base, "#/hosts")
+    page.route("**/v1/auth/logout", lambda route: route.abort())
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.locator(".login > .error")).to_have_text(NOT_REVOKED)
 
 
 def test_a_shared_token_has_nothing_left_on_the_server(site, make_page):

@@ -46,67 +46,8 @@ class ScreenBoundary extends Component {
   render() { return this.state.broken ? <ScreenError message={SCREEN_BROKEN} retry={this.props.retry} /> : this.props.children; }
 }
 
-function Brand() {
+export function Brand() {
   return <span className="brand-mark"><Icon name="brand" /></span>;
-}
-
-function Login({ message, onAccount, onToken }) {
-  const [account, setAccount] = useState({ busy: false, error: "" });
-  const [token, setToken] = useState({ busy: false, error: message || "" });
-  const userInput = useRef(null);
-  useLayoutEffect(() => userInput.current.focus(), []);
-
-  async function submitAccount(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    setAccount({ busy: true, error: "" });
-    try {
-      await onAccount(String(data.get("username")).trim(), String(data.get("password")));
-    } catch (error) {
-      form.elements.password.value = "";
-      setAccount({ busy: false, error: error.message });
-    }
-  }
-
-  async function submitToken(event) {
-    event.preventDefault();
-    const input = event.currentTarget.elements.token;
-    const candidate = input.value.trim();
-    if (!candidate) return;
-    setToken({ busy: true, error: "" });
-    try {
-      await onToken(candidate);
-    } catch (error) {
-      input.value = "";
-      setToken({ busy: false, error: error.message });
-    }
-  }
-
-  return (
-    <div className="login panel">
-      <div className="brand-lockup"><Brand /><strong className="brand">SWInventory</strong></div>
-      <h1>로그인</h1>
-      {token.error ? <div className="error" role="alert">{token.error}</div>
-        : <p className="muted">관리자에게 발급받은 계정으로 로그인하세요.</p>}
-      <form onSubmit={submitAccount}>
-        <label htmlFor="login-id">ID</label>
-        <input id="login-id" name="username" autoComplete="username" required maxLength={64} ref={userInput} />
-        <label htmlFor="login-password">비밀번호</label>
-        <input id="login-password" name="password" type="password" autoComplete="current-password" required maxLength={128} />
-        <button className="primary" type="submit" disabled={account.busy}>로그인</button>
-        {account.error && <div className="error" role="alert">{account.error}</div>}
-      </form>
-      <details className="token-login">
-        <summary>JWT·기존 토큰으로 로그인</summary>
-        <form onSubmit={submitToken}>
-          <label htmlFor="login-token" className="muted">토큰</label>
-          <input id="login-token" name="token" type="password" placeholder="조회 토큰 또는 관리자 토큰" autoComplete="off" required />
-          <button type="submit" disabled={token.busy}>토큰으로 접속</button>
-        </form>
-      </details>
-    </div>
-  );
 }
 
 function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dialog }) {
@@ -216,7 +157,6 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
       </header>
       <div className="app-main">
         <main id="app" className="app-content" tabIndex={-1} ref={main}>
-          {view.login && <Login key={view.login.id} {...view.login} />}
           {view.loading && <div className="muted" role="status">불러오는 중…</div>}
           {view.error && <ScreenError message={view.error} retry={retry} />}
           {view.element && <ScreenBoundary retry={retry}>{view.element}{dialog}</ScreenBoundary>}
