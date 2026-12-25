@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select,
                         union, union_all)
 
+from swinventory.common.versioning import version_key
 from swinventory.server.impact import (CONFIRMED, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, WINDOWS_SOURCE,
                                        WITHOUT_FINDING, Unassessed, ecosystem)
 from swinventory.server.repo import schema as S
@@ -172,6 +173,16 @@ class Impacts:
     def names(self) -> set[_Name]:
         """범위 안에 설치된 제품의 이름."""
         return {variant[:2] for variant in self._variants}
+
+    def versions(self, products: Collection[_Product]) -> dict[_Product, list[dict[str, Any]]]:
+        """제품마다 설치된 버전과 그 서버 수. 새 버전부터다."""
+        found: dict[_Product, list[dict[str, Any]]] = {product: [] for product in products}
+        for stmt in self._installed("source", "name", "arch", "version", names={product[:2] for product in products}):
+            installed = stmt.subquery().c
+            for *product, version, hosts in self._conn.execute(select(*installed, func.count()).group_by(*installed)):
+                if tuple(product) in found:
+                    found[tuple(product)].append({"version": version, "host_count": hosts})
+        return {product: sorted(rows, key=lambda row: version_key(row["version"]), reverse=True) for product, rows in found.items()}
 
     def _servers(self, names: Iterable[_Name] | None = None) -> dict[_Variant, int]:
         """제품 버전마다 설치된 서버의 집합. 집합을 정수의 비트로 나타내 서버 수천 대의 합집합을 취약점 수만 건마다 구해도 빠르다."""

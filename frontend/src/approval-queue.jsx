@@ -7,7 +7,7 @@ import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg } from "./session";
 import { deadlineEl } from "./time";
-import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortableGrid, SortSelect } from "./ui-table";
+import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
 
 const base = "#/sw-requests";
@@ -30,26 +30,6 @@ function getQueue(filters) {
   if (filters.scope === "assigned") params.set("assigned_to_me", "true");
   if (filters.sort) params.set("direction", filters.direction);
   return api(`/v1/software-request-batches?${params}`);
-}
-
-export function RequestHostPicker({ hosts, href, emptyMessage }) {
-  const [query, setQuery] = useState("");
-  const needle = query.trim().toLocaleLowerCase();
-  const columns = [
-    { title: "호스트", sort: (host) => host.hostname, render: (host) =>
-      <a className="record-link" href={href(host)}>{host.hostname || host.host_id}</a> },
-    { title: "자산번호", render: (host) => host.asset_no || "미등록" },
-    { title: "운영체제", render: (host) => host.os_name || "미기록" },
-  ];
-  const matched = hosts.filter((host) => [host.hostname, host.host_id, host.asset_no]
-    .some((value) => String(value || "").toLocaleLowerCase().includes(needle)));
-  return <div className="list-workspace">
-    <a href={base} className="back-link">← 호스트별 승인 요청</a>
-    <SortableGrid frame={{ title: "신청할 호스트 선택", icon: "hosts", as: "h1", countUnit: "대" }}
-      columns={columns} rows={matched} emptyMessage={hosts.length ? "검색 조건에 맞는 호스트가 없습니다." : emptyMessage}
-      toolbar={<GridSearch label="신청할 호스트 검색" placeholder="호스트명·자산번호 검색" value={query} onChange={setQuery} />} />
-    <p className="hint">사용할 호스트를 열고 신청할 소프트웨어를 선택하세요.</p>
-  </div>;
 }
 
 export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
