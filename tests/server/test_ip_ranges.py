@@ -3,8 +3,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
-from swinventory.server.ip_ranges import IpRangeRuleIn, annotate_ip_regions, normalize_rules
-from tests.server.conftest import iface, make_snapshot
+from swinventory.server.ip_ranges import SETTING_KEY, IpRangeRuleIn, annotate_ip_regions, normalize_rules
+from swinventory.server.timeutil import normalize_ts
+from tests.server.conftest import T0, iface, make_snapshot
 
 ING, RD, AD = ({"Authorization": f"Bearer {token}"} for token in ("ing", "rd", "adm"))
 PATH = "/v1/network/ip-ranges"
@@ -76,6 +77,16 @@ def test_the_same_network_written_twice_is_refused_with_both_places(client):
     response = _save(client, ("10.20.4.0/22", "연구동"), ("10.20.0.0/16", "본사"), ("10.20.5.9/22", "실험실"))
     assert response.status_code == 422 and response.json()["detail"].startswith("3번째 대역은 1번째 대역과 같습니다(10.20.4.0/22)"), response.text
     assert _save(client, ("10.20.4.0/22", "연구동"), ("10.20.4.0/23", "실험실")).status_code == 200       # 시작 주소가 같아도 길이가 다르면 다른 대역이다
+
+
+@pytest.mark.parametrize("damaged", ["{", "[]", '{"revision": 3, "rules": [{"cidr": "10.0.0.0/33", "label": "본사"}]}'])
+def test_a_damaged_setting_shows_no_region_and_can_be_saved_again(client, repo, damaged):
+    repo.set_setting(SETTING_KEY, damaged, normalize_ts(T0))
+    assert client.post("/v1/ingest", headers=ING, json=make_snapshot(interfaces=[iface(addresses=("10.20.6.1/24",))]).to_dict()).status_code == 200
+    assert [row["region"] for row in client.get("/v1/network/ips", headers=RD).json()] == [None]
+    assert client.get(PATH, headers=RD).json() == {"rules": [], "revision": 0}
+    assert _save(client, ("10.20.0.0/16", "본사")).status_code == 200
+    assert [row["region"] for row in client.get("/v1/network/ips", headers=RD).json()] == ["본사"]
 
 
 def test_two_admins_saving_at_once_do_not_erase_each_other(client, repo, monkeypatch):
