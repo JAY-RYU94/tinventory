@@ -790,7 +790,7 @@ docker compose exec -T db pg_dump -U swinv -Fc swinv > swinventory.dump      # D
 docker compose exec -T server cat /data/secret.key > secret.key              # 암호화 키 — .env 의 비밀값과 함께 비밀 저장소에
 ```
 
-`.env` 에 `SWINV_SECRET_KEY` 나 `SWINV_JWT_SECRET` 을 적었다면 `secret.key` 대신 그 값을 보관한다.
+`.env` 에 `SWINV_SECRET_KEY` 를 적었다면 `secret.key` 대신 그 값을 보관한다. `SWINV_JWT_SECRET` 을 적었다면 그 값도 함께 보관한다.
 
 복구할 서버에는 같은 버전의 소스와 `.env` 를 두고, 서버를 띄우기 **전에** 아래 순서로 넣는다.
 
