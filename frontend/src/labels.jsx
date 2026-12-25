@@ -79,8 +79,8 @@ export const AUDIT_TARGET = {
 export const AUDIT_FIELD = {
   name: ["이름"], version: ["버전"], username: ["사용자 ID"], role: ["권한"], active: ["계정 활성"], password: ["비밀번호"], ended: ["끝낸 로그인"], recovery_codes_left: ["남은 복구 코드"],
   status: ["상태"], reason: ["처리 사유"], assignee: ["담당자"], due_at: ["처리 기한"], approval_from: ["승인 시작"], approval_until: ["승인 끝"], self_approved: ["본인 신청을 승인"],
-  match_source: ["판정한 쪽"], affected_versions: ["영향받는 버전"], unaffected_versions: ["영향받지 않는 버전"], conditions: ["조건"],
-  category: ["분류"], product_name: ["제품명"], publisher: ["게시자"], evidence: ["근거"], items: ["소프트웨어"], purpose: ["요청 사유"],
+  affected_versions: ["영향받는 버전"], unaffected_versions: ["영향받지 않는 버전"], conditions: ["조건"],
+  category: ["분류"], product_name: ["제품명"], publisher: ["게시자"], evidence: ["근거"], match_source: ["판정한 쪽"], items: ["소프트웨어"], purpose: ["요청 사유"],
   asset_no: ["자산번호"], kind: ["구분"], serial: ["시리얼"], hostname: ["호스트명"], domain: ["도메인"], ip: ["IP"], os_name: ["OS"], parent_asset_id: ["상위 자산 ID"],
   host_id: ["호스트 ID"], host_ids: ["호스트 ID"], primary_owner: ["담당자(정)"], secondary_owner: ["담당자(부)"], note: ["비고"], first_seen: ["첫 수집"], last_seen: ["마지막 수집"],
   expires_at: ["만료"], enrolled_with: ["등록에 쓴 토큰"], source: ["출처"], arch: ["아키텍처"],
