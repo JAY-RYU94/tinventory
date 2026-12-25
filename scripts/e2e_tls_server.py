@@ -3,7 +3,7 @@
 
     python scripts/e2e_tls_server.py 설정.json
 설정: {"folder": "인증서 폴더", "ports": [http, https, mTLS], "env": {"SWINV_DB_URL": "…", …}}
-폴더에 인증서가 없으면 만든다: ca.pem, server.pem·server.key(localhost), client.pem·client.key
+폴더에 인증서가 없으면 만든다: ca.pem, server.pem·server.key(localhost), client.pem·client.key, 이들을 발급하지 않은 other-ca.pem
 """
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ def main(config: dict) -> None:
         ca = issue(folder, "ca")
         issue(folder, "server", ca, ExtendedKeyUsageOID.SERVER_AUTH)
         issue(folder, "client", ca, ExtendedKeyUsageOID.CLIENT_AUTH)
+        issue(folder, "other-ca")
     app = create_app_from_env(config["env"])
     tls = {"ssl_certfile": folder / "server.pem", "ssl_keyfile": folder / "server.key"}
     mtls = {**tls, "ssl_ca_certs": str(folder / "ca.pem"), "ssl_cert_reqs": ssl.CERT_REQUIRED}
