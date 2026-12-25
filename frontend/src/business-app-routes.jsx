@@ -228,11 +228,11 @@ async function viewPreapprovals(q, alive) {
       try {
         await api(`/v1/software-preapprovals/${row.id}`, { method: "DELETE" });
         notify("중앙 허용을 해제했습니다.");
-        refresh();
       } catch (err) {
         notify(errMsg(err), "alert");
         button.disabled = false;
       }
+      refresh(); // 실패했어도 읽는다. 해제되고 답만 잃었거나 다른 관리자가 먼저 해제했을 수 있다
     }}>허용 해제</button>
   </span> });
   const initial = { q: q.get("q") || "", ...sortFrom(q, columns), page: pageNumber(q) };
