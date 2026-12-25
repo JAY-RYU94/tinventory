@@ -64,8 +64,7 @@ export async function viewAssetDetail(id, q) {
   else if (!detail.host_id) {
     content = <div className="notice">수집 호스트가 연결되지 않아 설치 소프트웨어·취약점·네트워크·수집 이력을 조회할 수 없습니다. 자산 대장 정보는 계속 확인할 수 있습니다.</div>;
   } else if (hostError) {
-    content = <div className="error" role="alert">연결된 호스트 {detail.hostname} 정보를 불러오지 못했습니다: {hostError.message}{" "}
-      <button type="button" onClick={reloadScreen}>다시 시도</button></div>;
+    content = failed(`연결된 호스트 ${detail.hostname} 정보를`, hostError);
   } else if (tab === "software") content = await softwareTab(asset.asset_no, hostDetail, base, state);
   else if (tab === "cves") content = await cvesTab(detail.host_id, base, state);
   else if (tab === "network") content = networkTab(hostDetail);
@@ -122,6 +121,9 @@ function overviewTab(detail, hostDetail, hostError) {
   </section>;
 }
 
+const failed = (what, err) => <div className="error" role="alert">{what} 불러오지 못했습니다: {errMsg(err)}{" "}
+  <button type="button" onClick={reloadScreen}>다시 시도</button></div>;
+
 const collectorDetails = (title, prefix, { host, source_freshness: freshness }) => <details className="asset-collection-details">
   <summary>{title}</summary>
   <CollectorTable rows={freshness.filter((row) => row.source.startsWith(prefix))} warnings={host.warnings} />
@@ -131,7 +133,7 @@ async function softwareTab(assetNo, hostDetail, base, state) {
   const { host } = hostDetail;
   let summary;
   try { summary = (await api(`/v1/hosts/${enc(host.host_id)}/software-summary`)).items; }
-  catch (err) { return <div className="error" role="alert">설치 소프트웨어 요약을 불러오지 못했습니다: {errMsg(err)}</div>; }
+  catch (err) { return failed("설치 소프트웨어 요약을", err); }
   const access = await softwareAccess(host.host_id, summary);
   const changed = (term, facets) => ({ ...state, software: { ...facets, q: term } });
   return <>
@@ -158,7 +160,7 @@ async function cvesTab(hostId, base, state) {
   };
   let initialResult;
   try { initialResult = await load(state.cves); }
-  catch (err) { return <div className="error" role="alert">취약점 조회 실패: {err.message}</div>; }
+  catch (err) { return failed("취약점을", err); }
   const columns = cveColumns((row, status) => hashOf(`#/cves/${enc(row.cve_id)}`, { return: location.hash, host: hostId, impact: status || "" }));
   return <CollectionGrid frame={{ title: "호스트 취약점", icon: "cves", as: "h2", count: null }}
     initial={state.cves} initialResult={initialResult} load={load} pageSize={50} options={vulnerabilityOptions}
@@ -201,7 +203,7 @@ async function historyTab(hostId, base, state) {
   };
   let initialResult;
   try { initialResult = await load(state.history); }
-  catch (err) { return <div className="error" role="alert">이력 조회 실패: {err.message}</div>; }
+  catch (err) { return failed("변경 이력을", err); }
   return <CollectionGrid frame={{ title: "호스트 변경 이력", icon: "events", as: "h2", countUnit: "건" }}
     initial={state.history} initialResult={initialResult} load={load} pageSize={100}
     columns={historyColumns} sortControl={serverSortControl(historyColumns)}

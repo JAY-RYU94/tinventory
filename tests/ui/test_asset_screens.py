@@ -1,4 +1,4 @@
-"""자산 화면: 수집 시각, 저장하지 않은 입력."""
+"""자산 화면: 수집 시각, 읽지 못한 탭, 저장하지 않은 입력."""
 from __future__ import annotations
 
 import pytest
@@ -11,6 +11,18 @@ def test_the_summary_and_the_details_show_the_collection_on_the_same_clock(site,
     open_route(page, site.base, f"#/assets/{site.linked_asset}")
     collected = page.locator("time").all_inner_texts()
     assert len(collected) >= 2 and len(set(collected)) == 1, collected
+
+
+@pytest.mark.parametrize("tab, asked, shown", [
+    ("software", "**/software-summary", "설치 항목"), ("cves", "**/v1/vulnerabilities?*", "호스트 취약점"), ("history", "**/v1/events?*", "호스트 변경 이력")])
+def test_a_tab_that_could_not_be_read_can_be_asked_again(site, make_page, tab, asked, shown):
+    page = make_page()
+    page.route(asked, lambda route: route.fulfill(status=503, json={"detail": "데이터베이스가 바쁩니다."}), times=1)
+    open_route(page, site.base, f"#/assets/{site.linked_asset}?tab={tab}")
+    failed = page.get_by_role("alert").filter(has_text="데이터베이스가 바쁩니다.")
+    failed.get_by_role("button", name="다시 시도").click()
+    expect(page.get_by_role("heading", name=shown)).to_be_visible()
+    expect(failed).to_have_count(0)
 
 
 @pytest.fixture
