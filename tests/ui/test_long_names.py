@@ -36,7 +36,7 @@ PUSHING_JS = """() => [...document.querySelectorAll('#app .table-wrap > .scroll'
 
 
 @pytest.mark.parametrize("route", [
-    "#/hosts", "#/hosts/wide", "#/kernels", "#/events", "#/network", "#/network/ports", "#/containers", f"#/containers/clusters/{CLUSTER}",
+    "#/overview", "#/hosts", "#/hosts/wide", "#/kernels", "#/events", "#/network", "#/network/ports", "#/containers", f"#/containers/clusters/{CLUSTER}",
     "#/containers/images", "#/containers/list", "#/assets", "#/assets/{asset}/edit", "#/software/openssl"])
 def test_one_server_with_long_names_does_not_push_the_other_columns_away(fleet, make_page, route):
     page = make_page()
