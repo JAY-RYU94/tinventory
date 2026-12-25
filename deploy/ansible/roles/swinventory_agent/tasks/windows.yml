@@ -1,5 +1,5 @@
 ---
-# Windows 대상(WinRM). 실제 Windows 에서는 아직 검증하지 못했다 — README 의 "검증 범위" 참고.
+# Windows 대상(WinRM). 실제 Windows 에서는 아직 검증하지 못했다 — README 의 "대량 배포 — Ansible" 참고.
 - name: 서버가 배포하는 에이전트 sha256 조회(컨트롤 노드에서)
   ansible.builtin.uri:
     url: "{{ swinv_server_url }}/download/SHA256SUMS"

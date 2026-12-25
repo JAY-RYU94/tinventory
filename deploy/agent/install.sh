@@ -15,7 +15,7 @@
 #   --ca-file F --client-cert F --client-key F   사설 CA 와 클라이언트 인증서(PEM)
 #   --interval 표기                              수집 주기. systemd 의 OnCalendar 표기(처음에는 hourly)
 #   --user 이름 --python 경로                    수집 계정(처음에는 swinventory)과 Python 3.9 이상의 인터프리터
-#   --containers | --no-containers               컨테이너 수집(처음에는 crictl 이나 docker 가 있으면 켭니다)
+#   --containers | --no-containers               컨테이너 수집(처음에는 crictl 이 있거나 Docker 가 돌고 있으면 켭니다)
 #   --dmi-serial-file F                          장비 시리얼을 읽을 파일(펌웨어에 시리얼이 없는 장비)
 #   --allow-insecure-http                        http:// 주소를 허용합니다(실험실에서만 쓰세요)
 #   --no-systemd                                 정기 수집(타이머)을 등록하지 않습니다(기억하지 않으니 실행할 때마다 적으세요)
