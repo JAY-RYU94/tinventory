@@ -95,12 +95,18 @@ async function portsView(q) {
     if (criteria.q.trim()) result.set("q", criteria.q.trim());
     return result;
   };
-  const load = async (criteria) => ({ rows: await api(`/v1/network/listening?${params(criteria)}`) });
+  // 서버마다의 수만 먼저 받는다. 모든 서버의 포트는 서버 5,000대에서 45MB 다.
+  const load = async (criteria) => {
+    const rows = await api(`/v1/network/port-hosts?${params(criteria)}`);
+    return { rows, count: rows.reduce((sum, row) => sum + row.port_count, 0),
+      itemsOf: (host) => api(`/v1/network/listening?${params({ ...criteria, host })}`) };
+  };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
-  const preview = (items) => items.slice(0, 2).map((row) => `${row.service || row.proto}/${row.port}`).join(", ");
+  const preview = ([row]) => <>{row.notable_count > 0 && <span className="badge err">주의 {row.notable_count}개</span>}{" "}
+    {row.exposed_count > 0 ? `외부 바인딩 ${row.exposed_count}개` : "로컬 전용"}</>;
   return <CollectionGrid title="네트워크" tabs={netTabs("ports")} frame={{ title: "호스트별 열린 포트", icon: "network" }}
     initial={initial} initialResult={initialResult} columns={listeningColumns()}
-    groups={{ label: "열린 포트", previewTitle: "서비스 · 포트", preview }}
+    groups={{ label: "열린 포트", previewTitle: "노출", preview, count: ([row]) => row.port_count }}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     download={(criteria) => download(`/v1/network/listening?${withFormat(params(criteria))}`, "listening-ports.csv")}
     search={{ label: "포트·서비스 검색", placeholder: "포트·서비스 검색 (예: 22, ssh)" }}

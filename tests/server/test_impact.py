@@ -85,7 +85,7 @@ class Rules:
 
     installed: list[tuple[str, str, str, str, str, str]]                    # (서버, 생태계, source, 이름, arch, 버전)
     lookups: dict[tuple[str, str, str, str], tuple[dict[str, str], str]]    # answers 와 같다
-    people: dict[tuple[str, str, str, str], tuple[str, dict[str, str]]]     # (취약점, source, 이름, arch) → (판정, 버전별 판정)
+    people: dict[tuple[str, str, str, str], tuple[str, dict[str, str]]]     # (취약점, source, 이름, arch) → (판정, 버전별 판정). edited 는 문구만 고친 것
 
     def linked(self, source, name, arch):
         by_feed = {cve_id for product, (findings, _) in self.lookups.items() if product[1:3] == (source, name) for cve_id in findings}
@@ -105,7 +105,7 @@ class Rules:
             return status
         if version in versions:
             return "confirmed" if versions[version] == "affected_confirmed" else "not_affected"
-        return "pending" if status and feed == "not_assessed" else feed
+        return "pending" if status == "affected_confirmed" and feed == "not_assessed" else feed
 
     def product(self, place, source, name, arch, version):
         """제품 버전 하나의 판정과, 그 판정을 받은 취약점 수."""
@@ -178,7 +178,7 @@ def random_site(seed):
                    {cve_id: rng.choice(("confirmed", "needs_review")) for cve_id in cves if rng.random() < density},
                    rng.choice(("no_observed_match", "no_observed_match", "no_observed_match", "pending", "not_assessed")))
                for place, source in places for name in names for version in versions if rng.random() < asked}
-    people = {(cve_id, source, name, arch): rng.choice((("not_affected", {}), ("needs_review", {}), ("affected_confirmed", {"1": "affected_confirmed", "2": "not_affected"})))
+    people = {(cve_id, source, name, arch): rng.choice((("not_affected", {}), ("needs_review", {}), ("edited", {}), ("affected_confirmed", {"1": "affected_confirmed", "2": "not_affected"})))
               for cve_id in cves for source, name, arch in sorted({package[:3] for _, packages in hosts.values() for package in packages}) if rng.random() < 0.08}
     return cves, hosts, lookups, people
 
@@ -193,7 +193,8 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     with repo.transaction(), repo._conn(write=True) as conn:
         for (cve_id, source, name, arch), (status, versions) in people.items():
             key = {"cve_id": cve_id, "source": source, "name": name, "arch": arch}
-            conn.execute(insert(S.vulnerability_product_matches).values(**key, status=status, evidence="사람의 판정", conditions="", match_source="manual", updated_at=AT, revision=1))
+            judged, by = ("affected_confirmed", "osv") if status == "edited" else (status, "manual")
+            conn.execute(insert(S.vulnerability_product_matches).values(**key, status=judged, evidence="사람의 판정", conditions="", match_source=by, updated_at=AT, revision=1))
             for version, judged in versions.items():
                 conn.execute(insert(S.vulnerability_match_versions).values(**key, version=version, status=judged))
     place_of = {(host_id, source): ecosystem(source, SYSTEMS[system].name, SYSTEMS[system].version) or ""

@@ -238,12 +238,12 @@ def test_cluster_detail_has_nodes_namespaces_and_images(client):
 def test_cluster_names_are_set_by_admins_only(client):
     seed(client)
     assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "운영"}, headers=RD).status_code == 403
-    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "운영\x00 클러스터"}, headers=AD).status_code == 200
+    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "운영\x00 클러스터"}, headers=AD).json() == {"cluster_id": CA, "name": "운영 클러스터"}
     assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA] == "운영 클러스터"
     assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": "x" * 65}, headers=AD).status_code == 422
     assert client.put("/v1/k8s/clusters/" + "f" * 64 + "/name", json={"name": "x"}, headers=AD).status_code == 404
-    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": ""}, headers=AD).status_code == 200            # 비우면 기본 이름으로
-    assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA].startswith("aaaaaaaa")
+    assert client.put(f"/v1/k8s/clusters/{CA}/name", json={"name": ""}, headers=AD).json() == {"cluster_id": CA, "name": "aaaaaaaa (10.0.0.1)"}     # 비우면 기본 이름으로
+    assert {c["cluster_id"]: c["name"] for c in get(client, "/v1/k8s/clusters")}[CA] == "aaaaaaaa (10.0.0.1)"
 
 
 def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch):

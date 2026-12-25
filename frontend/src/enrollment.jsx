@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { FormMessage } from "./form-controls";
+import { CopyButton, FormMessage } from "./form-controls";
 import { CloneRepairSteps } from "./host-collection";
 import { usePolling } from "./polling";
 import { adminOnlyReason, errMsg, isAdmin } from "./session";
@@ -29,24 +29,6 @@ function Command({ text, commandRef }) {
 
 function AgentCard({ title, hint, agent, command }) {
   const commandRef = useRef(null);
-  const clearTimer = useRef(null);
-  const [copy, setCopy] = useState({});
-  useEffect(() => () => clearTimeout(clearTimer.current), []);
-  async function copyCommand() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopy({ label: "복사됨", status: "명령을 클립보드에 복사했습니다." });
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(commandRef.current);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      setCopy({ label: "선택됨 — Ctrl+C", status: "복사하지 못해 명령을 선택해 두었습니다. Ctrl+C 로 복사하세요." });
-    }
-    clearTimeout(clearTimer.current);
-    clearTimer.current = setTimeout(() => setCopy({}), 2500);
-  }
   return <section className="panel">
     <h2>{title} <span className={`badge ${agent.available ? "ok" : "err"}`}>{agent.available ? "배포 가능" : "서버에 없음"}</span></h2>
     <p className="hint">{hint}</p>
@@ -57,8 +39,7 @@ function AgentCard({ title, hint, agent, command }) {
     </dl>}
     {command ? <>
       <Command text={command} commandRef={commandRef} />
-      <div className="toolbar"><button className="primary" type="button" onClick={copyCommand}>{copy.label || "복사"}</button>
-        <span className="muted" role="status">{copy.status}</span></div>
+      <div className="toolbar"><CopyButton className="primary" key={command} text={command} label="복사" source={commandRef} /></div>
     </> : <div className="empty">이 서버에는 배포용 파일이 없습니다.</div>}
   </section>;
 }
@@ -130,7 +111,6 @@ export function Enrollment({ openedAt, load, newcomers, columns }) {
   const [options, setOptions] = useState({ base_url: "", ca: false, include_token: false });
   const [data, setData] = useState(null);
   const [message, setMessage] = useState({ pending: "불러오는 중…" });
-  const [tokenMessage, setTokenMessage] = useState({});
   useEffect(() => {
     let ignore = false;
     setMessage({ pending: "불러오는 중…" });
@@ -165,7 +145,7 @@ export function Enrollment({ openedAt, load, newcomers, columns }) {
         onChange={(event) => setBase(event.target.value)} onBlur={() => change({})} />
       <label><input type="checkbox" checked={options.ca} onChange={(event) => change({ ca: event.target.checked })} />사설 CA 사용</label>
       <label><input type="checkbox" checked={options.include_token} disabled={!!disabledReason} title={disabledReason}
-        onChange={(event) => { setTokenMessage({}); change({ include_token: event.target.checked }); }} />등록 토큰 조회(관리자)</label>
+        onChange={(event) => change({ include_token: event.target.checked })} />등록 토큰 조회(관리자)</label>
       <FormMessage message={message} />
       {message.error && <button type="submit">다시 시도</button>}
     </form>
@@ -173,10 +153,7 @@ export function Enrollment({ openedAt, load, newcomers, columns }) {
     {data?.notes.length > 0 && <div className="notice">{data.notes.map((note) => <div key={note}>{note}</div>)}</div>}
     {data && options.include_token && !message.pending && (data.ingest_token ? <>
       <div className="toolbar">
-        <button type="button" onClick={async () => {
-          try { await navigator.clipboard.writeText(data.ingest_token); setTokenMessage({ success: "등록 토큰을 복사했습니다." }); }
-          catch { setTokenMessage({ error: "클립보드를 사용할 수 없습니다. API 토큰 화면에서 새 등록 토큰을 발급하세요." }); }
-        }}>등록 토큰 복사</button><FormMessage message={tokenMessage} />
+        <CopyButton text={data.ingest_token} label="등록 토큰 복사" failed="복사하지 못했습니다. API 토큰 화면에서 새 등록 토큰을 발급하세요." />
       </div>
       <p className="hint">서버 설정(SWINV_INGEST_TOKENS)에 적힌 토큰입니다. 조회한 사람과 시각이 감사 기록에 남습니다.</p>
     </> : <div className="notice">서버 설정(SWINV_INGEST_TOKENS)에 등록 토큰이 없습니다. <a href="#/tokens">API 토큰</a>에서 발급하세요.</div>)}

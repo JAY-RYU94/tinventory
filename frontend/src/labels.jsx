@@ -11,7 +11,7 @@ const EXPOSURE = { any: ["모든 인터페이스", "warn"], specific: ["특정 �
 export const STATUS = { ok: ["정상", "ok"], error: ["수집 오류", "warn"], stale: ["수집 끊김", "err"] };
 export const STATUS_ORDER = { stale: 0, error: 1, ok: 2 }; // 정렬할 때 문제 있는 쪽이 먼저 오게
 const COLLECTOR_STATE = { ok: ["성공", "ok"], failed: ["실패", "err"], disabled: ["꺼짐·해당 없음", ""] };
-const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
+export const CONTAINER_STATE = { running: ["실행 중", "ok"], exited: ["종료", ""], created: ["생성됨", ""], paused: ["일시정지", "warn"], unknown: ["알 수 없음", ""] };
 export const KIND = { physical: ["물리", "neutral"], virtual: ["VM", "neutral"], container: ["컨테이너", ""], unknown: ["알 수 없음", ""] };
 export const ASSET_STATUS = { linked: ["연결됨", "ok"], uncollected: ["미수집", "err"], unregistered: ["자산 미등록", "warn"] };
 // 자산 대장의 항목. 이름과 차례는 내보내는 CSV 의 열과 같다.
@@ -73,6 +73,8 @@ export const exposureBadge = (exposure) => badge(...entryOf(EXPOSURE, exposure))
 export const exposureCell = (port) => <>{exposureBadge(port.exposure)}{port.notable && <span className="badge err" title={port.notable_reason}>주의</span>}</>;
 export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0];
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
+const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue: ["밀림"], stale: ["오래됨"] };
+export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));

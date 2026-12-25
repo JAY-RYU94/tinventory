@@ -20,7 +20,14 @@ from swinventory.server.timeutil import normalize_ts
 _EXPOSURE = Query(None, pattern="^(any|specific|loopback|exposed)$",
                   description="any=모든 인터페이스 바인딩, specific=특정 주소, loopback=이 호스트만, exposed=loopback 이 아닌 전부")
 _PROTO = Query(None, pattern="^(tcp|udp)$")
+_PORT_SEARCH = Query(None, max_length=200, description="'<포트> <서비스> <프로토콜>' 의 부분 일치(대소문자 무시)")
 _IP_SEARCH = ("ip", "mac", "hostname", "interface", "asset_no", "region")  # 지역명은 대역 설정으로 annotate 된다
+
+
+def _asked_ports(proto: str | None, q: str | None) -> Callable[[dict], bool]:
+    """프로토콜과 검색어에 맞는 포트인지. 서버마다의 수와 그 서버의 목록이 같은 답을 낸다."""
+    needle = (q or "").strip().lower()
+    return lambda row: proto in (None, row["proto"]) and needle in f"{row['port']} {service_name(row['port'])} {row['proto']}".lower()
 
 
 def build_router(repo: InventoryRepository, access: Access, assets: AssetService, clock: Callable[[], datetime]) -> APIRouter:
@@ -90,18 +97,24 @@ def build_router(repo: InventoryRepository, access: Access, assets: AssetService
                for r in repo.port_summary(parse_tags(tag), host_id=host, exposure=exposure) if proto in (None, r["proto"])]
         return sorted(out, key=lambda r: (-r["host_count"], r["port"], r["proto"]))
 
+    @router.get("/port-hosts", response_model=None)
+    def port_hosts(proto: str | None = _PROTO, exposure: str | None = _EXPOSURE, host: str | None = Query(None, max_length=128),
+                   notable: bool = Query(False, description="true 면 주의 포트만. false 는 필터가 아니다"),
+                   tag: list[str] = Query(default=[]), q: str | None = _PORT_SEARCH) -> Response:
+        """서버별 리슨 포트 수(port_count)와 그중 루프백이 아닌 것(exposed_count), 주의 포트(notable_count). 조건은 /listening 과 같고, 맞는 포트가 없는 서버는 빠진다."""
+        tags = parse_tags(tag)
+        ports = [(r["proto"], r["port"]) for r in filter(_asked_ports(proto, q), repo.port_summary(tags, host_id=host))] if proto or q else None
+        return JSONResponse(repo.port_hosts(tags, host_id=host, exposure=exposure, notable=notable, ports=ports))
+
     @router.get("/listening", response_model=None)
     def listening(proto: str | None = _PROTO, port: int | None = Query(None, ge=1, le=65535), exposure: str | None = _EXPOSURE,
                   host: str | None = Query(None, max_length=128),
                   notable: bool | None = None, tag: list[str] = Query(default=[]),
-                  q: str | None = Query(None, max_length=200, description="포트·서비스·프로토콜 부분 일치 — 화면의 포트 검색(\"<포트> <서비스> <프로토콜>\")과 같은 규칙"),
-                  fmt: str = FORMAT) -> Response | list[dict]:
+                  q: str | None = _PORT_SEARCH, fmt: str = FORMAT) -> Response | list[dict]:
         """호스트×리슨 포트 평면 목록(감사·내보내기용)."""
-        needle = (q or "").strip().lower()
         wanted = [("tcp", port), ("udp", port)] if port else NOTABLE_PORTS if notable else None
-        rows = [r for r in map(annotate_port, repo.list_ports(parse_tags(tag), host_id=host, ports=wanted))
-                if proto in (None, r["proto"]) and matches_exposure(r, exposure) and notable in (None, r["notable"])
-                and (not needle or needle in f"{r['port']} {r['service']} {r['proto']}".lower())]
+        rows = [r for r in map(annotate_port, filter(_asked_ports(proto, q), repo.list_ports(parse_tags(tag), host_id=host, ports=wanted)))
+                if matches_exposure(r, exposure) and notable in (None, r["notable"])]
         assets.annotate(rows)
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "proto", "port", "service", "bind", "exposure", "notable", "notable_reason"],

@@ -46,10 +46,13 @@ def serving(app) -> Iterator[str]:
         thread.join(10)
 
 
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 기본 것은 처음 쓸 때의 프록시 설정을 기억해 이 컴퓨터의 서버도 프록시에 묻는다
+
+
 def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None):
     req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req) as res:
+    with _direct.open(req) as res:
         raw = res.read()
     return json.loads(raw) if raw else None
 
@@ -86,7 +89,7 @@ def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
 
 # 메뉴마다 목록과 상세를 하나씩. 자료의 번호가 필요한 상세는 Site.routes 가 더한다.
 SCREENS = (
-    "#/overview", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
+    "#/overview", "#/overview/refused", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
     "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
     "#/business-apps", "#/business-apps/unapproved", "#/business-apps/expiring", "#/business-apps/allowlist", "#/sw-requests", "#/cves",
     "#/events", "#/reports", "#/reports/facts", "#/enroll",

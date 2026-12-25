@@ -122,13 +122,21 @@ class _Reply(socketserver.StreamRequestHandler):
         except OSError:
             pass  # 상대가 먼저 끊었다
 
+    def _read_head(self) -> str:
+        lines = []
+        while (line := self.rfile.readline()) != b"\r\n":
+            if not line:
+                raise ConnectionError("상대가 머리글을 다 보내지 않고 끊었다")   # 끊긴 뒤에는 빈 값이 끝없이 읽힌다
+            lines.append(line)
+        return b"".join(lines).decode("latin-1")
+
     def _answer(self, reply: bytes | None) -> None:
         if reply is None:
             while self.request.recv(65536):
                 pass
             return
         if self.server.parse:
-            head = b"".join(iter(self.rfile.readline, b"\r\n")).decode("latin-1")
+            head = self._read_head()
             length = re.search(r"(?im)^content-length: (\d+)", head)
             self.server.requests.append((head, json.loads(self.rfile.read(int(length[1]))) if length else None))
         else:

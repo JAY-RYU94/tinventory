@@ -39,6 +39,7 @@ def assert_usable(page) -> None:
 class Fleet:
     base: str
     clock: Clock
+    repo: SqlInventoryRepository    # 지금은 받지 않지만 예전에 저장된 값을 넣을 때
 
     def report(self, host_id: str, hostname: str | None = None, *, os: OsInfo = UBUNTU, ago: timedelta = timedelta(0),
                clock_off: timedelta = timedelta(0), token: str = ING, **snapshot) -> dict:
@@ -69,7 +70,7 @@ def running_fleet(root: Path) -> Iterator[Fleet]:
     agents, clock = root / "agents", Clock(datetime.now(timezone.utc))
     agents.mkdir()
     settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,))
-    app = create_app(SqlInventoryRepository.from_url(f"sqlite:///{root / 'fleet.db'}"), settings, clock=clock,
-                     env={"SWINV_JWT_SECRET": "ui-fleet-secret-" + "x" * 48}, agent_dir=agents)
+    repo = SqlInventoryRepository.from_url(f"sqlite:///{root / 'fleet.db'}")
+    app = create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": "ui-fleet-secret-" + "x" * 48}, agent_dir=agents)
     with serving(app) as base:
-        yield Fleet(base, clock)
+        yield Fleet(base, clock, repo)

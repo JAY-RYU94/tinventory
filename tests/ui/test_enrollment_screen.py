@@ -186,8 +186,22 @@ def test_the_registration_token_of_the_server_settings_can_be_copied(site, open_
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
     page.get_by_label("등록 토큰 조회(관리자)").check()
     page.get_by_role("button", name="등록 토큰 복사").click()
-    expect(page.get_by_role("status").filter(has_text="등록 토큰을 복사했습니다")).to_be_visible()
+    expect(page.get_by_role("status").filter(has_text="복사했습니다")).to_be_visible()
     assert page.evaluate("() => navigator.clipboard.readText()") == ING
+
+
+def test_without_a_clipboard_the_command_is_selected_and_the_token_has_another_way(site, open_enroll):
+    """https 가 아닌 주소에서는 브라우저가 클립보드를 주지 않는다. 토큰은 화면에 보이지 않아 선택할 것이 없다."""
+    page = open_enroll()
+    page.evaluate("() => Object.defineProperty(navigator, 'clipboard', { value: undefined })")
+    command = call(site.base_with_agents, "/v1/enrollment")["commands"]["windows"]
+    card = page.locator(".enroll-grid .panel", has=page.get_by_role("heading", name="Windows Server"))
+    card.get_by_role("button", name="복사").click()
+    expect(card.get_by_role("status")).to_contain_text("Ctrl+C")
+    assert page.evaluate("() => getSelection().toString()") == command
+    page.get_by_label("등록 토큰 조회(관리자)").check()
+    page.get_by_role("button", name="등록 토큰 복사").click()
+    expect(page.locator("#app")).to_contain_text("API 토큰 화면에서 새 등록 토큰을 발급하세요")
 
 
 def test_without_a_registration_token_in_the_settings_the_token_screen_is_suggested(site, open_enroll):
