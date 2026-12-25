@@ -23,8 +23,9 @@ const PREVIOUS_KEYS = "SWINV_JWT_SECRET_PREVIOUS 나 SWINV_SECRET_KEY_PREVIOUS";
 const ADVICE = {
   expiring: "만료되면 이 토큰을 쓰는 서버나 프로그램이 바로 끊깁니다. 새 토큰을 발급해 바꿔 넣은 뒤 이 토큰을 회수하세요. 호스트 ID 를 적은 수집 토큰은 만료 없는 것으로 발급할 수 있습니다.",
   expired: "만료돼 쓸 수 없는 토큰입니다. 아직 쓰는 서버나 프로그램이 있으면 새 토큰으로 바꾸고, 없으면 회수하세요. 회수하면 이 목록에서 빠집니다.",
-  key_changed: `키 변경으로 무효: 서명 키가 바뀌어 쓸 수 없습니다. 이전 키를 설정(${PREVIOUS_KEYS})에 적고 관리 서버를 다시 시작하면 다시 쓸 수 있습니다. 이전 키를 잃었으면 그 서버들을 다시 등록하세요.`,
+  key_changed: `키 변경으로 무효: 서명 키가 바뀌어 쓸 수 없습니다. 이전 키를 설정(${PREVIOUS_KEYS})에 적고 관리 서버를 다시 시작하면 다시 쓸 수 있습니다. 이전 키를 잃었으면 서버는 다시 등록하고, 조회·관리자 토큰은 새로 발급하세요.`,
 };
+const ENROLLMENT_ENDS = "등록 토큰이 만료되면 새 서버를 등록할 수 없고, 등록하면서 전용 토큰을 받은 서버는 계속 보고합니다.";
 const PREVIOUS_KEY = `이전 키: 이전 서명 키로 만든 토큰입니다. 설정(${PREVIOUS_KEYS})에서 이전 키를 지우면 끊깁니다. 지우기 전에 새 토큰으로 바꾸거나 다시 등록하세요.`;
 
 const enrolledHref = (id) => `${base}?enrolled_with=${enc(id)}`;
@@ -129,7 +130,8 @@ function TokenList({ initial, initialResult }) {
       </>;
     }}
     notice={(rows, criteria, apply, grid) => {
-      const advice = new Set([ADVICE[criteria.alert], rows.some((token) => token.alert === "key_changed") && ADVICE.key_changed,
+      const advice = new Set([ADVICE[criteria.alert], criteria.alert === "expiring" && rows.some(isEnrollment) && ENROLLMENT_ENDS,
+        rows.some((token) => token.alert === "key_changed") && ADVICE.key_changed,
         rows.some((token) => token.previous_key) && PREVIOUS_KEY].filter(Boolean));
       return <>
         {criteria.enrolled_with && <EnrolledTogether enrolledWith={criteria.enrolled_with} revokeAll={(opener) =>

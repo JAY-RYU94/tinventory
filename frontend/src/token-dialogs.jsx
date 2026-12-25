@@ -114,13 +114,13 @@ export function IssueTokenDialog({ users, scopedRequired, initial, remember, sub
   }}>
     <FormField label="토큰 이름" hint="무엇에 쓰는지 알아볼 수 있게 적으세요."><input type="text" required maxLength={100} value={draft.name}
       onChange={(event) => change({ name: event.target.value })} /></FormField>
-    <FormField label="발급 권한" hint={loginOnly && `조회·관리자 토큰은 ${loginOnly}`}><select value={role} onChange={(event) => change({ role: event.target.value })}>
+    <FormField label="발급 권한" hint={loginOnly && `조회·관리자 토큰을 발급하는 일은 ${loginOnly}`}><select value={role} onChange={(event) => change({ role: event.target.value })}>
       {["read", "ingest", "admin"].map((value) => <option key={value} value={value}
         disabled={value !== "ingest" && !!loginOnly || value === "admin" && !mayAdminister(draft.owner)}>{roleLabel(value)}</option>)}
     </select></FormField>
     {ingest ? <FormField label="호스트 ID" hint="비우면 여러 서버를 등록하는 등록 토큰이 됩니다. 한 서버에만 쓸 토큰이면 호스트 상세의 ID 를 적으세요. 새 서버는 Linux 의 machine-id, Windows 의 MachineGuid 입니다.">
       <input type="text" maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false} value={draft.hostId} onChange={(event) => change({ hostId: event.target.value })} />
-    </FormField> : <FormField label="토큰 사용자" hint="이 사용자의 권한 안에서 쓰입니다. 계정을 바꾸거나 비활성으로 만들면 토큰도 함께 끊깁니다.">
+    </FormField> : <FormField label="토큰 사용자" hint="이 사용자의 권한 안에서 쓰입니다. 이 사용자가 비밀번호를 바꾸거나 권한이 바뀌거나 계정이 비활성이 되면 토큰도 끊깁니다.">
       <select required value={draft.owner} onChange={(event) => change({ owner: event.target.value, role: role === "admin" && !mayAdminister(event.target.value) ? "read" : role })}>
         <option value="">사용자 선택</option>{owners.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
       </select></FormField>}

@@ -69,7 +69,9 @@ def running_tokens(root: Path) -> Iterator[TokenSite]:
                                   env={"SWINV_JWT_SECRET": key, "SWINV_JWT_SECRET_PREVIOUS": PREVIOUS}, agent_dir=agents))
 
     with server(days_ago=26) as base:
-        TokenSite(base, {}).issue("DB 서버", host_id="db-01", expires_hours=720)
+        past = TokenSite(base, {})
+        past.issue("DB 서버", host_id="db-01", expires_hours=720)
+        past.issue("배포 도구", expires_hours=720)
     with server(days_ago=10) as base:
         past = TokenSite(base, {})
         past.issue("옛 서버", host_id="old-01", expires_hours=24)
@@ -176,7 +178,7 @@ def test_a_token_that_cannot_be_used_explains_what_to_do(server, make_page):
 @pytest.mark.parametrize("alert, option, name, advice", [
     ("expiring", "7일 안에 만료", "DB 서버", "만료 없는"),
     ("expired", "만료 뒤 회수하지 않음", "옛 서버", "회수하면 이 목록에서 빠집니다"),
-    ("key_changed", "키 변경으로 무효", "키를 잃은 서버", "SWINV_JWT_SECRET_PREVIOUS"),
+    ("key_changed", "키 변경으로 무효", "키를 잃은 서버", "이전 키를 잃었으면 서버는 다시 등록하고, 조회·관리자 토큰은 새로 발급하세요."),
 ])
 def test_tokens_that_need_attention_come_with_advice(server, make_page, alert, option, name, advice):
     page = make_page(width=390)
@@ -189,6 +191,18 @@ def test_tokens_that_need_attention_come_with_advice(server, make_page, alert, o
     choose_grid_option(page, "살펴볼 토큰", "모두")
     expect(row_of(page, "10월 설치")).to_be_visible()
     assert hash_query(page) == {}
+
+
+def test_an_enrollment_token_about_to_end_does_not_cut_the_servers_it_enrolled(server, make_page):
+    goes_on = "등록 토큰이 만료되면 새 서버를 등록할 수 없고, 등록하면서 전용 토큰을 받은 서버는 계속 보고합니다."
+    page = make_page()
+    open_route(page, server.base, "#/tokens?alert=expiring")
+    expect(row_of(page, "배포 도구")).to_contain_text("등록 토큰")
+    expect(page.locator(".notice")).to_contain_text(goes_on)
+    page.get_by_label("토큰 검색", exact=True).fill("DB 서버")
+    expect(row_of(page, "배포 도구")).to_have_count(0)
+    expect(page.locator(".notice")).to_contain_text("만료되면 이 토큰을 쓰는 서버나 프로그램이 바로 끊깁니다.")
+    expect(page.locator(".notice")).not_to_contain_text(goes_on)
 
 
 def test_the_server_searches_sorts_and_pages(fleet, make_page):
@@ -627,6 +641,7 @@ def test_an_api_token_stays_within_what_its_user_may_do(server, make_page):
     form = issue_dialog(page, server.base)
     name = '<img src=x onerror=alert(1)> "따옴표"'
     form.get_by_label("토큰 이름").fill(name)
+    expect(form).to_contain_text("이 사용자가 비밀번호를 바꾸거나 권한이 바뀌거나 계정이 비활성이 되면 토큰도 끊깁니다.")
     owner = form.get_by_label("토큰 사용자")
     offered = owner.locator("option").all_inner_texts()
     assert {"api-admin", "api-reader"} <= set(offered) and not {"api-asker", "api-gone"} & set(offered)
@@ -658,7 +673,7 @@ def test_an_admin_api_token_issues_only_collection_tokens(server, make_page):
     expect(role).to_have_value("ingest")
     for value in ("read", "admin"):
         expect(role.locator(f"option[value={value}]")).to_be_disabled()
-    expect(form).to_contain_text("API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요.")
+    expect(form).to_contain_text("조회·관리자 토큰을 발급하는 일은 API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요.")
     form.get_by_label("토큰 이름").fill("자동화가 만든 등록 토큰")
     form.get_by_role("button", name="토큰 발급").click()
     assert issued(page)
