@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server import refusals, sender_limits
+from swinventory.server.api import refusals as api_refusals
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.access import STATIC, bearer, create_user, listed_tokens
 from tests.server.conftest import make_snapshot
@@ -175,6 +176,15 @@ def test_strangers_cannot_push_out_known_hosts_or_fill_the_memory(app, office, c
     rows = refused(office)
     assert len(rows) == 21 and rows[-1]["host_id"] == "web-1"
     assert [row["address"] for row in rows[:2]] == ["198.51.100.29", "198.51.100.28"], "가장 오래된 것부터 버린다"
+
+
+def test_only_the_latest_are_listed_but_all_are_counted(app, office, clock, monkeypatch):
+    monkeypatch.setattr(api_refusals, "MAX_SHOWN", 2)
+    for number in range(3):
+        clock.advance(seconds=1)
+        at(app, f"198.51.100.{number}").post("/v1/ingest", headers=bearer("no-such-token"))
+    page = office.get("/v1/ingest/refused", headers=ADMIN).json()
+    assert page["total"] == 3 and [row["address"] for row in page["items"]] == ["198.51.100.2", "198.51.100.1"]
 
 
 def test_only_administrators_see_which_agents_are_refused(office):
