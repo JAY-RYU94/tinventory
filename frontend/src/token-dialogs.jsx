@@ -32,7 +32,7 @@ const servers = (count) => count == null ? "서버" : `서버 ${number(count)}�
 const ServersStop = ({ count }) => <li>{servers(count)}는 다시 등록할 때까지 수집 결과를 보내지 못합니다. 그동안 모은 것은 그 서버에 남아 있다가 다시 등록하면 전송됩니다.
   다시 등록하려면 등록 토큰으로 {enrollLink}의 설치 명령을 실행하세요.</li>;
 // 호스트에 고정하지 않은 토큰의 수집도 받는 관리 서버(scopedRequired 가 아님)에서만 있을 수 있다. 몇 대인지는 알 수 없다.
-const SharersStop = () => <li>전용 토큰으로 바꾸지 않고 이 등록 토큰을 그대로 쓰는 서버가 있으면 그 서버도 수집 결과를 보내지 못합니다.</li>;
+const SharersStop = () => <li>전용 토큰으로 바꾸지 않고 이 등록 토큰을 그대로 쓰는 서버가 있으면 그 서버는 수집 결과를 보내지 못합니다.</li>;
 
 export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
   const installer = tokens.length === 1 && isEnrollment(tokens[0]) ? tokens[0] : null;
@@ -54,8 +54,8 @@ export function RevokeDialog({ tokens, scopedRequired, submit, ...dialog }) {
       <p>회수하면 되돌릴 수 없습니다.</p>
       <ul className="effects">
         {live.some(isEnrollment) && <li>이 등록 토큰으로는 더 이상 서버를 등록할 수 없습니다.{!stopping && " 이미 등록한 서버는 계속 보고합니다."}</li>}
-        {!scopedRequired && live.some(isEnrollment) && <SharersStop />}
         {stopping && <ServersStop count={together ? enrolled : hosts} />}
+        {!scopedRequired && live.some(isEnrollment) && <SharersStop />}
         {live.some((token) => token.role !== "ingest") && <li>이 토큰을 쓰는 프로그램은 바로 연결이 끊깁니다.</li>}
         {tokens.some((token) => token.alert === "key_changed") && <li>키가 바뀌어 쓸 수 없는 토큰입니다. 회수하면 이전 키를 되돌려도 다시 쓸 수 없습니다.</li>}
         {!live.length && !stopping && <li>이미 쓸 수 없는 토큰이라 지금 하는 일에는 영향이 없습니다.</li>}
