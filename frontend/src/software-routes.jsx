@@ -104,7 +104,7 @@ async function softwareHosts(name, initial, back) {
   const hostCount = new Set(detail.hosts.map((host) => host.host_id)).size;
   return <CollectionGrid documentTitle={name} title={name} titleClass="mono"
     before={<a className="back-link" href={back || hashOf(base, { source: initial.source, host: initial.host })}>← 이전 화면</a>}
-    frame={{ title: <>{hostViewTitle(initial)} <span className="list-count">({hostCount})</span></>, icon: "software", count: null }}
+    frame={{ title: <>{hostViewTitle(initial)} <span className="list-count">({number(hostCount)})</span></>, icon: "software", count: null }}
     initial={initial} initialResult={{ rows: detail.hosts }} columns={columns}
     navigate={(criteria) => setQuery(base, { ...criteria, return: back })}
     groups={{ label: "소프트웨어", previewTitle: "버전", preview: (items) => items[0].version || "—", showOwners: true }}
