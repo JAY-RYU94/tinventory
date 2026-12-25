@@ -232,13 +232,15 @@ check_source
 
 STAGE=$(mktemp -d "$RUN_DIR/swinventory.XXXXXX")      # 토큰이 디스크에 남지 않게 /run 에 둔다
 prepare() { # 옵션 원본 준비한-파일
-  [ -z "$2" ] || cat "$2" > "$STAGE/$3" || die "$1 파일을 읽을 수 없습니다: $2" 2
+  if [ -n "$2" ]; then cat "$2" > "$STAGE/$3" || die "$1 파일을 읽을 수 없습니다: $2" 2
+  elif [ -f "$CONF_DIR/$3" ]; then cat "$CONF_DIR/$3" > "$STAGE/$3"      # 새로 고른 수집 계정은 아직 설정 폴더를 읽지 못한다
+  fi
 }
 prepare --ca-file "$CA_FILE" ca.pem
 prepare --client-cert "$CLIENT_CERT" client.pem
 prepare --client-key "$CLIENT_KEY" client.key
 
-# 있던 설정에서 지정한 것만 바꿔 준비 폴더에 쓴다. 새 인증서와 토큰의 경로는 $1 폴더의 것으로 적는다.
+# 있던 설정에서 지정한 것만 바꿔 준비 폴더에 쓴다. 설정 폴더에 둘 인증서와 토큰의 경로는 $1 폴더의 것으로 적는다.
 write_config() { # 폴더 토큰을-새로-쓰면-1
   FOLDER=$1 NEW_TOKEN=$2 CONFIG=$CONFIG STAGE=$STAGE SPOOL=$STATE_DIR/spool.db SERVER_URL=$SERVER_URL ALLOW_HTTP=$ALLOW_HTTP \
   CA_FILE=$CA_FILE CLIENT_CERT=$CLIENT_CERT CLIENT_KEY=$CLIENT_KEY "$PYTHON" -I - <<'PY' || quit 2
@@ -262,7 +264,7 @@ if env["SERVER_URL"]:
 if env["ALLOW_HTTP"] == "1":
     config["allow_insecure_http"] = True
 for given, key, name in (("CA_FILE", "ca_file", "ca.pem"), ("CLIENT_CERT", "client_cert", "client.pem"), ("CLIENT_KEY", "client_key", "client.key")):
-    if env[given]:
+    if env[given] or config.get(key) == f"{os.path.dirname(env['CONFIG'])}/{name}":
         config[key] = f"{env['FOLDER']}/{name}"
 if env["NEW_TOKEN"] == "1" or not (config.get("token") or config.get("token_file")):
     config["token_file"] = f"{env['FOLDER']}/token"

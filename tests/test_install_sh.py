@@ -703,6 +703,21 @@ def test_changing_the_account_hands_over_the_files(box):
     assert f"chown -hR collector:collector {box.state}" in box.log("owners") and f"chgrp -hR collector {box.conf}" in box.log("owners")
 
 
+def test_a_new_account_registers_with_the_stored_certificates(box):
+    """설정 폴더는 교체할 때까지 옛 계정에만 열려 있다. 새 계정으로 등록하는 동안에는 폴더를 숨겨 그 상태를 흉내 낸다."""
+    stored = {key: str(box.conf / name) for key, name in (("ca_file", "ca.pem"), ("client_cert", "client.pem"), ("client_key", "client.key"))}
+    box.existing(**stored)
+    for path in stored.values():
+        Path(path).write_text(f"{Path(path).name} 의 내용", encoding="utf-8")
+    runuser = (box.bin / "runuser").read_text(encoding="utf-8")
+    (box.bin / "runuser").write_text(runuser.replace('exec "$@"', f'mv {box.conf} {box.conf}.closed\n"$@"; status=$?\nmv {box.conf}.closed {box.conf}; exit $status'), encoding="utf-8")
+    r = box.run("--pyz", box.new, "--user", "collector")
+    assert r.returncode == 0, r.stderr
+    [enroll] = box.calls("enroll")
+    assert (enroll["ca"], enroll["key"]) == ("ca.pem 의 내용", "client.key 의 내용") and Path(enroll["config"]["client_cert"]).name == "client.pem"
+    assert {key: box.config()[key] for key in stored} == stored and Path(stored["client_key"]).read_text(encoding="utf-8") == "client.key 의 내용"
+
+
 @pytest.mark.parametrize("nth", range(1, 8))
 def test_a_full_disk_leaves_the_running_agent_alone(box, nth):
     """폴더나 파일을 놓는 명령이 몇 번째에서 실패해도 같다. 이 설치에서는 여섯 번 부른다."""
