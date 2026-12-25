@@ -20,7 +20,7 @@ const dependencyScopes = { runtime: "실행", development: "개발", unknown: "�
 
 const nameLink = (hostId, row, cls) => softwareLink(row.product_name || row.name, row, { cls, scope: { version: row.version, host: hostId, return: location.hash } });
 
-function softwareColumns(hostId, onPreapproved) {
+function softwareColumns(hostId, reload) {
   const statusAccess = session.role === "admin" || session.role === "request";
   const canPreapprove = isAdminSession();
   return [
@@ -41,7 +41,7 @@ function softwareColumns(hostId, onPreapproved) {
         {row.approval_until && <span className="batch-item-sub">{timeEl(row.approval_until)}까지</span>}
         {canPreapprove && row.version && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
-          onClick={(event) => registerPreapproval(event.currentTarget, onPreapproved, row)}>사전 허용</button>}
+          onClick={(event) => registerPreapproval(event.currentTarget, reload, row)}>사전 허용</button>}
       </> },
     { title: "요청 상태", cls: "software-request-state", sort: (row) => row.request_status,
       render: (row) => {
@@ -61,7 +61,7 @@ function softwareColumns(hostId, onPreapproved) {
 
 export function HostSoftware({
   summary, summaryError, fallback, hostId, host, assetNo, requester, allowed, scopeMessage,
-  initialQuery, initialFilter, setLocation, onPreapproved, searchRef, assetView,
+  initialQuery, initialFilter, setLocation, reload, searchRef, assetView,
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState(initialFilter);
@@ -71,13 +71,13 @@ export function HostSoftware({
   const matching = (row, value) => value === "allowed" ? row.approval_status === "active"
     : value !== "requestable" || requestableSoftware(row);
   const term = query.trim().toLocaleLowerCase("ko-KR");
+  const found = (...values) => values.some((value) => String(value || "").toLowerCase().includes(term));
   const filtered = summary ? summary.filter((row) =>
     matching(row, filter) && (!facets.category || row.category === facets.category)
     && (!facets.approval || row.approval_status === facets.approval)
     && (!facets.impact || row.impact_status === facets.impact)
-    && [row.name, row.product_name, row.publisher, row.source, row.arch, row.version, assetView && row.category]
-      .some((value) => String(value || "").toLowerCase().includes(term)))
-    : fallback.filter((row) => row.name.toLowerCase().includes(term));
+    && found(row.name, row.product_name, row.publisher, row.source, row.arch, row.version, assetView && row.category))
+    : fallback.filter((row) => found(row.name, row.source, row.arch, row.version));
   function change(nextQuery, nextFilter, nextFacets = facets) {
     setQuery(nextQuery);
     setFilter(nextFilter);
@@ -108,7 +108,7 @@ export function HostSoftware({
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
-  const columns = summary ? softwareColumns(hostId, onPreapproved) : [
+  const columns = summary ? softwareColumns(hostId, reload) : [
     { title: "패키지", sort: (row) => row.name, render: (row) => nameLink(hostId, row) },
     { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version || "-" },
     { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "-" },
@@ -181,7 +181,8 @@ export function HostSoftware({
         {label}<span>{number(summary.filter((row) => matching(row, key)).length)}</span>
       </button>)}
     </div>}
-    {summaryError && <div className="error" role="alert">승인·취약점 요약을 불러오지 못했습니다. 기본 설치 목록을 표시합니다: {summaryError}</div>}
+    {summaryError && <div className="error" role="alert">승인·취약점 요약을 불러오지 못했습니다. 기본 설치 목록을 표시합니다: {summaryError}{" "}
+      <button type="button" onClick={reload}>다시 시도</button></div>}
     {summary && <UnjudgedNotes rows={summary} />}
     <SortableGrid frame={{ title: "설치 항목", icon: "software" }} columns={columns} rows={filtered}
       beforeRows={selectionBar} options={summary ? softwareOptions : undefined}

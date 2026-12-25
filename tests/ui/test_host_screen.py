@@ -195,6 +195,44 @@ def test_hostile_and_endless_texts_stay_inside_the_screen(tmp_path, make_page, w
         assert outside == [] and spilled_cells(page) == []
 
 
+# --- 태그·설치 목록 ---
+
+def test_a_tag_written_twice_is_pointed_out(tmp_path, make_page):
+    """하나만 남기고 저장했다고 하면, 적은 것이 사라진 줄 모른다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1")
+        page = make_page()
+        open_route(page, fleet.base, "#/hosts/app1")
+        tags = page.get_by_label("태그 (key=value, 한 줄에 하나)")
+        form = page.locator("form", has=tags)
+        tags.fill("team=infra\nenv=prod\nteam = web")
+        form.get_by_role("button", name="저장").click()
+        expect(form.get_by_role("alert")).to_have_text("태그 이름을 두 번 적었습니다: team")
+        assert fleet.call("/v1/hosts/app1")["tags"] == {}
+        tags.fill("team=infra\n__proto__=x")
+        form.get_by_role("button", name="저장").click()
+        expect(form.get_by_role("status")).to_have_text("저장했습니다.")
+        assert fleet.call("/v1/hosts/app1")["tags"] == {"team": "infra", "__proto__": "x"}
+
+
+def test_installed_software_can_be_searched_and_asked_again_when_the_states_cannot_be_read(tmp_path, make_page):
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[dpkg("bash", "5.1"), dpkg("nginx", "1.24.0")])
+        page = make_page()
+        page.route("**/software-summary", lambda route: route.fulfill(status=503, json={"detail": "데이터베이스가 바쁩니다."}), times=1)
+        open_route(page, fleet.base, "#/hosts/app1?section=software")
+        section, search = page.locator("#host-software"), page.get_by_role("searchbox", name="설치된 소프트웨어 검색")
+        expect(section.get_by_role("alert")).to_contain_text("승인·취약점 요약을 불러오지 못했습니다.")
+        for typed in ("1.24", "DPKG", "nginx"):         # 안내문대로 이름·버전·출처를 찾는다
+            search.fill(typed)
+            expect(section.locator("tbody")).to_contain_text("nginx")
+        expect(section.locator("tbody tr")).to_have_count(1)
+        section.get_by_role("button", name="다시 시도").click()
+        expect(section.get_by_role("alert")).to_have_count(0)
+        expect(section.get_by_role("columnheader", name="사용 승인")).to_be_visible()
+        expect(search).to_have_value("nginx")
+
+
 # --- 재부팅·인터페이스 ---
 
 def test_the_reboot_state_has_three_values(fleet, make_page):

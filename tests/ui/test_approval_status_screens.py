@@ -185,6 +185,18 @@ def test_preapproving_a_version_takes_it_off_the_list(office, make_page):
     assert hash_query(page) == {"q": ["CorpCalc"]}
 
 
+def test_the_notice_names_the_version_that_was_registered(office, make_page):
+    """창에서 버전을 고쳐 등록했는데 행의 버전을 허용했다고 하면, 그 버전은 계속 막혀 있는 줄 모른다."""
+    page = make_page(token(office, "alice"))
+    open_route(page, office.base, f"{UNAPPROVED}?q=CorpNotes")
+    page.get_by_role("button", name="CorpNotes 2.0 사전 허용", exact=True).click()
+    dialog = page.get_by_role("dialog", name="중앙 사전 허용 등록")
+    dialog.get_by_label("버전", exact=True).fill("9.9")
+    dialog.get_by_role("button", name="사전 허용 등록").click()
+    expect(page.locator(".feedback")).to_contain_text("CorpNotes 9.9을(를) 모든 호스트에 허용했습니다.")
+    expect(unapproved(page)).to_have_count(1)
+
+
 def test_an_unclassified_app_is_classified_in_place(office, make_page):
     """이미 분류한 적이 있는 제품도 저장된다. 창을 열 때 읽은 개정을 보내지 않으면 서버가 충돌로 거절한다."""
     page = make_page(token(office, "alice"))

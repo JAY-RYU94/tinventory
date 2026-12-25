@@ -127,8 +127,8 @@ async function viewUnapproved(q) {
   ];
   const actionColumn = (refresh, notify) => ({ title: "작업", render: (row) => <span className="row-actions">
     {row.version && <button type="button" aria-label={`${row.name} ${row.version} 사전 허용`}
-      onClick={(event) => registerPreapproval(event.currentTarget, () => {
-        notify(`${row.name} ${row.version}을(를) 모든 호스트에 허용했습니다.`);
+      onClick={(event) => registerPreapproval(event.currentTarget, (registered) => {
+        notify(`${registered.name} ${registered.version}을(를) 모든 호스트에 허용했습니다.`);
         refresh();
       }, row)}>사전 허용</button>}
     {row.category === "needs_review" && <button type="button" aria-label={`${row.name} 분류 편집`}

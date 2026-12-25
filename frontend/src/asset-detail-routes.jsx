@@ -142,7 +142,7 @@ async function softwareTab(assetNo, hostDetail, base, state) {
         replaceQuery(base, tabParams("software", state));
       }}
       assetView={{ initial: state.software, href: (term, facets) => hashOf(base, tabParams("software", changed(term, facets))) }}
-      onPreapproved={reloadScreen} />
+      reload={reloadScreen} />
     <p className="table-note">업무용 앱과 분류 확인 필요 항목은 사용 승인을 신청할 수 있습니다. 분류 확인 필요 항목은 관리자가 업무용 앱으로 분류한 뒤 승인할 수 있습니다.</p>
     {collectorDetails("소프트웨어 수집기 상태", "software.", hostDetail)}
   </>;

@@ -146,7 +146,8 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
   const reason = reasonLabels[action];
   const assignedId = commonValue(items, "assignee_id");
   const canAssignSelf = admins.some((user) => user.id === session.userId);
-  const current = items.map((item) => item.current_approval_until).filter(Boolean).sort().at(-1);
+  const ends = items.map((item) => item.current_approval_until);
+  const current = ends.filter(Boolean).sort().at(-1); // 승인 기한 하나를 함께 쓰므로 가장 늦게 끝나는 지금 승인보다 뒤여야 한다
 
   async function onSubmit(event) {
     event.preventDefault();
@@ -188,8 +189,9 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
       </>}
       {action === "approve" && <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
         initial={commonValue(items, "approval_until")} days={[30, 90]} from={current} busy={busy}
-        hint={current ? <>지금 승인은 {timeEl(current)}에 끝납니다. 갱신은 그때부터 이어집니다.</>
-          : "선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다."} />}
+        hint={!current ? "선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다."
+          : ends.every((end) => end === current) ? <>지금 승인은 {timeEl(current)}에 끝납니다. 갱신은 그때부터 이어집니다.</>
+            : <>지금 승인은 늦어도 {timeEl(current)}에 끝나고, 갱신은 저마다 끝나는 때부터 이어집니다. 새로 승인하는 것은 바로 쓸 수 있습니다.</>} />}
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
         <div><textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={3}
