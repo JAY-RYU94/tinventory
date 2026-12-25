@@ -29,15 +29,15 @@ const PREVIOUS_KEY = `이전 키: 이전 서명 키로 만든 토큰입니다. �
 
 const enrolledHref = (id) => `${base}?enrolled_with=${enc(id)}`;
 const Owner = ({ token }) => token.host_id ? <>
-  {token.hostname ? hostLink(token, "record-link") : <span className="muted">수집 기록 없음</span>}
-  <div className="cell-note mono">{token.host_id}</div>
+  <div className="one-line" title={token.hostname}>{token.hostname ? hostLink(token, "record-link") : <span className="muted">수집 기록 없음</span>}</div>
+  <div className="one-line cell-note mono" title={token.host_id}>{token.host_id}</div>
 </> : isEnrollment(token) ? <>여러 서버<div className="cell-note"><a href={enrolledHref(token.id)}>등록한 서버</a></div></> : token.username || "-";
 
 const columns = ({ picked, pick, revoke }) => [
   { title: "선택", cls: "software-select-column", render: (token) => !token.revoked_at && <label className="batch-selection-label">
     <input className="batch-selection-checkbox" type="checkbox" aria-label={`${token.name} 선택`} checked={picked.has(token.id)}
       onChange={(event) => pick([token], event.target.checked)} /></label> },
-  { title: "이름", cls: "token-name", icon: "tokens", serverSort: "name", render: (token) => <><div>{token.name}</div>
+  { title: "이름", cls: "token-name", icon: "tokens", serverSort: "name", render: (token) => <><div className="one-line" title={token.name}>{token.name}</div>
     <div className="cell-note">{timeEl(token.created_at)} {token.enrolled ? <a href={enrolledHref(token.enrolled_with)}>등록으로 받음</a> : "발급"}</div></> },
   { title: "서버·사용자", cls: "token-owner", icon: "hosts", serverSort: "owner", render: (token) => <Owner token={token} /> },
   { title: "권한", nowrap: true, serverSort: "role", render: tokenRole },

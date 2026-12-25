@@ -22,10 +22,10 @@ const SCREEN = {
 function targetCell(entry) {
   const { target_type: type, target_id: id, target_name: name } = entry;
   const { line } = targetName(entry), href = name && SCREEN[type]?.(id, name);
-  return <><div className="audit-line">{href ? <a href={href}>{line}</a> : line}</div>
+  return <><div className="one-line">{href ? <a href={href}>{line}</a> : line}</div>
     <div className="cell-note">{auditTargetLabel(type)} · <a href={hashOf(base, { target_type: type, target_id: id })}>이 대상의 기록</a></div></>;
 }
-const actorCell = (entry) => <><div className="audit-line">{entry.actor_name}</div><div className="audit-line cell-note">{actorNote(entry)}</div></>;
+const actorCell = (entry) => <><div className="one-line">{entry.actor_name}</div><div className="one-line cell-note">{actorNote(entry)}</div></>;
 const columns = [
   { title: "시각", nowrap: true, render: (entry) => timeEl(entry.occurred_at) },
   { title: "사용자·접속 주소", cls: "audit-actor", icon: "accounts", render: actorCell },
