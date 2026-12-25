@@ -214,14 +214,14 @@ def test_a_long_run_keeps_signalling_even_after_one_signal_fails(shared, clock, 
 
     def body(progress):
         clock.advance(minutes=1)
-        for _ in range(500):
+        for _ in range(100):  # 2초. 신호는 lease 안에 여러 번 와야 한 번 놓쳐도 빼앗기지 않는다
             if (row := _only(runner))["heartbeat_at"] == "2026-11-05T00:01:00.000000Z":
                 return JobResult("ok", {"seen": row["state"]})
             threading.Event().wait(0.02)
         raise AssertionError("신호가 남지 않았다")
 
     monkeypatch.setattr(shared, "touch_job", flaky)
-    runner = JobRunner(shared, clock, lease=timedelta(milliseconds=100))
+    runner = JobRunner(shared, clock, lease=timedelta(seconds=2))
     with caplog.at_level(logging.WARNING, logger="swinventory.jobs"):
         assert runner.run(_Job(body), "a") == JobResult("ok", {"seen": "running"})
     assert [record.levelname for record in caplog.records if "실행 신호를 남기지 못했다" in record.message] == ["WARNING"]
