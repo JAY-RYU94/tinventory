@@ -428,6 +428,17 @@ def test_without_systemd_the_first_collection_runs_as_the_account(box):
     assert r.returncode == 0 and "cron" not in r.stderr
 
 
+@pytest.mark.parametrize("options", [[], ["--no-systemd"]])
+def test_without_a_timer_the_container_lookup_has_to_be_scheduled_too(box, options):
+    """에이전트는 세 시간 넘게 갱신되지 않은 조회 결과를 오류로 본다."""
+    if not options:
+        (box.root / "run/systemd/system").rmdir()
+    r = box.install("--containers", *options)
+    assert r.returncode == 0 and (box.helper / "collection_status.txt").exists(), r.stderr
+    assert f"/bin/sh {box.agent.parent}/containers-helper.sh {box.helper}" in r.stderr
+    assert "containers-helper.sh" not in box.run("--pyz", box.new, "--no-containers", *options).stderr
+
+
 # --- 토큰 ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("give", ["file", "stdin", "environment", "argument"])
