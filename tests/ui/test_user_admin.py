@@ -198,6 +198,22 @@ def test_a_refused_change_keeps_what_was_typed(server, make_page, request, refus
     assert handed_over(page) == password
 
 
+def test_escape_works_from_the_moment_the_result_is_shown(server, make_page):
+    """화면을 그린 뒤에야 글쇠의 처리를 바꾸면, 바쁜 컴퓨터에서는 그 사이에 누른 Escape 가 사라진다."""
+    page = make_page()
+    open_route(page, server.base, "#/users")
+    page.get_by_role("button", name="사용자 추가").click()
+    dialog(page).get_by_label("새 사용자 ID").fill("closed-at-once")
+    page.evaluate("""() => new MutationObserver((_, watching) => {
+      if (!document.querySelector("dialog.editor-dialog").textContent.includes("지금만 볼 수 있습니다")) return;
+      watching.disconnect();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    }).observe(document.body, { subtree: true, childList: true })""")
+    dialog(page).get_by_role("button", name="사용자 생성").click()
+    expect(row_of(page, "closed-at-once")).to_be_visible()
+    expect(dialog(page)).to_have_count(0)
+
+
 def test_a_password_that_was_set_is_shown_before_the_list_is_read_again(server, make_page):
     page = make_page()
     open_route(page, server.base, "#/users")

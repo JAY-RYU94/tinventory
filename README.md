@@ -168,7 +168,7 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 | 메서드 | 경로 | 권한·동작 |
 |---|---|---|
 | POST | `/v1/auth/login` | `{username,password,code?}` → `{id,access_token,token_type,expires_in,expires_at,role,pending}`. `code` 는 인증 앱이나 복구 코드. `pending` 은 먼저 끝내야 하는 일(`password_change_required`·`mfa_setup_required`) |
-| GET, POST | `/v1/auth/me` , `/v1/auth/logout` | 내 정보와 다중 인증 상태 / 지금 로그인 끝내기 |
+| GET, POST | `/v1/auth/me` , `/v1/auth/logout` | 내 정보와 다중 인증 상태 / 지금 로그인 끝내기(발급한 API 토큰이면 그 토큰을 회수) |
 | POST | `/v1/auth/password` | `{current_password,new_password}` → 이어서 쓸 새 로그인. 이전 로그인과 토큰은 무효 |
 | GET, DELETE | `/v1/auth/sessions` , `/v1/auth/sessions/{id}` | 로그인한 곳 목록 / 지금 것을 뺀 모두·하나 끝내기 |
 | POST | `/v1/auth/mfa/setup` , `/v1/auth/mfa/enable` , `/v1/auth/mfa/disable` | 다중 인증 준비(비밀번호 확인) / 켜기(복구 코드는 이때 한 번만) / 끄기 |
@@ -381,7 +381,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 찾는 곳 | Linux `/home` `/srv` `/opt` `/var/www` `/workspace` `/workspaces` `/app`, Windows 사용자 프로필·`C:\src`·`C:\workspace`·`C:\workspaces`·`C:\inetpub\wwwroot` |
 | 찾는 곳 바꾸기 | 에이전트 설정 `{"project_scan_roots": ["/srv/apps"]}` 또는 환경변수 `SWINV_PROJECT_SCAN_ROOTS`(경로 구분자 목록이나 JSON 배열). 빈 배열이나 빈 값이면 끄고, 서버에 있던 그 서버의 의존성 목록도 비운다 |
 | 한도 | 깊이 20, 폴더 50,000개, 잠금 파일 2,000개, 의존성 50,000개, 파일 하나 8 MiB, 60초. 넘으면 거기까지 보내고 **일부만 수집**으로 알린다. 시간 한도에 걸린 회차는 훑은 범위가 매번 달라 변경 이력을 남기지 않고, 다음 온전한 회차를 새 기준선으로 삼는다. 늘 걸리는 서버는 이력이 남지 않으므로 찾는 곳을 줄인다. 에이전트의 메모리는 1 GiB 까지이고, 모자라면 이 수집만 실패한다 |
-| 건너뛰는 폴더 | 심볼릭 링크와 Windows 정션(그 안도 보려면 실제 경로를 찾는 곳에 적는다), 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `bin`·`obj`·`target`·`dist`·`build` |
+| 건너뛰는 폴더 | 심볼릭 링크와 Windows 정션(그 안도 보려면 실제 경로를 찾는 곳에 적는다), 점으로 시작하는 폴더, `node_modules`, 가상환경, `site-packages`·`dist-packages`, `vendor`, `bin`·`obj`·`target`·`dist`·`build` |
 | 보내는 것 | 이름·버전·범위(실행/개발/알 수 없음). 프로젝트 경로와 파일 내용은 보내지 않는다 |
 
 - 버전이 고정된 항목만 보낸다. `requirements.txt` 에서 `; python_version …` 같은 조건이 붙은 줄은 실제로 설치되는지 알 수 없어 범위를 `unknown` 으로 둔다.
@@ -469,7 +469,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 서버가 인벤토리를 집계해 조치할 항목을 고르면, AI 가 그 항목을 요약과 조치 권고의 한국어 문서로 쓴다. **숫자와 목록은 서버가 계산**하고 AI 는 받은 항목을 서술만 한다.
 
-- **조치할 항목**: 영향이 확인된 취약점과 다시 볼 판정, 커널 기준 미달, 재부팅 필요, 수집 오류와 끊김, 거절당한 에이전트, 겹친 식별자, 맞지 않는 시계, IP 충돌, 주의 포트, 승인 없이 쓰는 업무용 소프트웨어, 곧 끝나는 승인, 살펴볼 토큰, 서버 작업의 문제.
+- **조치할 항목**: 영향이 확인된 취약점과 다시 볼 판정, 정하지 않은 커널 하한선과 기준 미달, 재부팅 필요, 수집 오류와 끊김, 거절당한 에이전트, 겹친 식별자, 맞지 않는 시계, IP 충돌, 주의 포트, 승인 없이 쓰는 업무용 소프트웨어, 곧 끝나는 승인, 살펴볼 토큰, 서버 작업의 문제.
 - **판정하지 못한 부분**: 평가하지 않은 소프트웨어, 제때 받지 못한 취약점 자료, 재부팅이나 하한선을 판정할 수 없는 서버, 일부만 수집했거나 오래된 값이 섞인 서버는 AI 에 맡기지 않고 서버가 리포트 끝에 직접 적는다.
 - 조치할 항목이 하나도 없으면 AI 를 부르지 않는다. 판정하지 못한 부분까지 없을 때만 "조치 필요 항목 없음"이라고 적는다.
 

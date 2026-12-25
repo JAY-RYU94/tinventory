@@ -152,7 +152,7 @@ async function hostDetail(hostId, q) {
         hostId={hostId} host={host.hostname} assetNo={data.asset?.asset_no || ""} {...access}
         initialQuery={q.get("software_q") || ""} initialFilter={q.get("software_filter") || ""} searchRef={searchRef}
         setLocation={(software_q, software_filter) => replaceQuery(base, { section: "software", software_q, software_filter })}
-        onPreapproved={() => {
+        reload={() => {
           const route = parseHash();
           if (route.segments[0] === "hosts") replaceQuery(base, { ...Object.fromEntries(route.query), section: "software" });
           reloadScreen();
@@ -185,14 +185,16 @@ function HostTags({ initial, save }) {
   async function submit(event) {
     event.preventDefault();
     const text = new FormData(event.currentTarget).get("tags");
-    const tags = {};
+    const tags = new Map();
     for (const line of text.split("\n").map((value) => value.trim()).filter(Boolean)) {
       const separator = line.indexOf("=");
       if (separator < 1) { setMessage({ error: `형식 오류: ${line}` }); return; }
-      tags[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
+      const name = line.slice(0, separator).trim();
+      if (tags.has(name)) { setMessage({ error: `태그 이름을 두 번 적었습니다: ${name}` }); return; }
+      tags.set(name, line.slice(separator + 1).trim());
     }
     setBusy(true);
-    try { await save(tags); setMessage({ success: "저장했습니다." }); }
+    try { await save(Object.fromEntries(tags)); setMessage({ success: "저장했습니다." }); }
     catch (err) { setMessage({ error: errMsg(err, "저장 실패") }); }
     finally { setBusy(false); }
   }
