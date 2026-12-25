@@ -69,7 +69,7 @@ const FIXED = {
 };
 export function targetName({ target_type: type, target_id: id, target_name: name }) {
   const known = name || FIXED[type]?.[id];
-  return { line: known || (/^[0-9a-f]{32,}$/.test(id) ? id.slice(0, 8) : id), full: known || id }; // 토큰과 클러스터의 번호는 길고 뜻이 없어 앞만 적는다
+  return { line: known || (/^[0-9a-f-]{32,}$/i.test(id) ? id.slice(0, 8) : id), full: known || id }; // 토큰·클러스터·지운 서버의 번호는 길고 뜻이 없어 앞만 적는다
 }
 export const actorNote = ({ actor_name: name, actor_kind: kind, address }) => [auditActorLabel(kind), address].filter((part) => part && part !== name).join(" · ");
 
