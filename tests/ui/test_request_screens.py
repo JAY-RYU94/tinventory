@@ -432,6 +432,36 @@ def test_a_request_that_is_not_accepted_says_why_and_keeps_the_purpose(desk, mak
     expect(page.locator("#app")).to_contain_text(purpose)
 
 
+@pytest.mark.parametrize("answer", ["lost", "in-use", "offline"])
+def test_the_list_behind_the_window_follows_a_request_that_was_accepted(desk, make_page, answer):
+    """접수됐는데 답만 잃었다. 닫은 뒤에도 '요청 없음'이고 고른 것이 남아 있으면 신청하지 못한 줄 안다."""
+    page = opened(desk, make_page, "kim", "#/hosts/app1?section=software")
+    page.on("dialog", lambda question: question.accept())                          # 쓰던 사유를 지우고 닫는다
+    table = page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태")
+    notes, ask = table.locator("tbody tr", has_text="CorpNotes"), page.get_by_role("button", name="선택 항목 승인 요청")
+    notes.get_by_role("checkbox").check()
+    ask.click()
+    dialog_of(page).get_by_label("요청 사유").fill("구매팀 회의록을 적는 데 씁니다.")
+    if answer == "in-use":
+        desk.requested("kim", "app1", NOTES)
+    else:
+        page.route("**/v1/software-request-batches", lambda route: (route.fetch(), route.abort()))
+    dialog_of(page).get_by_role("button", name="승인 요청 제출").click()
+    expect(dialog_of(page).get_by_role("alert")).to_contain_text("이미 진행 중인 신청이 있습니다" if answer == "in-use" else "서버에 연결할 수 없습니다")
+    if answer == "offline":
+        page.route("**/software-summary", lambda route: route.abort())
+    with page.expect_request("**/software-summary"):
+        page.keyboard.press("Escape")
+    settle(page)
+    if answer == "offline":                                                         # 닫을 때도 끊겨 있으면 보던 화면을 그대로 둔다
+        expect(notes.get_by_role("checkbox")).to_be_checked()
+        expect(ask).to_be_focused()
+    else:
+        expect(notes.get_by_role("link", name="접수")).to_be_visible()
+        expect(page.locator(".batch-selection-count")).to_contain_text("선택 0개")
+        expect(table).to_be_focused()                                               # 고른 것이 없어 신청 단추가 꺼졌다
+
+
 @pytest.mark.parametrize("reason", ["도면수정", "도면수정    "])
 def test_a_short_reason_for_one_product_is_refused_by_its_name(desk, make_page, reason):
     """접어 둔 칸의 잘못은 브라우저가 가리키지 못한다. 맡겨 두면 제출을 눌러도 아무 일이 없는 창이 된다."""
