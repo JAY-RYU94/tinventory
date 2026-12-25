@@ -263,6 +263,7 @@ body:not(.signed-in) .app-main { min-height: 100vh; background: var(--sidebar-bg
 .form-section { margin: 16px 0 2px; padding: 12px 0 0; border-top: 1px solid var(--line); color: var(--text); font-size: 15px; }
 .form-section:first-child { margin-top: 0; padding-top: 0; border: 0; }
 .ledger-form { padding: 4px; }
+.ledger-form textarea { font-family: inherit; }
 .ledger-form .toolbar { margin: 4px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .panel > h2:first-child { margin-top: 0; }
 .request-grid .detail-list { padding-top: 8px; }

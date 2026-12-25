@@ -129,6 +129,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .grid-heading-actions :is(button, a) { min-height: 26px; padding: 3px 8px; font-size: 12px; }
 .grid-heading-actions a:not(.button-link) { display: inline-flex; align-items: center; color: var(--muted); }
 .dataset-framed .grid-filters { background: var(--panel); }
+.grid-filters:empty { display: none; }
 .dataset-framed > .notice { margin: 0; border-width: 0 0 1px; border-radius: 0; }
 .dataset-framed > .error { margin: 8px 10px; }
 .grid-filters .spacer { flex: 1; }
@@ -185,7 +186,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .more, .pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .list-dataset :is(.pagination, .more:not([hidden])) { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); }
 .pagination > span { margin-inline-end: auto; }
-.cmp-table, .md > .list-dataset { margin-block: 8px; }
+.list-dataset:has(> .cmp-table), .md > .list-dataset { margin-block: 8px; }
 
 /* A disclosure row uses the same cells as the corresponding column headings. */
 .group-columns, .server-group > summary {

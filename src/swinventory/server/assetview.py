@@ -17,6 +17,7 @@ from swinventory.common.hardware import domain_of, normalize_serial
 from swinventory.common.models import HardwareInfo
 
 KNOWN_KINDS = ("physical", "virtual")
+_SAME_IP_HOSTS = 5    # IP 만 같은 서버로 알려 줄 수. 가상망의 주소는 수천 대가 함께 쓰기도 한다
 _PLACEHOLDER_DOMAIN = "localdomain"    # 배포판의 기본 /etc/hosts 와 가상망 DHCP 가 붙인다. 실제 도메인을 알려 주지 않는다
 
 
@@ -154,8 +155,12 @@ class AssetBook:
         self._pair("serial", lambda e: filter(None, [e.serial]), lambda h: filter(None, [h.serial]))
         self._pair("hostname", lambda e: [e.name] if e.name and e.name.domain else [], lambda h: [n for n in h.names if n.domain])
         self._pair("hostname", lambda e: _name_keys(e.name), _host_name_keys)
-        users = _index({h.host_id: h.ips for h in self._free_hosts()})
+        users = self._free_hosts_by_ip()
         self._pair("ip", lambda e: self._ip_evidence(e, users), lambda h: h.ips)
+        self._unlinked_by_ip = self._free_hosts_by_ip()
+
+    def _free_hosts_by_ip(self) -> dict[Hashable, list[str]]:
+        return _index({h.host_id: h.ips for h in self._free_hosts()})
 
     def _ip_evidence(self, entry: _Entry, users: Mapping[Hashable, list[str]]) -> tuple[str, ...]:
         """호스트를 가리키는 근거가 되는 IP. 여러 호스트가 함께 쓰는 주소는 근거가 아니다."""
@@ -220,6 +225,11 @@ class AssetBook:
             return None
         return {"host_id": host_id, "hostname": self._deleted_hostnames.get(host_id, "")}
 
+    def _same_ip_hosts(self, asset_id: int) -> list[dict[str, str]]:
+        """IP 는 같지만 근거가 모자라 연결하지 않은 서버. 같은 장비인지는 관리자가 보고 지정한다."""
+        found = [] if asset_id in self._link else self._unlinked_by_ip.get(self._entries[asset_id].ip, [])
+        return [{"host_id": host_id, "hostname": self._hosts[host_id].hostname} for host_id in found[:_SAME_IP_HOSTS]]
+
     def collected(self, host_id: str) -> dict[str, Any]:
         """대장 값이 섞이지 않은 수집값."""
         host = self._hosts[host_id]
@@ -250,7 +260,8 @@ class AssetBook:
                 "kind": a["kind"], "kind_source": "asset", "virt": hw.virt if hw else "",
                 "domain": a.get("domain") or (hw.domain if hw else ""), "serial": a.get("serial") or (hw.serial if hw else ""),
                 "ip": a.get("ip") or (sorted(host.ips)[0] if host and host.ips else ""), "ips": sorted(host.ips) if host else [],
-                "match_by": link[1] if link else None, "missing_host": self._missing_host(a), "flags": view["flags"] if view else [],
+                "match_by": link[1] if link else None, "missing_host": self._missing_host(a), "same_ip_hosts": self._same_ip_hosts(a["id"]),
+                "flags": view["flags"] if view else [],
                 "parent_asset_id": pid, "parent_asset_no": pno, "parent_hostname": plabel, "vm_count": vm_count.get(a["id"], 0),
             })
         for host in self._hosts.values():
@@ -261,7 +272,8 @@ class AssetBook:
                 "status": "unregistered", "asset": None, "host_id": host.host_id, "hostname": host.hostname,
                 "kind": view["kind"], "kind_source": "detected", "virt": view["virt"], "domain": view["domain"],
                 "serial": view["serial"], "ip": sorted(host.ips)[0] if host.ips else "", "ips": sorted(host.ips),
-                "match_by": None, "missing_host": None, "flags": [], "parent_asset_id": None, "parent_asset_no": None, "parent_hostname": None, "vm_count": 0,
+                "match_by": None, "missing_host": None, "same_ip_hosts": [], "flags": [],
+                "parent_asset_id": None, "parent_asset_no": None, "parent_hostname": None, "vm_count": 0,
             })
         return out
 
