@@ -12,7 +12,12 @@
 }
 
 .table-wrap, .server-groups { min-width: 0; }
-.table-wrap > .scroll { max-width: 100%; overflow: auto; }
+/* 글쇠로 옮긴 초점이 붙박인 머리글과 첫 열 밑이나 표의 끝에 가려지지 않게 그만큼 비우고 스크롤한다.
+   가로로는 조금이라도 보이면 브라우저가 옮기지 않아 40px 을 더 비운다. */
+.table-wrap > .scroll {
+  max-width: 100%; overflow: auto;
+  scroll-padding: var(--grid-heading-height) 40px 0 calc(var(--pinned-width, 0px) + 40px);
+}
 .table-wrap > .scroll:focus-visible { outline-offset: -2px; }
 .table-wrap > .scroll.tall { max-height: 75vh; }
 .data-grid { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
