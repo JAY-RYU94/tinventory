@@ -83,10 +83,12 @@ dl.kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .ai-header-state { color: var(--muted); font-size: 12px; text-align: right; }
 .ai-auth-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 10px 14px; margin: 14px 0 8px; }
 .ai-auth-row select { width: 100%; }
-.ai-extra-headers > .notice { margin: 10px 0 0; }
+.ai-origin-notice { margin: 0; }
+.ai-test-warning { display: block; margin: 8px 0 0; }
+.settings-page .form ~ .toolbar { margin-top: 12px; }
 .ai-extra-headers > .hint { margin: 8px 0; }
 .result-ok { color: var(--text); }
-.msg { display: inline-block; }
+.msg { display: inline-block; min-width: 0; overflow-wrap: anywhere; }
 .md h2, .md h3, .md h4 { margin: 20px 0 8px; }
 .md h2 { padding-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 17px; }
 .md p { margin: 8px 0; }
