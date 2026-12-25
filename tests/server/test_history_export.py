@@ -11,21 +11,26 @@ from fastapi.testclient import TestClient
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.domain import ChangeEvent, EventType
+from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
-from tests.server.conftest import T0, make_snapshot
+from tests.server.conftest import T0, dpkg, make_snapshot
 
 ADMIN = {"Authorization": "Bearer admin-tok"}
 ROWS = 12_000
 AT = normalize_ts(T0)
 
 
-@pytest.fixture
-def client(repo, service, clock):
-    service.ingest(make_snapshot(host_id="h1", hostname="web01"))
-    repo.add_events("h1", None, AT, [ChangeEvent(EventType.PACKAGE_VERSION_CHANGED, "package", f"pkg-{n:05d}", "1.0", "1.1") for n in range(ROWS)])
+def _site(repo, clock, rows, **options):
+    IngestService(repo, clock=clock).ingest(make_snapshot(host_id="h1", hostname="web01", packages=[dpkg("CorpDesk", "1.0")]))
+    repo.add_events("h1", None, AT, [ChangeEvent(EventType.PACKAGE_VERSION_CHANGED, "package", f"pkg-{n:05d}", "1.0", "1.1") for n in range(rows)])
     repo.add_audit([{"occurred_at": AT, "actor_kind": "session", "actor_id": "u1", "actor_name": "admin-a", "address": "192.0.2.1", "action": "host.tags",
-                     "target_type": "host", "target_id": "h1", "detail": f'{{"after": {{"number": "{n:05d}"}}}}'} for n in range(ROWS)])
-    return TestClient(create_app(repo, ApiSettings(admin_tokens=("admin-tok",)), clock=clock))
+                     "target_type": "host", "target_id": "h1", "detail": f'{{"after": {{"number": "{n:05d}"}}}}'} for n in range(rows)])
+    return TestClient(create_app(repo, ApiSettings(admin_tokens=("admin-tok",)), clock=clock), **options)
+
+
+@pytest.fixture
+def client(repo, clock):
+    return _site(repo, clock, ROWS)
 
 
 @pytest.mark.parametrize("path", ["/v1/events", "/v1/audit"])
@@ -50,3 +55,12 @@ def test_a_failure_halfway_does_not_become_a_shorter_file():
         raise ConnectionError("DB 연결이 끊겼다")
     with pytest.raises(ConnectionError):
         csv_response(rows(), ["id"], "events.csv")
+
+
+@pytest.mark.parametrize("path", ["/v1/events", "/v1/audit", "/v1/software-approvals/unapproved/hosts"])
+def test_a_failed_export_gives_its_db_connection_back(file_repo, clock, monkeypatch, path):
+    """만들다 난 예외가 읽던 곳을 붙들고 있다. 닫지 않으면 연결과 열린 트랜잭션이 언제 풀릴지 알 수 없다."""
+    client = _site(file_repo, clock, 1, raise_server_exceptions=False)
+    monkeypatch.setattr("swinventory.server.api.csvutil._cell", lambda value: 1 / 0)
+    assert client.get(f"{path}?format=csv", headers=ADMIN).status_code == 500
+    assert file_repo._engine.pool.checkedout() == 0
