@@ -837,7 +837,7 @@ def test_every_input_select_textarea_and_button_has_an_accessible_name(site, mak
     page.get_by_role("button", name="+ 규칙 추가").click()
     expect(page.locator(".rule")).to_have_count(1)
     res = page.evaluate(NAME_CHECK_JS)
-    assert res["bad"] == [] and res["inputs"] == before + 2, (before, res)       # 새 규칙 행의 select·input 두 개도 이름이 있다
+    assert res["bad"] == [] and res["inputs"] == before + 3, (before, res)       # 새 규칙 행의 OS·버전·최소 커널도 이름이 있다
     open_route(page, site.base, site.route("host_detail"))
     page.get_by_role("button", name="자산으로 등록").click()
     expect(page.get_by_label("자산번호 *")).to_be_visible()
