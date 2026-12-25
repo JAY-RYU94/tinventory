@@ -4,6 +4,7 @@ import threading
 import time
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +18,8 @@ from swinventory.server.feeds.fetcher import FeedError
 from swinventory.server.feeds.sync import FeedSyncJob
 from swinventory.server.impact import Assessment, Finding
 from swinventory.server.jobs import JobRunner
+from swinventory.server.retention import PruneJob, Retention
+from swinventory.server.scheduler import Schedule
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer, create_user, session
@@ -163,7 +166,7 @@ def serve(repo, clock, job):
 
 def test_the_request_returns_before_the_work_and_the_result_can_be_followed(serve, installed):
     client, admin, started = serve()
-    assert client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json() == {"feeds": [], "job": None}
+    assert client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json() == {"feeds": [], "job": None, "sync_every_hours": None}
     response = client.post("/v1/vulnerabilities/sync", headers=admin)
     assert response.status_code == 202 and response.json()["started"] is True and response.json()["job"]["state"] == "running"
     [work] = started
@@ -173,6 +176,15 @@ def test_the_request_returns_before_the_work_and_the_result_can_be_followed(serv
     assert (body["job"]["name"], body["job"]["state"], body["job"]["actor_name"]) == ("vulnerability_feeds", "ok", "admin-a")
     assert [row["source"] for row in body["job"]["detail"]["feeds"]] == SOURCES and "owner" not in body["job"]
     assert isinstance(client.get("/v1/vulnerabilities", headers=bearer(STATIC["read"])).json()["feeds"], list)
+
+
+def test_the_interval_of_the_scheduled_run_is_told_to_every_reader(repo, clock, job):
+    """화면이 자동 동기화가 꺼져 있다고 알리거나 언제 도는지 보여 주려면 알아야 한다."""
+    feed_sync, day = job(), timedelta(days=1)
+    planned = [Schedule(PruneJob(repo, clock, Retention(snapshots=30)), day), Schedule(feed_sync, timedelta(hours=36))]
+    for schedules, hours in ((planned, 36), (planned[:1], None)):
+        app = create_app(repo, ApiSettings(**TOKENS), clock=clock, env={"SWINV_JWT_SECRET": "k" * 40}, feed_sync=feed_sync, schedules=schedules)
+        assert TestClient(app).get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json()["sync_every_hours"] == hours
 
 
 def test_a_second_request_joins_the_running_one(serve):

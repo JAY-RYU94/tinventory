@@ -203,9 +203,12 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .scope-history { margin-top: 12px; }
 .scope-history > summary, .raw-json > summary { padding: 8px 0; cursor: pointer; }
 .read-value { display: block; padding: 8px 10px; border-radius: var(--radius-control); background: var(--toolbar-bg); overflow-wrap: anywhere; }
+.feed-run { margin: 10px 0 8px; }
 .feed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
-.feed-status { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
-.feed-status > span { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status { display: grid; grid-template-columns: auto 1fr; align-content: start; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--line); background: var(--panel); }
+.feed-status > span:not(.badge), .feed-status > progress { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.feed-status > .badge { justify-self: start; }
+.feed-status > progress { width: 100%; accent-color: var(--accent); }
 .kev-banner { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--err); border-left-width: 3px; background: var(--panel); }
 .kev-banner > div:first-child { display: flex; align-items: center; gap: 8px; }
 .kev-banner p { margin: 6px 0 0; }
