@@ -58,6 +58,8 @@ export const exposureBadge = (exposure) => badge(...entryOf(EXPOSURE, exposure))
 export const exposureCell = (port) => <>{exposureBadge(port.exposure)}{port.notable && <span className="badge err" title={port.notable_reason}>주의</span>}</>;
 export const containerStateLabel = (state) => entryOf(CONTAINER_STATE, state)[0];
 export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, state));
+const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue: ["밀림"], stale: ["오래됨"] };
+export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
 const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const productLabel = (v) => PRODUCT_CATEGORIES[v] || v || "분류 확인 필요";

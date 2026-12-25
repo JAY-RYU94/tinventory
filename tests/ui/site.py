@@ -89,7 +89,7 @@ def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
 
 # 메뉴마다 목록과 상세를 하나씩. 자료의 번호가 필요한 상세는 Site.routes 가 더한다.
 SCREENS = (
-    "#/overview", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
+    "#/overview", "#/overview/refused", "#/hosts", "#/assets", "#/assets/new", "#/software", "#/software/openssl", "#/kernels",
     "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
     "#/business-apps", "#/business-apps/unapproved", "#/business-apps/expiring", "#/business-apps/allowlist", "#/sw-requests", "#/cves",
     "#/events", "#/reports", "#/reports/facts", "#/enroll",
