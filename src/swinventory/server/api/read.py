@@ -6,6 +6,7 @@ from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import has_control
@@ -29,6 +30,15 @@ _HOST_SEARCH = ("hostname", "os_name", "asset_no", "domain")       # 호스트 �
 _KERNEL_SEARCH = ("hostname", "asset_no")                          # 커널 호스트 목록 q 가 보는 열(ID 는 따로 본다)
 _HOST_CSV = ["hostname", "host_id", "asset_no", "kind", "domain", "ips", "os_name", "running", "kernel_compliant", "reboot_required",
              "status", "last_seen", "tags"]
+
+
+class TagUpdate(BaseModel):
+    """호스트의 태그 전체와, 고치기 시작할 때 읽은 태그."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tags: dict[str, str]
+    expected_tags: dict[str, str] | None = None
 
 
 def _has_text(row: dict[str, Any], keys: tuple[str, ...], needle: str) -> bool:
@@ -112,7 +122,9 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
 
     @router.put("/hosts/{host_id:path}/tags", dependencies=admin)
     @retry_once_on(DeadlockError)
-    def put_tags(host_id: str, tags: dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
+    def put_tags(host_id: str, body: TagUpdate | dict[str, str], record: Recorder = Depends(access.audited)) -> dict:
+        """태그 전체를 바꾼다. 태그만 {"이름": "값"} 으로 보내거나, 앞서 읽은 태그를 expected_tags 로 함께 보낸다. 함께 보내면 그사이 바뀐 태그는 덮지 않고 409 로 답한다."""
+        tags, expected = (body.tags, body.expected_tags) if isinstance(body, TagUpdate) else (body, None)
         if any(not k or len(k) > 64 or len(v) > 255 or ":" in k for k, v in tags.items()):
             raise HTTPException(422, "태그 이름은 ':' 없이 1~64자, 값은 255자까지 적으세요.")
         if any(has_control(k) or has_control(v) for k, v in tags.items()):
@@ -121,6 +133,8 @@ def build_router(repo: InventoryRepository, access: Access, clock: Callable[[], 
             previous = repo.set_tags(host_id, tags)
             if previous is None:
                 raise HTTPException(404, _NO_HOST)
+            if expected not in (None, previous) and previous != tags:    # 이미 같으면 답만 잃고 다시 보낸 것이다
+                raise HTTPException(409, "저장하지 않았습니다. 그사이 다른 관리자가 이 호스트의 태그를 바꿨습니다.")
             record("host.tags", "host", host_id, before=previous, after=tags)
         return {"tags": tags}
 

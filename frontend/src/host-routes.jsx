@@ -1,4 +1,4 @@
-import { createRef, useState } from "react";
+import { createRef, useRef, useState } from "react";
 import { softwareAccess } from "./approval-actions";
 import {
   assetCols, assetLink, assetOwnerDetails, complianceState, eventColumns, hostColumn, hostLink, imageLink, interfaceColumns, link,
@@ -172,16 +172,26 @@ async function hostDetail(hostId, q) {
         emptyMessage="열린 포트가 없거나 아직 수집되지 않았습니다." />
       <p className="hint">노출은 바인딩 주소 기준입니다. 방화벽 규칙은 반영되지 않습니다.</p>
     </details>
-    <HostTags initial={data.tags} save={(tags) => api(`/v1/hosts/${enc(hostId)}/tags`, { method: "PUT", body: JSON.stringify(tags) })} />
+    <HostTags initial={data.tags} reread={async () => (await api(`/v1/hosts/${enc(hostId)}`)).tags}
+      save={(tags, expected_tags) => api(`/v1/hosts/${enc(hostId)}/tags`, { method: "PUT", body: JSON.stringify({ tags, expected_tags }) })} />
     <SortableGrid frame={{ title: "최근 변경 이력", icon: "events",
       actions: <a className="button-link" href={`#/events?host=${enc(host.host_id)}`}>이 호스트의 전체 이력 →</a> }}
       columns={eventColumns(false)} rows={data.events} emptyMessage="변경 이력이 없습니다." />
   </div>;
 }
 
-function HostTags({ initial, save }) {
+const tagLines = (tags) => Object.entries(tags).map(([name, value]) => `${name}=${value}`).sort();
+
+function HostTags({ initial, save, reread }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
+  const seen = useRef(initial);
+  /** 그사이 다른 관리자가 저장했으면 그 태그를 보여 준다. 보고 나서 다시 누르면 저장한다. */
+  async function explain(failure) {
+    if (failure.status !== 409) return errMsg(failure, "저장 실패");
+    seen.current = await reread();
+    return `${failure.message} 지금 저장된 태그: ${tagLines(seen.current).join(", ") || "없음"}. 남길 것을 함께 적고 다시 저장하세요.`;
+  }
   async function submit(event) {
     event.preventDefault();
     const text = new FormData(event.currentTarget).get("tags");
@@ -193,9 +203,13 @@ function HostTags({ initial, save }) {
       if (tags.has(name)) { setMessage({ error: `태그 이름을 두 번 적었습니다: ${name}` }); return; }
       tags.set(name, line.slice(separator + 1).trim());
     }
+    const wanted = Object.fromEntries(tags);
     setBusy(true);
-    try { await save(Object.fromEntries(tags)); setMessage({ success: "저장했습니다." }); }
-    catch (err) { setMessage({ error: errMsg(err, "저장 실패") }); }
+    try {
+      await save(wanted, seen.current);
+      seen.current = wanted;
+      setMessage({ success: "저장했습니다." });
+    } catch (failure) { setMessage({ error: await explain(failure).catch(() => failure.message) }); }
     finally { setBusy(false); }
   }
   return <section className="inventory-section">
@@ -204,7 +218,7 @@ function HostTags({ initial, save }) {
       <AdminNote />
       <textarea name="tags" aria-label="태그 (key=value, 한 줄에 하나)"
         placeholder={"key=value (한 줄에 하나)\n예)\nteam=infra\nenv=prod"}
-        defaultValue={Object.entries(initial).map(([key, value]) => `${key}=${value}`).join("\n")}
+        defaultValue={tagLines(initial).join("\n")}
         readOnly={!isAdmin()} title={adminOnlyReason()} />
       <div className="toolbar">
         <button className="primary" type="submit" disabled={!isAdmin() || busy} title={adminOnlyReason()}>저장</button>

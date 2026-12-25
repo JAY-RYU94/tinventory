@@ -136,6 +136,29 @@ def test_tags_roundtrip_and_filter(client):
     assert next(r for r in rows if r["host_id"] == "a")["tags"] == {"team": "infra"}
 
 
+def test_tags_changed_since_they_were_read_are_not_overwritten(client):
+    """상세를 열어 둔 사이 다른 관리자가 저장한 태그를, 옛 화면의 저장이 알리지 않고 지우면 안 된다."""
+    seed(client)
+    now = lambda: client.get("/v1/hosts/a", headers=RD).json()["tags"]
+    save = lambda body: client.put("/v1/hosts/a/tags", json=body, headers=AD)
+    opened = now()
+    assert save({"team": "infra"}).status_code == 200
+    refused = save({"tags": {"env": "prod"}, "expected_tags": opened})
+    assert refused.status_code == 409 and "그사이 다른 관리자가" in refused.json()["detail"]
+    assert now() == {"team": "infra"}
+    assert save({"tags": {"team": "infra"}, "expected_tags": opened}).status_code == 200    # 저장하고 답만 잃어 다시 보냈다
+    assert save({"tags": {"team": "infra", "env": "prod"}, "expected_tags": now()}).json() == {"tags": {"team": "infra", "env": "prod"}}
+    assert now() == {"team": "infra", "env": "prod"}
+    assert save({"tags": {}}).status_code == 200 and now() == {}
+    assert save({"tags": "x", "expected_tags": "y"}).status_code == 200 and now() == {"tags": "x", "expected_tags": "y"}    # 그런 이름의 태그
+
+
+@pytest.mark.parametrize("body", [{"tags": {"a:b": "x"}}, {"tags": {"a": 1}}, {"tags": {}, "expected_tags": 3}, {"tags": {}, "more": {}}, ["team"], None])
+def test_a_wrong_tag_document_is_refused(client, body):
+    seed(client)
+    assert client.put("/v1/hosts/a/tags", json=body, headers=AD).status_code == 422
+
+
 def test_rpm_multi_version_visible_in_software_detail(client):
     push(client, make_snapshot(host_id="r", sources=("rpm",), kernel="5.14-362",
                                installed=["5.14-362", "5.14-427"], reboot=True,

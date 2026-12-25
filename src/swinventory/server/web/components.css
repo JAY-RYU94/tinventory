@@ -50,7 +50,7 @@ a.badge:hover { text-decoration: underline; }
 .tag { display: inline-block; margin: 0 4px 2px 0; padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .muted { color: var(--muted); }
 .empty { padding: 22px 14px; border: 1px dashed var(--line); color: var(--muted); text-align: center; }
-.error, .notice { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 0; background: var(--toolbar-bg); color: var(--text); }
+.error, .notice { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 0; background: var(--toolbar-bg); color: var(--text); overflow-wrap: anywhere; }
 .error { border-left-color: var(--err); color: var(--err); white-space: pre-line; } /* 서버는 고칠 곳이 여럿이면 줄을 나눠 알린다 */
 .notice { border-left-color: var(--muted); }
 .notice a { color: inherit; font-weight: 600; }

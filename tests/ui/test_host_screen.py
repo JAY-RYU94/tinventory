@@ -227,6 +227,37 @@ def test_a_tag_written_twice_is_pointed_out(tmp_path, make_page):
         assert fleet.call("/v1/hosts/app1")["tags"] == {"team": "infra", "__proto__": "x"}
 
 
+@pytest.mark.parametrize("width", [390, 1360])
+def test_tags_saved_by_another_admin_are_shown_before_they_are_replaced(tmp_path, make_page, width):
+    """상세를 열어 둔 사이 다른 관리자가 저장했다. 알리지 않고 지우지 않으며, 적던 것도 남긴다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1")
+        page = make_page(width=width)
+        open_route(page, fleet.base, "#/hosts/app1")
+        tags = page.get_by_label("태그 (key=value, 한 줄에 하나)")
+        form = page.locator("form", has=tags)
+        save = form.get_by_role("button", name="저장")
+        stored = lambda: fleet.call("/v1/hosts/app1")["tags"]  # noqa: E731
+        others = {"team": "infra", "memo": "x" * 200}
+        fleet.call("/v1/hosts/app1/tags", "PUT", others)
+        tags.fill("env=prod")
+        save.click()
+        expect(form.get_by_role("alert")).to_have_text(
+            f"저장하지 않았습니다. 그사이 다른 관리자가 이 호스트의 태그를 바꿨습니다. 지금 저장된 태그: memo={'x' * 200}, team=infra. 남길 것을 함께 적고 다시 저장하세요.")
+        assert stored() == others
+        expect(tags).to_have_value("env=prod")
+        assert_usable(page, refused=True)
+        tags.fill("env=prod\nteam=infra")
+        save.click()
+        expect(form.get_by_role("status")).to_have_text("저장했습니다.")
+        assert stored() == {"env": "prod", "team": "infra"}
+        tags.fill("env=dev")
+        save.click()                                    # 이어서 고친 것은 내가 방금 저장한 것과 견준다
+        expect(form.get_by_role("status")).to_have_text("저장했습니다.")
+        expect(save).to_be_enabled()
+        assert stored() == {"env": "dev"}
+
+
 def test_installed_software_can_be_searched_and_asked_again_when_the_states_cannot_be_read(tmp_path, make_page):
     with running_fleet(tmp_path) as fleet:
         fleet.report("app1", packages=[dpkg("bash", "5.1"), dpkg("nginx", "1.24.0")])
