@@ -250,6 +250,11 @@ class Raw:
     def status(self) -> int:
         return int(self._socket.recv(65536).split()[1])
 
+    def read_until_closed(self) -> None:
+        """서버가 연결을 닫을 때까지 읽는다. 끊어 버렸으면(RST) ConnectionResetError, 열어 두면 TimeoutError 가 난다."""
+        while self._socket.recv(65536):
+            pass
+
     def seconds_until_closed(self, limit: float) -> float:
         """0.05초마다 한 바이트를 보내며 서버가 연결을 끊을 때까지 걸린 시간."""
         started = time.monotonic()
@@ -282,6 +287,17 @@ def test_slow_body_times_out_where_no_token_is_needed(make_app, monkeypatch, met
         raw.request(path, "Content-Length: 60000\r\n", b"{", method)
         assert raw.status() == 408
         assert raw.seconds_until_closed(5) < 3
+
+
+def test_refused_sender_can_finish_before_the_connection_closes(app):
+    """받다 말고 닫으면 보내던 쪽의 연결이 끊긴다. nginx 는 그것을 502 로 바꾸고, 에이전트는 거절을 서버 장애로 안다."""
+    with live_server(app) as port, Raw(port) as raw:
+        raw.request("/v1/ingest", "Content-Length: 60000\r\n", b"{")
+        assert raw.status() == 401
+        for size in (30_000, 29_999):
+            raw.send(b" " * size)
+            time.sleep(0.1)
+        raw.read_until_closed()
 
 
 @pytest.mark.parametrize("token, status", [("nope", 401), (STATIC["ingest"], 413)])
