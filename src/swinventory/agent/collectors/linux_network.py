@@ -54,7 +54,7 @@ class IpAddrInterfaces(InterfaceCollector):
                 continue
             # 전역 범위 주소만(루프백·링크 로컬은 식별 정보가 아니고 잡음이다). 링크 로컬도 범위를 적지 않고 붙이면 global 로 나온다.
             addrs = sorted(f"{a['local']}/{a['prefixlen']}" for a in item.get("addr_info", [])
-                           if a.get("scope") == "global" and not ipaddress.ip_address(a["local"]).is_link_local)
+                           if a.get("scope") == "global" and not a["local"].startswith(("169.254.", "fe80:")))
             mac = normalize_mac(item.get("address"))
             # 주소가 없으면서 MAC 도 없거나(gre0, ip6tnl0 …) 다른 네임스페이스로 이어진 장치(이름 규칙이 다른 CNI 의 파드 쪽 통로)는 잡음이다.
             if not addrs and (not mac or "link_netnsid" in item):
