@@ -20,7 +20,7 @@ VERDICTS = {"openssl": "confirmed", "perl": "needs_review", "curl": "pending", "
 
 @pytest.fixture(scope="module")
 def site(tmp_path_factory):
-    """kim 이 mixed 의 소프트웨어를 판정마다 하나씩 한 묶음으로 신청했다. openssl 에는 취약점이 다섯이고 마지막 것은 KEV 다."""
+    """kim 이 mixed 의 소프트웨어를 판정마다 하나씩 한 묶음으로 신청했다. openssl 에는 취약점이 다섯이다. 마지막 것은 KEV 이고 넷째는 영향이 없다고 판정했다."""
     with running_security_site(tmp_path_factory.mktemp("requests")) as site:
         packages = [*(deb(name, "1.0") for name in ("openssl", "perl", "bash", "nginx")), deb("curl", "9"), npm("left-out", "1")]
         site.install("mixed", DEBIAN, *packages)
@@ -34,6 +34,7 @@ def site(tmp_path_factory):
             ("npm", "npm", "left-out", "1"): None})
         site.manager = site.person("manager")
         site.judge(site.manager, CVES[0], "nginx", "not_affected")
+        site.judge(site.manager, CVES[3], "openssl", "not_affected")
         site.kim = site.requester(site.manager, "kim", "mixed")
         products = [{"source": package.source, "name": package.name, "arch": package.arch or ""} for package in packages]
         for product in products:
@@ -69,19 +70,23 @@ def test_each_item_has_the_verdict_of_the_vulnerability_screens(site, page):
     assert counted == [label for label, _ in STATUSES.values()]                 # 급한 것부터 모두
     notes = page.get_by_role("list", name="판정하지 못한 소프트웨어").get_by_role("listitem")
     expect(notes).to_have_text([re.compile("재판정 대기 1개.*동기화하면 다시 판정합니다"), re.compile("미평가 1개.*OSV 에서 답을 얻지 못했습니다")])
+    expect(item(page, "left-out").locator(".batch-item-impact [title]")).to_have_attribute("title", re.compile("OSV 에서 답을 얻지 못했습니다"))
 
 
 def test_an_item_lists_the_urgent_vulnerabilities_and_leads_to_the_rest(site, page):
-    open_route(page, site.base, f"#/sw-requests/batches/{site.batch}")
+    route = f"#/sw-requests/batches/{site.batch}"
+    open_route(page, site.base, route)
     cell = item(page, "openssl").locator(".batch-item-cves")
-    expect(cell.get_by_role("link")).to_have_text([KEV, CVES[0], CVES[1], "전체 5건 보기"])
+    expect(cell.get_by_role("link")).to_have_text([KEV, CVES[0], CVES[1], "모두 보기"])
     expect(cell).to_contain_text(f"KEV{KEV} · 영향 확인")
     expect(item(page, "bash").locator(".batch-item-cves")).to_have_text("-")
-    expect(item(page, "perl").get_by_role("link", name=re.compile("전체"))).to_have_count(0)
-    cell.get_by_role("link", name="전체 5건 보기").click()
-    settle(page)
-    expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(5)
-    assert (hash_query(page)["product_name"], hash_query(page)["host"]) == (["openssl"], ["mixed"])
+    expect(item(page, "perl").get_by_role("link", name="모두 보기")).to_have_count(0)
+    for link, number in (("모두 보기", 5), ("영향 확인, 연결된 CVE 4건", 4)):
+        open_route(page, site.base, route)
+        item(page, "openssl").get_by_role("link", name=link).click()
+        settle(page)
+        expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(number)
+        assert (hash_query(page)["product_name"], hash_query(page)["host"]) == (["openssl"], ["mixed"])
 
 
 def test_the_way_back_from_a_vulnerability_leads_to_the_request(site, page):

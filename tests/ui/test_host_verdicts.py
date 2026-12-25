@@ -96,8 +96,13 @@ def test_the_verdict_opens_the_vulnerabilities_behind_it(site, make_page, who):
     row(page, "openssl").get_by_role("link", name="영향 확인, 연결된 CVE 2건").click()
     settle(page)
     expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(2)
-    assert hash_query(page)["product_name"] == ["openssl"] and hash_query(page)["host"] == ["mixed"]
+    assert hash_query(page) == {"impact": ["confirmed"], "host": ["mixed"], "product_source": ["dpkg"], "product_name": ["openssl"],
+                                "product_arch": ["amd64"], "product_version": ["1.0"]}
+    open_route(page, site.base, "#/hosts/mixed?section=software")
     expect(row(page, "bash").get_by_role("link", name=re.compile("CVE"))).to_have_count(0)
+    row(page, HTML).get_by_role("link", name=re.compile("CVE")).click()
+    settle(page)
+    assert "&product_arch=&" in page.url                                        # 아키텍처가 없는 제품이라고 적어야 같은 이름의 다른 것이 섞이지 않는다
 
 
 def test_a_requester_is_not_led_to_screens_that_do_not_open(site, make_page):
