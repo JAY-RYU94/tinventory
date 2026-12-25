@@ -3,7 +3,7 @@ import { epochIso, fmtTime } from "./time";
 import { expandCell } from "./ui-table";
 
 const LINES = 2, ITEMS = 3; // 표 칸에 보이는 양. 나머지는 행을 펼쳐 본다
-const ROOM = { actor: 176, target: 260, change: 298 }; // 칸이 가장 좁을 때(components.css 의 .audit-*) 글자가 한 줄에서 쓰는 너비(px)
+const ROOM = { actor: 160, target: 247, change: 292 }; // 칸이 가장 좁을 때(components.css 의 .audit-*) 글자가 한 줄에서 쓰는 너비(px)
 const NONE = "없음";
 const ORDER = Object.keys(AUDIT_FIELD);
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
@@ -60,11 +60,11 @@ function changesOf({ action, target_type: target, detail: { before, after } }) {
   });
 }
 
-// 글꼴은 컴퓨터마다 달라 글자 수로는 한 줄에 들어가는지 알 수 없다. 표에서는 숫자의 폭이 모두 같다(tabular-nums).
+// 글꼴은 컴퓨터마다 달라 글자 수로는 한 줄에 들어가는지 알 수 없다.
 const pen = document.createElement("canvas").getContext("2d");
 function overflows(line, room, size = 13) {
   pen.font = `${size}px ${window.getComputedStyle(document.body).fontFamily}`;
-  return pen.measureText(line.replace(/\d/g, "0")).width > room;
+  return pen.measureText(line).width > room;
 }
 
 const FIXED = {

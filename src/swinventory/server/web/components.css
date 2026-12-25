@@ -229,10 +229,13 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .audit-summary .audit-changes > div { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-summary :is(dt, dd) { display: inline; white-space: inherit; }
 .audit-summary dt { margin-inline-end: 8px; }
-.data-grid .audit-actor { min-width: 15em; }
-.data-grid .audit-target { min-width: 21.5em; }
+.audit-table :is(.one-line, .audit-changes) { font-variant-numeric: normal; } /* 글자의 폭을 재는 캔버스에는 숫자의 폭을 맞추는 설정이 없다 */
+.data-grid .audit-time { min-width: 8.1em; }
+.data-grid td.audit-time time { white-space: normal; } /* 좁으면 날짜와 시각을 두 줄에 적는다. 1280px 창에서도 표가 넘치지 않는다 */
+.data-grid .audit-actor { min-width: 13.8em; }
 .data-grid .audit-action { min-width: 8em; }
-.data-grid .audit-change { min-width: 25em; }
+.data-grid .audit-target { min-width: 20.5em; }
+.data-grid .audit-change { min-width: 24.6em; }
 .data-grid .user-id { min-width: 10em; overflow-wrap: anywhere; }
 .data-grid .user-status { min-width: 170px; }
 .data-grid .user-actions { min-width: 250px; } /* 단추 셋이 두 줄에 들어간다 */

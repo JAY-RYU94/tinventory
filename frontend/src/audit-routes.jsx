@@ -28,7 +28,7 @@ function targetCell(entry) {
 }
 const actorCell = (entry) => <><div className="one-line">{entry.actor_name}</div><div className="one-line cell-note">{actorNote(entry)}</div></>;
 const columns = [
-  { title: "시각", nowrap: true, render: (entry) => timeEl(entry.occurred_at) },
+  { title: "시각", cls: "audit-time", render: (entry) => timeEl(entry.occurred_at) },
   { title: "사용자·접속 주소", cls: "audit-actor", icon: "accounts", render: actorCell },
   { title: "동작", cls: "audit-action", render: (entry) => auditActionLabel(entry.action) },
   { title: "대상", cls: "audit-target", render: targetCell },
