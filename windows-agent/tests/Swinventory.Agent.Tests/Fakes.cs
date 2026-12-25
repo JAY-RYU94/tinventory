@@ -173,7 +173,7 @@ internal sealed class FakeHttp : IHttpClient
         _last = script.Length > 0 ? script[^1] : Ok();
     }
 
-    public static HttpResult Ok() => Status(200, "{}");
+    public static HttpResult Ok() => Status(200, "{\"status\":\"applied\",\"event_count\":0}");
     public static HttpResult Status(int code, string body = "") => new(code, Encoding.UTF8.GetBytes(body));
 
     public HttpResult Request(HttpMethod method, Uri url, IReadOnlyDictionary<string, string> headers, byte[]? body, TimeSpan timeout)
