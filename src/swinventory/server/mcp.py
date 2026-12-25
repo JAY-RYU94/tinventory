@@ -118,9 +118,9 @@ def install_mcp(app, auth, public_url: str | None) -> None:
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False, client=request.client or ('', 0))
             async with httpx.AsyncClient(transport=transport, base_url='http://inventory.internal', follow_redirects=False) as client:
                 response = await client.get(path, params=params, headers=headers)
-            if response.status_code != 200:
-                return _error(f'조회에 실패했습니다(HTTP {response.status_code}).')
             data = response.json()
+            if response.status_code != 200:  # 이유는 같은 토큰으로 REST 를 불러도 보인다. 입력 검증 오류는 문장이 아니라 목록이다
+                return _error(data['detail'] if isinstance(data['detail'], str) else f'조회에 실패했습니다(HTTP {response.status_code}).')
             if isinstance(data, list):
                 offset, size = arguments.get('offset', 0), arguments.get('page_size', 100)
                 data = {'items':data[offset:offset+size], 'total':len(data), 'offset':offset,
