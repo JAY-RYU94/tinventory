@@ -42,19 +42,27 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
     def cluster_key(value: str | None) -> str | None:
         return "" if value == "unknown" else value
 
-    def everything(nodes: list[dict]) -> list[dict]:
-        return V.attach_clusters(repo.list_containers(), nodes)
+    def everything(nodes: list[dict], host: str | None = None) -> list[dict]:
+        return V.attach_clusters(repo.list_containers(host), nodes)
+
+    def asked(q: str = Query("", max_length=200, description="컨테이너·이미지·파드·네임스페이스·호스트명 부분 일치(대소문자 무시)"),
+              state: str | None = _STATE,
+              active: bool = Query(False, description="true 면 종료된 컨테이너를 뺀다. false 는 필터가 아니다"),
+              namespace: str | None = Query(None, max_length=255), cluster: str | None = _CLUSTER,
+              host: str | None = Query(None, max_length=128),
+              image: str | None = Query(None, max_length=512, description="이미지 하나: 저장소(nginx), 저장소와 태그(nginx:1.25, repo@sha256:…) 또는 목록에 적힌 그대로"),
+              runtime: str | None = Query(None, max_length=32)) -> list[dict]:
+        """물은 조건에 맞는 컨테이너. 서버마다의 수와 그 서버의 목록이 같은 답을 낸다."""
+        return V.select(everything(repo.list_k8s_nodes(), host), active=active, state=state, cluster=cluster_key(cluster), namespace=namespace,
+                        runtime=runtime, image=image, q=q)
+
+    @router.get("/container-hosts", dependencies=read, response_model=None)
+    def container_hosts(rows: list[dict] = Depends(asked)) -> Response:
+        """서버별 컨테이너 수(container_count)와 이미지 이름의 수(image_count). 조건은 /containers 와 같고, 맞는 컨테이너가 없는 서버는 빠진다."""
+        return JSONResponse(V.by_host(rows))
 
     @router.get("/containers", dependencies=read, response_model=None)
-    def list_containers(q: str = Query("", max_length=200, description="컨테이너·이미지·파드·네임스페이스·호스트명 부분 일치(대소문자 무시)"),
-                        state: str | None = _STATE,
-                        active: bool = Query(False, description="true 면 종료된 컨테이너를 뺀다. false 는 필터가 아니다"),
-                        namespace: str | None = Query(None, max_length=255), cluster: str | None = _CLUSTER,
-                        host: str | None = Query(None, max_length=128),
-                        image: str | None = Query(None, max_length=512, description="이미지 하나: 저장소(nginx), 저장소와 태그(nginx:1.25, repo@sha256:…) 또는 목록에 적힌 그대로"),
-                        runtime: str | None = Query(None, max_length=32), fmt: str = FORMAT) -> Response | list[dict]:
-        rows = V.select(everything(repo.list_k8s_nodes()), active=active, state=state, cluster=cluster_key(cluster), namespace=namespace, host=host,
-                        runtime=runtime, image=image, q=q)
+    def list_containers(rows: list[dict] = Depends(asked), fmt: str = FORMAT) -> Response | list[dict]:
         assets.annotate(rows)
         if fmt == "csv":
             return csv_response(rows, ["hostname", "host_id", "asset_no", "kind", "cluster_id", "runtime", "namespace", "pod", "name",
@@ -90,7 +98,7 @@ def build_router(repo: InventoryRepository, assets: AssetService, access: Access
         mine = V.select(everything(nodes), active=True, cluster=cid)
         (found,) = V.clusters(nodes, mine, names.load())
         assets.annotate(found["nodes"], book)
-        return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine), "containers": assets.annotate(mine, book)}
+        return {**found, "namespaces": V.namespaces(mine), "images": V.image_distribution(mine)}
 
     @router.put("/k8s/clusters/{cluster_id}/name", dependencies=[Depends(access.admin)])
     def set_cluster_name(cluster_id: str, body: ClusterNameIn, record: Recorder = Depends(access.audited)) -> dict:

@@ -433,7 +433,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **변경 이력은 이미지 단위**(`container_image_added/removed/changed`, 저장소별 태그 집합 비교). 파드 이름·컨테이너 ID 는 재시작마다 바뀌어 비교하지 않는다. 종료된 컨테이너는 실행 중인 이미지로 세지 않고, 이미지에 붙은 태그를 옮긴 것만으로는 변경이 아니다.
 - 런타임이 둘 이상이고 하나만 조회에 실패하면 그 런타임은 마지막으로 성공한 목록을 보내고 **일부만 수집**으로 알린다. 모두 실패하거나 헬퍼 결과가 3시간 넘게 오래되면(타이머 정지) `containers` 수집 오류다.
 - 헬퍼가 없거나 런타임을 모두 제거한 호스트는 오류가 아니라 '적용 대상 아님'이고, 서버에 남아 있던 목록도 비운다. 데몬만 지우고 `docker` 명령을 남기면 잠시 멈춘 것과 구별할 수 없어 실패로 남는다. 그 명령을 지우거나 `/var/lib/swinventory-helper/docker_*` 를 지우면 목록에서 빠진다.
-- API: `GET /v1/containers`, `GET /v1/images[/{repo}?cluster=]`, `GET /v1/k8s/clusters[/{id}]`, `PUT /v1/k8s/clusters/{id}/name`(관리자). 검증: `scripts/e2e_k8s.sh`(진짜 k3s 노드) · `scripts/e2e_docker.sh`(도커).
+- API: `GET /v1/containers`, `GET /v1/container-hosts`, `GET /v1/images[/{repo}?cluster=]`, `GET /v1/k8s/clusters[/{id}]`, `PUT /v1/k8s/clusters/{id}/name`(관리자). 검증: `scripts/e2e_k8s.sh`(진짜 k3s 노드) · `scripts/e2e_docker.sh`(도커).
 
 ## 네트워크: IP·MAC·열린 포트
 
@@ -668,7 +668,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록(`internal` 은 서버 안에서만 쓰는 주소) / 서로 다른 서버가 쓰는 같은 IP |
 | GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 전체 교체(관리자) |
-| GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` | 컨테이너 목록 |
+| GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` , `/v1/container-hosts`(같은 조건) | 컨테이너 목록 / 서버마다의 컨테이너 수 |
 | GET | `/v1/images?q=&active=` , `/v1/images/{repo}?cluster=&active=` | 이미지 목록 / 태그 분포와 쓰는 컨테이너 |
 | GET, PUT | `/v1/k8s/clusters` , `/v1/k8s/clusters/{id}` , `/v1/k8s/clusters/{id}/name` | 클러스터 목록 / 상세 / 이름 저장(관리자) |
 

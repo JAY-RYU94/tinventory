@@ -263,7 +263,7 @@ def test_naming_two_clusters_at_once_keeps_both_names(client, repo, monkeypatch)
 
 
 def test_read_endpoints_need_a_read_token(client):
-    for path in ("/v1/containers", "/v1/images", "/v1/k8s/clusters"):
+    for path in ("/v1/containers", "/v1/container-hosts", "/v1/images", "/v1/k8s/clusters"):
         assert client.get(path).status_code == 401 and client.get(path, headers=ING).status_code == 403
         assert client.get(path, headers=RD).status_code == 200
 
@@ -305,7 +305,7 @@ def test_overview_numbers_open_lists_of_the_same_size(mixed):
 def test_numbers_of_a_cluster_open_lists_of_the_same_size(mixed, key, containers, pods, namespaces):
     scope = {"cluster": key, "active": True}
     listed, detail = get(mixed, "/v1/containers", **scope), get(mixed, f"/v1/k8s/clusters/{key}")
-    assert _ids(listed) == _ids(detail["containers"]) == containers
+    assert _ids(listed) == containers and "containers" not in detail                 # 큰 클러스터에서는 컨테이너가 수만 개다. 필요한 것만 목록에서 받는다
     assert (detail["container_count"], detail["pod_count"], _pods(listed)) == (len(containers), pods, pods)
     assert [n["namespace"] for n in detail["namespaces"]] == namespaces and detail["namespace_count"] == len(namespaces)
     assert detail["image_count"] == len(detail["images"])
@@ -314,6 +314,19 @@ def test_numbers_of_a_cluster_open_lists_of_the_same_size(mixed, key, containers
         assert opened and (row["container_count"], row["pod_count"]) == (len(opened), _pods(opened)), where
     (row,) = [c for c in get(mixed, "/v1/k8s/clusters") if c["cluster_id"] == detail["cluster_id"]]
     assert row == {k: detail[k] for k in row}                                       # 목록과 상세의 숫자도 같다
+
+
+@pytest.mark.parametrize("asked", [
+    {}, {"active": True}, {"state": "paused"}, {"cluster": CA}, {"cluster": "unknown", "active": True}, {"namespace": "prod"}, {"host": "n1"}, {"runtime": "docker"},
+    {"image": "nginx:1.2"}, {"q": "WEB"}, {"q": "docker01"}, {"q": "없는 이름"}])
+def test_the_count_of_each_server_is_the_size_of_its_own_list(mixed, asked):
+    """화면은 서버마다의 수를 먼저 보이고 펼친 서버의 것만 받는다."""
+    listed, servers = get(mixed, "/v1/containers", **asked), get(mixed, "/v1/container-hosts", **asked)
+    assert [(s["host_id"], s["hostname"]) for s in servers] == list(dict.fromkeys((r["host_id"], r["hostname"]) for r in listed))
+    for server in servers:
+        mine = get(mixed, "/v1/containers", **{**asked, "host": server["host_id"]})
+        assert mine == [r for r in listed if r["host_id"] == server["host_id"]]
+        assert (server["container_count"], server["image"], server["image_count"]) == (len(mine), mine[0]["image"], len({r["image"] for r in mine}))
 
 
 @pytest.mark.parametrize("path, scope, repos", [
