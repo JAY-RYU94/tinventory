@@ -16,7 +16,7 @@ from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Sel
                         union, union_all)
 
 from swinventory.server.impact import (CONFIRMED, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, WINDOWS_SOURCE,
-                                       Unassessed, ecosystem)
+                                       WITHOUT_FINDING, Unassessed, ecosystem)
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.sql_query import table_of
 
@@ -130,7 +130,7 @@ class ProductImpact:
 
     def cves(self, *wanted: int) -> list[str]:
         """판정이 wanted 인 취약점. 일치가 없거나 평가하지 못한 것은 걸린 것이 아니라 넣지 않는다."""
-        return [cve_id for cve_id, rank in self.ranks.items() if rank in wanted and rank not in (NO_MATCH, NOT_ASSESSED)]
+        return [cve_id for cve_id, rank in self.ranks.items() if rank in wanted and rank not in WITHOUT_FINDING]
 
 
 class Impacts:
