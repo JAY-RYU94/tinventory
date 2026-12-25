@@ -159,6 +159,20 @@ def test_characters_that_cannot_be_stored_are_removed_from_the_answer(connect):
 
 # --- 끊기거나 느린 응답 -----------------------------------------------------
 
+def test_the_fake_server_does_not_wait_for_a_client_that_left():
+    """대역의 스레드가 끝나지 않으면 남은 시험이 도는 내내 CPU 하나와 수 GB 의 메모리를 쓴다."""
+    with AiServer(WHOLE) as server:
+        before = set(threading.enumerate())
+        with socket.create_connection(server.server_address) as client:
+            client.sendall(b"POST /v1/chat/completions HTTP/1.1\r\n")
+            deadline = time.monotonic() + 10
+            while not (handlers := set(threading.enumerate()) - before) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        (handler,) = handlers
+        handler.join(5)
+        assert not handler.is_alive()
+
+
 def chunked(*parts: bytes) -> bytes:
     return b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + b"".join(b"%x\r\n%s\r\n" % (len(part), part) for part in parts)
 
