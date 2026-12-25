@@ -309,10 +309,10 @@ esac
 [ -z "$STORED" ] || printf '%s\n' "$STORED" > "$STAGE/token"
 
 if has_systemd; then
-  if [ -z "$INTERVAL" ]; then INTERVAL=$(sed -n 's/^OnCalendar=//p' "$UNIT_DIR/swinventory.timer" 2>/dev/null) || INTERVAL=""; fi
+  if [ -z "$INTERVAL" ]; then INTERVAL=$(sed -n 's/^OnCalendar=//p' "$UNIT_DIR/swinventory.timer" 2>/dev/null) || INTERVAL=""; fi      # 여러 줄일 수 있다
   INTERVAL=${INTERVAL:-hourly}
   if systemd-analyze calendar hourly >/dev/null 2>&1; then      # calendar 를 모르는 옛 systemd 에서는 등록한 뒤에 확인한다
-    next=$(systemd-analyze calendar -- "$INTERVAL" 2>/dev/null) || next=never
+    next=$(printf '%s\n' "$INTERVAL" | while IFS= read -r line; do systemd-analyze calendar -- "$line" 2>/dev/null || echo never; done)
     case "$next" in *never*)
       die "이 주기로는 수집이 돌지 않습니다: $INTERVAL. --interval 에 systemd 의 OnCalendar 표기로 적으세요. 예: hourly(매시), '*:0/30'(30분마다), '*-*-* 02:00:00'(매일 2시)" 2 ;;
     esac
@@ -423,7 +423,7 @@ cat > "$STAGE/swinventory.timer" <<UNIT
 Description=swinventory agent 주기 실행
 
 [Timer]
-OnCalendar=$INTERVAL
+$(printf '%s\n' "$INTERVAL" | sed 's/^/OnCalendar=/')
 RandomizedDelaySec=10min
 Persistent=true
 
