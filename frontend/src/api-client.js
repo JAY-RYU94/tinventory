@@ -40,13 +40,13 @@ export async function send(path, { token, as = "json", ...opts } = {}) {
   throw await refusal(res);
 }
 
-export function createApiClient({ getToken, onRefused }) {
+export function createApiClient({ getToken, renewed, onRefused }) {
   async function api(path, opts) {
     const token = getToken();
     try { return await send(path, { ...opts, token }); }
     catch (error) {
-      if (token && token === getToken()) onRefused(error); // 로그아웃한 뒤에 나갔거나, 기다리는 동안 로그아웃·다시 로그인했으면 지금 로그인의 일이 아니다
-      throw error.status === 401 ? new ApiError(401, "인증이 필요합니다.") : error;
+      if (error.status === 401 && await renewed(token)) return api(path, opts); // 거절된 요청은 처리되지 않았으므로 다시 보내도 된다
+      throw onRefused(error, token);
     }
   }
   const download = async (path, filename) => saveFile(await api(path, { as: "blob" }), filename);

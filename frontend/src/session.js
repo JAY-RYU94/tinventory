@@ -33,15 +33,27 @@ export function endSession(message) {
   showLogin(message);
 }
 
-function onRefused({ status, code }) {
-  if (session.leaving) return; // 로그아웃이 처리되면 나가 있던 요청은 거절된다. 로그인 화면은 로그아웃이 연다
-  if (status === 401) endSession("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요.");
-  else if (PENDING.includes(code) && session.pending !== code) {
-    session.pending = code;
-    reloadScreen();
+// token 으로 보낸 요청의 거절을 세션에 반영하고, 화면에 보일 오류를 돌려준다.
+function onRefused(error, token) {
+  const { status, code } = error;
+  // 로그아웃한 뒤에 나갔거나, 기다리는 동안 로그아웃·다시 로그인했으면 지금 로그인의 일이 아니다.
+  // 로그아웃이 처리되는 동안에도 나가 있던 요청은 거절된다. 그때 로그인 화면은 로그아웃이 연다.
+  if (token && token === session.token && !session.leaving) {
+    if (status === 401) endSession("토큰이 올바르지 않거나 만료되었습니다. 다시 로그인하세요.");
+    else if (PENDING.includes(code) && session.pending !== code) {
+      session.pending = code;
+      reloadScreen();
+    }
   }
+  return status === 401 ? new ApiError(401, "인증이 필요합니다.") : error;
 }
-export const { api, download } = createApiClient({ getToken: () => session.token, onRefused });
+
+// 비밀번호를 바꾸면 쓰던 토큰이 끝나, 그때 나가 있던 다른 요청은 거절된다.
+let renewal = {}; // { token: 바꾸기 전의 토큰, next: 새 토큰을 줄 약속. 바꾸지 못했으면 undefined 를 준다 }
+// 거절된 요청이 쓴 token 이 새것으로 바뀌었는가. 바꾸는 중이면 끝나기를 기다린다.
+const renewed = async (token) => token === renewal.token && !session.leaving && await renewal.next === session.token;
+
+export const { api, download } = createApiClient({ getToken: () => session.token, renewed, onRefused });
 
 const identityOf = (me) => ({ authKind: me.kind, userId: me.user_id, username: me.username, pending: me.pending });
 
@@ -92,12 +104,18 @@ export async function signInWithAccount(credentials) {
 }
 
 // 비밀번호를 바꾸면 쓰던 로그인도 끝나고, 이어서 쓸 새 로그인이 온다.
-export async function changePassword(passwords) {
+export function changePassword(passwords) {
   const { token } = session;
-  const login = await api("/v1/auth/password", { method: "POST", body: JSON.stringify(passwords) }).catch((error) => {
+  const next = replaceLogin(token, passwords);
+  renewal = { token, next: next.catch(() => undefined) };
+  return next;
+}
+async function replaceLogin(token, passwords) {
+  // api() 로 보내면 거절됐을 때 자기 자신이 끝나기를 기다린다
+  const login = await send("/v1/auth/password", { token, method: "POST", body: JSON.stringify(passwords) }).catch((error) => {
     // 바뀌었는데 답만 잃었으면 쓰던 로그인은 이미 끝났다. 알리지 않으면 실패한 줄 알고 전의 비밀번호로 로그인하다 잠긴다.
     if (error.unanswered) error.message += " 비밀번호는 이미 바뀌었을 수 있습니다. 로그인 화면이 나오면 새 비밀번호를 쓰세요.";
-    throw error;
+    throw onRefused(error, token);
   });
   if (session.leaving || session.token !== token) { // 기다리는 동안 로그아웃했다. 새 로그인을 이 탭에도 서버에도 남기지 않는다
     await send("/v1/auth/logout", { token: login.access_token, method: "POST" });
@@ -105,6 +123,7 @@ export async function changePassword(passwords) {
   }
   Object.assign(session, { token: login.access_token, pending: login.pending });
   sessionStorage.setItem(TOKEN_KEY, session.token);
+  return session.token;
 }
 
 // 먼저 끝낼 일이 생기거나 없어졌을 수 있을 때 서버에 다시 묻고, 그에 맞는 화면을 그린다.
