@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback } from "react";
 import { assetLink, assetOwnerCell, hostColumn } from "./cells";
 import { IMPACT_STATUS, impactBadge, impactLabel, impactOrder, number, severityBadge } from "./labels";
+import { Lazy } from "./lazy";
 import { FilterChip } from "./list-controls";
 import { enc } from "./navigation";
-import { api, errMsg } from "./session";
+import { api } from "./session";
 import { timeEl } from "./time";
 import { expandCell, SortableGrid } from "./ui-table";
 
@@ -128,21 +129,13 @@ function VulnerabilityProducts({ rows }) {
 }
 
 export function VulnerabilityExpansion({ row, scope, impact, detailHref }) {
-  const [item, setItem] = useState(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let ignore = false;
-    api(`/v1/vulnerabilities/${enc(row.cve_id)}`).then((found) => { if (!ignore) setItem(found); })
-      .catch((failure) => { if (!ignore) setError(errMsg(failure)); });
-    return () => { ignore = true; };
-  }, [row.cve_id]);
+  const load = useCallback(() => api(`/v1/vulnerabilities/${enc(row.cve_id)}`), [row]); // 목록을 새로 받으면 행도 새것이다. 펼친 내용도 함께 다시 받는다
   return <div className="vulnerability-drilldown">
     <div className="vulnerability-drilldown-heading">
       <p>{row.description || "설명이 없습니다."}</p>
       <a className="button-link" href={detailHref(row)}>CVE 전체 상세 보기</a>
     </div>
-    {error ? <div className="error" role="alert">설치 정보를 불러오지 못했습니다: {error}</div>
-      : item ? <VulnerabilityProducts rows={item.matches.flatMap((match) => match.observed_installations).filter((found) => inScope(found, scope, impact))} />
-        : <p className="hint" role="status">설치된 소프트웨어와 호스트를 불러오는 중…</p>}
+    <Lazy what="설치된 소프트웨어와 호스트를" load={load}>{(item) => <VulnerabilityProducts
+      rows={item.matches.flatMap((match) => match.observed_installations).filter((found) => inScope(found, scope, impact))} />}</Lazy>
   </div>;
 }

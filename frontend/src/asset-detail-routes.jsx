@@ -13,7 +13,7 @@ import { api, errMsg, isAdmin } from "./session";
 import { timeEl } from "./time";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { vulnerabilityColumns, vulnerabilityOptions } from "./vulnerabilities";
-import { ImpactLegend } from "./vulnerability-status";
+import { ImpactLegend, UnjudgedNotes } from "./vulnerability-status";
 
 const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
   ["network", "네트워크"], ["history", "변경 이력"]];
@@ -154,7 +154,7 @@ async function cvesTab(hostId, base, state) {
     const params = new URLSearchParams({ host: hostId, impact: impact || "all", page: String(page), page_size: "50", ...(sort && { sort, direction }) });
     if (q.trim()) params.set("q", q.trim());
     const result = await api(`/v1/vulnerabilities?${params}`);
-    return { rows: result.items, total: result.total };
+    return { rows: result.items, total: result.total, unjudged: result.unjudged };
   };
   let initialResult;
   try { initialResult = await load(state.cves); }
@@ -173,7 +173,7 @@ async function cvesTab(hostId, base, state) {
       <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
       <span className="table-toolbar-result" role="status">전체 {number(result.total)}건</span>
     </>}
-    after={<ImpactLegend />} />;
+    before={(result) => <UnjudgedNotes rows={result.unjudged} />} after={<ImpactLegend />} />;
 }
 
 function networkTab(hostDetail) {
