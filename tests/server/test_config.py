@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import re
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
 
+from swinventory.agent.config import AgentConfig
 from swinventory.server.cli import main
 from swinventory.server.config import ConfigError, ServerConfig
 
@@ -82,10 +84,16 @@ def test_admin_account_needs_both_values_and_the_account_rules():
         ServerConfig.from_env({**BASE, "SWINV_ADMIN_USERNAME": "root", "SWINV_ADMIN_PASSWORD": "short"})
 
 
-def test_misspelled_name_is_refused_but_unrelated_names_are_ignored():
-    with pytest.raises(ConfigError, match="SWINV_REQUIRE_SCOPED_INGEST"):
-        ServerConfig.from_env({**BASE, "SWINV_REQUIRE_SCOPED_INGST": "true"})
-    ServerConfig.from_env({**BASE, "SWINV_TOKEN": "agent", "SWINV_SERVER_URL": "https://x", "SWINV_BIND": "0.0.0.0", "PATH": "/bin"})
+@pytest.mark.parametrize("typo, meant", [("SWINV_REQUIRE_SCOPED_INGST", "SWINV_REQUIRE_SCOPED_INGEST"), ("SWINV_TRUSTED_PROXY", "SWINV_TRUSTED_PROXIES"),
+                                         ("SWINV_ADMIN_PASS", "SWINV_ADMIN_PASSWORD")])
+def test_misspelled_name_is_refused(typo, meant):
+    with pytest.raises(ConfigError, match=f"{typo}: .*{meant} "):
+        ServerConfig.from_env({**BASE, typo: "10.0.0.1"})
+
+
+def test_names_that_belong_to_the_agent_or_compose_are_ignored():
+    agent = {f"SWINV_{f.name.upper()}": "x" for f in fields(AgentConfig)}
+    ServerConfig.from_env({**agent, **BASE, "SWINV_BIND": "0.0.0.0", "SWINV_MEMORY_LIMIT": "2g", "SWINV_TEST_DB_URL": "x", "PATH": "/bin"})
 
 
 def test_db_password_is_inserted_without_escaping_rules():
@@ -95,6 +103,14 @@ def test_db_password_is_inserted_without_escaping_rules():
     parsed = make_url(c.database_url())
     assert (parsed.password, parsed.host, parsed.database) == ("p@ss%/:#word", "db", "swinv")
     assert "p@ss" not in repr(c), "설정 객체를 로그에 남겨도 비밀이 나오지 않는다"
+
+
+def test_db_url_that_would_put_part_of_the_password_in_the_host_name_is_refused():
+    """`@` 뒤의 비밀번호가 호스트 이름이 되고, 접속 오류가 그 이름을 로그에 적는다."""
+    with pytest.raises(ConfigError, match="SWINV_DB_PASSWORD") as caught:
+        ServerConfig.from_env({**BASE, "SWINV_DB_URL": "postgresql+psycopg://swinv:first@second@db:5432/swinv"})
+    assert "first" not in str(caught.value) and "second" not in str(caught.value)
+    ServerConfig.from_env({**BASE, "SWINV_DB_URL": "postgresql+psycopg://swinv:first%40second@db:5432/swinv"})
 
 
 def test_secrets_never_appear_in_repr():
