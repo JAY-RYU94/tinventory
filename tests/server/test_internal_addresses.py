@@ -91,6 +91,7 @@ def test_an_internal_address_is_not_a_duplicate_of_a_real_one(client):
     assert [sorted(host["host_id"] for host in row["hosts"]) for row in get(client, "/v1/network/ip-conflicts")] == [["real-1", "real-2"]]
     assert {(row["host_id"], row["duplicate"]) for row in get(client, "/v1/network/ips?q=172.17.0.9")} == {
         ("docker", False), ("real-1", True), ("real-2", True)}
+    assert {row["host_id"] for row in get(client, "/v1/network/ips?conflicts=true")} == {"real-1", "real-2"}
 
 
 def test_hosts_list_the_real_address_first(docker_hosts):
