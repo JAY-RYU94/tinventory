@@ -127,7 +127,7 @@ def test_an_unreadable_origin_is_shown_as_unknown(server, make_page):
     assert page.locator("#app img").count() == 0
     assert_usable(page)
     with page.expect_request(lambda r: r.method == "DELETE") as ended:
-        rows.nth(0).get_by_role("button").click()
+        rows.nth(0).get_by_role("button", name="알 수 없는 프로그램 로그인 끝내기", exact=True).click()
     assert ended.value.url.endswith("/v1/auth/sessions/a%2Fb%3Fc")
 
 

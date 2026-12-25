@@ -107,8 +107,8 @@ export function ScopeDialog({ user, hosts, initialIds, history, submit, ...dialo
   const columns = [
     { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
     { title: "변경자", render: (row) => row.actor_name },
-    { title: "이전 범위", render: (row) => `${row.old_host_ids.length}대` },
-    { title: "새 범위", render: (row) => `${row.new_host_ids.length}대` },
+    { title: "이전 범위", render: (row) => `${number(row.old_host_ids.length)}대` },
+    { title: "새 범위", render: (row) => `${number(row.new_host_ids.length)}대` },
   ];
   return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} label="범위 저장" {...dialog} canSubmit={selected.size <= MOST_IN_SCOPE}
     submit={() => submit([...selected])}>

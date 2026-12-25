@@ -292,7 +292,10 @@ def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes
     hosts = [{"host_id": f"node-{number:04d}", "hostname": f"node-{number:04d}.example.com", "asset_no": None, "ips": ["10.0.0.1"]} for number in range(1_002)]
     page = make_page(token=sign_in(server.base, "scope-setter", "admin"))
     page.route("**/v1/hosts", lambda route: route.fulfill(json=hosts))
-    page.route("**/v1/software-request-scopes/*", lambda route: route.fulfill(json={"host_ids": [host["host_id"] for host in hosts[1:]]}))
+    many = [host["host_id"] for host in hosts[1:]]
+    page.route("**/v1/software-request-scopes/*", lambda route: route.fulfill(json={"host_ids": many}))
+    page.route("**/v1/software-request-scopes/*/history", lambda route: route.fulfill(json=[
+        {"occurred_at": "2026-12-24T00:00:00Z", "actor_name": "scope-setter", "old_host_ids": [], "new_host_ids": many}]))
     open_route(page, server.base, "#/users?q=many-hosts")
     row_of(page, "many-hosts").get_by_role("button", name="요청 호스트 범위").click()
     save, found = dialog(page).get_by_role("button", name="범위 저장"), dialog(page).get_by_role("checkbox")
@@ -302,6 +305,8 @@ def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes
     expect(found.first).to_have_attribute("aria-label", "node-0001.example.com (node-0001)")
     found.first.uncheck()
     expect(save).to_be_enabled()
+    dialog(page).get_by_text("권한 변경 이력 보기").click()
+    expect(dialog(page).locator("tbody tr")).to_contain_text("scope-setter0대1,001대")
 
 
 def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_page):
