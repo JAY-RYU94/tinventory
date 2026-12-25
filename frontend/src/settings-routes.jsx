@@ -10,8 +10,9 @@ export async function viewSettings() {
   return <Settings rules={policy.rules} ai={ai} initialFeed={initialFeed}
     savePolicy={async (rules) => {
       const saved = await api("/v1/settings/kernel-policy", { method: "PUT", body: JSON.stringify({ rules }) });
-      const overview = await api("/v1/overview");
-      return { rules: saved.rules, noncompliant: overview.noncompliant_count };
+      // 이미 저장했으므로 판정 수를 읽지 못해도 저장 실패로 알리지 않는다
+      const overview = await api("/v1/overview").catch(() => null);
+      return { rules: saved.rules, counts: overview && { noncompliant: overview.noncompliant_count, unjudged: overview.kernel_unjudged_count } };
     }}
     saveAi={(data) => api("/v1/settings/ai", { method: "PUT", body: JSON.stringify(data) })}
     testAi={() => api("/v1/settings/ai/test", { method: "POST" })} />;
