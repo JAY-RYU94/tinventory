@@ -244,6 +244,15 @@ def test_someone_with_the_password_cannot_try_codes_from_many_addresses(client, 
     assert login(fresh, phone.code()).status_code == 200
 
 
+def test_admins_see_who_ran_out_of_codes(client, clock, alice):
+    phone, _ = turn_on(client, session(client, "alice"), clock)
+    locked = []
+    for n in range(10):
+        assert login(at(client.app, f"203.0.113.{n}"), phone.wrong()).status_code == 401
+        locked.append(client.get("/v1/users", headers=ADMIN).json()[0]["locked_until"])
+    assert locked == [None] * 9 + [int(clock().timestamp()) + 900]
+
+
 @pytest.mark.parametrize("change", ["password", "mfa"])
 def test_an_admin_reset_lets_a_locked_user_in(client, clock, alice, change):
     phone, _ = turn_on(client, headers := session(client, "alice"), clock)

@@ -143,7 +143,10 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
 
     @router.get("/users", dependencies=admin)
     def users():
-        return accounts.repo.list_users()
+        """locked_until 은 비밀번호나 인증 코드를 여러 번 틀려 막힌 곳이 모두 풀리는 시각(유닉스). 막힌 곳이 없으면 null 이다."""
+        members = accounts.repo.list_users()
+        locked = accounts.limits.locked_until(user["username"] for user in members)
+        return [{**user, "locked_until": locked.get(user["username"])} for user in members]
 
     @router.post("/users", status_code=201, dependencies=personal_admin)
     async def new_user(body: NewUser, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):

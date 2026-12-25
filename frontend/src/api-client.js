@@ -1,5 +1,5 @@
 import { saveFile } from "./save-file";
-import { fmtTime } from "./time";
+import { fmtClock } from "./time";
 
 export const NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도).";
 
@@ -16,7 +16,7 @@ async function refusal(res) {
         : `요청을 처리하지 못했습니다(HTTP ${res.status}).`;
   const wait = res.status === 429 && Number(res.headers.get("Retry-After"));
   // 문구의 '15분 뒤'는 화면에 떠 있는 동안 틀려지므로 시각을 함께 적는다.
-  return new ApiError(res.status, wait ? `${message} (${fmtTime(Date.now() + wait * 1000).slice(-5)}부터)` : message, code);
+  return new ApiError(res.status, wait ? `${message} (${fmtClock(Date.now() + wait * 1000)}부터)` : message, code);
 }
 
 // 요청 하나를 보내고 본문을 읽는다. 거절되거나 끊기면 화면에 보일 문구를 담은 ApiError 를 던진다.

@@ -97,7 +97,8 @@ public sealed class WindowsRegistryReader : IRegistryReader
     }
 }
 
-public sealed record ProbeAddress(string Ip, int PrefixLength);
+/// <summary>Temporary 는 주소를 숨기려고 하루쯤 쓰고 바꾸는 IPv6 주소(RFC 8981)다.</summary>
+public sealed record ProbeAddress(string Ip, int PrefixLength, bool Temporary = false);
 
 /// <summary>InterfaceType/Status 는 System.Net.NetworkInformation 열거형의 이름("Loopback", "Up" …).</summary>
 public sealed record ProbeInterface(string Name, string InterfaceType, string Status, byte[]? Mac, IReadOnlyList<ProbeAddress> Addresses);
@@ -117,7 +118,7 @@ public sealed class SystemNetworkProbe : INetworkProbe
     public IReadOnlyList<ProbeInterface> Interfaces() =>
         NetworkInterface.GetAllNetworkInterfaces().Select(ni => new ProbeInterface(
             ni.Name, ni.NetworkInterfaceType.ToString(), ni.OperationalStatus.ToString(), ni.GetPhysicalAddress().GetAddressBytes(),
-            ni.GetIPProperties().UnicastAddresses.Select(u => new ProbeAddress(Strip(u.Address), u.PrefixLength)).ToList())).ToList();
+            ni.GetIPProperties().UnicastAddresses.Select(u => new ProbeAddress(Strip(u.Address), u.PrefixLength, IsTemporary(u))).ToList())).ToList();
 
     public IReadOnlyList<ProbeEndpoint> TcpListeners() =>
         IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Select(e => new ProbeEndpoint(Strip(e.Address), e.Port)).ToList();
@@ -126,4 +127,10 @@ public sealed class SystemNetworkProbe : INetworkProbe
         IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners().Select(e => new ProbeEndpoint(Strip(e.Address), e.Port)).ToList();
 
     private static string Strip(IPAddress address) => address.ToString().Split('%')[0];   // fe80::1%12 의 스코프 ID 제거
+
+    private static bool IsTemporary(UnicastIPAddressInformation address)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        return address.PrefixOrigin == PrefixOrigin.RouterAdvertisement && address.SuffixOrigin == SuffixOrigin.Random;
+    }
 }

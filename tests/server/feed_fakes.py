@@ -125,10 +125,15 @@ def advisory(advisory_id: str, *, modified: str = "2026-11-01T00:00:00Z", **fiel
             "summary": f"{advisory_id} 요약", "references": [{"type": "ADVISORY", "url": f"https://distro.example/{advisory_id}"}], **fields}
 
 
-def _order(version: str) -> tuple[int, list[int]]:
-    """버전의 순서. epoch 이 먼저다."""
+def _order(version: str) -> tuple[int, list[int], list[int]]:
+    """버전의 순서. epoch 이 먼저이고 ~ 는 끝보다도 앞이다. 릴리스가 없는 버전(0)은 있는 버전(0-0.25)보다 낮지 않다."""
     epoch, _, rest = version.rpartition(":")
-    return int(epoch or 0), [int(number) for number in re.findall(r"[0-9]+", rest)]
+    upstream, _, release = rest.partition("-")
+    return int(epoch or 0), _parts(upstream), _parts(release or "99999999")
+
+
+def _parts(text: str) -> list[int]:
+    return [*(-1 if part == "~" else int(part) + 1 for part in re.findall(r"[0-9]+|~", text)), 0]
 
 
 class FakeOsv:

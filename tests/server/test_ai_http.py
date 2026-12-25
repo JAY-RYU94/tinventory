@@ -19,7 +19,7 @@ from cryptography.x509.oid import NameOID
 
 from swinventory.server.ai.llm import AiConfig, LlmError, default_llm_factory
 from swinventory.server.secrets import SecretBox
-from tests.server.ai import AD, KEY, RD, AiServer, completion, configure, http, make_client, push
+from tests.server.ai import AD, KEY, RD, AiServer, answer_of, completion, configure, http, make_client, push
 
 REPORT = "## 1. 핵심 요약\n\n- `web01` 의 수집 오류를 확인하세요."
 
@@ -118,7 +118,7 @@ def test_a_server_that_does_not_tell_whether_it_finished_is_usable_but_says_so(c
         client = connect(server.url)
         report = client.post("/v1/reports", headers=AD).json()
         test = client.post("/v1/settings/ai/test", headers=AD).json()
-    notice, _, rest = report["markdown"].partition("\n\n")
+    notice, _, rest = answer_of(report).partition("\n\n")
     assert notice.startswith("**") and "finish_reason" in notice and "확인하세요" in notice
     assert rest == REPORT
     assert test["ok"] is True and "finish_reason" in test["warning"]
@@ -129,7 +129,7 @@ def test_a_finished_answer_is_stored_as_is(connect):
         client = connect(server.url)
         report = client.post("/v1/reports", headers=AD).json()
         test = client.post("/v1/settings/ai/test", headers=AD).json()
-    assert (report["markdown"], report["prompt_tokens"], report["completion_tokens"]) == (REPORT, 5, 7)
+    assert (answer_of(report), report["prompt_tokens"], report["completion_tokens"]) == (REPORT, 5, 7)
     assert test["ok"] is True and test["warning"] is None and test["model"] == "gpt-oss"
 
 
@@ -154,7 +154,7 @@ def test_characters_that_cannot_be_stored_are_removed_from_the_answer(connect):
     with AiServer(http(completion("## 요약\x00\r\n\t- 끝\x1b[31m\ud800 \U0001f600"))) as server:
         report = connect(server.url).post("/v1/reports", headers=AD)
     assert report.status_code == 200, report.text
-    assert report.json()["markdown"] == "## 요약\r\n\t- 끝[31m \U0001f600"
+    assert answer_of(report.json()) == "## 요약\r\n\t- 끝[31m \U0001f600"
 
 
 # --- 끊기거나 느린 응답 -----------------------------------------------------
@@ -292,7 +292,7 @@ def test_an_untrusted_certificate_points_to_the_ca_file(connect, certificate):
 def test_a_private_certificate_works_with_its_ca_or_without_verification(connect, certificate, trust):
     with AiServer(WHOLE, tls=server_tls(certificate)) as server:
         client = connect(server.url, **{"ca_file": {"ca_file": certificate}, "verify_ssl": {"verify_ssl": False}}[trust])
-        assert client.post("/v1/reports", headers=AD).json()["markdown"] == REPORT
+        assert answer_of(client.post("/v1/reports", headers=AD).json()) == REPORT
 
 
 @pytest.mark.parametrize("content", [None, "인증서가 아닌 파일"], ids=["없는 파일", "PEM 아님"])

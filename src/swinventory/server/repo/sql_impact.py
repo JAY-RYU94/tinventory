@@ -168,6 +168,10 @@ class Impacts:
         rows = self._conn.execute(select(h.c.host_id, h.c.hostname, h.c.os_name, h.c.os_version))
         return sorted(rows, key=lambda row: (row.hostname, row.host_id))
 
+    def names(self) -> set[_Name]:
+        """범위 안에 설치된 제품의 이름."""
+        return {variant[:2] for variant in self._variants}
+
     def _servers(self, names: Iterable[_Name] | None = None) -> dict[_Variant, int]:
         """제품 버전마다 설치된 서버의 집합. 집합을 정수의 비트로 나타내 서버 수천 대의 합집합을 취약점 수만 건마다 구해도 빠르다."""
         hosts = self._hosts
@@ -204,7 +208,7 @@ class Impacts:
     @cached_property
     def _known(self) -> _Answers:
         """범위 안에 설치된 제품의 답."""
-        return self._answers() if self._scope == Scope() else self._answers({variant[:2] for variant in self._variants})
+        return self._answers() if self._scope == Scope() else self._answers(self.names())
 
     def _people(self, cve_ids: Collection[str] | None = None) -> dict[str, dict[_Product, _Person]]:
         """취약점마다 사람이 판정한 제품. None 이면 모든 취약점이다."""

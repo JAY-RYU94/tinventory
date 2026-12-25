@@ -289,6 +289,16 @@ public class WindowsCollectorTests
     }
 
     [Fact]
+    public void An_ipv6_address_that_changes_by_itself_is_not_reported()
+    {
+        // 주소를 숨기려고 하루쯤 쓰고 바꾸는 임시 주소다. 보내면 바뀔 때마다 IP 변경 이력이 쌓인다. 바뀌지 않는 주소는 따로 있다
+        var p = new FakeProbe();
+        p.InterfaceList.Add(new ProbeInterface("Ethernet", "Ethernet", "Up", Mac("00:15:5D:01:02:03"),
+            new[] { A("2001:db8::a1b2:c3d4:e5f6:708", 64) with { Temporary = true }, A("2001:db8::215:5dff:fe01:203", 64) }));
+        Assert.Equal(new[] { "2001:db8::215:5dff:fe01:203/64" }, Assert.Single(Run(new WinInterfaces(p)).Builder.Interfaces).Addresses);
+    }
+
+    [Fact]
     public void Virtual_adapters_that_hold_this_hosts_address_are_collected()
     {
         // vEthernet·VPN 은 이 호스트의 주소를 담는다. Linux 의 veth 처럼 컨테이너마다 생기는 장치는 Windows 호스트에 나타나지 않는다

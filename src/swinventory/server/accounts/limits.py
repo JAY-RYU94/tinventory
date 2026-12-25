@@ -10,7 +10,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable
+from typing import Callable, Iterable
 
 from fastapi import HTTPException
 
@@ -102,6 +102,19 @@ class LoginLimits(AccountPart):
         found = self.repo.login_failures([counter.key for counter in counters], now - WINDOW_SECONDS)
         left = [found[c.key][0] + WINDOW_SECONDS - now for c in counters if c.key in found and found[c.key][1] >= c.limit]
         return too_many("본인 확인에 여러 번 실패했습니다.", max(left)) if left else None
+
+    def locked_until(self, usernames: Iterable[str]) -> dict[str, int]:
+        """여러 번 틀려 막힌 곳이 있는 사용자와 모두 풀리는 시각(유닉스). 관리자가 초기화하면(forgive) 바로 풀린다."""
+        limits: dict[str, tuple[str, int]] = {}
+        for username in usernames:
+            limits[_digest("user", username)] = (username, MAX_PER_USER_AND_ADDRESS)
+            limits.update({counter.key: (username, counter.limit) for counter in (self._confirmation(username), self._codes(username))})
+        locked: dict[str, int] = {}
+        for key, subject, started_at, count in self.repo.repeated_login_failures(MAX_PER_USER_AND_ADDRESS, self.now() - WINDOW_SECONDS):
+            username, limit = limits.get(subject or key, ("", 0))
+            if username and key != subject and count >= limit:  # 사용자 전체의 횟수(key 와 subject 가 같다)는 늦추기만 한다
+                locked[username] = max(locked.get(username, 0), started_at + WINDOW_SECONDS)
+        return locked
 
     def _count_of(self, counter: Counter) -> int:
         return self.repo.login_failures([counter.key], self.now() - WINDOW_SECONDS).get(counter.key, (0, 0))[1]

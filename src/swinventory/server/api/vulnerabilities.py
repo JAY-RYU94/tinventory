@@ -99,6 +99,11 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
     def last_sync() -> dict[str, Any] | None:
         return next((row for row in jobs.status() if row["name"] == feed_sync.name), None)
 
+    def feeds(scope: HostScope) -> list[dict[str, Any]]:
+        """피드별 마지막 결과. 요청자에게는 모든 서버에서 찾은 수와, 다른 서버의 배포판이 적히기도 하는 오류를 뺀다."""
+        rows = repo.vulnerability_feed_status()
+        return rows if scope.host_ids is None else [{**row, "records": None, "last_error": ""} for row in rows]
+
     @contextmanager
     def personal_admin(authorization: str | None) -> Iterator[str]:
         """로그인한 관리자의 ID. 누가 했는지 남아야 하는 일이라 여럿이 쓰는 토큰은 받지 않는다."""
@@ -167,7 +172,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
             q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, sort=sort, direction=direction,
             offset=(page - 1) * page_size, limit=page_size, host_id=host, product_source=product_source, product_name=product_name,
             product_arch=product_arch, product_version=product_version)
-        return {"items": items, "total": total, "page": page, "page_size": page_size, "feeds": repo.vulnerability_feed_status()}
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "feeds": feeds(scope)}
 
     @router.get("/vulnerabilities/{cve_id}")
     def vulnerability(cve_id: Annotated[str, AfterValidator(_vulnerability_id)], scope: HostScope = Depends(access.host_scope)):
@@ -180,7 +185,7 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
             for installation in (*match["installations"], *match["observed_installations"]):
                 asset = book.host_view(installation["host_id"])
                 installation.update({key: asset[key] for key in _OWNERSHIP})
-        return row
+        return {**row, "feed_status": feeds(scope)}
 
     @router.put("/vulnerabilities/matches", dependencies=admin)
     def set_match(body: ProductMatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):

@@ -1,60 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AdminNote, FormField, FormMessage } from "./form-controls";
 import { adminOnlyReason, errMsg } from "./session";
+import { KernelPolicy } from "./settings-kernel-policy";
 import { FeedSync } from "./vulnerability-feeds";
-
-const families = { "*": "* 전체(기본)", debian: "Debian / Ubuntu", rhel: "RHEL 계열", windows: "Windows" };
-
-function KernelPolicy({ initial, save }) {
-  const disabledReason = adminOnlyReason();
-  const [rules, setRules] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState({});
-  const disabled = !!disabledReason || busy;
-  function update(index, patch) {
-    setRules((previous) => previous.map((rule, position) => position === index ? { ...rule, ...patch } : rule));
-  }
-  async function submit(event) {
-    event.preventDefault();
-    setBusy(true);
-    setMessage({ pending: "저장 중…" });
-    try {
-      const result = await save(rules.map((rule) => ({ os: rule.os, min_kernel: rule.min_kernel.trim() })));
-      setRules(result.rules);
-      setMessage({ success: result.rules.length ? `저장했습니다. 현재 하한선 미달 호스트: ${result.noncompliant}대`
-        : "저장했습니다. 하한선이 해제됐습니다." });
-    } catch (error) { setMessage({ error: errMsg(error) }); }
-    finally { setBusy(false); }
-  }
-  return <div>
-    <h2>커널 하한선</h2>
-    <form className="panel" onSubmit={submit}>
-      <p className="hint">실행 중 커널을 OS 계열별 하한선과 비교합니다. 계열 규칙이 전체 규칙보다 우선하며 저장 즉시 반영됩니다.</p>
-      <div className="rules">
-        {!rules.length && <div className="muted">하한선이 없습니다. 규칙을 추가하면 하한선보다 낮은 호스트가 ‘미달’로 표시됩니다.</div>}
-        {rules.map((rule, index) => <div className="rule" key={index}>
-          <select aria-label={`규칙 ${index + 1} OS 계열`} value={rule.os} disabled={disabled} title={disabledReason}
-            onChange={(event) => update(index, { os: event.target.value })}>
-            {Object.entries(families).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </select>
-          <input type="text" aria-label={`규칙 ${index + 1} 최소 커널`} placeholder="최소 커널 (예: 5.15.0-100)"
-            value={rule.min_kernel} disabled={disabled} title={disabledReason}
-            onChange={(event) => update(index, { min_kernel: event.target.value })} />
-          <button type="button" aria-label={`규칙 ${index + 1} 삭제`} disabled={disabled} title={disabledReason}
-            onClick={() => setRules((previous) => previous.filter((_, position) => position !== index))}>삭제</button>
-        </div>)}
-      </div>
-      <div className="toolbar">
-        <button type="button" disabled={disabled} title={disabledReason} onClick={() => {
-          const family = ["debian", "rhel", "windows", "*"].find((key) => rules.every((rule) => rule.os !== key));
-          setRules([...rules, { os: family || "*", min_kernel: "" }]);
-        }}>+ 규칙 추가</button>
-        <button type="submit" className="primary" disabled={disabled} title={disabledReason}>저장</button>
-        <FormMessage message={message} />
-      </div>
-    </form>
-  </div>;
-}
 
 const headerName = /^[!#$%&'*+\-.^_\x60|~0-9A-Za-z]+$/;
 const reserved = new Set(["accept", "connection", "content-length", "content-type", "expect", "host", "keep-alive",
