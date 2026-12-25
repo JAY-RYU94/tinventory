@@ -153,9 +153,11 @@ def test_a_password_changed_while_logging_out_leaves_no_login_behind(site, make_
     page.get_by_label("새 비밀번호", exact=True).fill("another-long-secret-42!")
     with page.expect_request("**/v1/auth/password"):
         page.get_by_role("button", name="비밀번호 변경").click()
+    expect(page.get_by_role("button", name="확인하는 중…")).to_be_disabled()
     changed = held["password"].fetch()                                      # 서버는 바꿨고 답은 아직 오지 않았다
     with page.expect_request("**/v1/auth/logout"):
         page.locator("#logout").click()
+    expect(page.locator("#logout")).to_be_disabled()
     username = page.get_by_label("ID", exact=True)
     if leave_first:
         held["logout"].continue_()
@@ -181,14 +183,17 @@ def test_an_answer_that_arrives_after_logging_out_does_not_redraw_the_login(site
     page = make_page(token=token)
     open_route(page, site.base, "#/accounts")
     held = []
-    page.route("**/v1/auth/sessions", lambda route: held.append((route, route.fetch())) if route.request.method == "DELETE" else route.fallback())
-    page.get_by_role("button", name="다른 로그인 모두 끝내기").click()
+    page.route("**/v1/auth/sessions", lambda route: held.append(route) if route.request.method == "DELETE" else route.fallback())
+    end_others = page.get_by_role("button", name="다른 로그인 모두 끝내기")
+    with page.expect_request(lambda request: request.method == "DELETE"):
+        end_others.click()
+    expect(end_others).to_be_disabled()
+    ended = held[0].fetch()                                                 # 서버는 끝냈고 답은 아직 오지 않았다
     page.locator("#logout").click()
     username = page.get_by_label("ID", exact=True)
     username.fill("typing-next")
-    route, answer = held.pop()
-    with page.expect_response(lambda reply: reply.status == 401):           # 화면을 다시 읽으려 했다
-        route.fulfill(response=answer)
+    with page.expect_response(lambda answer: answer.status == 401):         # 화면을 다시 읽으려 했다
+        held[0].fulfill(response=ended)
     page.wait_for_timeout(200)
     page.evaluate("() => window.dispatchEvent(new HashChangeEvent('hashchange'))")      # 저장한 뒤 화면을 다시 그리는 곳도 있다
     page.wait_for_timeout(200)
@@ -224,14 +229,15 @@ def test_a_late_answer_about_the_previous_login_does_not_change_the_next_one(sit
     sign_in(site.base, "next-reader", "read")
     page = make_page(token=personal)
     held = []
-    page.route("**/v1/auth/me", lambda route: route.continue_() if held else held.append((route, route.fetch())))
-    page.goto(fresh_url(site.base, "#/hosts"))
+    page.route("**/v1/auth/me", lambda route: route.continue_() if held else held.append(route))
+    with page.expect_request("**/v1/auth/me"):
+        page.goto(fresh_url(site.base, "#/hosts"))
     expect(page.get_by_text("불러오는 중…")).to_be_visible()
+    previous = held[0].fetch()
     page.get_by_role("button", name="로그아웃").click()
     log_in(page, "next-reader", PASSWORD)
     settle(page)
-    route, answer = held[0]
-    route.fulfill(response=answer)
+    held[0].fulfill(response=previous)
     page.wait_for_timeout(200)
     page.evaluate("() => { location.hash = '#/kernels'; }")
     settle(page)
