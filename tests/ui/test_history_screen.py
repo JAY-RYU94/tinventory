@@ -212,6 +212,21 @@ def test_the_page_shown_stays_with_the_rows_until_the_answer_comes(history, make
     assert cells(page, "대상")[0] == ("pkg001",)
 
 
+def test_a_page_counted_from_the_last_answer_cannot_be_opened_under_a_new_condition(history, make_page):
+    """기간을 좁히고 바로 '다음'을 누르면, 앞의 답으로 센 쪽 수로는 있지만 새 기간에는 없는 쪽이 열렸다."""
+    page, waiting = make_page(), []
+    open_route(page, history.base, "#/events?host=spree&page_size=50&page=3")
+    turn = page.get_by_role("group", name="페이지 이동").get_by_role("button")
+    page.route("**/v1/events?*", waiting.append)
+    with page.expect_request("**/v1/events?*"):
+        page.get_by_label("시작일").fill("2026-01-01")
+    for button in turn.all():
+        expect(button).to_be_disabled()
+    waiting.pop().continue_()
+    expect(shown_page(page)).to_contain_text("1페이지")
+    expect(turn.filter(has_text="다음")).to_be_enabled()
+
+
 def test_only_columns_the_server_can_order_offer_sorting(history, make_page):
     page = make_page()
     open_route(page, history.base, "#/events")

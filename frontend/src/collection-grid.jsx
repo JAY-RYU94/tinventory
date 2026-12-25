@@ -12,7 +12,7 @@ function GroupItems({ hostId, itemsOf, label, columns }) {
   return <Lazy what={`${label} 목록을`} load={load}>{(items) => <SortableGrid columns={columns} rows={items} />}</Lazy>;
 }
 
-function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, error, emptyMessage }) {
+function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, status, emptyMessage }) {
   const [sort, setSort] = useState("");
   const byHost = new Map();
   for (const row of rows) {
@@ -25,8 +25,8 @@ function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, e
   return <GridFrame count={rows.length} {...frame} toolbar={<>
     <HostGroupSort value={sort} onChange={setSort} />{toolbar}
   </>}>
-    {error || notice}
-    {!error && <HostGroups entries={orderGroups(entries, sort)} {...groups} emptyMessage={emptyMessage}
+    {status || notice}
+    {!status && <HostGroups entries={orderGroups(entries, sort)} {...groups} emptyMessage={emptyMessage}
       renderGroup={({ host, items }, open, opened) => opened && (itemsOf
         ? <GroupItems hostId={host.host_id} itemsOf={itemsOf} label={groups.label} columns={columns} />
         : <SortableGrid columns={columns} rows={items} />)} />}
@@ -34,14 +34,15 @@ function GroupedGrid({ frame, groups, rows, itemsOf, columns, toolbar, notice, e
 }
 
 // shown 은 지금 보이는 행의 쪽이다. 조건을 바꾸고 답이 오기 전까지는 요청한 쪽(page)과 다르다.
-export function Pagination({ page, shown = page, size, total, navigate }) {
+// stale 은 total 이 지금 조건으로 센 수가 아니라는 뜻이다. 그 수로 넘기면 없는 쪽이 열린다.
+export function Pagination({ page, shown = page, size, total, stale = false, navigate }) {
   const last = Math.max(1, Math.ceil(total / size));
   return <div className="pagination" role="group" aria-label="페이지 이동">
     <span className="muted" role="status">
       전체 {number(total)}건{shown <= last && total > 0 && ` · ${number((shown - 1) * size + 1)}–${number(Math.min(total, shown * size))}건`}{total > 0 && ` · ${shown}페이지`}
     </span>
-    <button type="button" disabled={page <= 1} onClick={() => navigate({ page: Math.min(page - 1, last) })}>이전</button>
-    <button type="button" disabled={page >= last} onClick={() => navigate({ page: page + 1 })}>다음</button>
+    <button type="button" disabled={stale || page <= 1} onClick={() => navigate({ page: Math.min(page - 1, last) })}>이전</button>
+    <button type="button" disabled={stale || page >= last} onClick={() => navigate({ page: page + 1 })}>다음</button>
   </div>;
 }
 // 처리하거나 삭제한 사이 목록이 짧아져 없어진 쪽을 열었을 때. '없습니다'라고만 하면 남은 항목이 없는 줄 안다.
@@ -64,7 +65,7 @@ export function CollectionGrid({
   const [criteria, setCriteria] = useState(() => initialResult.page == null ? initial : { ...initial, page: initialResult.page });
   const [result, setResult] = useState(initialResult);
   const [query, setQuery] = useState(initial.q || "");
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState(null); // 실패한 조회의 문구와 그 조회(criteria, revision)
   const [revision, setRevision] = useState(0);
   const [notify, feedback] = useFeedback();
   const lastLoaded = useRef({ criteria, revision: 0 });
@@ -93,46 +94,52 @@ export function CollectionGrid({
       const normalized = next.page == null || next.page === criteria.page ? criteria : { ...criteria, page: next.page };
       lastLoaded.current = { criteria: normalized, revision };
       setResult(next);
-      setError("");
+      setFailure(null);
       if (normalized !== criteria) {
         setCriteria(normalized);
         replace?.(normalized);
       }
-    }).catch((failure) => {
-      if (!ignore) setError(failure.message);
+    }).catch(({ message }) => {
+      if (!ignore) setFailure({ message, criteria, revision });
     }), criteria.q === loaded.criteria.q ? 0 : 250);
     return () => { ignore = true; clearTimeout(timer); };
   }, [criteria, load, replace, revision]);
 
+  const { criteria: shown, revision: seen } = lastLoaded.current; // 지금 보이는 행을 받은 조회
+  const asking = shown !== criteria || seen !== revision;
+  // 답을 기다리는 동안에는 앞의 행을 그대로 둔다. 둘 행이 없으면 기다린다고만 한다. 앞의 조건으로 받은 0건은 지금 조건의 결과가 아니다.
+  const status = failure?.criteria === criteria && failure.revision === revision
+    ? <div className="error" role="alert">{failure.message} <button type="button" onClick={refresh}>다시 시도</button></div>
+    : asking && (failure || !result.rows.length) ? <p className="muted" role="status">불러오는 중…</p> : null;
   const tools = <>
     {search && <GridSearch {...search} value={query} onChange={(value) => {
       setQuery(value);
       if (value.trim() !== criteria.q.trim()) searchFor(value.trim());
     }} />}
-    {filters?.(criteria, go, apply, result, resetSearch)}
+    {filters?.(criteria, go, apply, status ? { ...result, total: null } : result, resetSearch)}
   </>;
   const actions = typeof frame.actions === "function" ? frame.actions({ criteria, refresh, resetSearch, notify }) : frame.actions;
-  const heading = { count: result.count ?? result.total ?? result.rows.length, ...frame,
+  const heading = { count: status ? null : result.count ?? result.total ?? result.rows.length, ...frame,
     as: frame.as || (title ? "h2" : "h1"), actions: <>
       {actions}
       {download && <ExportButton run={() => download(criteria)} />}
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
-  const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;
   const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria, result) : emptyMessage;
-  const pager = pageSize && <Pagination page={criteria.page} shown={lastLoaded.current.criteria.page} size={pageSize} total={result.total} navigate={go} />;
+  const pager = pageSize && <Pagination page={criteria.page} shown={shown.page} size={pageSize} total={result.total}
+    stale={Object.keys(criteria).some((key) => key !== "page" && criteria[key] !== shown[key])} navigate={go} />;
   return <div className="list-workspace">
     {typeof before === "function" ? before(result) : before}
     {title && <div className="page-heading"><h1 className={titleClass}><Icon name={frame.icon} />{title}</h1></div>}
     {tabs}
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
-      notice={notice?.(result.rows, criteria, apply)} error={errorView} emptyMessage={nothing} /> :
+      notice={notice?.(result.rows, criteria, apply)} status={status} emptyMessage={nothing} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
         options={typeof options === "function" ? options(criteria) : options}
         beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
-        emptyMessage={emptyPageMessage(result.total, nothing)} footer={pager} pageKey={lastLoaded.current.criteria.q} status={errorView} />}
+        emptyMessage={emptyPageMessage(result.total, nothing)} footer={pager} pageKey={shown.q} status={status} />}
     {feedback}
     {typeof after === "function" ? after(result) : after}
   </div>;
