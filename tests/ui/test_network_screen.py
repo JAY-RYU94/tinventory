@@ -172,6 +172,46 @@ def test_editing_and_deleting_a_range_with_the_keyboard(fleet, make_page):
     assert page.problems == []
 
 
+def test_deleting_a_range_keeps_what_was_being_typed(fleet, make_page):
+    page = make_page()
+    page.on("dialog", lambda asked: asked.accept())
+    label(fleet, 사내="10.0.0.0/8", 판교="10.20.4.0/22", 서울="10.30.0.0/16")
+    dialog = open_ranges(page, fleet)
+    entry, name = dialog.get_by_label("IP 대역", exact=True), dialog.get_by_label("지역명", exact=True)
+    entry.fill("10.40.0.0/16")
+    name.fill("부산")
+    dialog.get_by_role("button", name="사내 삭제").click()
+    expect(dialog.get_by_role("status").filter(has_text="IP 지역 대역을 삭제했습니다.")).to_be_visible()
+    expect(entry).to_be_focused()
+    expect(entry).to_have_value("10.40.0.0/16")
+    dialog.get_by_role("button", name="대역 등록").click()
+    dialog.get_by_role("button", name="판교 편집").click()
+    name.fill("판교 A동")
+    dialog.get_by_role("button", name="서울 삭제").click()
+    expect(dialog.get_by_role("button", name="서울 삭제")).to_have_count(0)
+    dialog.get_by_role("button", name="수정 저장").click()
+    dialog.get_by_role("button", name="판교 A동 편집").click()
+    dialog.get_by_role("button", name="판교 A동 삭제").click()                # 고치던 대역을 지우면 새 대역을 적는다
+    expect(dialog.get_by_role("heading", name="대역 추가")).to_be_visible()
+    expect(entry).to_have_value("")
+    assert fleet.call(RANGES)["rules"] == [{"cidr": "10.40.0.0/16", "label": "부산"}]
+
+
+def test_the_most_ranges_that_can_be_kept_is_told_before_saving(fleet, make_page):
+    page = make_page()
+    label(fleet, **{f"지사 {number:03d}": f"10.{number}.0.0/16" for number in range(100)})
+    dialog = open_ranges(page, fleet)
+    dialog.get_by_label("IP 대역", exact=True).fill("10.200.0.0/16")
+    dialog.get_by_label("지역명", exact=True).fill("하나 더")
+    expect(dialog.get_by_text("대역은 100개까지 등록할 수 있습니다. 쓰지 않는 대역을 지운 뒤 등록하세요.")).to_be_visible()
+    expect(dialog.get_by_role("button", name="대역 등록")).to_be_disabled()
+    dialog.get_by_role("button", name="지사 000 편집").click()
+    dialog.get_by_label("지역명", exact=True).fill("본사")
+    dialog.get_by_role("button", name="수정 저장").click()
+    expect(dialog.get_by_role("status").filter(has_text="수정했습니다")).to_be_visible()
+    assert len(fleet.call(RANGES)["rules"]) == 100
+
+
 def test_a_range_that_is_already_there_is_pointed_out_before_saving(fleet, make_page):
     page = make_page()
     label(fleet, 판교="10.20.4.0/22", 서울="10.30.0.0/16")
