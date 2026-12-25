@@ -200,6 +200,13 @@ def test_a_report_made_without_the_ai_says_nothing_was_sent(site, make_page):
     expect(page.locator(".report-evidence summary")).to_have_text(["근거 집계 전체"])
 
 
+def test_an_old_report_does_not_claim_that_nothing_was_sent(site, make_page):
+    page = make_page()
+    open_report(page, site, facts=UNKNOWN)                               # 보낸 항목을 함께 남기지 않던 때의 리포트
+    expect(page.get_by_text("AI 분석 작성")).to_be_visible()
+    expect(page.locator(".report-evidence summary")).to_have_text(["근거 집계 전체"])
+
+
 def test_the_current_facts_open_whatever_they_hold(site, make_page):
     page = make_page(width=390, height=800)
     page.route("**/v1/reports/facts", lambda route: route.fulfill(json=UNKNOWN))
