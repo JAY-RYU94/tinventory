@@ -68,6 +68,12 @@ def _size(rows: list[dict[str, Any]]) -> dict[str, int]:
     return {"container_count": len(rows), "pod_count": len({(r["namespace"], r["pod"]) for r in rows if r["pod"]})}
 
 
+def by_host(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """서버마다의 컨테이너 수와 이미지 이름의 수. image 는 그 서버의 목록에서 맨 앞에 있는 이름이다."""
+    return [{"host_id": host, "hostname": mine[0]["hostname"], "container_count": len(mine),
+             "image": mine[0]["image"], "image_count": len({r["image"] for r in mine})} for host, mine in _group(rows, "host_id").items()]
+
+
 def image_distribution(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     repos: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for r in rows:
