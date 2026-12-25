@@ -201,7 +201,7 @@ class K8sIn(Item):
 
 @dataclass(frozen=True)
 class Accepted:
-    """받은 스냅샷. truncated 는 상한을 넘었거나 보낸 쪽이 알려 온, 일부만 담긴 수집기다(무엇이 빠졌는지 모른다)."""
+    """받은 스냅샷. truncated 는 일부만 담겨 이전 상태와 비교할 수 없는 수집기다. 상한을 넘었거나 보낸 쪽이 그렇다고 알린 것이다."""
 
     snapshot: Snapshot
     truncated: frozenset[str]
