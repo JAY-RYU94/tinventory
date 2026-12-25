@@ -110,23 +110,24 @@ export const ResetMfaDialog = ({ user, ...dialog }) => <ActionFormDialog title={
 const MOST_IN_SCOPE = 1000; // 서버가 한 번에 받는 수
 const SHOWN = 200;
 
-export function ScopeDialog({ user, hosts, initial, load, submit, ...dialog }) {
+// initial 과 load 의 답은 { hosts: 고를 수 있는 호스트, host_ids: 지금 범위, history }
+export function ScopeDialog({ user, initial, load, submit, ...dialog }) {
   const [saved, setSaved] = useState(initial);
   const [selected, setSelected] = useState(() => new Set(initial.host_ids));
   const [search, setSearch] = useState("");
   const assigned = new Set(saved.host_ids);
-  const found = findHosts(hosts, search).sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
+  const found = findHosts(saved.hosts, search).sort((a, b) => assigned.has(b.host_id) - assigned.has(a.host_id));
   const columns = [
     { title: "시각", sort: (row) => row.occurred_at, render: (row) => timeEl(row.occurred_at) },
     { title: "변경자", render: (row) => row.actor_name },
     { title: "이전 범위", render: (row) => `${number(row.old_host_ids.length)}대` },
     { title: "새 범위", render: (row) => `${number(row.new_host_ids.length)}대` },
   ];
-  // 다른 관리자가 그사이 바꿨으면 그 범위에 여기서 넣고 뺀 것만 다시 적용한다. 고른 것을 그대로 두면 다음 저장이 그 변경을 되돌린다.
+  // 지금 범위에 여기서 넣고 뺀 것만 다시 적용한다. 고른 것을 그대로 두면 다음 저장이 다른 관리자의 변경을 되돌리거나, 지워진 호스트 때문에 또 거절된다.
   async function catchUp() {
     const latest = await load();
     const next = new Set(latest.host_ids);
-    for (const id of selected) if (!assigned.has(id)) next.add(id);
+    for (const { host_id: id } of latest.hosts) if (selected.has(id) && !assigned.has(id)) next.add(id);
     for (const id of assigned) if (!selected.has(id)) next.delete(id);
     setSaved(latest);
     setSelected(next);
@@ -134,9 +135,9 @@ export function ScopeDialog({ user, hosts, initial, load, submit, ...dialog }) {
   async function save() {
     try { await submit([...selected], saved.host_ids); }
     catch (failure) {
-      if (failure.status !== 409) throw failure;
+      if (![409, 422].includes(failure.status)) throw failure; // 409 는 바뀐 범위, 422 는 지워진 호스트
       await catchUp();
-      throw new Error("저장하지 않았습니다. 그사이 다른 관리자가 바꾼 범위에 여기서 넣고 뺀 호스트를 합쳤습니다. 확인하고 다시 저장하세요.");
+      throw new Error("저장하지 않았습니다. 그사이 범위나 호스트 목록이 바뀌어, 지금 상태에 여기서 넣고 뺀 것을 합쳤습니다. 확인하고 다시 저장하세요.");
     }
   }
   return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} label="범위 저장" {...dialog} canSubmit={selected.size <= MOST_IN_SCOPE}

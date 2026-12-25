@@ -7,12 +7,13 @@ from urllib.error import HTTPError
 
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
-from tests.ui.account_site import heading, phone, running_accounts
+from tests.ui.account_site import heading, now, phone, running_accounts
 from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, log_in, open_route
 from tests.ui.checks import assert_usable
-from tests.ui.site import ADM, call, sign_in
+from tests.ui.site import ADM, ING, call, host_snapshot, sign_in
 
 NET_DOWN = "서버에 연결할 수 없습니다(잠시 후 다시 시도)."
+MERGED = "저장하지 않았습니다. 그사이 범위나 호스트 목록이 바뀌어, 지금 상태에 여기서 넣고 뺀 것을 합쳤습니다. 확인하고 다시 저장하세요."
 
 
 @pytest.fixture(scope="module")
@@ -394,8 +395,7 @@ def test_a_scope_window_left_open_does_not_undo_another_admins_change(site, make
     scope_choice(page, dropped).uncheck()
     quicker_admin_gives(kept, dropped)
     save.click()
-    expect(dialog(page).get_by_role("alert")).to_have_text(
-        "저장하지 않았습니다. 그사이 다른 관리자가 바꾼 범위에 여기서 넣고 뺀 호스트를 합쳤습니다. 확인하고 다시 저장하세요.")
+    expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
     assert [scope_choice(page, host_id).is_checked() for host_id in (removed, kept, dropped, wanted)] == [False, True, False, True]
     assert call(site.base, path, other)["host_ids"] == sorted([kept, dropped])
     dialog(page).get_by_text("권한 변경 이력 보기").click()
@@ -407,6 +407,41 @@ def test_a_scope_window_left_open_does_not_undo_another_admins_change(site, make
     save.click()
     expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
     assert call(site.base, path, other)["host_ids"] == sorted([removed, kept, wanted])
+
+
+def register(base: str, name: str) -> str:
+    """수집을 한 번 보낸 서버의 host_id."""
+    token = call(base, "/v1/enroll", ING, "POST", {"host_id": name, "hostname": name})["token"]
+    call(base, "/v1/ingest", token, "POST", host_snapshot(name, name, now()).to_dict())
+    return name
+
+
+def test_a_scope_window_follows_hosts_that_came_and_went(server, make_page):
+    """지워진 호스트가 하나라도 섞이면 서버는 범위를 받지 않는다. 창이 옛 목록을 쥐고 있으면 몇 번을 눌러도 저장되지 않는다."""
+    admin = sign_in(server.base, "scope-keeper", "admin")
+    sign_in(server.base, "moving-scope", "request")
+    path = f"/v1/software-request-scopes/{user_of(server.base, 'moving-scope')['id']}"
+    kept, gone, picked_but_gone, picked = (register(server.base, f"scope-{number}") for number in range(4))
+    call(server.base, path, admin, "PUT", {"host_ids": [kept, gone]})
+    page = make_page(token=admin)
+    open_route(page, server.base, "#/users?q=moving-scope")
+    row_of(page, "moving-scope").get_by_role("button", name="요청 호스트 범위").click()
+    save = dialog(page).get_by_role("button", name="범위 저장")
+    for host_id in (picked_but_gone, picked):
+        scope_choice(page, host_id).check()
+    for host_id in (gone, picked_but_gone):
+        call(server.base, f"/v1/hosts/{host_id}", method="DELETE")
+    save.click()
+    expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
+    expect(dialog(page).get_by_role("checkbox")).to_have_count(2)
+
+    newer = register(server.base, "scope-newer")
+    call(server.base, path, admin, "PUT", {"host_ids": [kept, newer]})
+    save.click()
+    expect(scope_choice(page, newer)).to_be_checked()
+    save.click()
+    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    assert call(server.base, path, admin)["host_ids"] == sorted([kept, picked, newer])
 
 
 def test_a_scope_whose_answer_was_lost_is_not_called_someone_elses_change(site, make_page):

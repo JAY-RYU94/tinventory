@@ -71,11 +71,14 @@ export function UserList({ initialRows, initial }) {
   // from 은 누른 단추다. 사용자를 만들거나 바꾼 창에서 이어 가는 것이면 그 창에 있고, 기다리는 동안 닫혔으면 열지 않는다.
   async function assignScope(user, opener, from = opener) {
     const path = `/v1/software-request-scopes/${enc(user.id)}`;
-    const load = async () => { const [scope, history] = await Promise.all([api(path), api(`${path}/history`)]); return { ...scope, history }; };
-    const [hosts, initial] = await Promise.all([api("/v1/hosts"), load()]);
+    const load = async () => {
+      const [hosts, { host_ids }, history] = await Promise.all([api("/v1/hosts"), api(path), api(`${path}/history`)]);
+      return { hosts, host_ids, history };
+    };
+    const initial = await load();
     if (!from.isConnected) return;
     if (from !== opener) closeDialog();
-    open(ScopeDialog, opener, { user, hosts, initial, load, submit: async (host_ids, expected_host_ids) => {
+    open(ScopeDialog, opener, { user, initial, load, submit: async (host_ids, expected_host_ids) => {
       await api(path, { method: "PUT", body: JSON.stringify({ host_ids, expected_host_ids }) });
       notify(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
     } });
