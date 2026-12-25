@@ -757,7 +757,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
   | `rate(swinventory_http_requests_total{status=~"5.."}[5m]) > 0` | 서버 오류 |
 
 - **로그**는 표준 오류에 UTC 시각으로 한 줄씩 남는다. 요청마다 메서드·경로·상태·걸린 시간·접속 주소·사용자나 토큰의 이름이 남고 주소의 쿼리는 남기지 않는다. `--log-level warning` 이면 요청 기록을 끈다.
-- **오류 번호**: 화면이나 응답에 오류 번호가 나오면 `docker compose logs server | grep -A40 <번호>` 에 원인이 있다.
+- **오류 번호**: 화면이나 응답에 오류 번호가 나오면 `docker compose logs server | grep -A200 <번호>` 에 원인이 있다.
 
 ### 암호화 키 바꾸기
 

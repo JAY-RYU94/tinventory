@@ -10,6 +10,7 @@ import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.client import IncompleteRead
+from pathlib import Path
 
 import pytest
 from fastapi.responses import StreamingResponse
@@ -186,6 +187,15 @@ def test_unexpected_error_is_answered_with_a_number_that_finds_its_cause(client,
     assert "hidden" not in "".join(r.getMessage() for r in caplog.records if r.name.startswith("swinventory"))
     assert client.get("/v1/boom", headers=READ).json()["error_id"] != body["error_id"]
     assert [without_time(line) for line in lines_of(caplog)] == ["GET /v1/boom 500 testclient -"] * 2
+
+
+def test_the_command_in_the_readme_reaches_the_cause_of_a_numbered_error(client, caplog):
+    """원인은 기록의 마지막 줄에 있다. README 의 grep 이 그 앞에서 멈추면 요청이 지나온 층만 보인다."""
+    failing(client.app, "/v1/boom", RuntimeError("원인"))
+    client.get("/v1/boom", headers=READ)
+    record = next(LineFormatter().format(r) for r in caplog.records if r.levelno >= logging.ERROR)
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    assert record.count("\n") <= int(re.search(r"docker compose logs server \| grep -A(\d+) ", readme)[1])
 
 
 def test_failure_inside_the_request_layers_is_also_numbered(client, repo, monkeypatch, caplog):
