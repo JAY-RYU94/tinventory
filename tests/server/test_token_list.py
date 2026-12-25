@@ -96,6 +96,12 @@ def test_server_filters_and_sorts(client, fleet, query, expected):
     assert names(client, **query) == expected
 
 
+def test_names_and_owners_are_sorted_without_regard_to_case(client):
+    for name, host_id in (("beta", "x-2"), ("Gamma", "X-3"), ("alpha", "x-1")):
+        issue(client, name, host_id=host_id)
+    assert names(client, sort="name", direction="asc") == names(client, sort="owner", direction="asc") == ["alpha", "beta", "Gamma"]
+
+
 def test_token_named_in_an_audit_entry_can_be_found_by_its_number(client, fleet):
     assert names(client, q=fleet["DB 수집"]["id"]) == ["DB 수집"]
     assert names(client, q=fleet["DB 수집"]["id"][:8]) == [], "이름에서 찾는 글자가 번호의 일부와 우연히 맞으면 안 된다"

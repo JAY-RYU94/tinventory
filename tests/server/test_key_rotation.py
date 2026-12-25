@@ -25,7 +25,7 @@ ADMIN, SHARED = bearer(STATIC["admin"]), bearer(STATIC["ingest"])
 CHANGED = "키 변경으로 무효"
 
 CHANGES = {  # 이름: (바꾸기 전, 바꾼 뒤, 바꾼 뒤에 이전 키를 적는 설정)
-    "서명 키": ({"SWINV_JWT_SECRET": JWT_OLD}, {"SWINV_JWT_SECRET": JWT_NEW}, {"SWINV_JWT_SECRET_PREVIOUS": JWT_OLD}),
+    "서명 키": ({"SWINV_JWT_SECRET": JWT_OLD}, {"SWINV_JWT_SECRET": JWT_NEW}, {"SWINV_JWT_SECRET_PREVIOUS": f"{'o' * 40}, {JWT_OLD}"}),
     "암호화 키": ({"SWINV_SECRET_KEY": OLD}, {"SWINV_SECRET_KEY": NEW}, {"SWINV_SECRET_KEY_PREVIOUS": f"{OTHER}, {OLD}"}),
     "서명 키를 따로 두기 시작": ({"SWINV_SECRET_KEY": OLD}, {"SWINV_SECRET_KEY": OLD, "SWINV_JWT_SECRET": JWT_NEW}, {"SWINV_SECRET_KEY_PREVIOUS": OLD}),
     "서명 키를 따로 두지 않기로": ({"SWINV_SECRET_KEY": OLD, "SWINV_JWT_SECRET": JWT_OLD}, {"SWINV_SECRET_KEY": OLD}, {"SWINV_JWT_SECRET_PREVIOUS": JWT_OLD}),
@@ -55,7 +55,7 @@ def _report(client, headers, clock):
 
 def test_previous_key_only_reads_and_new_values_use_the_current_key():
     old, box = SecretBox(OLD), SecretBox(NEW, previous=(OTHER, OLD))
-    assert box.decrypt(old.encrypt("v")) == "v"
+    assert [box.decrypt(SecretBox(key).encrypt("v")) for key in (OTHER, OLD)] == ["v", "v"], "이전 키는 여러 개일 수 있다"
     assert SecretBox(NEW).decrypt(box.encrypt("v")) == "v"
     with pytest.raises(SecretError):
         old.decrypt(box.encrypt("v"))
@@ -125,10 +125,13 @@ def test_host_whose_token_died_with_the_key_can_enroll_again(server, clock):
 
 
 def test_token_list_marks_what_still_depends_on_a_previous_key(server, clock):
-    _enroll(server({"SWINV_JWT_SECRET": JWT_OLD}), "h1")
+    first = server({"SWINV_JWT_SECRET": JWT_OLD})
+    _enroll(first, "h1"), _enroll(first, "gone")
     client = server({"SWINV_JWT_SECRET": JWT_NEW, "SWINV_JWT_SECRET_PREVIOUS": JWT_OLD})
     _enroll(client, "h2")
-    assert {row["host_id"]: row["previous_key"] for row in listed_tokens(client)} == {"h1": True, "h2": False}
+    (gone,) = listed_tokens(client, host_id="gone")
+    assert client.delete(f"/v1/tokens/{gone['id']}", headers=ADMIN).status_code == 200
+    assert {row["host_id"]: row["previous_key"] for row in listed_tokens(client)} == {"h1": True, "gone": False, "h2": False}
     assert not any("key_id" in row for row in listed_tokens(client))
 
 
