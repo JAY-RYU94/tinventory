@@ -118,6 +118,7 @@ mutate "스풀: 다른 실행이 지운 파일에 보관이 실패함" $SPOOL '.
 mutate "스풀: 지우지 못한 파일 하나가 전송을 막음" $SPOOL 'when (ex is IOException or UnauthorizedAccessException)' 'when (ex is NotSupportedException)'
 mutate "스풀: 폴더를 다른 사용자도 읽음" $SPOOL 'else Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);' 'else Directory.CreateDirectory(dir);'
 mutate "스풀: 최신순으로 꺼냄" $SPOOL 'Files(_dir).Order(StringComparer.Ordinal)' 'Files(_dir).OrderDescending(StringComparer.Ordinal)'
+mutate "스풀: 폴더 자리에 파일이 있으면 빈 스풀로 봄" $SPOOL 'if (File.Exists(_dir))' 'if (_dir.Length == 0)'
 mutate "스풀: 손상된 파일이 큐를 막음" $SPOOL 'when (ex is JsonException or NotSupportedException or ArgumentException)' 'when (ex is NotSupportedException)'
 
 # --- 기록
