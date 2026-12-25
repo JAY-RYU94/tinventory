@@ -77,7 +77,7 @@ async function reportDetail(id, alive) {
       <div className="report-document-body"><ReportMarkdown text={report.markdown} /></div>
       <footer className="report-document-footer">본 문서는 기준 시각의 수집 인벤토리를 바탕으로 작성되었습니다.</footer>
     </article>
-    {byAi && sent && <Evidence title="AI 에 보낸 조치 항목" value={sent} />}
+    {byAi && <Evidence title="AI 에 보낸 조치 항목" value={sent} />}
     <Evidence title="근거 집계 전체" value={facts} />
   </div>;
 }

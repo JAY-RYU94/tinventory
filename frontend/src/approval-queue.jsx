@@ -80,7 +80,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
     { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
       render: (row) => `${Number(row.item_count) || 0}개` },
     { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} /> },
+    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} shown={2} /> },
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
     { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
