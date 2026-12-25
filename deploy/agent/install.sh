@@ -314,7 +314,7 @@ if has_systemd; then
   if systemd-analyze calendar hourly >/dev/null 2>&1; then      # calendar 를 모르는 옛 systemd 에서는 등록한 뒤에 확인한다
     next=$(systemd-analyze calendar -- "$INTERVAL" 2>/dev/null) || next=never
     case "$next" in *never*)
-      die "이 --interval 로는 수집이 돌지 않습니다: $INTERVAL. systemd 의 OnCalendar 표기로 적으세요. 예: hourly(매시), '*:0/30'(30분마다), '*-*-* 02:00:00'(매일 2시)" 2 ;;
+      die "이 주기로는 수집이 돌지 않습니다: $INTERVAL. --interval 에 systemd 의 OnCalendar 표기로 적으세요. 예: hourly(매시), '*:0/30'(30분마다), '*-*-* 02:00:00'(매일 2시)" 2 ;;
     esac
   fi
 fi

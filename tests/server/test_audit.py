@@ -98,7 +98,7 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("DELETE", "/v1/hosts/{host_id}"): Call("/v1/hosts/h2", None, "host.delete", "h2"),
         ("PUT", "/v1/settings/kernel-policy"): Call("/v1/settings/kernel-policy", {"rules": [{"os": "debian", "min_kernel": "5.15"}]}, "settings.kernel_policy", "kernel_policy"),
         ("PUT", "/v1/settings/ai"): Call("/v1/settings/ai", AI_SETTINGS, "settings.ai", "ai"),
-        ("PUT", "/v1/network/ip-ranges"): Call("/v1/network/ip-ranges", {"rules": [{"cidr": "10.0.0.0/8", "label": "본사"}], "expected_revision": 0}, "settings.ip_ranges", "ip_ranges"),
+        ("PUT", "/v1/network/ip-ranges"): Call("/v1/network/ip-ranges", {"rules": [{"cidr": "10.0.0.0/8", "label": "본사"}]}, "settings.ip_ranges", "ip_ranges"),
         ("PUT", "/v1/k8s/clusters/{cluster_id}/name"): Call(f"/v1/k8s/clusters/{'a' * 64}/name", {"name": "운영"}, "cluster.rename", "a" * 64),
         ("POST", "/v1/assets"): Call("/v1/assets", {"asset_no": "P-9", "kind": "physical"}, "asset.create"),
         ("PUT", "/v1/assets/{asset_id}"): Call(f"/v1/assets/{w['asset']['id']}", {"asset_no": "P-1", "kind": "physical", "note": "이전 설치", "expected_revision": w["asset"]["revision"]}, "asset.update", str(w["asset"]["id"])),

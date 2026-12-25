@@ -1,0 +1,363 @@
+"""승인 신청의 처리: 큐에서 찾고, 보완을 거쳐 다시 내고, 막힌 까닭과 지나온 과정을 우리말로 읽는가."""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+from tests.server.approvals import product
+from tests.server.conftest import dpkg
+from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
+from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle
+from tests.ui.fleet import assert_usable
+from tests.ui.site import serving
+
+DESK, NOTES = product("CorpDesk"), product("CorpNotes", "2.0")
+CODES = re.compile(r"\b(submit(ted)?|assign|reviewing|needs_changes|request_changes|resubmit|approved?|reject(ed)?|withdraw(n)?|host_deleted|split|active|expired)\b")
+
+
+def build(root):
+    """desk: kim 이 app1 의 CorpDesk 를 신청해 보완·담당 변경·재제출을 거쳐 승인받았다. own: alice 가 신청해 스스로 승인했다.
+    gone: lee 가 app9 의 CorpNotes 를 신청한 뒤 app9 를 지웠다. waiting: kim 이 app2 의 CorpDesk 를 신청했고 보완을 기다린다(기한은 지났다).
+    single: lee 가 app1 의 CorpNotes 를 신청했고 아직 아무도 맡지 않았다. hostile: alice 가 win1 의 앱 셋을 한 묶음으로 신청했다."""
+    site = past_office(root, days_ago=20)
+    site.install("app9", dpkg("CorpNotes", "2.0"))
+    site.install("win1", unclassified(HTML), unclassified(QUOTED), unclassified(LONG, "9" * 250), sources=("win_registry",))
+    site.allow_hosts("lee", "app1", "app9")
+
+    def alone(who: str, host_id: str, item: dict) -> int:
+        """외부 도구가 쓰는 단건 API 로 낸 신청"""
+        response = site.post(who, "/v1/software-requests", {**item, "host_ids": [host_id], "purpose": "업무 문서를 만드는 데 씁니다."})
+        assert response.status_code == 201, response.text
+        return response.json()["requests"][0]["id"]
+
+    def act(who: str, request_id: int, action: str, **fields) -> None:
+        response = site.act(who, request_id, action, **fields)
+        assert response.status_code == 200, response.text
+
+    site.desk, site.own, site.gone = alone("kim", "app1", DESK), site.requested("alice", "app2", NOTES)["id"], alone("lee", "app9", NOTES)
+    site.assign(site.gone, "bob")
+    site.assign(site.desk, "alice", days=3)
+    act("alice", site.desk, "request_changes", reason="어느 부서에서 쓰는지 적어 주세요.")
+    site.assign(site.desk, "bob", days=2)
+    site.clock.advance(days=5)
+    act("kim", site.desk, "resubmit", purpose="구매팀이 계약서를 만드는 데 씁니다.")
+    site.assign(site.desk, "bob", days=4)
+    assert site.approve("bob", site.desk, days=60).status_code == 200
+    site.assign(site.own, "alice")
+    assert site.approve("alice", site.own, days=90).status_code == 200
+    site.waiting = alone("kim", "app2", DESK)
+    site.assign(site.waiting, "alice", days=1)
+    act("alice", site.waiting, "request_changes", reason="대상 업무를 구체적으로 적어 주세요.")
+    assert site.client.delete("/v1/hosts/app9", headers=site.headers("alice")).status_code == 200
+    catch_up(site)
+    site.single = alone("lee", "app1", NOTES)
+    submitted = site.submit("alice", "win1", *(product(name, version, "win_registry", "x64") for name, version in ((HTML, "1.0"), (QUOTED, "1.0"), (LONG, "9" * 250))))
+    assert submitted.status_code == 201, submitted.text
+    site.hostile = submitted.json()["id"]
+    return site
+
+
+@pytest.fixture(scope="module")
+def office(tmp_path_factory):
+    site = build(tmp_path_factory.mktemp("requests"))
+    with serving(site.client.app) as site.base:
+        yield site
+
+
+@pytest.fixture
+def desk(tmp_path):
+    """시험마다 새로 만드는 같은 자료. 요청을 처리하는 시험이 쓴다."""
+    site = build(tmp_path)
+    with serving(site.client.app) as site.base:
+        yield site
+
+
+def number(request_id: int) -> str:
+    return f"SW-{request_id:06d}"
+
+
+def queue(page):
+    return page.get_by_role("region", name="호스트별 승인 요청").locator("tbody tr")
+
+
+def history(page):
+    return page.get_by_role("region", name="변경 이력").locator("tbody tr")
+
+
+def history_rows(page) -> list[list[str]]:
+    """이력 한 줄의 (변경자, 작업, 상태, 내용). 시각은 숫자를 가린다."""
+    rows = [[" ".join(cell.split()) for cell in row.locator("td").all_inner_texts()] for row in history(page).all()]
+    return [[*cells[1:4], re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d", "<시각>", cells[4])] for cells in rows]
+
+
+def dialog_of(page):
+    return page.get_by_role("dialog")
+
+
+def opened(site, make_page, who: str, route: str, **options):
+    page = make_page(token(site, who), **options)
+    open_route(page, site.base, route)
+    return page
+
+
+def batch_route(site, request_id: int) -> str:
+    return f"#/sw-requests/batches/{site.request(request_id)['batch_id']}"
+
+
+def test_a_request_from_another_tool_waits_in_the_queue(office, make_page):
+    """단건 API 로 낸 신청도 관리자가 여는 첫 화면에 있어야 처리된다."""
+    page = opened(office, make_page, "alice", "#/sw-requests")
+    row = queue(page).filter(has_text="app1.example")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("접수 1건")
+    row.get_by_role("link").first.click()
+    settle(page)
+    expect(page.get_by_role("link", name=number(office.single))).to_be_visible()
+
+
+@pytest.mark.parametrize("typed", ["SW-{:06d}", "sw-{}"])
+def test_the_number_given_to_the_requester_finds_the_request(office, make_page, typed):
+    page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
+    page.get_by_role("searchbox", name="승인 요청 검색").fill(typed.format(office.desk))
+    expect(page.locator(".table-toolbar-result")).to_have_text("전체 1건")
+    expect(queue(page)).to_have_count(1)
+    expect(queue(page)).to_contain_text("app1.example")
+
+
+HISTORY = [
+    ["kim", "신청", "접수", "-"],
+    ["alice", "담당 배정", "접수 → 검토 중", "담당자 alice · 처리 기한 <시각>"],
+    ["alice", "보완 요청", "검토 중 → 보완 요청", "어느 부서에서 쓰는지 적어 주세요."],
+    ["alice", "담당 배정", "보완 요청", "담당자 bob · 처리 기한 <시각>"],
+    ["kim", "보완 후 재제출", "보완 요청 → 접수", "요청 사유: 구매팀이 계약서를 만드는 데 씁니다. 지난 처리 기한을 지웠습니다. 담당자를 배정할 때 다시 정합니다."],
+    ["alice", "담당 배정", "접수 → 검토 중", "담당자 bob · 처리 기한 <시각>"],
+    ["bob", "승인", "검토 중 → 승인", "업무상 필요를 확인했습니다. 승인 기간 <시각> – <시각>"],
+]
+
+
+@pytest.mark.parametrize("who", ["alice", "kim"])
+def test_the_history_can_be_read_without_knowing_the_codes(office, make_page, who):
+    page = opened(office, make_page, who, f"#/sw-requests/{office.desk}")
+    expect(page).to_have_title(re.compile(f"^{number(office.desk)} "))
+    assert history_rows(page) == HISTORY
+    assert not CODES.search(page.locator("#app").inner_text())
+
+
+def test_a_request_closed_by_removing_its_host_says_so(office, make_page):
+    page = opened(office, make_page, "alice", f"#/sw-requests/{office.gone}")
+    assert history_rows(page)[-1] == ["서버", "호스트 삭제로 종료", "검토 중 → 철회", "대상 서버가 삭제되었습니다."]
+    expect(page.locator(".detail-list")).to_contain_text("app9.example (삭제됨)")
+    assert page.locator('#app a[href*="/hosts/app9"]').count() == 0        # 열 화면이 없다
+    open_route(page, office.base, batch_route(office, office.gone))
+    expect(page.locator(".batch-detail-context")).to_contain_text("app9.example (삭제됨)")
+    assert page.locator('#app a[href*="/hosts/app9"]').count() == 0
+    open_route(page, office.base, "#/sw-requests?scope=all")
+    expect(queue(page).filter(has_text="app9.example")).to_contain_text("삭제된 호스트")
+
+
+def test_an_approval_of_ones_own_request_is_marked(office, make_page):
+    page = opened(office, make_page, "bob", f"#/sw-requests/{office.own}")
+    expect(history(page).last.locator(".badge")).to_have_text("본인 승인")
+    open_route(page, office.base, f"#/sw-requests/{office.desk}")
+    expect(history(page)).to_have_count(len(HISTORY))
+    expect(history(page).locator(".badge")).to_have_count(0)
+
+
+def test_values_this_screen_does_not_know_do_not_break_it(office, make_page):
+    page = make_page(token(office, "alice"))
+
+    def newer(route):
+        item = route.fetch().json()
+        item["history"].append({**item["history"][-1], "action": "archive", "to_status": "archived", "detail": {"keeper": {"id": 1}}})
+        item["approvals"][0]["effective_state"] = "paused"
+        route.fulfill(json={**item, "status": "archived", "allowed_actions": ["restore"], "blocked_actions": {}})
+
+    page.route(re.compile(r"/v1/software-requests/\d+$"), newer)
+    open_route(page, office.base, f"#/sw-requests/{office.desk}")
+    expect(page.locator(".action-bar")).to_have_text("알 수 없음(archived)")
+    assert history_rows(page)[-1][1:3] == ["알 수 없음(archive)", "검토 중 → 알 수 없음(archived)"]
+    expect(page.get_by_role("region", name="승인 기록")).to_contain_text("알 수 없음(paused)")
+    assert page.problems == []
+
+
+def test_a_requester_is_not_led_to_screens_that_do_not_open(office, make_page):
+    page = opened(office, make_page, "kim", f"#/sw-requests/{office.desk}")
+    expect(page.locator(".detail-list")).to_contain_text("CorpDesk · dpkg · amd64")
+    assert page.locator('#app a[href^="#/software"]').count() == 0
+    page.goto(fresh_url(office.base, f"#/sw-requests/{office.single}"))        # 남의 신청은 있는지도 알리지 않는다
+    expect(page.get_by_role("alert")).to_contain_text("요청을 찾을 수 없습니다")
+
+
+def test_changing_the_reviewer_leaves_the_request_with_the_requester(desk, make_page):
+    """보완을 요청한 뒤 담당을 바꿔도 신청자가 다시 낼 수 있고, 관리자는 답을 받기 전에 승인하지 못한다."""
+    admin = opened(desk, make_page, "alice", batch_route(desk, desk.waiting))
+    admin.get_by_role("button", name="CorpDesk 담당 배정").click()
+    dialog = dialog_of(admin)
+    dialog.get_by_label("담당 관리자").select_option(label="bob")
+    dialog.get_by_role("button", name="3일 후").click()
+    dialog.get_by_role("button", name="담당 배정").click()
+    expect(admin.get_by_role("status").filter(has_text="담당자를 지정했습니다")).to_be_visible()
+    expect(admin.locator(".batch-item-status")).to_contain_text(["요청 상태", "보완 요청"])
+    expect(admin.locator(".batch-item-assignment").last).to_contain_text("bob")
+    expect(admin.get_by_role("button", name="CorpDesk 승인")).to_have_count(0)
+
+    page = opened(desk, make_page, "kim", f"#/sw-requests/{desk.waiting}")
+    page.get_by_role("button", name="보완 후 재제출").click()
+    dialog = dialog_of(page)
+    expect(dialog.get_by_label("요청 사유")).to_have_value("업무 문서를 만드는 데 씁니다.")
+    dialog.get_by_label("요청 사유").fill("구매팀이 계약서를 만드는 데 씁니다.")
+    dialog.get_by_role("button", name="보완 후 재제출").click()
+    expect(page.get_by_role("status").filter(has_text="다시 제출했습니다")).to_be_visible()      # 처리한 결과를 그 자리에서 본다
+    expect(page.locator(".action-bar")).to_contain_text("접수")
+    expect(page.locator(".detail-list")).to_contain_text("구매팀이 계약서를 만드는 데 씁니다.")
+    expect(history(page).last).to_contain_text("보완 요청 → 접수")
+    assert page.problems == [] == admin.problems
+
+
+def test_a_deadline_that_passed_meanwhile_does_not_make_the_new_request_late(desk, make_page):
+    page = opened(desk, make_page, "kim", f"#/sw-requests/{desk.waiting}")
+    late = page.locator(".detail-list time").first.inner_text()
+    page.get_by_role("button", name="보완 후 재제출").click()
+    dialog_of(page).get_by_role("button", name="보완 후 재제출").click()
+    expect(page.locator(".detail-list")).to_contain_text("alice · 미지정")
+    expect(page.locator(".detail-list")).not_to_contain_text(late)
+    admin = opened(desk, make_page, "alice", "#/sw-requests?scope=overdue")
+    expect(admin.locator(".empty")).to_have_text("승인 요청이 없습니다.")
+
+
+def test_what_cannot_be_done_now_says_why(desk, make_page):
+    desk.allow_hosts("kim", "app1")
+    page = opened(desk, make_page, "kim", batch_route(desk, desk.waiting))
+    refused = page.get_by_role("button", name="CorpDesk 보완 후 재제출")
+    expect(refused).to_be_disabled()
+    expect(page.locator(".batch-item-actions").last).to_contain_text("요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
+    desk.restart(allow_self_approval=False)
+    [first, *_] = desk.get("alice", f"/v1/software-request-batches/{desk.hostile}")["items"]
+    desk.assign(first["id"], "alice")
+    with serving(desk.client.app) as base:
+        admin = make_page(token(desk, "alice"))
+        for route in (f"#/sw-requests/batches/{desk.hostile}", f"#/sw-requests/{first['id']}"):
+            open_route(admin, base, route)
+            expect(admin.get_by_role("button", name=re.compile("승인$"), disabled=True)).to_have_count(1)
+            expect(admin.get_by_text("본인이 신청한 요청은 승인할 수 없습니다. 다른 관리자에게 승인을 요청하세요.")).to_be_visible()
+
+
+@pytest.mark.parametrize("screen", ["batch", "request"])
+def test_a_request_handled_meanwhile_is_shown_and_the_reason_is_kept(desk, make_page, screen):
+    route = batch_route(desk, desk.single) if screen == "batch" else f"#/sw-requests/{desk.single}"
+    page = opened(desk, make_page, "alice", route)
+    page.get_by_role("button", name=re.compile("반려$")).click()
+    dialog = dialog_of(page)
+    dialog.get_by_label("반려 사유").fill("다른 제품으로 표준화했습니다.")
+    desk.assign(desk.single, "bob")                                            # 그사이 다른 관리자가 배정했다
+    dialog.get_by_role("button", name="반려").click()
+    expect(dialog.get_by_role("alert")).to_have_text("그사이 다른 곳에서 요청을 처리했습니다. 뒤의 화면에 지금 상태를 불러왔습니다. 확인하고 다시 누르세요.")
+    expect(dialog.get_by_label("반려 사유")).to_have_value("다른 제품으로 표준화했습니다.")
+    expect(page.locator("#app")).to_contain_text("검토 중")
+    dialog.get_by_role("button", name="반려").click()
+    expect(dialog).to_have_count(0)
+    assert desk.request(desk.single)["status"] == "rejected"
+
+
+@pytest.mark.parametrize(("status", "said"), [
+    (403, "관리자 권한이 필요합니다."), (404, "승인 요청을 찾을 수 없습니다."), (409, "승인하려면 제품을 업무용 앱으로 분류하세요."), (422, "처리 사유를 입력하세요."),
+    (503, "서버가 바쁩니다. 잠시 뒤 다시 시도하세요."), (None, "서버에 연결할 수 없습니다"),
+])
+def test_a_refused_decision_says_what_to_do_and_keeps_the_reason(office, make_page, status, said):
+    page = opened(office, make_page, "alice", batch_route(office, office.single))
+    page.route("**/actions", lambda route: route.fulfill(status=status, json={"detail": said}) if status else route.abort())
+    page.get_by_role("button", name=re.compile("반려$")).click()
+    dialog = dialog_of(page)
+    dialog.get_by_label("반려 사유").fill("다른 제품으로 표준화했습니다.")
+    dialog.get_by_role("button", name="반려").click()
+    expect(dialog.get_by_role("alert")).to_contain_text(said)
+    expect(dialog.get_by_role("alert")).not_to_contain_text("관리자 전용")
+    expect(dialog.get_by_label("반려 사유")).to_have_value("다른 제품으로 표준화했습니다.")
+    expect(dialog.get_by_role("button", name="반려")).to_be_enabled()
+
+
+@pytest.mark.parametrize("screen", ["batch", "request"])
+def test_a_request_can_be_read_when_the_reviewers_cannot(office, make_page, screen):
+    page = make_page(token(office, "alice"))
+    page.route("**/v1/users", lambda route: route.fulfill(status=503, json={"detail": "서버가 바쁩니다."}))
+    open_route(page, office.base, batch_route(office, office.single) if screen == "batch" else f"#/sw-requests/{office.single}")
+    page.get_by_role("button", name=re.compile("담당 배정$")).click()
+    expect(dialog_of(page)).to_contain_text("관리자 목록을 불러오지 못했습니다. 화면을 새로고침한 뒤 다시 시도하세요.")
+
+
+def test_the_place_in_a_long_request_is_kept_after_a_decision(desk, make_page):
+    """처리하면 누른 단추가 사라진다. 초점이 화면 처음으로 돌아가면 키보드로는 다음 항목까지 다시 내려와야 한다."""
+    page = opened(desk, make_page, "alice", f"#/sw-requests/batches/{desk.hostile}")
+    page.get_by_role("button", name=f"{QUOTED} 반려").click()
+    dialog_of(page).get_by_label("반려 사유").fill("업무와 관련이 없습니다.")
+    dialog_of(page).get_by_role("button", name="반려").click()
+    expect(page.get_by_role("status").filter(has_text="반려했습니다")).to_be_visible()
+    rejected = page.locator(".batch-item-table tbody tr").filter(has_text=QUOTED)
+    expect(rejected.get_by_role("link")).to_be_focused()
+    expect(rejected.get_by_role("button")).to_have_count(0)
+
+
+def test_only_the_handled_items_leave_the_selection(desk, make_page):
+    page = opened(desk, make_page, "alice", f"#/sw-requests/batches/{desk.hostile}")
+    page.get_by_role("button", name="현재 처리할 수 있는 요청 모두 선택").click()
+    page.get_by_role("button", name=f"{QUOTED} 반려").click()
+    dialog_of(page).get_by_label("반려 사유").fill("업무와 관련이 없습니다.")
+    dialog_of(page).get_by_role("button", name="반려").click()
+    expect(page.locator(".batch-selection-count").first).to_have_text("선택 2개")
+    page.get_by_role("button", name="선택한 요청 담당 배정").click()
+    dialog_of(page).get_by_role("button", name="나에게 배정").click()
+    dialog_of(page).get_by_role("button", name="7일 후").click()
+    dialog_of(page).get_by_role("button", name="담당 배정").click()
+    expect(page.get_by_role("status").filter(has_text="요청 2건의 담당자를 지정했습니다")).to_be_visible()
+    expect(page.locator(".batch-item-selection:checked")).to_have_count(0)
+    expect(page.locator(".batch-item-status").filter(has_text="검토 중")).to_have_count(2)
+    expect(page.get_by_role("heading", level=1)).to_be_focused()                # 누른 일괄 단추가 사라졌다
+
+
+def test_a_reviewer_narrows_any_list_to_their_own_work(office, make_page):
+    page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
+    expect(queue(page)).to_have_count(6)
+    page.get_by_role("checkbox", name="내 담당만").check()
+    expect(queue(page)).to_have_count(2)                                        # own 과 waiting
+    assert hash_query(page) == {"scope": ["all"], "assigned": ["1"]}
+    page.get_by_role("navigation", name="승인 요청 범위").get_by_role("link", name="기한 초과").click()
+    settle(page)
+    expect(queue(page)).to_have_count(1)
+    expect(queue(page)).to_contain_text("app2.example")
+    expect(page.get_by_role("checkbox", name="내 담당만")).to_be_checked()
+    page.reload()
+    expect(queue(page)).to_have_count(1)
+    page.get_by_role("button", name="초기화").click()
+    expect(page.get_by_role("checkbox", name="내 담당만")).not_to_be_checked()
+
+
+@pytest.mark.parametrize("who", ["kim", "admin"])
+def test_only_a_person_who_can_review_has_work_of_their_own(office, make_page, who):
+    """공용 관리자 토큰에는 담당한 것이 없다. 물으면 거절되므로 주소에 적혀 있어도 보내지 않는다."""
+    page = make_page(token(office, who))
+    open_route(page, office.base, "#/sw-requests?scope=all&assigned=1")
+    expect(queue(page).first).to_be_visible()
+    expect(page.get_by_role("checkbox", name="내 담당만")).to_have_count(0)
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])
+def test_requests_are_readable_with_hostile_names(office, make_page, width, scheme):
+    page = make_page(token(office, "alice"), width=width, scheme=scheme)
+    page.on("dialog", lambda dialog: pytest.fail(f"이름에 든 코드가 실행됐다: {dialog.message}"))
+    items = office.get("alice", f"/v1/software-request-batches/{office.hostile}")["items"]
+    for route in ("#/sw-requests?scope=all", f"#/sw-requests/batches/{office.hostile}", *(f"#/sw-requests/{item['id']}" for item in items), f"#/sw-requests/{office.desk}"):
+        open_route(page, office.base, route)
+        assert page.locator("#app img").count() == 0
+        assert_usable(page)
+    page.get_by_role("button", name="승인 취소").click()
+    assert_usable(page)
+
+
+@pytest.mark.parametrize("zone", ["Asia/Seoul", "America/New_York"])
+def test_times_in_the_history_follow_the_clock_of_the_reader(office, make_page, zone):
+    until = datetime.fromisoformat(office.request(office.desk)["approvals"][0]["valid_until"])
+    page = opened(office, make_page, "alice", f"#/sw-requests/{office.desk}", timezone_id=zone)
+    expect(history(page).last).to_contain_text(until.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M"))

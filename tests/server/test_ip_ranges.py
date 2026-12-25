@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
-from swinventory.server.ip_ranges import SETTING_KEY, IpRangeRuleIn, annotate_ip_regions, normalize_rules
+from swinventory.server.ip_ranges import IpRangeRuleIn, IpRangeStore, annotate_ip_regions, normalize_rules
 from swinventory.server.timeutil import normalize_ts
 from tests.server.conftest import T0, iface, make_snapshot
 
@@ -41,8 +41,8 @@ def client(repo, clock):
     return TestClient(create_app(repo, ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("adm",)), clock=clock))
 
 
-def _save(client, *rules, revision=0):
-    return client.put(PATH, headers=AD, json={"expected_revision": revision, "rules": [{"cidr": cidr, "label": label} for cidr, label in rules]})
+def _save(client, *rules):
+    return client.put(PATH, headers=AD, json={"rules": [{"cidr": cidr, "label": label} for cidr, label in rules]})
 
 
 def test_ranges_are_stored_as_networks_and_shown_with_the_addresses(client):
@@ -70,7 +70,7 @@ def test_an_address_used_only_inside_the_server_has_no_region(client):
 def test_a_wrong_range_is_refused_with_its_place(client, wrong):
     response = _save(client, ("10.20.0.0/22", "연구동"), (wrong, "어딘가"))
     assert response.status_code == 422 and response.json()["detail"].startswith("2번째 대역"), response.text
-    assert client.get(PATH, headers=RD).json() == {"rules": [], "revision": 0}
+    assert client.get(PATH, headers=RD).json()["rules"] == []
 
 
 def test_the_same_network_written_twice_is_refused_with_both_places(client):
@@ -81,28 +81,12 @@ def test_the_same_network_written_twice_is_refused_with_both_places(client):
 
 @pytest.mark.parametrize("damaged", ["{", "[]", '{"revision": 3, "rules": [{"cidr": "10.0.0.0/33", "label": "본사"}]}'])
 def test_a_damaged_setting_shows_no_region_and_can_be_saved_again(client, repo, damaged):
-    repo.set_setting(SETTING_KEY, damaged, normalize_ts(T0))
+    repo.set_setting(IpRangeStore.key, damaged, normalize_ts(T0))
     assert client.post("/v1/ingest", headers=ING, json=make_snapshot(interfaces=[iface(addresses=("10.20.6.1/24",))]).to_dict()).status_code == 200
     assert [row["region"] for row in client.get("/v1/network/ips", headers=RD).json()] == [None]
-    assert client.get(PATH, headers=RD).json() == {"rules": [], "revision": 0}
+    assert client.get(PATH, headers=RD).json()["rules"] == []
     assert _save(client, ("10.20.0.0/16", "본사")).status_code == 200
     assert [row["region"] for row in client.get("/v1/network/ips", headers=RD).json()] == ["본사"]
-
-
-def test_two_admins_saving_at_once_do_not_erase_each_other(client, repo, monkeypatch):
-    """둘 다 같은 목록을 읽고 거의 함께 저장한다. 늦은 쪽은 거절되고 먼저 저장한 대역이 남는다."""
-    read = repo.get_setting
-
-    def someone_else_saves_right_after(key):
-        value = read(key)
-        monkeypatch.setattr(repo, "get_setting", read)
-        assert _save(client, ("10.20.0.0/16", "본사")).status_code == 200
-        return value
-
-    monkeypatch.setattr(repo, "get_setting", someone_else_saves_right_after)
-    late = _save(client, ("10.30.0.0/16", "지사"))
-    assert late.status_code == 409 and "다시 편집" in late.json()["detail"]
-    assert client.get(PATH, headers=RD).json() == {"rules": [{"cidr": "10.20.0.0/16", "label": "본사"}], "revision": 1}
 
 
 def test_a_range_needs_a_name(client):

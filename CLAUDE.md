@@ -77,8 +77,9 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 
 - **커널 하한선**(`server/policy.py`): **실행 중인 커널**을 계열(`rhel`)·배포판(`ubuntu`)·버전(`rhel:8`, `ubuntu:22.04`, `windows:2022`)·`*` 규칙과 견준다. 자세한 규칙이 먼저다. 비교는 `common/versioning.py:parse_kernel` 이 뽑은 숫자로만 한다.
   번호를 따로 매기는 커널(`aws`·`uek`·`rt` …)에는 일반 규칙을 쓰지 않는다(5.15.0-1004-aws 는 5.15.0-100 보다 오래된 커널이다). 하한선에 그 이름까지 적은 규칙만 쓴다. 번호가 기본 커널과 같은 종류는 `_SAME_NUMBERING` 이 정한다.
-  DB 설정(`app_settings`)에 저장하고 요청마다 읽어 **저장 즉시 반영**한다. 맞는 규칙이나 커널 정보가 없으면 `compliant` 는 `None`(판정 안 함 — False 와 구분한다).
+  맞는 규칙이나 커널 정보가 없으면 `compliant` 는 `None`(판정 안 함 — False 와 구분한다).
   저장값이 손상되면 "정책 없음"으로 본다(아무도 미달로 표시하지 않음 — 잘못된 경보보다 안전).
+- **화면에서 고쳐 DB 에 저장하는 설정**(`app_settings`)은 `setting_store.py:SettingStore` 를 상속해 `_parse`·`_dump` 만 구현한다. 요청마다 읽어 **저장 즉시 반영**하고, 바꿀 때는 `change` 만 쓴다(읽은 값이 그대로일 때만 저장해, 함께 고친 다른 관리자의 것을 덮지 않는다). 저장 본문은 `SettingUpdate` 를 상속하고 응답에 `revision` 을 싣는다.
 - **AI 연결 설정**(`server/ai/config.py`)은 tclient 의 사내 엔드포인트 규약을 따른다: 신뢰 영역(`internal`/`external`), external 은 https 필수·TLS 검증 해제 불가·API 키 또는 명시적으로 선택한 사용자 인증 헤더 필수,
   공식 `api.openai.com` 외 호스트는 `SWINV_AI_ENDPOINT_ALLOWLIST`에 정확히 등록해야 한다. 비우면 공식 OpenAI API만 허용한다. URL 자격증명(user:pw@, `?api_key=`), 링크 로컬(169.254.x.x)·메타데이터 호스트는 항상 금지. 환경변수 `OPENAI_API_KEY` 는 `api.openai.com` 에만 보낸다.
   주소는 `endpoint.py` 가 호출에 쓰는 httpx 로 읽어 한 가지 모양으로 정리한 뒤 검사하고 저장한다. `urllib` 등 다른 해석기를 섞지 않는다(검사한 호스트와 실제로 부르는 호스트가 달라진다). 저장된 설정도 부르기 직전에 `allowed_endpoint` 로 다시 검사한다.

@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from swinventory.server.ai.config import SETTING_KEY
+from swinventory.server.ai.config import AiConfigStore
 from swinventory.server.audit import SYSTEM, AuditTrail, Recorder
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.secrets import SecretBox, SecretError
 from swinventory.server.timeutil import normalize_ts
+
+_AI = "AI 연결 설정"
 
 
 @dataclass
@@ -46,17 +48,21 @@ class SecretRotation:
     def _ai_settings(self) -> Rotated:
         """그 사이에 관리자가 설정을 저장했으면 새로 저장한 것으로 다시 한다."""
         while True:
-            result, stored = Rotated(), self._repo.get_setting(SETTING_KEY)
+            result, stored = Rotated(), self._repo.get_setting(AiConfigStore.key)
             if stored is None:
                 return result
-            renewed = json.dumps(self._document(json.loads(stored), result))
-            if not result.reencrypted or self._repo.replace_setting(SETTING_KEY, stored, renewed, normalize_ts(self._clock())):
+            try:
+                document = json.loads(stored)
+            except ValueError:
+                return Rotated(unreadable=[_AI])
+            renewed = json.dumps(self._document(document, result))
+            if not result.reencrypted or self._repo.replace_setting(AiConfigStore.key, stored, renewed, normalize_ts(self._clock())):
                 return result
 
     def _document(self, value: Any, result: Rotated) -> Any:
         """이름이 _enc 로 끝나는 항목이 암호문이다. 다른 항목은 우연히 암호문처럼 생겨도 사용자가 입력한 글자다."""
         if isinstance(value, dict):
-            return {key: self._renewed(item, "AI 연결 설정", result) if key.endswith("_enc") and item is not None else self._document(item, result)
+            return {key: self._renewed(item, _AI, result) if key.endswith("_enc") and item is not None else self._document(item, result)
                     for key, item in value.items()}
         return [self._document(item, result) for item in value] if isinstance(value, list) else value
 

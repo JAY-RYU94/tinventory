@@ -31,6 +31,14 @@ function refusedRow(rows, message) {
   return row && { id: row.id, field: message.includes("최소 커널") ? "kernel" : "os", text: message };
 }
 
+// 다른 관리자가 저장한 규칙(theirs)에 여기서 고친 것을 얹는다. 같은 대상을 둘 다 고쳤으면 두 줄이 남아 하나를 골라야 저장된다.
+const written = ({ os, min_kernel }) => `${os} ${min_kernel}`;
+function merged(base, mine, theirs) {
+  const [before, here, there] = [base, mine, theirs].map((rules) => new Set(rules.map(written)));
+  return [...theirs.filter((rule) => here.has(written(rule)) || !before.has(written(rule))),
+    ...mine.filter((rule) => !before.has(written(rule)) && !there.has(written(rule)))];
+}
+
 function RuleRow({ row, place, error, autoFocus, disabled, title, change, remove }) {
   const id = useId();
   const line = useRef(null);
@@ -62,9 +70,10 @@ function Outcome({ rules, counts }) {
     {counts.unjudged > 0 && <>, <a href="#/kernels?compliant=unknown">판정하지 않은 호스트 {number(counts.unjudged)}대</a></>}</>;
 }
 
-export function KernelPolicy({ initial, save }) {
+export function KernelPolicy({ initial, load, save }) {
   const disabledReason = adminOnlyReason();
-  const [rows, setRows] = useState(() => initial.map(toRow));
+  const [saved, setSaved] = useState(initial);
+  const [rows, setRows] = useState(() => initial.rules.map(toRow));
   const [problem, setProblem] = useState();
   const [added, setAdded] = useState();
   const [busy, setBusy] = useState(false);
@@ -83,6 +92,15 @@ export function KernelPolicy({ initial, save }) {
     setProblem(found);
     setMessage({ error: "저장하지 않았습니다. 표시한 규칙을 고치세요." });
   }
+  function show(policy, rules = policy.rules) {
+    setSaved(policy);
+    setRows(rules.map((rule) => toRow(rule, nextId.current++)));
+  }
+  async function catchUp() {
+    const latest = await load();
+    show(latest, merged(saved.rules, rows.map(toRule), latest.rules));
+    setMessage({ error: "저장하지 않았습니다. 그사이 다른 관리자가 바꾼 하한선에 여기서 고친 규칙을 합쳤습니다. 확인하고 다시 저장하세요." });
+  }
   async function submit(event) {
     event.preventDefault();
     const wrong = wrongVersion(rows);
@@ -91,12 +109,14 @@ export function KernelPolicy({ initial, save }) {
     setProblem(undefined);
     setMessage({ pending: "저장 중…" });
     try {
-      const result = await save(rows.map(toRule));
-      setRows(result.rules.map((rule) => toRow(rule, nextId.current++)));
-      setMessage({ success: <Outcome {...result} /> });
+      const result = await save({ rules: rows.map(toRule), expected_revision: saved.revision });
+      show(result.saved);
+      setMessage({ success: <Outcome rules={result.saved.rules} counts={result.counts} /> });
     } catch (error) {
       const refused = error.status === 422 && refusedRow(rows, error.message);
-      if (refused) refuse(refused); else setMessage({ error: errMsg(error) });
+      if (refused) refuse(refused);
+      else if (error.code === "setting_changed") await catchUp().catch((failure) => setMessage({ error: errMsg(failure) }));
+      else setMessage({ error: errMsg(error) });
     } finally { setBusy(false); }
   }
   return <div>

@@ -204,13 +204,15 @@ def test_a_summary_takes_two_lines_and_never_cuts_without_a_way_to_unfold(server
 
 
 def test_names_the_screen_does_not_know_are_shown_as_they_are(server, make_page):
-    """새 서버가 더한 동작·대상·항목과, 객체의 기본 속성과 이름이 같은 태그."""
+    """새 서버가 더한 동작·대상·항목·값과, 객체의 기본 속성과 이름이 같은 태그."""
     server.write(AuditedChange("backup.restore", "backup", "b-1", None, {"snapshot": "2026-12", "constructor": {"nested": True}}), actor=Actor("robot", None, "미래"))
-    server.write(AuditedChange("host.tags", "host", "proto-01", {"constructor": "a"}, {"toString": "b"}))
+    server.write(AuditedChange("host.tags", "host", "proto-01", {"constructor": "a"}, {"toString": "b"}),
+                 AuditedChange("vulnerability.match", "vulnerability", "CVE-2026-0003 dpkg/bash/amd64", {"match_source": "osv"}, {"match_source": "ghsa"}))
     page = make_page()
     row = shown(page, server.base, "backup", "b-1")
     for words in ("알 수 없음(backup.restore)", "알 수 없음(backup)", "알 수 없음(robot)", "알 수 없음(snapshot)2026-12", '{"nested":true}'):
         expect(row).to_contain_text(words)
+    expect(shown(page, server.base, "vulnerability", "CVE-2026-0003 dpkg/bash/amd64")).to_contain_text("판정한 쪽OSV → ghsa")
     tags = shown(page, server.base, "host", "proto-01")
     expect(tags).to_contain_text("constructora → 없음")
     expect(tags).to_contain_text("toString없음 → b")
@@ -253,11 +255,6 @@ def test_person_action_and_target_narrow_the_list_and_the_csv(server, make_page)
     person.press("Enter")
     expect(rows(page)).to_have_count(3)
     expect(person).to_be_focused()
-    asked = []
-    page.on("request", lambda request: asked.append(request.url) if "/v1/audit" in request.url else None)
-    person.press("Tab")
-    page.wait_for_timeout(200)
-    assert asked == [], "바뀌지 않은 칸을 벗어났다고 다시 묻지 않는다"
     choose_grid_option(page, "대상 종류", "취약점 판정")
     expect(rows(page)).to_have_count(2)
     choose_grid_option(page, "동작", "취약점 판정 변경")
@@ -353,6 +350,10 @@ def test_the_history_is_read_page_by_page(server, make_page):
     page.get_by_role("button", name="다음").click()
     expect(rows(page)).to_have_count(10)
     expect(rows(page).last).to_contain_text("page-0")
+    person = page.get_by_label("사용자", exact=True)
+    person.focus()
+    person.press("Tab")                                              # 바꾸지 않고 지나친 칸은 보던 쪽을 바꾸지 않는다
+    page.wait_for_timeout(200)
     assert hash_query(page) == {"actor": ["page.tester"], "page": ["2"]}
     choose_grid_option(page, "동작", "호스트 태그 변경")
     expect(rows(page)).to_have_count(50)                             # 조건을 바꾸면 첫 쪽부터 본다

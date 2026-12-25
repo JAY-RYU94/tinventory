@@ -9,8 +9,9 @@ from sqlalchemy import text
 
 from swinventory.common.models import OsInfo
 from swinventory.server.app import ApiSettings, create_app
-from swinventory.server.policy import KernelPolicy, PolicyError
+from swinventory.server.policy import KernelPolicy, KernelPolicyStore, PolicyError
 from swinventory.server.repo.migrations.m0300_kernel_policy_targets import KernelPolicyTargets
+from swinventory.server.timeutil import normalize_ts
 from tests.server.conftest import make_snapshot
 
 ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
@@ -165,8 +166,10 @@ def test_the_same_release_written_differently_is_one_target():
 
 @pytest.mark.parametrize("stored", ["{broken", "[]", "null", '{"rules": 3}', '{"rules": [3]}', '{"rules": [{"os": "debian"}]}',
                                     '{"rules": [{"os": "debian", "min_kernel": "v5"}]}', '{"rules": [{"os": null, "min_kernel": 5}]}', None])
-def test_a_damaged_stored_policy_is_no_policy(stored):
-    assert not KernelPolicy.from_json(stored).active
+def test_a_damaged_stored_policy_is_no_policy(repo, clock, stored):
+    if stored is not None:
+        repo.set_setting(KernelPolicyStore.key, stored, normalize_ts(clock()))
+    assert not KernelPolicyStore(repo, clock).load().active
 
 
 # --- API ------------------------------------------------------------------
@@ -186,7 +189,11 @@ def push(client, host_id, os, running):
 def set_policy(client, *rules):
     r = client.put("/v1/settings/kernel-policy", json={"rules": [{"os": os, "min_kernel": minimum} for os, minimum in rules]}, headers=AD)
     assert r.status_code == 200, r.text
-    return r.json()
+    return r.json()["rules"]
+
+
+def saved_rules(client):
+    return client.get("/v1/settings/kernel-policy", headers=RD).json()["rules"]
 
 
 FLEET = {  # 호스트: (OS, 실행 중 커널, 적용할 규칙, 하한선, 준수)
@@ -208,14 +215,14 @@ def fleet(client):
 
 
 def test_policy_roundtrip_and_permissions(client):
-    assert client.get("/v1/settings/kernel-policy", headers=RD).json() == {"rules": []}
+    assert saved_rules(client) == []
     rules = [{"os": "ubuntu:22.04", "min_kernel": "5.15.0-100"}, {"os": "ubuntu:22.04", "min_kernel": "5.15.0-1050-aws"}, {"os": "*", "min_kernel": "4.18"}]
     assert client.put("/v1/settings/kernel-policy", json={"rules": rules}, headers=RD).status_code == 403
     assert client.put("/v1/settings/kernel-policy", json={"rules": rules}).status_code == 401
-    assert set_policy(client, *((f" {rule['os']} ".upper(), f" {rule['min_kernel']} ") for rule in rules)) == {"rules": rules}
-    assert client.get("/v1/settings/kernel-policy", headers=RD).json() == {"rules": rules}
+    assert set_policy(client, *((f" {rule['os']} ".upper(), f" {rule['min_kernel']} ") for rule in rules)) == rules
+    assert saved_rules(client) == rules
     set_policy(client)
-    assert client.get("/v1/settings/kernel-policy", headers=RD).json() == {"rules": []}
+    assert saved_rules(client) == []
 
 
 def test_a_wrong_rule_is_422_and_leaves_the_previous_policy(client):
@@ -224,7 +231,7 @@ def test_a_wrong_rule_is_422_and_leaves_the_previous_policy(client):
     assert r.status_code == 422 and "2번째 규칙" in r.json()["detail"]
     for refused in ([{"os": f"debian:{n}", "min_kernel": "5"} for n in range(101)], [{"os": "debian", "min_kernel": "5" * 129}], [{"os": "debian"}], ["debian"]):
         assert client.put("/v1/settings/kernel-policy", json={"rules": refused}, headers=AD).status_code == 422
-    assert client.get("/v1/settings/kernel-policy", headers=RD).json() == {"rules": [{"os": "debian", "min_kernel": "5.15"}]}
+    assert saved_rules(client) == [{"os": "debian", "min_kernel": "5.15"}]
 
 
 def test_every_screen_and_export_gives_the_same_judgement(fleet):
@@ -288,6 +295,6 @@ def test_a_policy_saved_before_targets_had_versions_keeps_working(repo, client, 
     for _ in range(2):
         with repo._engine.begin() as conn:
             KernelPolicyTargets().apply(conn)
-    assert client.get("/v1/settings/kernel-policy", headers=RD).json() == {"rules": rules}
+    assert saved_rules(client) == rules
     with repo._engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM app_settings WHERE key = 'kernel_policy'")).scalar_one() == (stored is not None)
