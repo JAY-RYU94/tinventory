@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { number } from "./labels";
 import { inventorySort } from "./screen-state";
 import { GridFrame, GridSearch, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
@@ -45,7 +46,7 @@ export function InventoryList({
     catch (error) { alert(`내보내기 실패: ${error.message}`); }
     finally { setExporting(false); }
   }
-  const frame = { icon, title: sectionTitle || <>{title} <span className="list-count">({rows.length})</span></>,
+  const frame = { icon, title: sectionTitle || <>{title} <span className="list-count">({number(rows.length)})</span></>,
     as: sectionTitle ? "h2" : "h1", count: sectionTitle ? rows.length : null,
     actions: <><button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>{actions}</> };
   const toolbar = <><GridSearch label={searchLabel} placeholder={placeholder} value={query} onChange={search} />

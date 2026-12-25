@@ -5,7 +5,7 @@ import { assetLink, assetOwnerCell, hostColumn, hostLink, linkedHost } from "./c
 import { AdminNote } from "./form-controls";
 import { InventoryList } from "./inventory-list";
 import {
-  ASSET_STATUS, assetStatusBadge, assetStatusLabel, badge, flagBadges, KIND, kindBadge, kindLabel, labelOptions, MATCH_LABELS,
+  ASSET_STATUS, assetStatusBadge, assetStatusLabel, badge, flagBadges, KIND, kindBadge, kindLabel, labelOptions, MATCH_LABELS, number,
 } from "./labels";
 import { currentReturn, enc, hashOf, optionFrom, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
 import { formDrafts, unsavedAsset } from "./screen-state";
@@ -33,7 +33,7 @@ export async function viewAssets(rest, q, alive) {
   };
   const [first, sum] = await Promise.all([api(`/v1/assets?${params()}`), api("/v1/assets/summary")]);
   const viewLink = (label, count, status, hint) => <a href={hashOf("#/assets", { status })}
-    title={hint} aria-current={st.status === status ? "page" : undefined}>{label}<span>{count}</span></a>;
+    title={hint} aria-current={st.status === status ? "page" : undefined}>{label}<span>{number(count)}</span></a>;
   const rowAction = (row) => {
     if (row.asset) return <span className="row-actions asset-row-actions">
       {assetLink(`#/assets/${row.asset.id}`, <><Icon name="eye" />보기</>, "asset-row-action")}
@@ -62,7 +62,7 @@ export async function viewAssets(rest, q, alive) {
     { title: "시리얼", mono: true, sort: (r) => r.serial, render: (r) => r.serial || "-" },
     { title: "상위 호스트", sort: (row) => row.parent_asset_no, render: (row) => row.parent_asset_no
       ? <>{assetLink(`#/assets/${row.parent_asset_id}`, row.parent_asset_no)} {row.parent_hostname || ""}</>
-      : row.vm_count ? badge(`VM ${row.vm_count}대`, "neutral") : "" },
+      : row.vm_count ? badge(`VM ${number(row.vm_count)}대`, "neutral") : "" },
     { title: "상태", sort: (row) => assetStatusLabel(row.status), render: (row) => <>
       {assetStatusBadge(row.status)}
       {row.match_by && <span className="muted" title="연결 근거"> {MATCH_LABELS[row.match_by]}</span>}
@@ -93,10 +93,10 @@ export async function viewAssets(rest, q, alive) {
         {viewLink("연결됨", sum.linked, "linked", "수집 호스트와 연결")}
         {viewLink("미수집", sum.uncollected, "uncollected", "대장에만 있고 에이전트 수집이 없음")}
         {viewLink("자산 미등록", sum.unregistered, "unregistered", "수집됐지만 대장에 없음")}
-        <a className="asset-kind-count" href="#/assets" title="대장 값, 미등록은 감지 값">물리 {sum.physical} / VM {sum.virtual}</a>
+        <a className="asset-kind-count" href="#/assets" title="대장 값, 미등록은 감지 값">물리 {number(sum.physical)} / VM {number(sum.virtual)}</a>
       </nav>,
       notice: (sum.kind_mismatch || sum.serial_mismatch || sum.hostname_mismatch || sum.ip_mismatch) ? <div className="notice">
-        대장 값과 수집된 값이 다른 자산: 구분 {sum.kind_mismatch}건 · 시리얼 {sum.serial_mismatch}건 · 호스트명 {sum.hostname_mismatch}건 · IP {sum.ip_mismatch}건{" "}
+        대장 값과 수집된 값이 다른 자산: 구분 {number(sum.kind_mismatch)}건 · 시리얼 {number(sum.serial_mismatch)}건 · 호스트명 {number(sum.hostname_mismatch)}건 · IP {number(sum.ip_mismatch)}건{" "}
         <a href={hashOf("#/assets", { ...st, q: query.trim(), status: "mismatch" })}>현재 조건의 불일치 보기</a>
       </div> : null,
     })}

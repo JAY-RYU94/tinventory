@@ -5,7 +5,7 @@ import { CollectionGrid } from "./collection-grid";
 import { CollectionNotices, CollectorTable, hostNotes } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
-  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions, statusBadge,
+  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions, number, statusBadge,
 } from "./labels";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
@@ -171,7 +171,7 @@ async function cvesTab(hostId, base, state) {
         options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]}
         onChange={(impact) => apply({ impact, page: 1 })} />
       <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
-      <span className="table-toolbar-result" role="status">전체 {result.total}건</span>
+      <span className="table-toolbar-result" role="status">전체 {number(result.total)}건</span>
     </>}
     after={<ImpactLegend />} />;
 }

@@ -146,7 +146,7 @@ export function AssetEditor({
     try { await save(data, revision.current); }
     catch (failure) {
       setMessage({});
-      if (getLatest && failure.status === 409 && /다른 사용자|revision changed/i.test(failure.message)) {
+      if (getLatest && failure.status === 409 && /다른 사용자/.test(failure.message)) {
         try {
           const newest = await getLatest();
           setConflict({ opened: { ...opened.current }, latest: valuesOf(newest.asset), mine: data, revision: newest.asset.revision });
