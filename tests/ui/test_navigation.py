@@ -198,3 +198,26 @@ def test_a_search_typed_just_before_leaving_is_still_there_on_return(site, make_
     page.go_back()
     settle(page)
     expect(page.get_by_role("searchbox", name=box)).to_have_value("ssl")
+
+
+@pytest.mark.parametrize("address, box, path", [("#/hosts", "호스트 검색", "**/v1/hosts?*"), ("#/assets", "자산 검색", "**/v1/assets?*"), ("#/kernels", "호스트 검색", "**/v1/kernels/hosts?*")])
+def test_a_list_that_could_not_be_searched_can_be_asked_again(site, make_page, address, box, path):
+    page = make_page()
+    open_route(page, site.base, address)
+    rows, search, failed = page.locator("#app tbody tr"), page.get_by_role("searchbox", name=box), page.locator("#app .error")
+    all_rows = rows.count()
+    page.route(path, lambda route: route.abort())
+    search.fill("web")
+    expect(failed).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(path)
+    search.fill("")                                                   # 앞의 검색어로 되돌려도 다시 묻는다
+    expect(rows).to_have_count(all_rows)
+    page.route(path, lambda route: route.abort())
+    search.fill("web")
+    expect(failed).to_contain_text("서버에 연결할 수 없습니다")
+    page.unroute(path)
+    failed.get_by_role("button", name="다시 시도").click()
+    expect(rows.first).to_contain_text("web")
+    assert 0 < rows.count() < all_rows
+    expect(failed).to_have_count(0)
+    expect(search).to_have_value("web")
