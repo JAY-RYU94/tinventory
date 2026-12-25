@@ -275,6 +275,7 @@ public class FileSpoolTests : IDisposable
     {
         File.WriteAllText(Dir, "");                                  // 파일이 있는 자리에는 폴더를 만들 수 없다
         Assert.Contains("스풀을 쓰지 못했습니다", Assert.Throws<SpoolException>(() => new FileSpool(Dir, 3).Put(Fx.Snap(1))).Message);
+        Assert.Contains("스풀을 읽지 못했습니다", Assert.Throws<SpoolException>(() => new FileSpool(Dir, 3).Pending()).Message);
     }
 }
 

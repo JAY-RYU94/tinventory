@@ -38,6 +38,7 @@ public sealed class FileSpool
     /// <summary>보관 중인 항목(오래된 순). 보관 기한이 지난 격리 항목은 이때 지운다.</summary>
     public IReadOnlyList<SpoolItem> Pending() => Guard("읽지", () =>
     {
+        if (File.Exists(_dir)) throw new IOException($"폴더가 있어야 할 자리에 파일이 있습니다: {_dir}");   // 빈 스풀로 보면 서버가 멈춘 뒤에야 드러난다
         Trim(_rejected);
         return Files(_dir).Order(StringComparer.Ordinal).Select(Parse).ToList();
     });

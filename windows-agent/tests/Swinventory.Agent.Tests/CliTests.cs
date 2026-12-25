@@ -163,6 +163,9 @@ public class CliTests : IDisposable
         _host.Http = http;
         Assert.Equal(0, _host.Run("collect", "--config", _host.ServerConfig()));
         Assert.Single(http.Requests);
+        Assert.Contains("스풀을 읽지 못했습니다", _host.Err);                            // 서버가 멈춘 뒤에야 알면 그동안의 수집을 잃는다
+        Assert.Equal(5, _host.Run("flush", "--config", _host.ServerConfig()));
+        Assert.Contains("스풀을 다 비우지 못했습니다", _host.Err);
         _host.Http = new FakeHttp(new HttpRequestException("Connection refused"));
         Assert.Equal(1, _host.Run("collect", "--config", _host.ServerConfig()));      // 보내지도 보관하지도 못했을 때만 실패
         Assert.Contains("Connection refused", _host.Err);
