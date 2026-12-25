@@ -812,6 +812,16 @@ def test_an_interval_that_never_runs_is_rejected_with_examples(box, interval):
     assert all(example in r.stderr for example in (interval, "hourly", "*:0/30", "*-*-* 02:00:00"))
 
 
+def test_a_server_whose_timer_never_ran_is_asked_for_an_interval(box):
+    """예전 설치 스크립트는 systemd 가 모르는 주기도 받아들였다. 갱신하는 사람은 주기를 적은 적이 없다."""
+    box.existing(interval="1h")
+    before = box.tree()
+    r = box.run("--pyz", box.new)
+    assert r.returncode == 2 and box.tree() == before and "이 주기로는 수집이 돌지 않습니다: 1h. --interval 에" in r.stderr, r.stderr
+    assert box.run("--pyz", box.new, "--interval", "hourly").returncode == 0
+    assert "OnCalendar=hourly\n" in (box.units / "swinventory.timer").read_text(encoding="utf-8")
+
+
 @pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze 가 필요하다")
 @pytest.mark.parametrize("interval,code", [("1h", 2), ("30min", 2), ("2020-01-01", 2), ("hourly", 0), ("*:0/30", 0), ("*-*-* 02:00:00", 0), ("Mon..Fri 09:00", 0)])
 def test_intervals_are_judged_by_systemd(box, interval, code):
