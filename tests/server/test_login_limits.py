@@ -243,6 +243,12 @@ def test_the_stored_counts_do_not_tell_who_failed_from_where(repo, clock, pauses
     assert not once & elsewhere
 
 
+def test_the_key_mixed_into_the_counts_does_not_sign_tokens():
+    keys = SigningKeys({"SWINV_JWT_SECRET": "k" * 40}, box=None)
+    mixed = {keys.derive(b"one use"), keys.derive(b"another use")}
+    assert len(mixed) == 2 and not mixed & set(keys.accepted.values())
+
+
 def test_expired_counts_do_not_pile_up(repo):
     repo.add_login_failure("old", "", 100, 0)
     repo.add_login_failure("new", "", 1_000, 100)
