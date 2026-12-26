@@ -871,6 +871,27 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 
 # --------------------------------------------------------------------------- E. 드릴다운
 
+@pytest.mark.parametrize("width", [1440, 390, 320])
+def test_software_host_summary_keeps_both_owners_inside_each_row(site, make_page, width):
+    page = make_page(width=width, scheme="dark")
+    open_route(page, site.base, "#/software/openssl?version=3.0.2", expand_inventory=False)
+    summaries = page.locator(".server-group > summary.with-owners")
+    assert summaries.count() >= 2
+    for summary in summaries.all():
+        expect(summary.locator(".asset-owner-line")).to_have_count(2)
+        assert summary.evaluate("""row => {
+            const rect = row.getBoundingClientRect();
+            return [...row.querySelectorAll('.asset-owner-line, .row-preview, .server-name')].every(cell => {
+                const box = cell.getBoundingClientRect();
+                return box.height > 0 && box.top >= rect.top && box.bottom <= rect.bottom;
+            });
+        }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    summaries.first.click()
+    expect(page.locator(".server-group[open] table")).to_be_visible()
+    assert page.problems == []
+
+
 def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/software/openssl")
@@ -1375,7 +1396,7 @@ def test_asset_form_compares_ledger_and_collected_values_and_applies_without_sav
     expect(kind_row.locator("td").nth(1)).to_contain_text("VM")
     expect(kind_row.locator("td").nth(2)).to_contain_text("다름")
     kind_row.get_by_role("button", name=re.compile("수집값 적용")).click()
-    expect(page.get_by_label("구분 *")).to_have_value("virtual")
+    expect(page.get_by_role("combobox", name="구분 *", exact=True)).to_contain_text("VM")
     expect(kind_row.locator("td").nth(2)).to_contain_text("일치")
     expect(kind_row.locator("td").nth(0)).to_contain_text("(저장 전)")                  # 저장 전이라는 표시
     ip_row = table.locator("tbody tr", has=page.locator("th", has_text="IP"))
@@ -1385,6 +1406,41 @@ def test_asset_form_compares_ledger_and_collected_values_and_applies_without_sav
     # 저장하지 않았으므로 서버 값은 그대로다
     saved = call(site.base, f"/v1/assets/{site.mismatch_asset}")
     assert saved["asset"]["kind"] == "physical" and saved["asset"]["ip"] == "10.99.99.99"
+    assert page.problems == []
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_asset_form_uses_shared_selects_with_keyboard_and_search(site, make_page, width):
+    page = make_page(width=width, scheme="dark")
+    open_route(page, site.base, "#/assets/new")
+    kind = page.get_by_role("combobox", name="구분 *", exact=True)
+    parent = page.get_by_role("combobox", name="상위 호스트", exact=True)
+    host = page.get_by_role("combobox", name="수집 호스트 지정", exact=True)
+    expect(parent).to_be_disabled()
+    kind.press("Enter")
+    expect(page.get_by_role("option", name="선택하세요")).to_be_disabled()
+    kind.press("ArrowDown")
+    kind.press("Enter")
+    expect(kind).to_contain_text("VM")
+    expect(parent).to_be_enabled()
+    parent.click()
+    search = page.get_by_role("combobox", name="상위 호스트 검색")
+    search.fill("P-1000")
+    search.press("Enter")
+    expect(parent).to_contain_text("P-1000")
+    kind.click()
+    page.get_by_role("option", name="물리", exact=True).click()
+    expect(parent).to_be_disabled()
+    expect(parent).to_contain_text("없음")
+    host.click()
+    search = page.get_by_role("combobox", name="수집 호스트 지정 검색")
+    search.fill("no-matching-inventory-host")
+    search.press("Enter")
+    expect(page.get_by_text("검색 결과가 없습니다.", exact=True)).to_be_visible()
+    expect(page.get_by_text("자산번호를 입력하세요.")).to_have_count(0)
+    search.press("Escape")
+    expect(host).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert page.problems == []
 
 
@@ -1399,7 +1455,9 @@ def test_register_from_host_requires_an_explicit_kind_validates_inline_and_retur
     expect(page.get_by_label("자산번호 *")).to_have_attribute("required", "")          # 필수 입력(보조기기에도 알린다)
     expect(page.get_by_label("자산번호 *")).to_have_attribute("aria-required", "true")
     assert hash_query(page)["return"] == [f"#/hosts/{host}"]                          # 돌아갈 곳이 주소에 실린다
-    expect(page.get_by_label("구분 *")).to_have_value("")                             # 구분을 모르면 '물리'를 미리 고르지 않는다
+    kind = page.get_by_role("combobox", name="구분 *", exact=True)
+    expect(kind).to_contain_text("선택하세요")
+    expect(kind).to_have_attribute("aria-required", "true")
     expect(page.get_by_text("수집된 구분을 알 수 없어")).to_be_visible()
     expect(page.get_by_label("호스트명")).not_to_have_value("")                       # 나머지는 수집값으로 채운다
     # 비어 있는 채로 저장 → 요청 없이 그 자리에서 오류
@@ -1412,7 +1470,11 @@ def test_register_from_host_requires_an_explicit_kind_validates_inline_and_retur
     # 채우면 오류가 사라지고, 더블 클릭해도 한 번만 만든다
     page.get_by_label("자산번호 *").fill("UX-TEST-0001")
     expect(page.get_by_text("자산번호를 입력하세요.")).to_be_hidden()
-    page.get_by_label("구분 *").select_option("physical")
+    page.get_by_role("button", name="저장", exact=True).click()
+    expect(kind).to_be_focused()
+    expect(kind).to_have_attribute("aria-invalid", "true")
+    kind.click()
+    page.get_by_role("option", name="물리", exact=True).click()
     try:
         page.get_by_role("button", name="저장", exact=True).dblclick()
         expect(page).to_have_url(re.compile(re.escape(f"#/hosts/{host}") + "$"))       # 저장 뒤 온 곳(호스트 상세)으로
@@ -1440,7 +1502,8 @@ def test_asset_owner_fields_flow_through_host_list_detail_search_and_delete(site
     expect(page.get_by_label("담당자(정)")).to_have_attribute("maxlength", "128")
     expect(page.get_by_label("담당자(부)")).to_have_attribute("maxlength", "128")
     page.get_by_label("자산번호 *").fill(asset_no)
-    page.get_by_label("구분 *").select_option("physical")
+    page.get_by_role("combobox", name="구분 *", exact=True).click()
+    page.get_by_role("option", name="물리", exact=True).click()
     page.get_by_label("담당자(정)").fill(primary)
     page.get_by_label("담당자(부)").fill(secondary)
     try:

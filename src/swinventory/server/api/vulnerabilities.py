@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from swinventory.server.accounts import Accounts
+from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.models import has_control
+from swinventory.server.api.params import FORMAT
 from swinventory.server.assets import AssetService
 from swinventory.server.auth import require_global_view
 from swinventory.server.repo.base import ConflictError, InventoryRepository
@@ -16,7 +18,33 @@ from swinventory.server.timeutil import normalize_ts
 from swinventory.server.services.feed_schedule import FeedSchedule, ScheduleState, ScheduleUpdate
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}\Z")
-_IMPACT = {"affected", "confirmed", "needs_review", "no_observed_match", "not_assessed", "not_affected"}
+_IMPACT_LABELS = {"confirmed": "영향 확인", "needs_review": "확인 필요", "no_observed_match": "확정 일치 없음",
+                  "not_assessed": "미평가", "not_affected": "영향 없음 판정"}
+_IMPACT = {"affected", *_IMPACT_LABELS}
+_CSV_FIELDS = {
+    "서버명": "hostname", "CVE ID": "cve_id", "SW명": "name", "설치 버전": "version",
+    "정 담당자": "primary_owner", "부 담당자": "secondary_owner", "영향 판정": "impact_status",
+    "심각도": "cvss_severity", "CVSS 점수": "cvss_score", "취약점 설명": "description",
+    "CISA KEV": "kev", "KEV 취약점명": "vulnerability_name", "권고 조치": "required_action",
+    "조치 기한": "due_date", "판정 출처": "match_source", "관련 권고": "advisories",
+    "판정 시각": "assessed_at", "공개일": "published_at", "취약점 갱신": "modified_at",
+    "패키지 출처": "source", "아키텍처": "arch", "자산번호": "asset_no", "호스트 ID": "host_id",
+}
+
+
+def _impact_csv(repo, filters):
+    book = AssetService(repo).book()
+
+    def rows():
+        for row in repo.iter_vulnerability_installations(**filters):
+            asset = book.host_view(row["host_id"])
+            for key in ("asset_no", "primary_owner", "secondary_owner"):
+                row[key] = asset[key]
+            row["impact_status"] = _IMPACT_LABELS[row["impact_status"]]
+            row["kev"] = "예" if row["kev"] else "아니요"
+            yield {header: row[key] for header, key in _CSV_FIELDS.items()}
+
+    return csv_response(rows(), list(_CSV_FIELDS), "vulnerability-installations.csv", spool=True)
 
 
 class Input(BaseModel):
@@ -113,13 +141,16 @@ def build_router(repo: InventoryRepository, accounts: Accounts, schedule: FeedSc
                                       "not_affected", "no_observed_match", "modified"] | None = None,
                         direction: Literal["asc", "desc"] = "asc",
                         page: int = Query(1, ge=1),
-                        page_size: int = Query(50, ge=1, le=200)):
+                        page_size: int = Query(50, ge=1, le=200), fmt: str = FORMAT):
+        """CSV는 페이지 제한 없이 선택한 판정과 일치하는 서버·설치 버전·CVE별 행을 반환한다."""
         if impact is not None and impact not in _IMPACT:
             raise HTTPException(422, "영향 상태를 확인하세요.")
-        total, items = repo.list_vulnerabilities(q=q.strip(), kev_only=kev, impact_status=impact,
-            offset=(page - 1) * page_size, limit=page_size, host_id=host,
+        filters = dict(q=q.strip(), kev_only=kev, impact_status=impact, host_id=host,
             product_source=product_source, product_name=product_name, product_arch=product_arch,
             product_version=product_version, sort=sort, direction=direction)
+        if fmt == "csv":
+            return _impact_csv(repo, filters)
+        total, items = repo.list_vulnerabilities(**filters, offset=(page - 1) * page_size, limit=page_size)
         return {"items": items, "total": total, "page": page, "page_size": page_size,
                 "feeds": repo.vulnerability_feed_status()}
 

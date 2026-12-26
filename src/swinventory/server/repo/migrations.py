@@ -60,12 +60,34 @@ class SqlMigrations:
             self._migrate_vulnerability_feed_data_version(c)
             self._migrate_vulnerability_match_origins(c)
             self._migrate_removed_license_evidence(c)
+            self._migrate_approval_expiry(c)
             if "host_id" not in {column["name"] for column in inspect(c).get_columns("access_tokens")}:
                 suffix = " IF NOT EXISTS" if c.dialect.name == "postgresql" else ""
                 c.execute(text(f"ALTER TABLE access_tokens ADD COLUMN{suffix} host_id VARCHAR(128)"))
             self._migrate_protected_column_types(c)
             self._migrate_data_protection(c)
             self._freeze_manual_versions(c)
+
+    @staticmethod
+    def _migrate_approval_expiry(conn: Connection) -> None:
+        """기존 유효 기한을 보존하고 새 무기한 승인에 NULL을 허용한다."""
+        def required():
+            return any(col["name"] == "valid_until" and not col["nullable"]
+                       for col in inspect(conn).get_columns("software_approvals"))
+
+        if not required():
+            return
+        if conn.dialect.name == "postgresql":
+            conn.exec_driver_sql("ALTER TABLE software_approvals ALTER COLUMN valid_until DROP NOT NULL")
+            return
+        # SQLite는 열 제약을 직접 바꿀 수 없다. DDL 전에 쓰기 잠금을 잡아 전체 이전을 한 번에 처리한다.
+        if not conn.connection.driver_connection.in_transaction:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if required():
+            conn.exec_driver_sql("ALTER TABLE software_approvals ADD COLUMN new_expiry VARCHAR(32)")
+            conn.exec_driver_sql("UPDATE software_approvals SET new_expiry = valid_until")
+            conn.exec_driver_sql("ALTER TABLE software_approvals DROP COLUMN valid_until")
+            conn.exec_driver_sql("ALTER TABLE software_approvals RENAME COLUMN new_expiry TO valid_until")
 
     @staticmethod
     def _freeze_manual_versions(conn: Connection) -> None:

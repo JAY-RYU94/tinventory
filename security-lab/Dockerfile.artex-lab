@@ -1,0 +1,39 @@
+FROM node:24.7.0-bookworm-slim AS web-build
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY web/ ./
+RUN npm run build:static
+
+FROM golang:1.26.3-bookworm AS go-build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . ./
+COPY --from=web-build /src/web/out ./server/webui/dist
+ARG TARGETOS
+ARG TARGETARCH
+RUN mkdir -p /out \
+ && CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+    go build -tags embedui -o /out/artex ./cmd/artex
+
+FROM python:3.12-slim-bookworm AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash ca-certificates ripgrep curl wget git jq unzip dnsutils \
+      netcat-openbsd inetutils-telnet whois nmap \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 10001 artex \
+ && useradd --uid 10001 --gid 10001 --home-dir /home/artex --create-home --shell /usr/sbin/nologin artex \
+ && mkdir -p /app/data \
+ && chown -R 10001:10001 /app /home/artex
+WORKDIR /app
+COPY --from=go-build --chown=10001:10001 /out/artex /app/artex
+COPY --from=go-build --chown=10001:10001 /src/start.sh /app/start.sh
+COPY --from=go-build --chown=10001:10001 /src/skills /app/skills
+RUN chmod 0555 /app/artex /app/start.sh
+USER 10001:10001
+VOLUME ["/app/data"]
+EXPOSE 8787 8788
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", "127.0.0.1:8788"]

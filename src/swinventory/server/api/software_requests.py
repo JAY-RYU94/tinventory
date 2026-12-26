@@ -17,6 +17,7 @@ from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, DecisionConflict,
                                                  RequestNotFound, SoftwareApprovalService)
 from swinventory.server.timeutil import normalize_ts
+from swinventory.server.version_policy import minimums_by_series
 
 _CATEGORIES = {"business_app", "os_package", "development_dependency", "needs_review"}
 _STATUSES = {"submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn"}
@@ -51,7 +52,7 @@ class NewRequest(Input):
     source: str = Field(max_length=64)
     name: str = Field(max_length=512)
     arch: str = Field(max_length=32)
-    version: str = Field(max_length=256)
+    version: str = Field(default="", max_length=256)
     purpose: str = Field(max_length=2000)
     host_ids: list[str] = Field(min_length=1, max_length=100)
 
@@ -81,7 +82,7 @@ class NewRequest(Input):
 
     @model_validator(mode="after")
     def enforce_lengths_after_strip(self):
-        if len(self.source) < 1 or len(self.name) < 1 or len(self.version) < 1:
+        if len(self.source) < 1 or len(self.name) < 1:
             raise ValueError("제품 식별값과 버전을 확인하세요.")
         if len(self.purpose) < 5:
             raise ValueError("요청 사유는 5자 이상 입력하세요.")
@@ -94,6 +95,7 @@ class ActionInput(Input):
     assignee_id: str | None = Field(default=None, max_length=32)
     due_at: str | None = Field(default=None, max_length=64)
     approval_until: str | None = Field(default=None, max_length=64)
+    indefinite: bool = Field(default=False, strict=True)
     purpose: str | None = Field(default=None, max_length=2000)
 
     @field_validator("reason", "purpose")
@@ -108,6 +110,8 @@ class ActionInput(Input):
 
     @model_validator(mode="after")
     def enforce_resubmission_lengths(self):
+        if self.indefinite and (self.action != "approve" or self.approval_until is not None):
+            raise ValueError("무기한은 승인 시 유효 기한을 비우고 선택하세요.")
         if self.purpose is not None and len(self.purpose) < 5:
             raise ValueError("요청 사유는 5자 이상 입력하세요.")
         return self
@@ -117,13 +121,12 @@ class RequestAction(ActionInput):
     expected_revision: int = Field(ge=1)
 
 
-class BatchItem(Input):
+class ProductKey(Input):
     source: str = Field(max_length=64)
     name: str = Field(max_length=512)
     arch: str = Field(max_length=32)
-    version: str = Field(max_length=256)
 
-    @field_validator("source", "name", "arch", "version")
+    @field_validator("source", "name", "arch")
     @classmethod
     def clean_product_text(cls, value: str) -> str:
         value = value.strip()
@@ -131,12 +134,43 @@ class BatchItem(Input):
             raise ValueError("제어문자를 사용할 수 없습니다.")
         return value
 
-    @field_validator("source", "name", "version")
+    @field_validator("source", "name")
     @classmethod
     def nonblank_key(cls, value: str) -> str:
         if not value:
             raise ValueError("제품 식별값을 확인하세요.")
         return value
+
+
+class BatchItem(ProductKey):
+    # 기존 클라이언트가 제공한 버전은 신청 당시 설치 확인에만 사용한다.
+    version: str = Field(default="", max_length=256)
+
+    @field_validator("version")
+    @classmethod
+    def observed_version(cls, value: str) -> str:
+        if not value.strip() or has_control(value.strip()):
+            raise ValueError("설치 버전을 확인하세요.")
+        return value.strip()
+
+
+class VersionPolicy(ProductKey):
+    minimum_versions: list[str] = Field(max_length=100)
+    blocked_versions: list[str] = Field(max_length=1000)
+    expected_revision: int | None = Field(default=None, ge=1)
+
+    @field_validator("minimum_versions", "blocked_versions")
+    @classmethod
+    def versions(cls, values: list[str]) -> list[str]:
+        versions = [v.strip() for v in values]
+        if any(not v or len(v) > 256 or has_control(v) for v in versions) or len(versions) != len(set(versions)):
+            raise ValueError("비어 있거나 중복된 버전을 확인하세요.")
+        return versions
+
+    @model_validator(mode="after")
+    def check_minimums(self):
+        minimums_by_series(self.minimum_versions)
+        return self
 
 
 class RequestBatchItem(BatchItem):
@@ -150,11 +184,8 @@ class RequestBatchItem(BatchItem):
         return value.strip() if value is not None else None
 
 
-class NewBatch(Input):
+class BatchHost(Input):
     host_id: str = Field(max_length=128)
-    mode: Literal["grouped", "individual"] = "grouped"
-    items: list[RequestBatchItem] = Field(min_length=1, max_length=100)
-    purpose: str = Field(max_length=2000)
 
     @field_validator("host_id")
     @classmethod
@@ -163,6 +194,10 @@ class NewBatch(Input):
         if not value or has_control(value):
             raise ValueError("호스트를 확인하세요.")
         return value
+
+
+class BatchPurpose(Input):
+    purpose: str = Field(max_length=2000)
 
     @field_validator("purpose")
     @classmethod
@@ -178,13 +213,33 @@ class NewBatch(Input):
             raise ValueError("요청 사유는 5자 이상 입력하세요.")
         return self
 
+
+class NewBatch(BatchHost, BatchPurpose):
+    mode: Literal["grouped", "individual"] = "grouped"
+    items: list[RequestBatchItem] = Field(min_length=1, max_length=100)
+
     @model_validator(mode="after")
     def unique_items(self):
         if self.mode == "grouped" and any(item.purpose is not None for item in self.items):
             raise ValueError("묶음 요청에는 공통 사유를 입력하세요.")
-        keys = [(item.source, item.name, item.arch, item.version) for item in self.items]
+        keys = [(item.source, item.name, item.arch) for item in self.items]
         if len(set(keys)) != len(keys):
             raise ValueError("중복 소프트웨어 항목이 있습니다.")
+        return self
+
+
+class SelectedInstallation(BatchHost, BatchItem):
+    pass
+
+
+class BulkRequest(BatchPurpose):
+    items: list[SelectedInstallation] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def unique_installations(self):
+        keys = {(i.host_id, i.source, i.name, i.arch) for i in self.items}
+        if len(keys) != len(self.items):
+            raise ValueError("같은 서버의 설치 항목이 중복되었습니다.")
         return self
 
 
@@ -232,8 +287,14 @@ def _request_actor(accounts: Accounts, authorization: str | None) -> dict:
 
 def _conflict_message(error: ConflictError) -> str:
     message = str(error)
+    if message == "centrally allowed":
+        return "선택한 제품 중 이미 중앙에서 허용한 제품이 있습니다."
+    if message == "overlapping request":
+        return "선택한 제품 중 본인이 이미 신청한 제품이 있습니다."
+    if message == "already approved":
+        return "선택한 제품 중 이미 승인된 제품이 있습니다."
     if message == "exact installed business application changed":
-        return "승인하려면 제품을 업무용 앱으로 분류하고, 같은 버전이 호스트에 설치되어 있어야 합니다."
+        return "승인하려면 제품을 업무용 앱으로 분류하고, 해당 소프트웨어가 호스트에 설치되어 있어야 합니다."
     if message == "exact software approval already exists":
         return "유효한 승인이 이미 있습니다."
     if message in {"batch child host scope changed", "batch approval scope changed"}:
@@ -355,6 +416,21 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
                 raise HTTPException(404, "유효한 중앙 허용 항목을 찾을 수 없습니다.")
         return {"id": rule_id}
 
+    @router.put("/software-products/version-policy", dependencies=[Depends(require_admin)])
+    def save_version_policy(body: VersionPolicy, authorization: str | None = Header(None)):
+        try:
+            with accounts.admin(_bearer(authorization)):
+                actor = _actor(accounts, authorization, "admin")
+                product = body.model_dump(include={"source", "name", "arch"})
+                revision = repo.set_version_policy(product, body.minimum_versions, body.blocked_versions,
+                    actor["user_id"], normalize_ts(clock()), body.expected_revision)
+            return {**product, "minimum_versions": body.minimum_versions, "blocked_versions": body.blocked_versions,
+                    "revision": revision}
+        except KeyError:
+            raise HTTPException(404, "설치된 제품을 찾을 수 없습니다.") from None
+        except ConflictError:
+            raise HTTPException(409, "버전 정책이 변경되었습니다. 목록을 새로고침한 뒤 다시 설정하세요.") from None
+
     @router.put("/software-products/classification", dependencies=[Depends(require_admin)])
     def classify(body: Classification, authorization: str | None = Header(None)):
         if body.category not in _CATEGORIES:
@@ -414,6 +490,30 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, asset_ser
     def check_submission_scope(actor: dict, host_ids: list[str]) -> None:
         if actor["user_role"] == "request" and not set(host_ids).issubset(repo.get_software_request_scope(actor["user_id"])):
             raise HTTPException(403, "요청 권한 범위에 포함된 호스트만 선택할 수 있습니다.")
+
+    @router.get("/software-request-batches/installations", dependencies=[Depends(approval_role)])
+    def request_installations(authorization: str | None = Header(None)):
+        actor = _request_actor(accounts, authorization)
+        return {"items": repo.software_request_installations(normalize_ts(clock()), actor["user_id"])}
+
+    @router.post("/software-request-batches/bulk", status_code=201, dependencies=[Depends(approval_role)])
+    def submit_installations(body: BulkRequest, authorization: str | None = Header(None)):
+        by_host: dict[str, list[dict]] = {}
+        for item in body.items:
+            by_host.setdefault(item.host_id, []).append(item.model_dump(exclude={"host_id"}))
+        try:
+            with repo.auth_lock():
+                actor = _request_actor(accounts, authorization)
+                check_submission_scope(actor, list(by_host))
+                at = normalize_ts(clock())
+                if actor["user_id"] == ADMIN_TOKEN_ACTOR_ID:
+                    accounts.ensure_admin_token_actor(at)
+                receipts = service.submit_installations(by_host, body.purpose, actor["user_id"], at)
+            return {"batches": receipts}
+        except ConflictError as exc:
+            raise HTTPException(409, _conflict_message(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @router.post("/software-requests", status_code=201, dependencies=[Depends(approval_role)])
     def create_request(body: NewRequest, authorization: str | None = Header(None)):

@@ -35,6 +35,8 @@ class InstallationItem(BaseModel):
     asset_no: str | None
     primary_owner: str
     secondary_owner: str
+    version_status: str | None = None
+    version_policy: dict | None = None
 
 
 class Page[Item](BaseModel):
@@ -74,7 +76,7 @@ def build_router(repo: SoftwareInventoryRepository, require_read: Callable[..., 
                           host: str | None = Query(None, max_length=128), package_type: PackageType | None = None) -> list[dict]:
         return repo.software_versions(name, host, package_type)
 
-    @router.get("/software-installations", dependencies=read, response_model=InstallationPage)
+    @router.get("/software-installations", dependencies=read, response_model=InstallationPage, response_model_exclude_unset=True)
     def software_installations(name: str = Query(min_length=1, max_length=512), version: str = Query(max_length=256),
                                host: str | None = Query(None, max_length=128), q: str = Query("", max_length=200),
                                package_type: PackageType | None = None, sort: InstallationSort = "hostname", direction: Direction = "asc",

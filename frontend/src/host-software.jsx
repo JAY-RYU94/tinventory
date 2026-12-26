@@ -1,13 +1,13 @@
+import { VersionStatus, versionViolation } from "./version-policy";
 import { useState } from "react";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
 
 const pending = (row) => ["submitted", "reviewing", "needs_changes"].includes(row.request_status);
-const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || "", row.version || ""]);
+const tupleKey = (row) => JSON.stringify([row.source || "", row.name || "", row.arch || ""]);
 export const requestableSoftware = (row) => ["business_app", "needs_review"].includes(row.category)
-  && !!String(row.version || "").trim()
   && ((row.category === "business_app" && row.approval_status === "not_active")
     || (row.category === "needs_review" && row.approval_status === "classification_required"))
-  && !pending(row);
+  && !row.has_pending && !pending(row);
 
 const softwareOptions = {
   fixed: true, pinFirst: true, wrapClass: "software-grid", tableClass: "software-table",
@@ -28,7 +28,7 @@ export function softwareColumns({ hostId, role, detailHref, onPreapprove, reques
       render: (row) => <a className="workflow-primary-link" href={detailHref?.(row) || `#/software/${encodeURIComponent(row.name)}`}>
         {row.product_name || row.name}
       </a> },
-    { title: "설치 버전", cls: "software-version", sort: (row) => row.version, render: (row) => row.version || "버전 미기록" },
+    { title: "설치 버전", cls: "software-version", sort: (row) => row.version, render: (row) => <>{row.version || "버전 미기록"}<VersionStatus row={row} /></> },
     { title: "출처", cls: "software-source", render: (row) => <span title={row.source || "출처 미기록"}>
       {row.source || "—"}{row.arch ? ` · ${row.arch}` : ""}
     </span> },
@@ -39,7 +39,7 @@ export function softwareColumns({ hostId, role, detailHref, onPreapprove, reques
     { title: "사용 승인", cls: "software-approval", sort: (row) => row.approval_status,
       render: (row) => row.centrally_allowed ? <span className="central-permission">중앙 사전 허용</span> : <>
         {approval[row.approval_status] || "확인 필요"}
-        {onPreapprove && row.version && <button type="button" className="link inline-permission"
+        {onPreapprove && <button type="button" className="link inline-permission"
           aria-label={`${row.name} ${row.version} 중앙 사전 허용`}
           onClick={(event) => onPreapprove(row, event.currentTarget)}>사전 허용</button>}
       </> },
@@ -79,6 +79,7 @@ export function HostSoftware({
   const [selected, setSelected] = useState(() => new Map());
   const [limitMessage, setLimitMessage] = useState("");
   const matching = (row, value) => value === "allowed" ? row.approval_status === "active"
+    : value === "violation" ? versionViolation(row)
     : value === "requestable" ? requestableSoftware(row)
     : !value || row.category === value;
   const term = query.trim().toLocaleLowerCase("ko-KR");
@@ -113,9 +114,8 @@ export function HostSoftware({
     if (row.category === "os_package") return "OS 패키지는 사용 승인 요청 대상이 아닙니다.";
     if (row.category === "development_dependency") return "개발 라이브러리·의존성은 사용 승인 요청 대상이 아닙니다.";
     if (!["business_app", "needs_review"].includes(row.category)) return "제품 분류를 확인해야 요청할 수 있습니다.";
-    if (!String(row.version || "").trim()) return "설치 버전이 확인된 항목만 요청할 수 있습니다.";
     if (row.approval_status === "active") return "현재 유효한 승인이 있습니다.";
-    if (pending(row)) return admin ? "이 호스트에서 해당 버전의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
+    if (pending(row)) return admin ? "이 호스트에서 해당 제품의 요청을 처리하고 있습니다." : "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다.";
     if (selected.size >= 100) return "한 번에 최대 100개까지 요청할 수 있습니다.";
     return "현재 승인 상태를 확인할 수 없습니다.";
   }
@@ -142,7 +142,8 @@ export function HostSoftware({
   const selectionBar = summary && requester ? (shown) => {
     const keys = new Set(shown.map(tupleKey));
     const hidden = [...selected.keys()].filter((key) => !keys.has(key)).length;
-    const candidates = shown.filter((row) => requestableSoftware(row) && !selected.has(tupleKey(row)));
+    const candidates = [...new Map(shown.filter((row) => requestableSoftware(row) && !selected.has(tupleKey(row)))
+      .map((row) => [tupleKey(row), row])).values()];
     return <div className="batch-selection-toolbar">
       <span className="batch-selection-count" role="status" aria-live="polite">
         선택 {selected.size}개 · 필터로 숨긴 항목 {hidden}개 · 한 번에 최대 100개
@@ -187,7 +188,7 @@ export function HostSoftware({
         </a>)}
     </nav>}
     {!assetView && summary && <div className="software-filter-bar" role="group" aria-label="호스트 소프트웨어 목록">
-      {[["", "설치 전체"], ["allowed", "허용 목록"], ["requestable", "신청 대상"], ["os_package", "OS 패키지"], ["development_dependency", "개발 의존성"]].map(([key, label]) => <button type="button" key={key}
+      {[["", "설치 전체"], ["allowed", "허용 목록"], ["requestable", "신청 대상"], ["violation", "버전 위반"], ["os_package", "OS 패키지"], ["development_dependency", "개발 의존성"]].map(([key, label]) => <button type="button" key={key}
         data-filter={key} aria-pressed={filter === key} onClick={() => change(query, key)}>
         {label}<span>{summary.filter((row) => matching(row, key)).length}</span>
       </button>)}

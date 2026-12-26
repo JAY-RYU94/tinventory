@@ -64,6 +64,10 @@ def test_assigned_inventory(assigned):
     assert get("software-installations?name=sample&version=2").json()["total"] == 0
     assert get("vulnerabilities?q=secret-app").json()["total"] == 0
     assert get("vulnerabilities?host=private-host").json()["total"] == 0
+    exported = get("vulnerabilities?format=csv&q=sample&impact=affected").text
+    assert CVE in exported and "asset-mine" in exported and OTHER not in exported
+    assert CVE not in get("vulnerabilities?format=csv&q=secret-app").text
+    assert CVE not in get("vulnerabilities?format=csv&host=private-host").text
     result = get("vulnerabilities?q=sample").json()
     assert result["total"] == 1 and result["items"][0]["host_count"] == 1
     match, = get("vulnerabilities/" + CVE).json()["matches"]
@@ -85,6 +89,7 @@ def test_assigned_inventory(assigned):
     assert client.put(scope, headers=_session(client, "inventory-admin"), json={"host_ids": []}).status_code == 200
     assert get("hosts").json() == []
     assert get("overview").json()["host_count"] == get("vulnerabilities").json()["total"] == 0
+    assert len(get("vulnerabilities?format=csv").text.splitlines()) == 1
     assert client.get("/v1/hosts/mine", headers=headers).status_code == 404
     assert client.get("/v1/vulnerabilities/" + CVE, headers=headers).status_code == 404
     for global_headers in (AD, {"Authorization": "Bearer read-tok"}):

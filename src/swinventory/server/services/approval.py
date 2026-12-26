@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import batched
 from typing import Literal, Protocol
 
 from swinventory.server.repo.approval import SoftwareApprovalRepository
@@ -36,6 +37,7 @@ class Action(Protocol):
     assignee_id: str | None
     due_at: str | None
     approval_until: str | None
+    indefinite: bool
     purpose: str | None
 
 
@@ -63,7 +65,7 @@ def _timestamp(value: str | None, label: str, now: str) -> str:
 def _approval_state(approval: dict, now: str) -> str:
     if approval["state"] == "revoked" or approval["ended_at"] is not None:
         return "revoked"
-    if approval["valid_until"] < now:
+    if approval["valid_until"] is not None and approval["valid_until"] < now:
         return "expired"
     return "active" if approval["valid_from"] <= now else "not_active"
 
@@ -71,6 +73,17 @@ def _approval_state(approval: dict, now: str) -> str:
 class SoftwareApprovalService:
     def __init__(self, repo: SoftwareApprovalRepository):
         self._repo = repo
+
+    def submit_installations(self, by_host: dict[str, list[dict]], purpose: str, actor_id: str, at: str) -> list[dict]:
+        """호출자의 권한 잠금과 트랜잭션 안에서 기존 호스트별 신청·검증 경로를 사용한다."""
+        receipts = []
+        for host_id, items in by_host.items():
+            batch = {"host_id": host_id, "purpose": purpose}
+            for group in batched(items, 100):
+                batch_id = self._repo.create_software_request_batch(batch, list(group), actor_id, at)
+                receipts.append({"host_id": host_id, "id": batch_id, "batch_no": f"SWB-{batch_id:06d}",
+                                 "item_count": len(group)})
+        return receipts
 
     def submission_product(self, source: str, name: str, arch: str, version: str, host_ids: list[str]) -> dict | None:
         classification = self._repo.get_software_classification(source, name, arch)
@@ -87,7 +100,7 @@ class SoftwareApprovalService:
             if not target.business_app:
                 return "승인하려면 제품을 업무용 앱으로 분류하세요."
             if not target.installed:
-                return "승인하려면 요청한 모든 호스트에 같은 버전이 설치되어 있어야 합니다."
+                return "승인하려면 요청한 모든 호스트에 해당 소프트웨어가 설치되어 있어야 합니다."
             if target.already_approved:
                 return "유효한 승인이 이미 있습니다."
         if action == "revoke_approval" and not any(
@@ -150,14 +163,14 @@ class SoftwareApprovalService:
                 raise DecisionConflict("처리 사유를 입력하세요.")
             values["decision_reason"] = reason
             if action == "approve":
-                until = _timestamp(command.approval_until, "승인 유효 기한", now)
+                until = None if command.indefinite else _timestamp(command.approval_until, "승인 유효 기한", now)
                 values.update(status="approved", approval_until=until)
                 host_ids = [host["host_id"] for host in item["hosts"]]
                 approvals = [dict(request_id=item["id"], source=item["source"], name=item["name"], arch=item["arch"],
                                   version=item["version"], host_id=host_id, state="active", valid_from=now,
                                   valid_until=until, decided_by=actor_id, reason=reason, ended_at=None, end_reason="")
                              for host_id in host_ids]
-                detail.update(approval_until=until, host_ids=host_ids)
+                detail.update(approval_until=until, indefinite=command.indefinite, host_ids=host_ids)
             elif action == "request_changes":
                 values["status"] = "needs_changes"
             elif action == "reject":

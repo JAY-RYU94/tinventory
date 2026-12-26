@@ -3,15 +3,17 @@ import { SortableGrid } from "./ui-table";
 
 const preapprovalFields = [
   ["name", "패키지명", 512, "예: corp-tool"], ["source", "출처", 64, "예: dpkg"],
-  ["arch", "아키텍처", 32, "미기록이면 비워 두세요"], ["version", "버전", 256, "예: 1.2.3"],
+  ["arch", "아키텍처", 32, "미기록이면 비워 두세요"],
 ];
 
-export function PreapprovalDialog({ item, opener, onClose, submit, errorMessage }) {
+export function PreapprovalDialog({ item, lockProduct, opener, onClose, submit, errorMessage }) {
   return <ActionFormDialog title="중앙 사전 허용 등록" opener={opener} onClose={onClose} label="사전 허용 등록"
     errorMessage={errorMessage} submit={(data) => submit(Object.fromEntries([...data].map(([key, value]) => [key, value.trim()])) )}>
-    <p className="full">네 값이 모두 일치하는 설치 항목을 모든 호스트에서 허용합니다. 이후 수집되는 호스트에도 적용됩니다.</p>
+    {lockProduct && <strong className="full">{item.product_name || item.name} · 현재 설치된 호스트 {item.host_count}대</strong>}
+    <p className="full">패키지명·출처·아키텍처가 같은 제품의 모든 버전을 모든 호스트에서 허용합니다. 버전 정책과 CVE 영향은 별도로 표시됩니다.</p>
     {preapprovalFields.map(([key, label, max, placeholder]) => <FormField key={key} label={label}>
-      <input type="text" name={key} required={key !== "arch"} maxLength={max} defaultValue={item[key] || ""} placeholder={placeholder} />
+      <input type="text" name={key} readOnly={lockProduct} required={!lockProduct && key !== "arch"} maxLength={max}
+        defaultValue={item[key] || ""} placeholder={lockProduct ? "미기록" : placeholder} />
     </FormField>)}
   </ActionFormDialog>;
 }
@@ -57,7 +59,7 @@ export function ClassificationHistory({ product, rows, productLabel, time, opene
 export function HostRequestChoices({ product, choices, opener, onClose }) {
   return <EditorDialog title="호스트별 사용 승인 요청" className="host-request-chooser-dialog" opener={opener} onClose={onClose}>
     {(close) => <div className="host-request-chooser">
-      <p>{product.product_name || product.name}의 승인 요청은 호스트 한 대씩 제출합니다. 대상 호스트에서 설치 버전을 선택하세요.</p>
+      <p>{product.product_name || product.name}을 사용할 호스트를 선택하세요. 한 번 승인하면 같은 제품의 모든 버전에 적용됩니다.</p>
       <ul className="host-request-choice-list">{choices.map(({ host, href, versions }) => <li key={host.host_id} className="host-request-choice">
         <a className="host-request-choice-link" href={href}>{host.hostname || host.host_id}</a>
         <span className="muted"> · {host.asset_no || "자산 미등록"} · 설치 버전 {versions.join(", ")}</span>

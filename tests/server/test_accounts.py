@@ -222,7 +222,8 @@ def test_password_change_wrong_attempts_are_limited(client,clock):
 
 def test_environment_bootstrap_and_account_only_restart(tmp_path):
     from swinventory.server.main import create_app_from_env
-    env={'SWINV_DB_URL':f'sqlite:///{tmp_path}/accounts.db','SWINV_JWT_SECRET':KEY}
+    env={'SWINV_DB_URL':f'sqlite:///{tmp_path}/accounts.db','SWINV_JWT_SECRET':KEY,
+         'SWINV_SECRET_FILE':str(tmp_path / 'secret.key')}
     with pytest.raises(SystemExit): create_app_from_env(env)
     first=TestClient(create_app_from_env({**env,'SWINV_ADMIN_USERNAME':'root','SWINV_ADMIN_PASSWORD':PASSWORD}))
     token=login(first,'root').json()['access_token']

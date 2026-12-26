@@ -12,8 +12,9 @@ from swinventory.server.repo import schema as S
 from swinventory.server.visibility import host_scope
 from swinventory.server.repo.approval import ApprovalTarget
 from swinventory.server.repo.base import ConflictError
+from swinventory.server.repo.sql_version_policy import apply_version_policies
 from swinventory.server.repo.sql_query import escape_like, visible_host
-from swinventory.server.repo.sql_impact import STATES, VERSION, installation_impacts, representative, request_impacts, same
+from swinventory.server.repo.sql_impact import PRODUCT, STATES, VERSION, installation_impacts, representative, request_impacts, same
 
 
 def _visible_request(request):
@@ -25,19 +26,27 @@ def _visible_request(request):
         targets.c.request_id == request.c.id, ~visible_host(targets.c.host_id)).correlate(request))
 
 
+def _active_approval(approval, at):
+    return and_(approval.c.state == "active", approval.c.valid_from <= at, approval.c.ended_at.is_(None),
+                or_(approval.c.valid_until.is_(None), approval.c.valid_until >= at))
+
+
 class SqlApprovalMethods:
     """인벤토리 저장소의 기존 트랜잭션 안에서 조회하고 쓴다."""
     @staticmethod
-    def _central_permission(source, name, arch, version):
+    def _central_permission(source, name, arch):
         rules = S.software_preapprovals
         return exists(select(rules.c.id).where(rules.c.source == source, rules.c.name == name,
-            rules.c.arch == arch, rules.c.version == version, rules.c.revoked_at.is_(None)))
+            rules.c.arch == arch, rules.c.revoked_at.is_(None)))
 
     def list_software_preapprovals(self, q: str, offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         rules = S.software_preapprovals
+        # 기존 버전별 사전 허용 여러 건은 제품당 한 줄로 표시하고 해제도 함께 처리한다.
+        latest = select(func.max(rules.c.id)).where(rules.c.revoked_at.is_(None)).group_by(
+            rules.c.source, rules.c.name, rules.c.arch)
         stmt = select(rules.c.id, rules.c.name, rules.c.source, rules.c.arch, rules.c.version,
             rules.c.registered_at, S.users.c.username.label("registered_by_name")).select_from(
-                rules.join(S.users, rules.c.registered_by == S.users.c.id)).where(rules.c.revoked_at.is_(None))
+                rules.join(S.users, rules.c.registered_by == S.users.c.id)).where(rules.c.id.in_(latest))
         if q:
             pattern = f"%{escape_like(q)}%"
             stmt = stmt.where(or_(*(col.ilike(pattern, escape="\\") for col in
@@ -49,14 +58,21 @@ class SqlApprovalMethods:
 
     def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int:
         with self.transaction(), self._conn(write=True) as c:
-            result = c.execute(insert(S.software_preapprovals).values(**item, registered_by=actor_id, registered_at=at))
+            product = {field: item[field] for field in PRODUCT}
+            if c.scalar(select(self._central_permission(**product))):
+                raise ConflictError("centrally allowed")
+            result = c.execute(insert(S.software_preapprovals).values(**product, version="", registered_by=actor_id, registered_at=at))
             return int(result.inserted_primary_key[0])
 
     def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> bool:
         rules = S.software_preapprovals
         with self._conn(write=True) as c:
-            return c.execute(update(rules).where(rules.c.id == rule_id, rules.c.revoked_at.is_(None)).values(
-                revoked_by=actor_id, revoked_at=at)).rowcount == 1
+            product = c.execute(select(*(rules.c[k] for k in PRODUCT)).where(
+                rules.c.id == rule_id, rules.c.revoked_at.is_(None))).mappings().first()
+            if product is None:
+                return False
+            return c.execute(update(rules).where(*(rules.c[k] == product[k] for k in PRODUCT),
+                rules.c.revoked_at.is_(None)).values(revoked_by=actor_id, revoked_at=at)).rowcount > 0
 
     @staticmethod
     def _software_key(source: str, name: str, arch: str) -> Any:
@@ -91,48 +107,87 @@ class SqlApprovalMethods:
         if category:
             stmt = stmt.where(cat == category)
         subquery = stmt.subquery()
+        key = subquery.c
+        catalog = select(subquery, self._central_permission(key.source, key.name, key.arch).label("centrally_allowed"))
         with self._conn() as c:
             total = int(c.execute(select(func.count()).select_from(subquery)).scalar_one())
-            rows = c.execute(stmt.order_by(p.c.name, p.c.source, p.c.arch).offset(offset).limit(limit)).mappings().all()
-            return total, [dict(r) for r in rows]
+            rows = c.execute(catalog.order_by(key.name, key.source, key.arch).offset(offset).limit(limit)).mappings().all()
+            products = [dict(row) for row in rows]
+            apply_version_policies(c, products)
+            return total, products
+
+    def set_version_policy(self, product: dict[str, str], minimum_versions: list[str], blocked_versions: list[str],
+                           actor_id: str, at: str, expected_revision: int | None) -> int:
+        table, p = S.software_version_policies, S.installed_packages
+        revision = (expected_revision or 0) + 1
+        values = dict(minimum_versions=json.dumps(minimum_versions), blocked_versions=json.dumps(blocked_versions),
+                      updated_by=actor_id, updated_at=at, revision=revision)
+        with self.transaction(), self._conn(write=True) as conn:
+            if conn.execute(select(p.c.host_id).where(*(p.c[k] == product[k] for k in PRODUCT)).limit(1)).first() is None:
+                raise KeyError("product not installed")
+            if expected_revision is None:
+                conn.execute(insert(table).values(**product, **values))
+            else:
+                result = conn.execute(update(table).where(*(table.c[k] == product[k] for k in PRODUCT),
+                    table.c.revision == expected_revision).values(**values))
+                if result.rowcount != 1:
+                    raise ConflictError("version policy changed")
+        return revision
 
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
                               include_request_state: bool = False) -> list[dict[str, Any]]:
         """호스트의 현재 설치를 정확한 제품·버전 단위 승인/영향 상태로 투영한다."""
+        return self._software_summary(host_id, at, requester_id=requester_id, include_request_state=include_request_state)
+
+    def software_request_installations(self, at: str, requester_id: str) -> list[dict[str, Any]]:
+        """권한 내 모든 서버의 신청 대상 제품을 한 번에 조회한다. 타인의 요청 이력은 반환하지 않는다."""
+        return self._software_summary(None, at, requester_id=requester_id)
+
+    def _software_summary(self, host_id: str | None, at: str, *, requester_id: str | None = None,
+                          include_request_state: bool = False) -> list[dict[str, Any]]:
         p = S.installed_packages
         auto_category = case((p.c.package_type == "os", "os_package"),
                              (p.c.package_type == "library", "development_dependency"),
                              else_="needs_review")
         category = func.coalesce(S.software_classifications.c.category, auto_category)
-        i = installation_impacts(windows=False)
-        keys = [i.c[k] for k in VERSION]
-        impacts = (select(*keys, representative(i.c.impact_status).label("state"),
-                          func.count(distinct(i.c.cve_id)).label("total"))
-                   .where(i.c.host_id == host_id).group_by(*keys).subquery())
-        impact = func.coalesce(impacts.c.state, "not_assessed").label("impact_status")
-        impact_count = func.coalesce(impacts.c.total, 0).label("impact_cve_count")
         approval = S.software_approvals
         active_approval = exists(select(approval.c.id).where(and_(
             approval.c.host_id == p.c.host_id, approval.c.source == p.c.source, approval.c.name == p.c.name,
-            approval.c.arch == p.c.arch, approval.c.version == p.c.version, approval.c.state == "active",
-            approval.c.valid_from <= at, approval.c.valid_until >= at, approval.c.ended_at.is_(None))))
+            approval.c.arch == p.c.arch, _active_approval(approval, at))))
         values = [p.c.source, p.c.name, p.c.arch, p.c.version, p.c.package_type.label("package_type"),
                   p.c.dependency_scope.label("dependency_scope"), category.label("category"),
                   func.coalesce(S.software_classifications.c.product_name, "").label("product_name"),
                   func.coalesce(S.software_classifications.c.publisher, "").label("publisher"),
-                  self._central_permission(p.c.source, p.c.name, p.c.arch, p.c.version).label("centrally_allowed"),
+                  self._central_permission(p.c.source, p.c.name, p.c.arch).label("centrally_allowed"),
                   case((active_approval, "active"), (category == "business_app", "not_active"),
                        (category.in_(("os_package", "development_dependency")), "not_required"),
-                       else_="classification_required").label("approval_status"), impact, impact_count]
-        from_clause = p.outerjoin(impacts, same(p, impacts, VERSION)).outerjoin(S.software_classifications, and_(
-            S.software_classifications.c.source == p.c.source,
-            S.software_classifications.c.name == p.c.name,
-            S.software_classifications.c.arch == p.c.arch))
+                       else_="classification_required").label("approval_status")]
+        from_clause = p.outerjoin(S.software_classifications, same(p, S.software_classifications, ("source", "name", "arch")))
+        filters = [visible_host(p.c.host_id)]
+        if host_id is not None:
+            # CVE 집계는 호스트 상세에서만 표시한다. 사용 신청 목록은 승인 데이터만 조회한다.
+            i = installation_impacts(windows=False)
+            keys = [i.c[k] for k in VERSION]
+            impacts = (select(*keys, representative(i.c.impact_status).label("state"),
+                              func.count(distinct(i.c.cve_id)).label("total"))
+                       .where(i.c.host_id == host_id).group_by(*keys).subquery())
+            values.extend([func.coalesce(impacts.c.state, "not_assessed").label("impact_status"),
+                           func.coalesce(impacts.c.total, 0).label("impact_cve_count")])
+            from_clause = from_clause.outerjoin(impacts, same(p, impacts, VERSION))
+            filters.append(p.c.host_id == host_id)
+        else:
+            filters.append(category.in_(("business_app", "needs_review")))
+            from_clause = from_clause.join(S.hosts, S.hosts.c.host_id == p.c.host_id)
+            request, target = S.software_requests, S.software_request_hosts
+            pending = exists(select(request.c.id).select_from(request.join(target, target.c.request_id == request.c.id))
+                .where(target.c.host_id == p.c.host_id, request.c.requester_id == requester_id, same(request, p, PRODUCT),
+                       request.c.status.in_(("submitted", "reviewing", "needs_changes"))))
+            values.extend([p.c.host_id, S.hosts.c.hostname, pending.label("has_pending")])
         if include_request_state:
             request, target = S.software_requests, S.software_request_hosts
             request_scope = request.join(target, target.c.request_id == request.c.id)
             request_predicates = [_visible_request(request), target.c.host_id == p.c.host_id, request.c.source == p.c.source,
-                request.c.name == p.c.name, request.c.arch == p.c.arch, request.c.version == p.c.version]
+                request.c.name == p.c.name, request.c.arch == p.c.arch]
             if requester_id is not None:
                 request_predicates.append(request.c.requester_id == requester_id)
             latest_status = (select(request.c.status).select_from(request_scope).where(and_(*request_predicates))
@@ -145,9 +200,10 @@ class SqlApprovalMethods:
             latest_batch_id = (select(batch_item.c.batch_id).where(batch_item.c.request_id == latest_id)
                               .limit(1).correlate(p).scalar_subquery().label("batch_id"))
             values.extend([latest_status, latest_id, latest_batch_id])
-        stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id, visible_host(p.c.host_id))
+        stmt = select(*values).select_from(from_clause).where(*filters)
         with self._conn() as conn:
             rows = [dict(row) for row in conn.execute(stmt).mappings()]
+            apply_version_policies(conn, rows)
         for row in rows:
             if row["centrally_allowed"]:
                 row["approval_status"] = "active"
@@ -246,7 +302,7 @@ class SqlApprovalMethods:
         p = S.installed_packages
         with self._conn() as c:
             rows = c.execute(select(p.c.host_id).distinct().where(and_(p.c.source == source, p.c.name == name,
-                p.c.arch == arch, p.c.version == version, p.c.host_id.in_(host_ids)))).all()
+                p.c.arch == arch, p.c.version == version if version else True, p.c.host_id.in_(host_ids)))).all()
         return {r[0] for r in rows} == set(host_ids)
 
     def create_software_request(self, values: dict[str, Any], host_ids: list[str], actor_id: str, at: str) -> int:
@@ -254,7 +310,7 @@ class SqlApprovalMethods:
                                      S.software_approvals, S.installed_packages)
         statuses = ("submitted", "reviewing", "needs_changes")
         with self.transaction(), self._conn(write=True) as c:
-            if c.scalar(select(self._central_permission(values["source"], values["name"], values["arch"], values["version"]))):
+            if c.scalar(select(self._central_permission(values["source"], values["name"], values["arch"]))):
                 raise ConflictError("centrally allowed")
             classified = c.execute(select(S.software_classifications.c.category).where(and_(
                 S.software_classifications.c.source == values["source"],
@@ -270,17 +326,17 @@ class SqlApprovalMethods:
             duplicate = c.execute(select(t.c.id).select_from(t.join(targets, targets.c.request_id == t.c.id)).where(and_(
                 t.c.requester_id == values["requester_id"],
                 t.c.source == values["source"], t.c.name == values["name"], t.c.arch == values["arch"],
-                t.c.version == values["version"], t.c.status.in_(statuses), targets.c.host_id.in_(host_ids))).limit(1)).first()
+                t.c.status.in_(statuses), targets.c.host_id.in_(host_ids))).limit(1)).first()
             if duplicate:
                 raise ConflictError("overlapping request")
             approved = c.execute(select(a.c.id, a.c.request_id).where(and_(a.c.source == values["source"],
-                a.c.name == values["name"], a.c.arch == values["arch"], a.c.version == values["version"],
-                a.c.host_id.in_(host_ids), a.c.state == "active", a.c.valid_until >= at)).limit(1)).first()
+                a.c.name == values["name"], a.c.arch == values["arch"],
+                a.c.host_id.in_(host_ids), _active_approval(a, at))).limit(1)).first()
             if approved:
                 raise ConflictError("already approved")
             for host_id in host_ids:
                 present = c.execute(select(p.c.host_id).where(and_(p.c.source == values["source"], p.c.name == values["name"],
-                    p.c.arch == values["arch"], p.c.version == values["version"], p.c.host_id == host_id)).limit(1)).first()
+                    p.c.arch == values["arch"], p.c.version == values["version"] if values["version"] else True, p.c.host_id == host_id)).limit(1)).first()
                 if not present:
                     raise ValueError(f"software not installed:{host_id}")
             res = c.execute(insert(t).values(**values, status="submitted", revision=1, created_at=at, updated_at=at))
@@ -296,7 +352,7 @@ class SqlApprovalMethods:
         """호스트 단위 child 요청들을 모두 검증한 뒤 하나의 트랜잭션으로 생성한다."""
         if not items or len(items) > 100:
             raise ValueError("요청 항목 수를 확인하세요.")
-        keys = [(item["source"], item["name"], item["arch"], item["version"]) for item in items]
+        keys = [(item["source"], item["name"], item["arch"]) for item in items]
         if len(set(keys)) != len(keys):
             raise ValueError("중복 소프트웨어 항목이 있습니다.")
         t, targets, events = S.software_requests, S.software_request_hosts, S.software_request_events
@@ -309,36 +365,33 @@ class SqlApprovalMethods:
             # Check every selected product before inserting the batch, so a rejected selection
             # cannot leave a parent or an earlier child behind.
             for item in items:
-                if c.scalar(select(self._central_permission(**item))):
+                if c.scalar(select(self._central_permission(item["source"], item["name"], item["arch"]))):
                     raise ConflictError("centrally allowed")
                 classified = c.execute(select(classification.c.category).where(and_(
                     classification.c.source == item["source"], classification.c.name == item["name"],
                     classification.c.arch == item["arch"]))).scalar_one_or_none()
-                if classified is None:
-                    package_type = c.execute(select(p.c.package_type).where(and_(
-                        p.c.source == item["source"], p.c.name == item["name"],
-                        p.c.arch == item["arch"])).limit(1)).scalar_one_or_none()
-                    classified = {"os": "os_package", "library": "development_dependency"}.get(package_type)
+                installed = c.execute(select(p.c.version, p.c.package_type).where(
+                    p.c.host_id == host_id, p.c.source == item["source"], p.c.name == item["name"],
+                    p.c.arch == item["arch"], p.c.version == item["version"] if item["version"] else True)).all()
+                if not installed:
+                    raise ValueError("선택한 호스트에서 신청할 소프트웨어를 찾을 수 없습니다.")
+                if classified is None and any(row.package_type in ("os", "library") for row in installed):
+                    raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
                 if classified not in (None, "business_app", "needs_review"):
                     raise ValueError("OS 패키지와 개발 라이브러리·의존성은 사용 승인을 요청할 수 없습니다.")
-                present = c.execute(select(p.c.host_id).where(and_(p.c.host_id == host_id,
-                    p.c.source == item["source"], p.c.name == item["name"], p.c.arch == item["arch"],
-                    p.c.version == item["version"])).limit(1)).first()
-                if not present:
-                    raise ValueError("선택한 호스트에 지정 버전이 설치되어 있어야 합니다.")
+                # 버전은 신청 당시 설치 정보일 뿐이다. 여러 버전이 공존하면 특정 버전으로 한정하지 않는다.
+                item["version"] = installed[0].version if len(installed) == 1 else ""
                 overlap = c.execute(select(t.c.id).select_from(t.join(targets,
                     targets.c.request_id == t.c.id)).where(and_(targets.c.host_id == host_id,
                         t.c.requester_id == actor_id,
                         t.c.source == item["source"], t.c.name == item["name"], t.c.arch == item["arch"],
-                        t.c.version == item["version"], t.c.status.in_(("submitted", "reviewing", "needs_changes"))))
+                        t.c.status.in_(("submitted", "reviewing", "needs_changes"))))
                     .limit(1)).first()
                 if overlap:
                     raise ConflictError("overlapping request")
                 active = c.execute(select(approval.c.id).where(and_(approval.c.host_id == host_id,
                     approval.c.source == item["source"], approval.c.name == item["name"],
-                    approval.c.arch == item["arch"], approval.c.version == item["version"],
-                    approval.c.state == "active", approval.c.valid_from <= at, approval.c.valid_until >= at,
-                    approval.c.ended_at.is_(None))).limit(1)).first()
+                    approval.c.arch == item["arch"], _active_approval(approval, at))).limit(1)).first()
                 if active:
                     raise ConflictError("already approved")
             result = c.execute(insert(batches).values(requester_id=actor_id, host_id=host_id,
@@ -493,22 +546,20 @@ class SqlApprovalMethods:
             item["batch_id"] = batch_id
             item["host_ids"] = [batch["host_id"]]
             item["current_installed"] = self.software_product_installed(item["source"], item["name"],
-                item["arch"], item["version"], [batch["host_id"]])
+                item["arch"], "", [batch["host_id"]])
             item["impact_cves"] = impacts[request_id]
             item["security_impact"] = {"status": self._software_request_impact(item),
                                          "cve_count": len(item["impact_cves"])}
             with self._conn() as c:
                 item["centrally_allowed"] = c.scalar(select(self._central_permission(
-                    item["source"], item["name"], item["arch"], item["version"])))
+                    item["source"], item["name"], item["arch"])))
                 active_approvals = c.execute(select(S.software_approvals.c.valid_until).where(and_(
                     S.software_approvals.c.host_id == batch["host_id"],
                     S.software_approvals.c.source == item["source"], S.software_approvals.c.name == item["name"],
-                    S.software_approvals.c.arch == item["arch"], S.software_approvals.c.version == item["version"],
-                    S.software_approvals.c.state == "active", S.software_approvals.c.valid_from <= at,
-                    S.software_approvals.c.valid_until >= at, S.software_approvals.c.ended_at.is_(None)))).all()
+                    S.software_approvals.c.arch == item["arch"], _active_approval(S.software_approvals, at)))).all()
             approvals = [row[0] for row in active_approvals]
             item["approval_status"] = "active" if approvals or item["centrally_allowed"] else "not_active"
-            item["current_approval_until"] = max(approvals, default=None)
+            item["current_approval_until"] = None if None in approvals else max(approvals, default=None)
             items.append(item)
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
         impact_states = ("confirmed", "needs_review", "not_affected", "no_observed_match", "not_assessed")
@@ -535,11 +586,11 @@ class SqlApprovalMethods:
     def _batch_cves(conn: Connection, batch_id: int, host_id: str) -> dict[int, list[dict[str, Any]]]:
         i, kev = installation_impacts(windows=False), S.kev_entries
         r, bi = S.software_requests, S.software_request_batch_items
-        joined = (bi.join(r, r.c.id == bi.c.request_id).join(i, same(i, r, VERSION))
+        joined = (bi.join(r, r.c.id == bi.c.request_id).join(i, same(i, r, PRODUCT))
                   .outerjoin(kev, kev.c.cve_id == i.c.cve_id))
-        stmt = (select(r.c.id, i.c.cve_id, i.c.impact_status, kev.c.cve_id.is_not(None).label("is_kev"))
+        stmt = (select(r.c.id, i.c.cve_id, representative(i.c.impact_status), kev.c.cve_id.is_not(None).label("is_kev"))
                 .select_from(joined).where(bi.c.batch_id == batch_id, i.c.host_id == host_id)
-                .order_by(i.c.cve_id))
+                .group_by(r.c.id, i.c.cve_id, kev.c.cve_id).order_by(i.c.cve_id))
         impacts = defaultdict(list)
         for request_id, cve_id, status, is_kev in conn.execute(stmt):
             impacts[request_id].append({"cve_id": cve_id, "impact_status": status, "is_kev": is_kev})
@@ -760,14 +811,13 @@ class SqlApprovalMethods:
 
         category = check(select(classification.c.category).where(*product(classification))).scalar_one_or_none()
         installed = set(check(select(packages.c.host_id).where(
-            *product(packages), packages.c.version == item["version"], packages.c.host_id.in_(host_ids),
+            *product(packages), packages.c.host_id.in_(host_ids),
         )).scalars())
         active = check(select(approvals.c.id).where(
-            *product(approvals), approvals.c.version == item["version"], approvals.c.host_id.in_(host_ids),
-            approvals.c.state == "active", approvals.c.valid_from <= at, approvals.c.valid_until >= at,
-            approvals.c.ended_at.is_(None),
+            *product(approvals), approvals.c.host_id.in_(host_ids), _active_approval(approvals, at),
         ).limit(1)).first()
-        return ApprovalTarget(category == "business_app", bool(host_ids) and installed == host_ids, active is not None)
+        central = connection.scalar(select(SqlApprovalMethods._central_permission(item["source"], item["name"], item["arch"])))
+        return ApprovalTarget(category == "business_app", bool(host_ids) and installed == host_ids, bool(central) or active is not None)
 
     def _check_approval_target(self, connection: Connection, item: Mapping[str, Any],
                                host_ids: set[str], at: str) -> None:

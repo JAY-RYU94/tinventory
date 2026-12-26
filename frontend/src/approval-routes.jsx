@@ -1,7 +1,9 @@
+import { PolicySummary, VersionPolicyDialog } from "./version-policy";
 import { createElement } from "react";
 import { ApiError } from "./api-client";
 import { BatchDetail, RequestDetail, batchSecuritySummary, batchStatusSummary } from "./approval-detail";
-import { ApprovalQueue, RequestHostPicker } from "./approval-queue";
+import { ApprovalQueue, RequestHostPicker, RequestStartLinks } from "./approval-queue";
+import { SoftwareRequestPicker } from "./software-request-picker";
 import { ApprovalRequestDialog } from "./approval-request-dialog";
 import { ClassificationDialog, ClassificationHistory, HostRequestChoices, PreapprovalDialog } from "./business-dialogs";
 import { CollectionGrid } from "./collection-grid";
@@ -54,7 +56,7 @@ export function createApprovalRoutes({
   function openHostRequest(hostId, hostname, assetNo, items, opener, onClear) {
     const queueLink = hashOf("#/sw-requests", { host: hostId, scope: "all" });
     showDialog(<ApprovalRequestDialog items={items} opener={opener} hostName={hostname || hostId} assetNo={assetNo}
-      impactLabel={workflowImpactLabel} onClose={closeDialog} queueLink={queueLink}
+      onClose={closeDialog} queueLink={queueLink}
       receiptLink={(item) => hashOf(`#/sw-requests/batches/${item.id}`, { return: queueLink })}
       submit={async (payload) => {
         if (!opener.isConnected || items.some((row) => !requestableSoftware(row))) {
@@ -81,8 +83,8 @@ export function createApprovalRoutes({
         }
       }} />);
   }
-  function registerPreapproval(opener, onSaved, item = {}) {
-    showDialog(<PreapprovalDialog item={item} opener={opener} errorMessage={errMsg}
+  function registerPreapproval(opener, onSaved, item = {}, { lockProduct = false } = {}) {
+    showDialog(<PreapprovalDialog item={item} lockProduct={lockProduct} opener={opener} errorMessage={errMsg}
       onClose={(value) => { closeDialog(); if (value === "saved" && opener.isConnected) onSaved(); }}
       submit={(payload) => api("/v1/software-preapprovals", { method: "POST", body: JSON.stringify(payload) })} />);
   }
@@ -101,14 +103,14 @@ export function createApprovalRoutes({
     if (initialResult.page !== initial.page) replaceQuery(base, { ...initial, page: initialResult.page });
     const columns = (refresh, _criteria, notify) => [
       { title: "패키지명", icon: "software", sort: (row) => row.name, render: (row) => <strong>{row.name}</strong> },
-      { title: "버전", mono: true, sort: (row) => row.version, render: (row) => row.version },
+      { title: "승인 범위", render: () => "모든 버전" },
       { title: "출처", sort: (row) => row.source, render: (row) => row.source },
       { title: "아키텍처", sort: (row) => row.arch, render: (row) => row.arch || "미기록" },
       { title: "등록자", icon: "accounts", sort: (row) => row.registered_by_name, render: (row) => row.registered_by_name },
       { title: "등록일", icon: "events", sort: (row) => row.registered_at, render: (row) => timeEl(row.registered_at) },
       ...(isAdminSession() ? [{ title: "작업", render: (row) => <span className="row-actions">
         <button type="button" onClick={async (event) => {
-          if (!confirm(`${row.name} ${row.version}의 중앙 허용을 해제할까요? 별도 호스트 승인이 있는 설치 항목은 계속 허용됩니다.`)) return;
+          if (!confirm(`${row.name}의 모든 버전에 대한 중앙 허용을 해제할까요? 별도 호스트 승인이 있는 설치 항목은 계속 허용됩니다.`)) return;
           const button = event.currentTarget;
           button.disabled = true;
           notify("");
@@ -132,10 +134,10 @@ export function createApprovalRoutes({
       documentTitle="중앙 허용 목록" before={<a className="back-link" href="#/business-apps">← 업무용 앱</a>}
       initial={initial} initialResult={initialResult} pageSize={pageSize} columns={columns}
       load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
-      search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색", maxLength: 200 }}
+      search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·출처 검색", maxLength: 200 }}
       emptyMessage="조건에 맞는 중앙 사전 허용 항목이 없습니다."
       after={<>
-        <p className="hint">등록한 버전이 설치되면 해당 호스트의 허용 목록에 자동으로 표시됩니다.</p>
+        <p className="hint">허용한 제품은 모든 버전에 사용 승인이 적용됩니다. 버전 위반은 별도로 표시합니다.</p>
         {getIdentity().role === "admin" && !isAdminSession() && <p className="hint">등록·해제는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.</p>}
       </>} />;
   }
@@ -161,7 +163,7 @@ export function createApprovalRoutes({
       { title: "분류", sort: (p) => productLabel(p.category), render: (p) => <span className={`badge ${p.category === "business_app" ? "ok" :
         p.category === "needs_review" ? "warn" : "neutral"}`}>{productLabel(p.category)}</span> },
       { title: "설치 / 호스트 / 버전", desc: true, sort: (p) => p.install_count,
-        render: (p) => `${p.install_count}설치 · ${p.host_count}대 · ${p.version_count}개 버전` },
+        render: (p) => <>{p.install_count}설치 · {p.host_count}대 · {p.version_count}개 버전<PolicySummary product={p} /></> },
       { title: "게시자 / 근거", render: (p) => <span title={p.classification_evidence || "분류 이력이 없습니다."}>
         {p.publisher || "게시자 미기록"} · {p.classification_evidence || "분류 근거 없음"}
       </span> },
@@ -169,11 +171,27 @@ export function createApprovalRoutes({
         {isAdminSession() && <>
           <button type="button" onClick={(event) => editClassification(p, event.currentTarget, refresh, notice)}>분류 편집</button>
           <button type="button" onClick={(event) => classificationHistory(p, event.currentTarget, notice)}>분류 이력</button>
+          <button type="button" onClick={(event) => showDialog(<VersionPolicyDialog product={p} opener={event.currentTarget}
+            errorMessage={errMsg} onClose={(value) => {
+              closeDialog();
+              if (value === "saved" && alive()) { refresh(); notice(`${p.name} 버전 정책을 저장했습니다.`); }
+            }} submit={(body) => api("/v1/software-products/version-policy", { method: "PUT", body: JSON.stringify(body) })} />)}>
+            버전 정책
+          </button>
         </>}
-        {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
-          onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
-        {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
-        {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
+        {p.centrally_allowed
+          ? <a className="central-permission" href={hashOf("#/business-apps/allowlist", { q: p.name.slice(0, 200) })}
+              title="중앙 허용 목록에서 보기">중앙 허용됨</a>
+          : <>
+            {isAdminSession() && <button type="button" onClick={(event) => registerPreapproval(event.currentTarget, () => {
+              refresh();
+              notice(`${p.product_name || p.name} 제품을 중앙 허용 목록에 등록했습니다.`);
+            }, p, { lockProduct: true })}>중앙 허용 등록</button>}
+            {canSubmitSoftware() && ["business_app", "needs_review"].includes(p.category) && <button className="primary" type="button"
+              onClick={(event) => requestProduct(p, event.currentTarget)}>사용 승인 요청</button>}
+            {p.category === "needs_review" && <span className="muted">승인 전 분류 확인 필요</span>}
+            {["os_package", "development_dependency"].includes(p.category) && <span className="muted">승인 요청 대상 아님</span>}
+          </>}
       </span> },
     ];
     const productHistory = (product) => api(`/v1/software-classification-history?${new URLSearchParams({
@@ -210,7 +228,7 @@ export function createApprovalRoutes({
         ]);
         const permitted = requestHostPredicate(scope);
         const installs = detail.hosts.filter((item) => item.source === product.source && item.arch === product.arch
-          && permitted(item.host_id) && String(item.version || "").trim());
+          && permitted(item.host_id));
         const hostsById = new Map(hostRows.map((host) => [host.host_id, host]));
         const grouped = new Map();
         installs.forEach((item) => {
@@ -232,7 +250,7 @@ export function createApprovalRoutes({
     }
     const canSubmit = canSubmitSoftware();
     return <CollectionGrid frame={{ title: "업무용 앱", icon: "business-apps", countUnit: "건",
-      actions: canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a> }}
+      actions: canSubmit && <RequestStartLinks /> }}
       before={!canSubmit && <p className="notice">{softwareRequestAccessHint}</p>}
       initial={initial} initialResult={await load(initial)} columns={columns} pageSize={pageSize}
       load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
@@ -245,7 +263,11 @@ export function createApprovalRoutes({
 
   async function viewSoftwareRequests(rest, q, alive) {
     if (rest[0] === "new") {
-      if (canSubmitSoftware()) return viewRequestHosts();
+      if (canSubmitSoftware()) {
+        if (q.get("view") !== "software") return viewRequestHosts();
+        const { items } = await api("/v1/software-request-batches/installations");
+        return <SoftwareRequestPicker items={items} api={api} errorMessage={errMsg} />;
+      }
       return <div className="list-workspace">
         <a className="back-link" href="#/business-apps">← 업무용 앱</a>
         <div className="page-heading"><h1>호스트에서 신청</h1></div>
@@ -280,7 +302,7 @@ export function createApprovalRoutes({
     const status = q.get("status") || "";
     const scope = allowedScopes.includes(chosenScope) ? chosenScope : defaultScope;
     const initialFilters = {
-      q: q.get("q") || "", host: q.get("host") || "", status, security: q.get("security_impact") || "",
+      q: q.get("q") || "", host: q.get("host") || "", status, security: role === "admin" ? q.get("security_impact") || "" : "",
       scope: scope === "pending" && status ? "all" : scope, sort: q.get("sort") || "",
       direction: q.get("direction") || "asc", page: Math.max(1, Number(q.get("page") || 1)),
     };
@@ -307,9 +329,9 @@ export function createApprovalRoutes({
       childHref={(item) => `#/sw-requests/${enc(item.id)}?return=${enc(batchHash)}`}
       cveHref={(item, cve, current) => hashOfExact(`#/cves/${enc(cve.cve_id)}`, {
         return: batchHash, host: current.host_id,
-        product_source: item.source ?? "", product_name: item.name ?? "", product_arch: item.arch ?? "", product_version: item.version ?? "",
+        product_source: item.source ?? "", product_name: item.name ?? "", product_arch: item.arch ?? "",
         impact: cve.impact_status || "",
-      }, ["product_arch", "product_version"])}
+      }, ["product_arch"])}
       submit={async (action, items, payload) => {
         try {
           const updated = await api(`${path}/actions`, { method: "POST", body: JSON.stringify({

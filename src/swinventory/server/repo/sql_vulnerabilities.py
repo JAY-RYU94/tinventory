@@ -14,7 +14,7 @@ from swinventory.common.kernel import kernel_release
 from swinventory.server.repo import schema as S
 from swinventory.server.visibility import host_scope
 from swinventory.server.repo.base import ConflictError
-from swinventory.server.repo.sql_impact import ENVIRONMENT, PRODUCT, STATES, installation_impacts, installations, representative, same
+from swinventory.server.repo.sql_impact import ACTIONABLE, ENVIRONMENT, PRODUCT, STATES, installation_impacts, installations, representative, same
 from swinventory.server.repo.sql_query import escape_like, visible_host
 
 
@@ -75,11 +75,13 @@ class SqlVulnerabilityMethods:
         filters = [(i.c.host_id, host_id), (i.c.source, product_source), (i.c.name, product_name),
                    (i.c.arch, product_arch), (i.c.version, product_version)]
         predicates = [col == value for col, value in filters if value is not None]
+        if predicates:
+            i = select(i).where(*predicates).subquery()
         totals = (select(i.c.cve_id, representative(i.c.impact_status).label("status"),
                          *(func.count(distinct(case((i.c.impact_status == state, i.c.host_id))))
                            .label(f"{state}_host_count") for state in STATES),
                          func.count(case((i.c.impact_status == "confirmed", 1))).label("install_count"))
-                  .where(*predicates).group_by(i.c.cve_id).subquery())
+                  .group_by(i.c.cve_id).subquery())
         counts = {s: func.coalesce(totals.c[f"{s}_host_count"], 0).label(f"{s}_host_count") for s in STATES}
         impact = func.coalesce(totals.c.status, "not_assessed").label("impact_status")
         joined = cve.outerjoin(kev, kev.c.cve_id == cve.c.cve_id)
@@ -94,8 +96,7 @@ class SqlVulnerabilityMethods:
             pattern = f"%{escape_like(q.casefold())}%"
             m = i if scoped else S.vulnerability_product_matches
             mapped_product_match = exists(select(m.c.cve_id).where(
-                m.c.cve_id == cve.c.cve_id, func.lower(m.c.name).like(pattern, escape="\\"),
-                *(predicates if scoped else [])))
+                m.c.cve_id == cve.c.cve_id, func.lower(m.c.name).like(pattern, escape="\\")).correlate(cve))
             stmt = stmt.where(or_(func.lower(cve.c.cve_id).like(pattern, escape="\\"),
                                   func.lower(cve.c.description).like(pattern, escape="\\"),
                                   func.lower(kev.c.vendor).like(pattern, escape="\\"),
@@ -108,16 +109,10 @@ class SqlVulnerabilityMethods:
             stmt = stmt.where(or_(totals.c.cve_id.is_(None), counts["not_assessed"] > 0))
         elif impact_status:
             stmt = stmt.where(counts[impact_status] > 0)
-        return stmt, cve, kev
+        return stmt, i
 
-    def list_vulnerabilities(self, *, q: str = "", kev_only: bool = False, impact_status: str | None = None,
-                             offset: int = 0, limit: int = 50, host_id: str | None = None,
-                             product_source: str | None = None, product_name: str | None = None,
-                             product_arch: str | None = None, product_version: str | None = None,
-                             sort: str | None = None, direction: str = "asc") -> tuple[int, list[dict[str, Any]]]:
-        stmt, cve, kev = self._vulnerability_query(q, kev_only, impact_status, host_id, product_source,
-            product_name, product_arch, product_version)
-        total_query = stmt.with_only_columns(cve.c.cve_id).order_by(None).subquery()
+    def _vulnerability_order(self, stmt, sort, direction):
+        cve, kev = S.vulnerability_cves, S.kev_entries
         priority = case((kev.c.cve_id.is_not(None), 0), else_=1)
         if self._engine.dialect.name == "postgresql":
             valid_score = cve.c.cvss_score.op("~")(r"^[0-9]+(\.[0-9]+)?$")
@@ -137,10 +132,45 @@ class SqlVulnerabilityMethods:
                        **{key: stmt.selected_columns[f"{key}_host_count"] for key in STATES}}
             field = options[sort]
             order = [(field.desc() if direction == "desc" else field.asc()).nulls_last()]
+        return [*order, cve.c.cve_id]
+
+    def list_vulnerabilities(self, *, q: str = "", kev_only: bool = False, impact_status: str | None = None,
+                             offset: int = 0, limit: int = 50, host_id: str | None = None,
+                             product_source: str | None = None, product_name: str | None = None,
+                             product_arch: str | None = None, product_version: str | None = None,
+                             sort: str | None = None, direction: str = "asc") -> tuple[int, list[dict[str, Any]]]:
+        stmt, _ = self._vulnerability_query(q, kev_only, impact_status, host_id, product_source,
+            product_name, product_arch, product_version)
+        total_query = stmt.with_only_columns(S.vulnerability_cves.c.cve_id).subquery()
+        order = self._vulnerability_order(stmt, sort, direction)
         with self._conn() as c:
             total = int(c.execute(select(func.count()).select_from(total_query)).scalar_one())
-            rows = c.execute(stmt.order_by(*order, cve.c.cve_id).offset(offset).limit(limit)).mappings().all()
+            rows = c.execute(stmt.order_by(*order).offset(offset).limit(limit)).mappings().all()
             return total, [dict(r) for r in rows]
+
+    def iter_vulnerability_installations(self, *, q: str, kev_only: bool, impact_status: str | None,
+                                         host_id: str | None = None, product_source: str | None = None,
+                                         product_name: str | None = None, product_arch: str | None = None,
+                                         product_version: str | None = None, sort: str | None = None,
+                                         direction: str = "asc") -> Iterator[dict[str, Any]]:
+        """목록의 정렬·검색 범위를 유지하고 그 안에서 판정이 일치하는 설치만 내보낸다."""
+        stmt, i = self._vulnerability_query(q, kev_only, impact_status, host_id, product_source,
+            product_name, product_arch, product_version)
+        order = self._vulnerability_order(stmt, sort, direction)
+        cve, kev = S.vulnerability_cves, S.kev_entries
+        stmt = (stmt.join_from(cve, i, i.c.cve_id == cve.c.cve_id)
+                .with_only_columns(i.c.hostname, i.c.host_id, i.c.name, i.c.version, i.c.source, i.c.arch,
+                    i.c.impact_status, i.c.match_source, i.c.advisories, i.c.assessed_at,
+                    cve.c.cve_id, cve.c.description, cve.c.cvss_severity, cve.c.cvss_score,
+                    cve.c.published_at, cve.c.modified_at, kev.c.cve_id.is_not(None).label("kev"),
+                    kev.c.vulnerability_name, kev.c.required_action, kev.c.due_date)
+                .order_by(*order, i.c.hostname, i.c.host_id, i.c.name, i.c.source, i.c.arch, i.c.version))
+        if impact_status:
+            states = ACTIONABLE if impact_status == "affected" else (impact_status,)
+            stmt = stmt.where(i.c.impact_status.in_(states))
+        with self._conn() as conn:
+            for row in conn.execute(stmt.execution_options(yield_per=500)).mappings():
+                yield dict(row)
 
     def vulnerability_detail(self, cve_id: str) -> dict[str, Any] | None:
         c, k = S.vulnerability_cves, S.kev_entries

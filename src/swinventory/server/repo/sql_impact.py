@@ -69,7 +69,7 @@ def request_impacts():
     r, targets = S.software_requests, S.software_request_hosts
     i = installation_impacts(windows=False)
     joined = r.join(targets, targets.c.request_id == r.c.id).join(
-        i, and_(i.c.host_id == targets.c.host_id, same(i, r, VERSION)))
+        i, and_(i.c.host_id == targets.c.host_id, same(i, r, PRODUCT)))
     return (select(r.c.id.label("request_id"), representative(i.c.impact_status).label("status"),
                    func.count(distinct(i.c.cve_id)).label("cve_count"))
             .select_from(joined).group_by(r.c.id).cte())

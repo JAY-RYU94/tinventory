@@ -6,7 +6,7 @@ function canDiscardReasons(dialog) {
 }
 
 export function ApprovalRequestDialog({
-  items, hostName, assetNo, impactLabel, submit, onAccepted, onClose, opener, receiptLink, queueLink,
+  items, hostName, assetNo, submit, onAccepted, onClose, opener, receiptLink, queueLink,
 }) {
   const id = useId();
   const dialog = useRef(null);
@@ -35,7 +35,7 @@ export function ApprovalRequestDialog({
         purpose: String(data.get("purpose")).trim(),
         items: items.map((row, index) => {
           const purpose = mode === "individual" ? String(data.get(`purpose-${index}`) || "").trim() : "";
-          return { source: row.source, name: row.name, arch: row.arch || "", version: row.version, ...(purpose ? { purpose } : {}) };
+          return { source: row.source, name: row.name, arch: row.arch || "", ...(purpose ? { purpose } : {}) };
         }),
       });
       if (!opener.isConnected) return;
@@ -62,13 +62,12 @@ export function ApprovalRequestDialog({
       </li>)}</ul>
       <div className="dialog-actions"><a className="button-link" href={queueLink}>이 호스트의 신청 목록 보기</a></div>
     </div> : <form className="form batch-request-form" onSubmit={submitForm}>
-      <div className="batch-request-host"><strong>{hostName}</strong> · {assetNo || "자산 미등록"}</div>
+      <div className="batch-request-host"><strong>{hostName}</strong> · {assetNo || "자산 미등록"}
+        <p className="hint">제품 단위로 신청합니다. 설치 버전이 바뀌어도 사용 승인은 유지됩니다.</p>
+      </div>
       <div className="full"><ul className="batch-request-summary">{items.map((row, index) => <li key={index}>
-        <strong>{row.product_name || row.name}</strong> · {row.version}
+        <strong>{row.product_name || row.name}</strong>
         <span className="muted"> · {row.source}{row.arch && ` · ${row.arch}`}</span>
-        <span className="batch-request-impact"> · {impactLabel(row.impact_status)}
-          {row.impact_cve_count ? ` · 연결 CVE ${row.impact_cve_count}건` : ""}
-        </span>
       </li>)}</ul></div>
       {items.length > 1 && <fieldset className="request-modes full"><legend>신청 방식</legend>
         {[["grouped", "묶어서 신청", "신청 번호 1개"], ["individual", "SW별로 신청", `신청 번호 ${items.length}개`]].map(([value, label, hint]) =>
@@ -153,6 +152,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
     dialog.current.showModal();
     return () => { if (opener.isConnected) opener.focus(); };
   }, [opener]);
+  const [indefinite, setIndefinite] = useState(false);
   const oneItem = items.length === 1;
   const reason = reasonLabels[action];
   const assignedId = commonValue(items, "assignee_id");
@@ -166,6 +166,7 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
     ]));
     setBusy(true);
     setError("");
+    if (action === "approve" && indefinite) payload.indefinite = true;
     try { await submit(payload); }
     catch (err) { setError(err.message); setBusy(false); }
   }
@@ -197,9 +198,14 @@ export function ApprovalActionDialog({ action, label, admins, items, batch, open
         <div><textarea id={`${id}-reason`} name="reason" required={action !== "withdraw"} maxLength={2000} rows={3}
           placeholder={action !== "approve" ? `${reason}를 구체적으로 입력하세요.` : undefined} /></div>
       </>}
-      {action === "approve" && <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
-        initial={commonValue(items, "approval_until")} days={[30, 90]} busy={busy}
-        hint="선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다." />}
+      {action === "approve" && <>
+        <label className="full grid-toggle"><input type="checkbox" checked={indefinite} disabled={busy}
+          onChange={(event) => setIndefinite(event.target.checked)} />무기한 승인</label>
+        {indefinite ? <p className="hint full">관리자가 승인을 취소할 때까지 유효합니다.</p>
+          : <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
+            initial={commonValue(items, "approval_until")} days={[30, 90]} busy={busy}
+            hint="선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다." />}
+      </>}
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
         <div><textarea id={`${id}-purpose`} name="purpose" required minLength={5} maxLength={2000} rows={3}

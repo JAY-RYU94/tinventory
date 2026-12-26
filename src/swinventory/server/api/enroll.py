@@ -36,9 +36,11 @@ def linux_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
     flags += f" --ca-file {q('/path/to/ca.pem')}" if ca else ""
     flags += " --allow-insecure-http" if insecure else ""
     protocols = "=http,https" if insecure else "=https"
-    return (f'''(f=$(mktemp) && trap 'rm -f "$f"' EXIT && '''
-            f'curl -fsSL --proto {protocols} --proto-redir {protocols} {curl_ca}{q(info["installer_url"])} -o "$f" && '
-            f'''printf '%s  %s\\n' {info['installer_sha256']} "$f" | sha256sum -c - && sudo sh "$f" {flags} )''')
+    # SHA256 확인 뒤 sudo 로 파일을 다시 열면, 호출 사용자가 mktemp 파일을 바꿀 수 있다.
+    # root 소유 임시 파일에 root 권한으로 내려받고 검증한 뒤 실행한다.
+    return (f'''(f=$(sudo mktemp) && trap 'sudo rm -f "$f"' EXIT && '''
+            f'sudo curl -fsS --proto {protocols} --proto-redir {protocols} {curl_ca}{q(info["installer_url"])} -o "$f" && '
+            f'''printf '%s  %s\\n' {info['installer_sha256']} "$f" | sudo sha256sum -c - && sudo sh "$f" {flags} )''')
 
 
 def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
@@ -46,13 +48,27 @@ def windows_command(info: dict, base_url: str, ca: bool, insecure: bool) -> str:
     args += " -TokenFile 'C:\\path\\to\\ingest-token'"
     args += f" -CaFile {ps_quote(r'C:\path\to\ca.pem')}" if ca else ""
     args += " -AllowInsecureHttp" if insecure else ""
+    # 설치 스크립트를 사용자 쓰기 가능 TEMP 에 저장한 뒤 실행하면, 해시 확인과 실행 사이에
+    # 같은 사용자의 비상승 프로세스가 파일을 바꾸는 경합이 생긴다. 제한된 메모리 스트림에서
+    # 리다이렉트 없이 검증·실행해 파일 경로 경합과 ExecutionPolicy 우회를 없앤다.
     return ("& { $ErrorActionPreference = 'Stop'; "
-            "$f = Join-Path $env:TEMP ('swinv-' + [Guid]::NewGuid().ToString('N') + '.ps1'); try { "
-            f"Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 {ps_quote(info['installer_url'])} -OutFile $f; "
-            f"if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '{info['installer_sha256']}') "
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+            f"$w = [Net.HttpWebRequest]::Create({ps_quote(info['installer_url'])}); "
+            "$w.AllowAutoRedirect = $false; $w.Timeout = 30000; $w.ReadWriteTimeout = 30000; "
+            "$r = $w.GetResponse(); if ([int]$r.StatusCode -lt 200 -or [int]$r.StatusCode -ge 300) "
+            "{ $r.Close(); throw '설치 스크립트 다운로드가 HTTP 오류를 반환했다' }; "
+            "if ($r.ContentLength -gt 2097152) { $r.Close(); throw '설치 스크립트 크기 제한 초과' }; "
+            "$m = New-Object IO.MemoryStream; $i = $r.GetResponseStream(); $c = New-Object byte[] 8192; "
+            "while (($n = $i.Read($c, 0, $c.Length)) -gt 0) { "
+            "if ($m.Length + $n -gt 2097152) { $r.Close(); throw '설치 스크립트 크기 제한 초과' }; "
+            "$m.Write($c, 0, $n) }; $r.Close(); $b = $m.ToArray(); $s = [IO.MemoryStream]::new($b); "
+            f"if ((Get-FileHash -InputStream $s -Algorithm SHA256).Hash -ne '{info['installer_sha256']}') "
             "{ throw '설치 스크립트 SHA-256 불일치' }; "
-            f"powershell -NoProfile -ExecutionPolicy Bypass -File $f {args}"
-            " } finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }")
+            "$s.Dispose(); $o = 0; "
+            "if ($b.Length -ge 3 -and $b[0] -eq 239 -and $b[1] -eq 187 -and $b[2] -eq 191) { $o = 3 }; "
+            "$source = [Text.Encoding]::UTF8.GetString($b, $o, $b.Length - $o); "
+            f"& ([scriptblock]::Create($source)) {args}"
+            " }")
 
 
 def build_router(catalog: AgentCatalog, ingest_tokens: tuple[str, ...], public_url: str | None,

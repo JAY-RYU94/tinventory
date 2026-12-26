@@ -42,6 +42,13 @@ class SoftwareApprovalRepository(ABC):
                               include_request_state: bool = False) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def software_request_installations(self, at: str, requester_id: str) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def set_version_policy(self, product: dict[str, str], minimum_versions: list[str], blocked_versions: list[str],
+                           actor_id: str, at: str, expected_revision: int | None) -> int: ...
+
+    @abstractmethod
     def get_software_classification(self, source: str, name: str, arch: str) -> dict[str, Any] | None: ...
 
     @abstractmethod

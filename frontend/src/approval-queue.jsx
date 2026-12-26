@@ -25,6 +25,13 @@ function getQueue(api, filters) {
   return api(`/v1/software-request-batches?${params}`);
 }
 
+export function RequestStartLinks() {
+  return <>
+    <a className="button-link" href="#/sw-requests/new">호스트에서 신청</a>
+    <a className="button-link primary" href="#/sw-requests/new?view=software">SW 목록에서 신청</a>
+  </>;
+}
+
 export function RequestHostPicker({ hosts, href, emptyMessage }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
@@ -95,7 +102,7 @@ export function ApprovalQueue({
     { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
       render: (row) => `${Number(row.item_count) || 0}개` },
     { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{statusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <span className="batch-impact">{securitySummary(row)}</span> },
+    ...(personal ? [] : [{ title: "보안 영향 (참고)", cls: "batch-queue-security", render: (row) => <span className="batch-impact">{securitySummary(row)}</span> }]),
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
     { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => compactTime(row.due_at) },
@@ -128,11 +135,11 @@ export function ApprovalQueue({
   const assetNo = hostInfo?.asset?.asset_no || hostInfo?.asset_no;
   const actions = <>
     {!personal && <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>}
-    {canSubmit && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
+    {canSubmit && <RequestStartLinks />}
   </>;
   return <div className="workflow-page batch-queue-page list-workspace">
     <div className="page-heading"><h1><Icon name="sw-requests" />{personal ? "SW 사용 신청" : "호스트별 승인 요청"}</h1></div>
-    <FeedNotice feeds={result.vulnerability_feeds} />
+    {!personal && filters.security && <FeedNotice feeds={result.vulnerability_feeds} />}
     {accessHint && <p className="notice">{accessHint}</p>}
     <nav className="view-tabs" aria-label="승인 요청 범위">
       {allowedScopes.map((scope) => <a key={scope} className={scope === filters.scope ? "active" : undefined}
@@ -150,9 +157,9 @@ export function ApprovalQueue({
         <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
           options={[["", "모든 상태"], ...Object.entries(requestStatuses).map(([value, [name]]) => [value, name])]}
           onChange={(status) => apply({ status, q: search })} />
-        <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
+        {!personal && <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
           options={[["", "모든 보안 영향"], ...Object.entries(impacts).map(([value, [name]]) => [value, name])]}
-          onChange={(security) => apply({ security, q: search })} />
+          onChange={(security) => apply({ security, q: search })} />}
         <GridSearch label="승인 요청 검색" placeholder="호스트명·제품·요청자·요청 번호" value={search} inputRef={searchRef} onChange={(value) => {
           setSearch(value);
           clearTimeout(searchTimer.current);
@@ -180,6 +187,6 @@ export function ApprovalQueue({
             </div>
           </>} />}
     </GridFrame>
-    <p className="table-note">상태·보안 필터는 요청한 소프트웨어 중 하나라도 조건에 맞으면 해당 요청을 표시합니다.</p>
+    <p className="table-note">SW 사용 승인은 취약점 판정과 별개입니다. 취약점은 <a href="#/cves">취약점 메뉴</a>에서 확인하세요.</p>
   </div>;
 }

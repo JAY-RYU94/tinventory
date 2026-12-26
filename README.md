@@ -34,9 +34,17 @@ make demo        # http://127.0.0.1:8000, 다른 포트는 make demo DEMO_PORT=8
 
 `make demo`는 매번 새 임시 SQLite DB에 가상 호스트 30대와 승인 테스트 계정을 만들고, 터미널에 이번 실행에서 사용할 비밀번호를 표시합니다. 조회만 하려면 로그인 토큰 `demo`를 쓸 수 있습니다.
 
+**취약점 샘플**은 [데모 취약점 목록](http://127.0.0.1:8000/#/cves?q=CVE-0000-)에서 확인하거나 취약점 메뉴에서 `CVE-0000-`을 검색합니다. 외부 동기화 없이 표시되는 가상 판정이며, 번호와 점수는 예시입니다. CVE 번호 → 소프트웨어 → 설치 버전을 차례로 펼치면 영향 호스트가 표시됩니다.
+
+- `CVE-0000-0001`은 DBeaver와 draw.io 설치 3건이 호스트 2대에 걸쳐 있습니다. 담당자 `demo-request`에게는 할당된 `design-ws-01.demo` 한 대만 표시됩니다.
+- `CVE-0000-0003`은 kernel-core의 설치 버전과 실행 중인 커널을 비교합니다. `CVE-0000-0004`는 nginx의 영향 확인과 확인 필요를 배포판별로 구분합니다.
+- 자산 `P-1005`의 HTML 모양 호스트명은 화면에 입력값이 글자로 표시되는지 검증하는 테스트 데이터입니다.
+
+**SW 사용 신청과 승인**은 다음 순서로 확인합니다.
+
 1. `demo-request`로 로그인하고 **SW 사용 신청 → 호스트에서 신청**에서 `design-ws-01.demo`를 선택합니다. **DBeaver Community**와 **draw.io Desktop**을 묶거나 따로 신청할 수 있습니다.
 2. `demo-policy`로 로그인하고 **검토 대기**에서 시드에 들어 있는 **Notepad++** 요청 또는 방금 접수한 요청을 배정하고 승인합니다.
-3. **업무용 앱 → 중앙 허용 목록**에서 **7-Zip**을 확인합니다. 같은 버전이 설치된 두 Windows 호스트에서 자동 허용됩니다.
+3. **소프트웨어 → 업무용 앱**에서 **7-Zip** 행의 **중앙 허용됨**을 누르면 중앙 허용 목록으로 이동합니다. 두 Windows 호스트에서 이 제품의 모든 버전이 자동 허용됩니다.
 
 서버를 띄우기 전에 데이터만 만들려면 `python scripts/seed_demo.py --db sqlite:///approval-demo.db --approval-demo`로 빈 SQLite DB를 지정합니다.
 
@@ -202,13 +210,15 @@ ID·비밀번호 또는 기존 토큰으로 `/`에서 접속한다. 인증 토�
 | 네트워크 | IP·MAC 인벤토리(검색·충돌 표시·CSV), 열린 포트 요약(프로토콜·노출 범위·주의 포트 필터)과 포트별 호스트 목록(CSV) |
 | 변경 이력 | 유형·호스트·기간 필터, CSV |
 | AI 리포트 | 조치 중심 문서형 보고서 생성·조회·마크다운 저장·인쇄/PDF 저장·삭제, 근거 집계(facts) 확인 |
-| 업무용 앱·승인 | source/name/arch 기준 분류, 실제 설치 대상·버전 기준 승인 상태와 요청 흐름 |
-| SW 사용 승인 | 호스트에서 설치된 업무용 앱을 골라 묶음 또는 SW별로 신청. 관리자가 중앙 사전 허용한 출처·패키지명·아키텍처·버전은 일치하는 모든 호스트의 허용 목록에 자동 반영 |
-| 취약점 | CISA KEV·NVD 자료, exact 제품·버전 필터, 호스트별 설치·자산 담당자 근거와 영향 판정 |
+| 업무용 앱·승인 | source/name/arch 기준 분류, 서버별 제품 승인과 설치 버전별 정책 준수 확인 |
+| SW 사용 승인 | 호스트별 신청 또는 SW 목록에서 여러 서버에 일괄 신청. 중앙 사전 허용은 출처·패키지명·아키텍처가 일치하는 모든 서버에 적용 |
+| 취약점 | CISA KEV·NVD 자료, 제품·버전 필터, 호스트별 설치·자산 담당자 근거와 영향 판정, 서버별 CSV 추출 |
 | 설정 | 커널 하한선 편집, 취약점 피드 상태와 자동·수동 동기화, AI 연결(엔드포인트·모델·키·추가 헤더·신뢰 영역·TLS) 설정과 연결 테스트 |
 
 호스트명·패키지명처럼 수집된 값은 React가 텍스트로 렌더링한다. 서버는 CSP 헤더를 제공한다.
 CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는다. 소유팀·환경은 수집이 아니라 **태그**(`team=infra`)로 서버에서 관리한다.
+
+**취약점 영향 조회 → CSV 추출하기**는 현재 검색어·판정·KEV·호스트·제품·버전 조건을 모든 페이지에 적용한다. 설치된 SW와 연결된 CVE만 내보내며 서버·패키지·설치 버전·CVE 조합마다 한 행씩 기록한다. 기본 화면은 영향 확인과 확인 필요를 포함한다. 자산대장의 정·부 담당자, 심각도, CVSS 점수, 취약점 설명, KEV 권고 조치와 기한이 포함된다. 담당자 계정은 할당된 서버만 조회할 수 있다.
 
 ## 커널 하한선
 
@@ -262,7 +272,7 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 
 ## 업무용 소프트웨어 승인과 CVE 영향
 
-제품 분류 키는 수집 출처(source)·패키지 이름(name)·아키텍처(arch)다. 자동 수집된 패키지 유형이 OS 패키지나 프로젝트 의존성을 나타내면 해당 유형으로 분류하고, 관리자가 지정한 수동 분류가 우선한다. 근거가 없는 제품은 needs_review로 남기며 사용 승인 신청을 허용한다. 설치 요약과 승인 판정은 여기에 호스트와 정확한 버전을 더해 조회한다.
+제품 분류 키는 수집 출처(source)·패키지 이름(name)·아키텍처(arch)다. 자동 수집된 패키지 유형이 OS 패키지나 프로젝트 의존성을 나타내면 해당 유형으로 분류하고, 관리자가 지정한 수동 분류가 우선한다. 근거가 없는 제품은 needs_review로 남기며 사용 승인 신청을 허용한다. 사용 승인은 제품과 서버를 기준으로 하며, 버전 정책과 CVE 영향은 개별 설치 버전으로 판정한다.
 
 에이전트는 dpkg·rpm 설치 항목과 Windows 핫픽스를 OS 패키지로, Windows 제거 레지스트리의 제품을 설치형 애플리케이션으로 표시한다. Linux에서는 /home, /srv, /opt, /var/www, /workspace, /workspaces, /app 아래를, Windows에서는 사용자 프로필, C:\src, C:\workspace, C:\workspaces, C:\inetpub\wwwroot 아래를 제한된 깊이로 탐색한다.
 
@@ -272,9 +282,28 @@ CSV 는 엑셀 수식 주입(`=`, `+`, `-`, `@` 로 시작하는 셀)을 막는�
 
 서버는 수집된 유형으로 OS 패키지·프로젝트 의존성·설치형 애플리케이션을 자동 분류한다. 관리자 수동 분류가 있으면 그 값을 우선한다. 출처만으로 구분할 근거가 없는 제품은 분류 확인 대상으로 남는다.
 
-호스트별 승인 요청 화면에서 **호스트에서 신청**을 누른 뒤 호스트와 설치된 업무용 SW를 선택한다. 요청자 개인 계정은 지정된 호스트에서 신청한다. 관리자 계정과 관리자 토큰은 전체 호스트에서 신청할 수 있다. 설정으로 등록한 관리자 토큰의 요청 이력에는 ‘관리자 토큰’을, 계정에 발급한 관리자 API 토큰의 요청 이력에는 연결된 계정을 기록한다. 여러 SW를 한 신청서로 묶거나 SW별로 신청할 수 있다. 관리자 본인의 신청도 검토 대기로 접수된다. 각 제품·정확 버전은 독립 요청으로 기록되어 항목별 승인·반려가 가능하고 여러 항목을 한 번에 처리할 수도 있다. 요청 생성과 선택한 항목의 상태 변경은 원자적이다. 설치 버전이나 분류가 요청 뒤 바뀌면 승인은 거절된다. 요청 사유는 한 번 입력하며, 각 항목의 개별 상태와 이력은 승인 요청 상세에서 확인한다.
+### SW 사용 승인과 버전 정책
 
-활성 승인에는 해당 호스트와 source/name/arch/version이 모두 맞는 현재 승인만 포함된다. 철회되었거나 유효 기간이 지난 승인은 `not_active`다. 현재 요청 상태는 승인 여부와 별도 필드로 표시되므로 `needs_changes` 같은 요청이 기존 승인을 지우거나 대신하지 않는다. 설치된 버전이 CVE의 확정 영향 버전과 일치하면 `confirmed`, 검토 대기 매핑이 있으면 `needs_review`, 모든 연결 판정이 명시적으로 `not_affected`이면 `not_affected`, 제품 매핑은 있지만 설치 버전이 확정 영향 버전과 다르면 `no_observed_match`, 연결된 CVE 판정이 없으면 `not_assessed`다. 마지막 두 상태를 안전 판정으로 취급하지 않는다.
+**SW 사용 신청**에서 두 가지 방법을 선택할 수 있다. 담당자 개인 계정은 할당된 서버만, 관리자는 모든 서버를 대상으로 신청한다.
+
+- **호스트에서 신청**으로 서버 한 대를 선택하고 업무용 SW를 묶어서 신청하거나 SW별로 신청한다.
+- **SW 목록에서 신청**으로 여러 서버에 설치된 제품을 조회한다. 제품을 펼치면 서버별로 선택할 수 있다. **전체 추가**는 검색 결과에서 이미 승인되거나 중앙에서 허용된 제품과 본인이 신청해 처리 중인 제품을 제외한다. 공통 사유를 한 번 입력해 제출하면 서버별로 최대 100개 제품씩 신청 번호를 발급한다. 도중에 신청 범위나 설치·승인 상태가 바뀌어 제출할 수 없는 항목이 있으면 전체를 취소한다.
+
+서버별 사용 승인은 같은 출처·패키지명·아키텍처의 모든 버전에 적용한다. 한 서버에 여러 버전이 있어도 한 번만 신청한다. 기존 신청에 저장한 버전은 신청 시점의 참고 정보다. 승인 전 해당 서버에서 제품이 삭제되거나 업무용 앱 분류가 해제되면 승인할 수 없다. 관리자는 승인할 때 유효 기한 또는 **무기한 승인**을 선택하며, 무기한 승인도 취소할 수 있다. 처리 기한은 승인 만료일과 별개다.
+
+기존 기한부 승인은 만료일을 유지하며 제품 전체로 적용 범위가 바뀐다. 중앙 사전 허용 역시 같은 제품의 모든 버전에 적용된다. 이전에 여러 버전으로 등록한 중앙 허용 규칙은 한 줄로 표시되고, 허용 해제 시 함께 해제된다.
+
+관리자 개인 계정으로 **소프트웨어 → 업무용 앱**에서 제품 행의 **중앙 허용 등록**을 누르면 패키지명·출처·아키텍처가 자동으로 채워진다. 적용 범위를 확인하고 **사전 허용 등록**을 누르면 모든 서버에 적용된다. 등록한 제품은 **중앙 허용됨**을 눌러 중앙 허용 목록을 조회하고 해제할 수 있다. 버전 정책과 CVE 판정은 유지된다.
+
+관리자 개인 계정으로 **소프트웨어 → 업무용 앱 → 버전 정책**에서 계열별 최소 버전과 제한 버전을 쉼표나 줄바꿈으로 입력한다. 제한 버전은 설치 문자열이 정확히 일치하면 우선 적용한다. 최소 버전은 주·부 버전이 같은 계열별로 하나씩 지정한다. 지정한 최고 계열보다 높은 계열도 허용하며, 그보다 낮은 미등록 계열은 위반이다. 숫자로 비교할 수 없는 설치 버전은 확인 필요로 표시한다. 두 칸을 모두 비우고 저장하면 제한이 해제된다.
+
+| 최소 버전 | 제한 버전 | 허용 예시 | 위반 예시 |
+|---|---|---|---|
+| 3.13.14, 3.14.9 | 3.15.1 | 3.13.14, 3.14.10, 3.15.0 | 3.12.99, 3.13.13, 3.14.8, 3.15.1 |
+
+**서버 상세 → 소프트웨어 → 버전 위반**에서 위반 항목을 조회한다. 버전 위반과 CVE 판정은 사용 승인을 변경하지 않으며, 승인해도 위반과 취약점 표시는 유지된다.
+
+철회되었거나 유효 기간이 지난 승인은 `not_active`다. 현재 요청 상태는 승인 여부와 별도 필드로 표시되므로 `needs_changes` 같은 요청이 기존 승인을 지우거나 대신하지 않는다. 설치된 버전이 CVE의 확정 영향 버전과 일치하면 `confirmed`, 검토 대기 매핑이 있으면 `needs_review`, 모든 연결 판정이 명시적으로 `not_affected`이면 `not_affected`, 제품 매핑은 있지만 설치 버전이 확정 영향 버전과 다르면 `no_observed_match`, 연결된 CVE 판정이 없으면 `not_assessed`다. 마지막 두 상태를 안전 판정으로 취급하지 않는다.
 
 조회 역할은 호스트 소프트웨어 요약을 볼 수 있지만 승인 요청 상태와 요청 번호는 받지 않는다. 담당자 계정은 현재 할당 서버에 대한 본인 요청만, 관리자는 전체 요청을 조회한다. `assigned_to_me=true`는 관리자 세션의 담당자 필터이며 `mine=true`는 요청자 본인 필터다. 승인 요청 큐의 `scope`는 `pending|all|assigned|overdue`이며, 기본 정렬은 미완료 우선·기한 오름차순(기한 없음은 뒤)·생성 시각과 요청 ID 순이다. `status`와 `security_impact`를 함께 지정하면 같은 child가 두 조건을 모두 만족해야 한다. 정렬은 `sort=host|requester|status|due|batch_no` 및 `direction=asc|desc`를 지원하며, 필터·정렬·전체 건수 계산은 페이지 자르기 전에 적용한다.
 
@@ -390,7 +419,7 @@ base URL 의 scheme, 호스트 또는 포트를 바꾸면 기존 추가 헤더 �
 
 버전 비교는 숫자/문자 토큰 기반 **근사치**다(dpkg·rpm 의 완전한 규칙이 아님).
 
-RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전이 달라진다. 해당 호스트의 중앙 허용 규칙이나 CVE 영향 판정에 정확 버전을 지정했다면 새 EVR과 대조한다.
+RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전이 달라진다. 버전 정책이나 CVE 영향 판정에 정확 버전을 지정했다면 새 EVR과 대조한다.
 
 ## 서버 동작 규칙 (diff)
 
@@ -415,13 +444,16 @@ RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전�
 | GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 호스트별 커널과 OS 계열·배포판(`platform=windows|linux|unknown`, `distribution`=OS 이름, `min_kernel`·`compliant` 포함) |
 | GET | `/v1/software-hosts?q=&host=` | 서버별 설치 항목 수(패키지 본문 제외), 서버·패키지 이름 필터 |
 | GET | `/v1/software?q=&host=&limit=` , `/v1/software/{name}?host=&version=&below=&format=csv` | 소프트웨어 이름별 호스트·버전 수 집계 / 버전 목록·설치 호스트(`version`=정확히 일치, `below`=그 버전 미만) |
-| GET | `/v1/software-products?q=&category=` , `/v1/hosts/{id}/software-summary` | 업무용 앱 분류 목록 / 호스트의 source/name/arch/version별 분류·승인·CVE 영향 요약(read) |
+| GET | `/v1/software-products?q=&category=` , `/v1/hosts/{id}/software-summary` | 업무용 앱 분류 목록 / 호스트의 제품별 분류·승인과 설치 버전별 정책·CVE 판정(read) |
 | POST | `/v1/assets/import` | 관리자 전용 CSV 행 일괄 추가·수정. `{mode: "upsert"|"insert"|"update", rows:[...]}`; 자산번호 기준, 5,000행 이하, 전체 행 검증 성공 시 반영 |
 | GET | `/v1/software-request-batches?scope=&status=&host=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 호스트별 승인 요청 큐(request는 본인, admin은 전체·담당자 필터) |
-| GET, POST, DELETE | `/v1/software-preapprovals`, `/v1/software-preapprovals/{id}` | 중앙 사전 허용 조회(read), 정확한 패키지·버전 등록 및 해제(admin 개인 세션). 설치 전에 등록 가능 |
-| POST | `/v1/software-request-batches` | `{host_id,items:[{source,name,arch,version}],purpose}`로 묶음 생성(request 개인 세션, admin 개인 세션 또는 admin 토큰). `mode: "individual"`이면 항목마다 독립 신청서를 만들고 `batches` 배열로 접수 번호 반환. 각 항목의 선택적 `purpose`로 공통 사유를 대체 |
+| GET, POST, DELETE | `/v1/software-preapprovals`, `/v1/software-preapprovals/{id}` | 중앙 사전 허용 조회(read), 제품 단위 허용 등록 및 해제(admin 개인 세션). 설치 전에 등록 가능 |
+| PUT | `/v1/software-products/version-policy` | 관리자 개인 세션으로 `source,name,arch,minimum_versions,blocked_versions` 저장. 수정할 때 기존 정책의 `expected_revision` 필요 |
+| GET | `/v1/software-request-batches/installations` | 접근 가능한 서버의 업무용 앱·분류 확인 대상과 사용 승인 및 본인 신청 상태 |
+| POST | `/v1/software-request-batches/bulk` | `{purpose,items:[{host_id,source,name,arch}]}` 서버별 제품 일괄 신청. 신청 번호는 `batches`로 반환 |
+| POST | `/v1/software-request-batches` | `{host_id,items:[{source,name,arch}],purpose}`로 묶음 생성(request 개인 세션, admin 개인 세션 또는 admin 토큰). `mode: "individual"`이면 항목마다 독립 신청서를 만들고 `batches` 배열로 접수 번호 반환. 각 항목의 선택적 `purpose`로 공통 사유를 대체 |
 | GET | `/v1/software-request-batches/{id}` | 승인 요청과 호스트·항목별 상세(request 본인/admin) |
-| POST | `/v1/software-request-batches/{id}/actions` | 승인 요청의 선택 항목에 개별 또는 원자적 일괄 배정·보완·승인·반려·철회·승인 취소. 승인 결정은 관리자 개인 세션 필요 |
+| POST | `/v1/software-request-batches/{id}/actions` | 승인 요청의 선택 항목에 개별 또는 원자적 일괄 배정·보완·승인·반려·철회·승인 취소. 승인 결정은 관리자 개인 세션 필요. `approval_until` 또는 `indefinite: true` 중 하나만 지정 |
 | GET | `/v1/software-requests?pending=&assigned_to_me=&security_impact=&sort=&direction=&page=` | SW 승인 요청 큐. 요청자는 본인 요청만, 관리자는 전체 또는 담당자 본인 필터(request/admin) |
 | GET, POST | `/v1/software-requests` , `/v1/software-requests/{id}/actions` | 요청 생성(request 개인 세션, admin 개인 세션 또는 admin 토큰)·본인 요청 조회 / 배정·보완·승인·반려·철회·승인 취소(권한별) |
 | GET | `/v1/events?host=&type=&since=&limit=&format=csv` | 변경 이력 |
@@ -429,7 +461,7 @@ RPM의 0이 아닌 Epoch가 있는 기존 패키지는 새 수집 이후 버전�
 | GET | `/v1/network/ports?host=&proto=&exposure=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트 요약(호스트 수·외부 바인딩 수) / 호스트×포트 평면 목록(감사·내보내기). `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/settings/kernel-policy` | 커널 하한선 조회(read) / 저장(admin) |
 | GET, PUT, POST | `/v1/settings/ai` , `/v1/settings/ai/test` | AI 연결 설정 조회·저장·연결 테스트 (admin) |
-| GET | `/v1/vulnerability-feeds` , `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&page=` , `/v1/vulnerabilities/{cve_id}` | 피드 상태(read) / 제품명 검색·정확 제품·버전·호스트 범위와 설치 상세(read). `impact=affected`는 영향 확인·확인 필요를 함께 조회 |
+| GET | `/v1/vulnerability-feeds` , `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&page=&format=` , `/v1/vulnerabilities/{cve_id}` | 피드 상태(read) / 제품명 검색·정확 제품·버전·호스트 범위와 설치 상세(read). `impact=affected&format=csv`는 영향 확인과 확인 필요에 해당하는 설치 전체를 추출 |
 | GET, PUT | `/v1/settings/vulnerability-sync` | 일정·자동 실행 상태 조회(read), 설정 변경(개인 관리자 세션). 저장 시 `enabled`, `time`, `timezone`, `retries`와 조회한 `revision`을 `expected_revision`으로 보낸다. |
 | POST | `/v1/vulnerabilities/sync` | CISA KEV 전체 및 NVD 다음 페이지 갱신(관리자 로그인 세션) |
 | PUT | `/v1/vulnerabilities/matches` | 설치 제품별 CVE 영향 상태와 근거 저장(admin) |

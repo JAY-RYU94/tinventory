@@ -35,7 +35,7 @@ function Pagination({ page, size, total, navigate }) {
 
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
-  load, replace, navigate, search, download, emptyMessage, pageSize, sortMemory, sortControl, sortLabel, options,
+  load, replace, navigate, search, download, downloadLabel = "CSV 내보내기", emptyMessage, pageSize, sortMemory, sortControl, sortLabel, options,
 }) {
   const [criteria, setCriteria] = useState(() => initialResult.page == null ? initial : { ...initial, page: initialResult.page });
   const [result, setResult] = useState(initialResult);
@@ -98,7 +98,8 @@ export function CollectionGrid({
   const heading = { count: result.count ?? result.total ?? result.rows.length, ...frame,
     as: frame.as || (title ? "h2" : "h1"), actions: <>
       {actions}
-      {download && <button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>}
+      {download && <button type="button" disabled={exporting || (search && trimmed !== (criteria.q || "").trim())}
+        onClick={exportCsv}>{exporting ? "CSV 준비 중…" : downloadLabel}</button>}
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, criteria, notify) : columns;
   const errorView = error ? <div className="error" role="alert">{error} <button type="button" onClick={refresh}>다시 시도</button></div> : null;

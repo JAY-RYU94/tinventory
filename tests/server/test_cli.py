@@ -42,7 +42,8 @@ def test_negative_days_are_rejected(repo, clock):
     assert main(["prune", "--snapshot-days", "-1"], repo=repo, now=clock) == 2
 
 
-def test_serve_defaults_to_loopback_and_passes_tls(monkeypatch):
+def test_serve_defaults_to_loopback_and_passes_tls(monkeypatch, tmp_path):
+    monkeypatch.setitem(ENV, "SWINV_SECRET_FILE", str(tmp_path / "secret.key"))
     calls = []
     run = lambda app, **kw: calls.append(kw)  # noqa: E731
     assert main(["serve"], env=ENV, run=run) == 0
@@ -53,7 +54,8 @@ def test_serve_defaults_to_loopback_and_passes_tls(monkeypatch):
                          "proxy_headers": False, "log_level": "info"}
 
 
-def test_serve_env_defaults_and_half_configured_tls(monkeypatch, capsys):
+def test_serve_env_defaults_and_half_configured_tls(monkeypatch, capsys, tmp_path):
+    monkeypatch.setitem(ENV, "SWINV_SECRET_FILE", str(tmp_path / "secret.key"))
     calls = []
     run = lambda app, **kw: calls.append(kw)  # noqa: E731
     assert main(["serve"], env={**ENV, "SWINV_HOST": "0.0.0.0", "SWINV_PORT": "8443"}, run=run) == 0
@@ -62,6 +64,6 @@ def test_serve_env_defaults_and_half_configured_tls(monkeypatch, capsys):
     assert len(calls) == 1
 
 
-def test_serve_refuses_to_start_without_tokens(capsys):
-    assert main(["serve"], env={"SWINV_DB_URL": "sqlite://"}, run=lambda *a, **k: None) == 2
+def test_serve_refuses_to_start_without_tokens(capsys, tmp_path):
+    assert main(["serve"], env={"SWINV_DB_URL": "sqlite://", "SWINV_SECRET_FILE": str(tmp_path / "secret.key")}, run=lambda *a, **k: None) == 2
     assert "토큰" in capsys.readouterr().err

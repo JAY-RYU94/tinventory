@@ -1,6 +1,7 @@
 """실제 서비스 API와 Chrome에서 업무용 승인·CVE 화면을 검증한다."""
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -395,6 +396,7 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         token_page = token_context.new_page()
         token_page.goto(f"{app_site['base']}/#/business-apps")
         expect(token_page.get_by_role("button", name="사용 승인 요청", exact=True)).to_be_visible()
+        expect(token_page.get_by_role("button", name="중앙 허용 등록")).to_have_count(0)
         token_page.get_by_role("link", name="호스트에서 신청").click()
         expect(token_page.get_by_role("heading", name="신청할 호스트 선택")).to_be_visible()
         token_page.get_by_role("link", name="ui01.corp.example").click()
@@ -418,9 +420,9 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         page.on("pageerror", lambda err: errors.append(str(err)))
         # 조회 전용 세션에서도 비활성화된 VM 상위 자산 값은 표시되어야 한다.
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}/edit")
-        parent_select = page.get_by_label("상위 호스트")
+        parent_select = page.get_by_role("combobox", name="상위 호스트", exact=True)
         expect(parent_select).to_be_disabled()
-        expect(parent_select).to_have_value(str(app_site["parent_asset_id"]))
+        expect(parent_select).to_contain_text("UI-PHYS-01")
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}?tab=software")
         expect(page.locator(".software-table tbody tr")).to_have_count(1)
         freshness = page.locator(".asset-collection-details")
@@ -497,6 +499,15 @@ def test_cve_mobile_scope_and_filter_recovery(app_site, tmp_path):
         toggle = page.get_by_role("button", name=CVE_ID, exact=True)
         expect(toggle).to_be_visible()
         expect(page.locator(".vulnerability-confirmed a")).to_have_text("1대")
+        with page.expect_download() as pending:
+            page.get_by_role("button", name="CSV 추출하기", exact=True).click()
+        report = pending.value
+        assert report.suggested_filename == "vulnerability-installations.csv"
+        with report.path().open(encoding="utf-8-sig", newline="") as handle:
+            row, = csv.DictReader(handle)
+        assert (row["호스트 ID"], row["CVE ID"], row["SW명"]) == (seeded["host_id"], CVE_ID, PRODUCT)
+        assert (row["정 담당자"], row["부 담당자"]) == ("정 담당자", "부 담당자")
+        assert row["CISA KEV"] == "예" and row["권고 조치"] == "Apply the vendor update."
         toggle.click()
         expect(page.locator(".vulnerability-drilldown-heading strong")).to_have_text("1대 영향 확인")
         cards = page.locator(".drilldown-installations")

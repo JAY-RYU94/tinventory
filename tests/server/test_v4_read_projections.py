@@ -1,4 +1,7 @@
 """v4 UI read projections: exact product scope, role boundaries and full-list queue order."""
+import csv
+import io
+
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
@@ -111,6 +114,30 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     assert (observed["primary_owner"], observed["secondary_owner"]) == ("Mina", "Jin")
     assert observed["last_seen"] is not None
 
+    def export(**filters):
+        response = client.get("/v1/vulnerabilities", headers=RD, params={"format": "csv", **filters})
+        assert response.status_code == 200, response.text
+        assert response.content.startswith(b"\xef\xbb\xbf")
+        assert response.headers["content-type"].startswith("text/csv")
+        assert "vulnerability-installations.csv" in response.headers["content-disposition"]
+        return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+
+    rows = export(impact="affected", q="CorpDesk", sort="cve", direction="desc", page=2, page_size=1)
+    assert [(r["호스트 ID"], r["CVE ID"], r["SW명"], r["설치 버전"], r["영향 판정"]) for r in rows] == [
+        ("host-a", "CVE-2026-7002", "CorpDesk", "1.2.3", "확인 필요"),
+        ("host-a", "CVE-2026-7001", "CorpDesk", "1.2.3", "영향 확인"),
+        ("host-b", "CVE-2026-7001", "CorpDesk", "1.2.3", "영향 확인"),
+    ]
+    assert (rows[1]["자산번호"], rows[1]["정 담당자"], rows[1]["부 담당자"]) == ("ASSET-A", "Mina", "Jin")
+    assert rows[2]["정 담당자"] == rows[2]["부 담당자"] == ""
+    assert rows[1]["취약점 설명"] == "projection test" and rows[1]["CVSS 점수"] == "7.5"
+    only, = export(impact="no_observed_match", host="host-a", product_source="dpkg", product_arch="amd64",
+                   product_name="CorpDesk", product_version="1.2.4", sort="confirmed")
+    assert only["설치 버전"] == "1.2.4" and only["영향 판정"] == "확정 일치 없음"
+    assert not export(kev=True)
+    assert not export(host="host-b", product_source="rpm", impact="affected")
+    assert not export(impact="confirmed", product_version="1.2.4")
+
 
 def test_host_software_summary_keeps_approval_request_and_classification_distinct(repo, clock):
     client = _client(repo, clock)
@@ -164,7 +191,8 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     exact = by_key[("dpkg", "CorpDesk", "amd64", "1.2.3")]
     assert exact["approval_status"] == "active" and exact["request_status"] == "approved"
     assert exact["request_no"].startswith("SW-")
-    assert by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]["approval_status"] == "not_active"
+    assert by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]["approval_status"] == "active"
+    assert by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]["request_id"] == request_id
     assert by_key[("rpm", "CorpDesk", "x86_64", "1.2.3")]["approval_status"] == "not_required"
     assert by_key[("dpkg", "Unclassified", "amd64", "5")]["approval_status"] == "classification_required"
 

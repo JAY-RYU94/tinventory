@@ -274,6 +274,15 @@ Index("uq_active_software_preapproval", software_preapprovals.c.source, software
       sqlite_where=software_preapprovals.c.revoked_at.is_(None),
       postgresql_where=software_preapprovals.c.revoked_at.is_(None))
 
+software_version_policies = Table("software_version_policies", metadata,
+    Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
+    Column("arch", String(32), nullable=False),
+    Column("minimum_versions", Text, nullable=False), Column("blocked_versions", Text, nullable=False),
+    Column("updated_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("updated_at", _TS, nullable=False), Column("revision", Integer, nullable=False),
+    PrimaryKeyConstraint("source", "name", "arch"),
+)
+
 software_classifications = Table("software_classifications", metadata,
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("category", String(32), nullable=False),
@@ -366,7 +375,7 @@ software_approvals = Table("software_approvals", metadata,
     Column("arch", String(32), nullable=False), Column("version", String(256), nullable=False),
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
     Column("state", String(16), nullable=False), Column("valid_from", _TS, nullable=False),
-    Column("valid_until", _TS, nullable=False), Column("decided_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("valid_until", _TS, nullable=True), Column("decided_by", String(32), ForeignKey("users.id"), nullable=False),
     Column("reason", EncryptedText(), nullable=False), Column("ended_at", _TS, nullable=True),
     Column("end_reason", EncryptedText(), nullable=False, default=""),
 )

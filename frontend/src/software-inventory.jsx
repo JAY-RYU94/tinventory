@@ -1,3 +1,4 @@
+import { VersionStatus } from "./version-policy";
 import { useCallback, useEffect, useState } from "react";
 import { CollectionGrid } from "./collection-grid";
 import { GridSearch, GridSelect, SortableGrid } from "./ui-table";
@@ -79,7 +80,7 @@ function SoftwareHosts({ name, version, hostId, packageType, api, errorMessage }
         <span className="asset-owner-line"><span className="asset-owner-label">부</span>
           <span className={row.secondary_owner ? "asset-owner-value" : "asset-owner-value muted"}>{row.secondary_owner || "미지정"}</span></span>
       </span> },
-    { title: "아키텍처", serverSort: true, render: (row) => row.arch || "-" },
+    { title: "아키텍처", serverSort: true, render: (row) => <>{row.arch || "-"}<VersionStatus row={row} /></> },
     { title: "출처", serverSort: true, render: (row) => row.source },
     { title: "취약점", render: (row) => <a href={hashOfExact("#/cves", {
       host: row.host_id, product_source: row.source, product_name: name, product_version: version, product_arch: row.arch || "",

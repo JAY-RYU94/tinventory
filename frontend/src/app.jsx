@@ -1167,7 +1167,7 @@ export function startApp(workspace) {
     openHostRequest, registerPreapproval, exposureBadge, eventBadge, empty,
   });
   const { viewVulnerabilities, syncVulnerabilityFeeds, loadFeedStatus } = createVulnerabilityRoutes({
-    api, errMsg, isAdminSession, assetOwnerCell, timeEl, assetLink, assignedOnly,
+    api, download, errMsg, isAdminSession, assetOwnerCell, timeEl, assetLink, assignedOnly,
   });
   const VIEWS = { accounts: viewMyAccount, users: viewUsers, tokens: viewTokens, overview: viewOverview, kernels: viewKernels, software: viewSoftware, hosts: viewHosts, assets: viewAssets, containers: viewContainers, events: viewEvents, reports: viewReports, settings: viewSettings, network: viewNetwork, enroll: viewEnroll, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests, cves: viewVulnerabilities };
 

@@ -98,7 +98,7 @@ export function BatchDetail({
         <summary>보완 후 요청 내용</summary><p><strong>수정된 요청 사유</strong><br />{row.purpose || "기록 없음"}</p>
       </details>}
     </> },
-    { title: "버전", cls: "batch-item-version", sort: (row) => row.version, render: (row) => row.version || "—" },
+    { title: "신청 시 버전", cls: "batch-item-version", sort: (row) => row.version, render: (row) => row.version || "—" },
     { title: "설치 상태", cls: "batch-item-installed", render: (row) => row.current_installed === true
       ? "현재 설치됨" : <span className="batch-installation-missing">현재 설치되지 않음</span> },
     { title: "요청 상태", cls: "batch-item-status", sort: (row) => row.status, render: (row) => <>
@@ -108,18 +108,8 @@ export function BatchDetail({
       </details>}
     </> },
     { title: "현재 승인", cls: "batch-item-approval", render: (row) => row.centrally_allowed ? "중앙 사전 허용"
-      : row.approval_status === "active" ? <>승인됨{row.current_approval_until && <> · {compactTime(row.current_approval_until)}</>}</>
+      : row.approval_status === "active" ? <>승인됨 · {row.current_approval_until ? compactTime(row.current_approval_until) : "무기한"}</>
         : row.approval_status === "not_active" ? "미승인" : "확인 필요" },
-    { title: "보안 영향", cls: "batch-item-impact", render: (row) => {
-      const status = row.security_impact?.status || row.security_impact;
-      return <span className={`batch-impact${status === "confirmed" ? " is-confirmed" : ""}`}>{impactLabel(status)}</span>;
-    } },
-    { title: "CVE", cls: "batch-item-cves", render: (row) => row.impact_cves?.length ? <span className="batch-cve-list">
-      {row.impact_cves.map((cve) => <span className="batch-cve-item" key={cve.cve_id}>
-        {cve.is_kev && <span className="batch-kev">KEV</span>} <a href={cveHref(row, cve, batch)}>{cve.cve_id}</a>
-        <span className="batch-cve-impact"> · {impactLabel(cve.impact_status)}</span>
-      </span>)}
-    </span> : "매핑 없음" },
     { title: "담당 / 기한", cls: "batch-item-assignment", render: (row) => <>
       {row.assignee_name || "미배정"}<span className="batch-item-sub">{compactTime(row.due_at)}</span>
     </> },
@@ -164,12 +154,24 @@ export function BatchDetail({
       </div>
     </div>
     <section className="batch-detail-reasons"><h2>처음 제출한 요청 사유</h2><p>{batch.purpose || "기록 없음"}</p></section>
-    <p className="batch-security-summary">요청한 소프트웨어의 보안 영향: {batchSecuritySummary(batch)}</p>
     <SortableGrid frame={{ title: "소프트웨어별 요청 상태", icon: "sw-requests" }} columns={columns} rows={items}
       beforeRows={() => selectionTools} options={{ fixed: true, wrapClass: "batch-item-grid",
         tableClass: hasActions ? "batch-item-table batch-item-table-with-actions" : "batch-item-table",
         ariaLabel: "소프트웨어 승인 요청 항목", caption: "소프트웨어별 요청 상태" }} emptyMessage="요청 항목이 없습니다." />
-    <FeedNotice feeds={batch.vulnerability_feeds} />
+    <details className="batch-history-details">
+      <summary>취약점 정보 보기 (참고)</summary>
+      <p>SW 사용 승인과 CVE 판정은 별개입니다. {batchSecuritySummary(batch)}</p>
+      <FeedNotice feeds={batch.vulnerability_feeds} />
+      <ul>{items.map((row) => <li key={row.id}>
+        <strong>{row.product_name || row.name}</strong>
+        {row.impact_cves?.length ? <span className="batch-cve-list">
+          {row.impact_cves.map((cve) => <span className="batch-cve-item" key={cve.cve_id}>
+            {cve.is_kev && <span className="batch-kev">KEV</span>}
+            <a href={cveHref(row, cve, batch)}>{cve.cve_id}</a> · {impactLabel(cve.impact_status)}
+          </span>)}
+        </span> : " · 매핑 없음"}
+      </li>)}</ul>
+    </details>
     <details className="batch-history-details"><summary>각 소프트웨어 요청의 처리 이력</summary>
       <p>요청 번호를 열면 해당 항목의 판정·승인·변경 이력을 확인할 수 있습니다.</p>
     </details>
@@ -192,8 +194,8 @@ export function RequestDetail({ initial, back, admins, callerUserId, requestLabe
     : action === "revoke_approval" ? "승인 범위 취소" : labels[action];
   const approvalColumns = [
     { title: "호스트", render: (row) => <a href={`#/hosts/${encodeURIComponent(row.host_id)}`}>{row.host_id}</a> },
-    { title: "승인 버전", render: (row) => row.version },
-    { title: "유효 기간", render: (row) => <>{time(row.valid_from)} – {time(row.valid_until)}</> },
+    { title: "승인 범위", render: () => "모든 버전" },
+    { title: "유효 기간", render: (row) => <>{time(row.valid_from)} – {row.valid_until ? time(row.valid_until) : "무기한"}</> },
     { title: "상태", render: (row) => <span className={`badge ${row.effective_state === "active" ? "ok" : "neutral"}`}>{row.effective_state}</span> },
     { title: "결정자 / 사유", render: (row) => `${row.decided_by_name} · ${row.reason}` },
   ];
@@ -224,11 +226,11 @@ export function RequestDetail({ initial, back, admins, callerUserId, requestLabe
     <div className="request-grid">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
         <dt>제품</dt><dd><a href={`#/software/${encodeURIComponent(item.name)}`}>{item.product_name || item.name}</a> · {item.source} · {item.arch}</dd>
-        <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
+        <dt>신청 시 버전</dt><dd>{item.version || "제품 단위"}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
         <dt>대상 호스트</dt><dd>{item.hosts.map((host) => <a key={host.host_id} href={`#/hosts/${encodeURIComponent(host.host_id)}`}>{host.hostname}</a>)}</dd>
         <dt>요청 사유</dt><dd>{item.purpose}</dd>
         <dt>담당 / 처리 기한</dt><dd>{item.assignee_name || "미배정"} · {time(item.due_at)}</dd>
-        <dt>승인 유효 기한</dt><dd>{time(item.approval_until)}</dd>
+        <dt>승인 유효 기한</dt><dd>{item.status === "approved" && !item.approval_until ? "무기한" : time(item.approval_until)}</dd>
         <dt>최근 판정 사유</dt><dd>{item.decision_reason || "-"}</dd>
         <dt>생성 / 갱신</dt><dd>{time(item.created_at)} · {time(item.updated_at)}</dd>
       </dl></section>

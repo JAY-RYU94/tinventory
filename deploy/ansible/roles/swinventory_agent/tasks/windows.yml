@@ -109,6 +109,7 @@
         & '{{ swinventory_agent_tmp_win.path }}\install.ps1'
         -ServerUrl '{{ swinv_server_url }}'
         -ExePath '{{ swinventory_agent_tmp_win.path }}\swinventory-agent.exe'
+        -Sha256 '{{ swinventory_agent_sha256_windows }}'
         -TokenFile '{{ swinventory_agent_tmp_win.path }}\token'
         -IntervalMinutes {{ swinv_interval_minutes | int }}
         {{ "-CaFile '" ~ swinventory_agent_tmp_win.path ~ "\ca.pem'" if swinv_ca_file | length > 0 else "" }}

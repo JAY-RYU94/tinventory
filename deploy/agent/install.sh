@@ -65,15 +65,20 @@ trap cleanup EXIT
 # curl → wget → python3 순으로 시도한다(최소 설치 서버에는 curl/wget 이 없을 수 있다). 사설 CA 는 --ca-file.
 download() { # url dest
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 2 --connect-timeout 15 ${CA_FILE:+--cacert "$CA_FILE"} -o "$2" "$1"
+    # Redirect 를 따라가면 HTTPS 원본이 다른 호스트나 HTTP 로 넘길 수 있다. 고정 SHA-256 확인 전에 리다이렉트하지 않는다.
+    curl -fsS --retry 2 --connect-timeout 15 ${CA_FILE:+--cacert "$CA_FILE"} -o "$2" "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$2" ${CA_FILE:+--ca-certificate="$CA_FILE"} "$1"
+    wget --max-redirect=0 -q -O "$2" ${CA_FILE:+--ca-certificate="$CA_FILE"} "$1"
   elif [ -n "$PYTHON" ]; then
     "$PYTHON" - "$1" "$2" "${CA_FILE:-}" <<'PY'
 import ssl, sys, urllib.request
 url, dest, ca = sys.argv[1:4]
 ctx = ssl.create_default_context(cafile=ca or None)
-with urllib.request.urlopen(url, context=ctx, timeout=30) as response, open(dest, "wb") as out:
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), NoRedirect())
+with opener.open(url, timeout=30) as response, open(dest, "wb") as out:
     out.write(response.read())
 PY
   else

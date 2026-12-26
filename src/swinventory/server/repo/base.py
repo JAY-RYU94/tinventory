@@ -218,6 +218,13 @@ class InventoryRepository(SoftwareApprovalRepository, SoftwareInventoryRepositor
                              sort: str | None = None, direction: str = "asc") -> tuple[int, list[dict[str, Any]]]: ...
 
     @abstractmethod
+    def iter_vulnerability_installations(self, *, q: str, kev_only: bool, impact_status: str | None,
+                                         host_id: str | None = None, product_source: str | None = None,
+                                         product_name: str | None = None, product_arch: str | None = None,
+                                         product_version: str | None = None, sort: str | None = None,
+                                         direction: str = "asc") -> Iterable[dict[str, Any]]: ...
+
+    @abstractmethod
     def vulnerability_detail(self, cve_id: str) -> dict[str, Any] | None: ...
 
     @abstractmethod

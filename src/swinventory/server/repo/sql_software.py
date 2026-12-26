@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.sql_version_policy import apply_version_policies
 from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, PackageType
 from swinventory.server.repo.sql_query import escape_like, visible_host
 
@@ -101,7 +102,9 @@ class SqlSoftwareMethods:
                     .select_from(from_clause).where(*match)
                     .order_by(order.nulls_last(), h.c.hostname, p.c.host_id, p.c.source, p.c.arch)
                     .offset(offset).limit(limit))
-            return total, host_count, [dict(row) for row in connection.execute(stmt).mappings()]
+            rows = [dict(row) for row in connection.execute(stmt).mappings()]
+            apply_version_policies(connection, rows, product_name=name)
+            return total, host_count, rows
 
     def software_hosts(self, q: str = "", host_id: str | None = None) -> list[dict[str, Any]]:
         """서버별 설치 항목 수만 조회한다. 전체 패키지 본문은 펼친 서버에서만 가져온다."""
