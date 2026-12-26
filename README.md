@@ -663,7 +663,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **권한**: 표에 따로 적지 않은 조회는 조회 역할과 담당자가 쓰고, 담당자에게는 할당된 서버의 것만 나온다. **전체 조회**는 조회 역할만(담당자는 403), **관리자**는 관리자만 쓴다. 관리자는 모두 쓸 수 있다.
 - **목록**: `page`·`page_size` 가 있는 목록은 `{items, total, page, page_size}` 를 주고, `sort`·`direction` 은 전체를 정렬한다. `format=csv` 는 같은 조건의 전부를 내보낸다. 태그는 `tag=team:ops` 처럼 적고 여러 번 줄 수 있다.
 - **거절**: `{"detail": "이유"}`. 다음에 할 일이 정해진 거절에는 `code` 가 붙는다.
-- **본문 상한**: 수집 `SWINV_MAX_BODY_BYTES`(기본 32MiB), 자산 CSV 8MiB, `/mcp` 256KiB, 로그인 64KiB, 나머지 1MiB. 넘으면 413 이다.
+- **본문 상한**: 수집 `SWINV_MAX_BODY_BYTES`(기본 32MiB), 자산 CSV 8MiB, 여러 서버 일괄 신청 4MiB, `/mcp` 256KiB, 로그인 64KiB, 나머지 1MiB. 넘으면 413 이다.
 
 ### 수집·등록
 
