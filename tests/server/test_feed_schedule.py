@@ -420,6 +420,26 @@ def test_a_time_chosen_while_a_wrong_one_is_corrected_is_kept(server, clock, rep
     assert late and one.view()["next_run_at"] == "2026-11-06T19:00:00.000000Z"
 
 
+@pytest.mark.parametrize("turned_on", [False, True])
+@pytest.mark.parametrize("key", [PlanStore.key, DailySync.KEY])
+def test_a_switch_thrown_while_the_scheduler_looks_is_not_undone(server, repo, monkeypatch, key, turned_on):
+    """일정과 상태를 따로 읽는 사이에 켜거나 끄면 둘이 어긋나 보인다. 그것을 틀린 때로 보고 고치면 꺼진 일정에 다음 실행이 남는다."""
+    one, read = server(), repo.get_setting
+    one.tick(), one.change(None, enabled=not turned_on)
+
+    def interrupted(wanted):
+        found = read(wanted)
+        if wanted == key:
+            monkeypatch.undo()
+            one.change(None, enabled=turned_on)
+        return found
+
+    monkeypatch.setattr(repo, "get_setting", interrupted)
+    one.tick()
+    assert repo.get_setting == read, "바꾸는 일이 끼어들었어야 한다"
+    assert one.view()["next_run_at"] == ("2026-11-05T18:00:00.000000Z" if turned_on else None)
+
+
 # ---- 조회와 저장
 
 URL = "/v1/settings/vulnerability-sync"

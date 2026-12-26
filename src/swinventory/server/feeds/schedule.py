@@ -141,7 +141,7 @@ class DailySync(Planned):
     # ---- 때를 보고 시작하기
 
     def start_if_due(self, runner: JobRunner, last: Mapping[str, Any] | None, now: datetime) -> None:
-        plan, run = self.plans.load(), _parse(self._repo.get_setting(self.KEY))
+        run, plan = _parse(self._repo.get_setting(self.KEY)), self.plans.load()  # 상태부터 읽는다. 그사이 끈 것이 '켜져 있는데 다음 때가 빈' 것으로 보이면 안 된다
         if run is None:  # 처음 떴다. 첫 실행은 다음에 오는 때다
             self._update(lambda found: found or Run(next_run_at=plan.next_daily(now)))
         elif run.is_adrift(plan, now):
