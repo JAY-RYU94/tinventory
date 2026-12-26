@@ -67,7 +67,7 @@ class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods
                 forget_plaintext(c)
         except OperationalError:
             log.warning("DB 파일을 다시 쓰지 못했습니다. 암호화하기 전의 값이 파일의 빈 자리에 남아 있습니다. "
-                        "디스크에 DB 만큼의 여유를 두고 서버를 다시 시작하세요.")
+                        "DB 가 있는 디스크와 임시 폴더(TMPDIR)에 각각 DB 만큼의 여유를 두고 서버를 다시 시작하세요.")
 
     @cached_property
     def _probe(self) -> Engine:

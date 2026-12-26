@@ -183,6 +183,7 @@ def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_st
         before = _fill(old)
         old.close()
         assert opened() == (before, True, True)
+        assert "임시 폴더" in caplog.text, "SQLite 는 새로 쓴 파일을 임시 폴더에 먼저 만든다. DB 가 있는 디스크만 늘리면 다시 실패한다"
         caplog.clear()
         assert opened(convert=False) == (before, True, False), "관리 명령은 서버가 쓰는 파일을 다시 쓰지 않는다"
         assert opened() == (before, True, True), "그대로면 띄울 때마다 알린다"
