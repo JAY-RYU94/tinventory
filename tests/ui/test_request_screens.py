@@ -713,6 +713,18 @@ def test_a_finished_status_is_looked_for_among_all_requests(office, make_page):
     expect(queue(page)).to_have_count(2)
 
 
+def test_a_late_answer_does_not_replace_the_list_asked_for_after_it(office, make_page):
+    """앞에서 고른 상태의 답이 늦게 와서 뒤의 답을 덮으면, 보이던 목록이 사라지고 '불러오는 중…'에서 멈춘다."""
+    page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
+    with held_answer(page, re.compile(r"/v1/software-request-batches\?.*status=submitted")) as release:
+        choose_grid_option(page, "요청 상태 필터", "접수")
+    choose_grid_option(page, "요청 상태 필터", "승인")
+    expect(page.locator(".table-toolbar-result")).to_have_text("전체 2건")
+    release()
+    expect(page.locator(".table-toolbar-result")).to_have_text("전체 2건")
+    expect(queue(page)).to_have_count(2)
+
+
 def test_a_queue_that_could_not_be_read_can_be_asked_again(office, make_page):
     page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
     everything = queue(page).count()
