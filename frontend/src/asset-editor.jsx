@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { EditorDialog, FormField, FormMessage } from "./form-controls";
-import { SortableGrid } from "./ui-table";
+import { FormSelect, SortableGrid } from "./ui-table";
 
 const labels = {
   asset_no: "자산번호", kind: "구분", serial: "시리얼", hostname: "호스트명", domain: "도메인", ip: "IP",
@@ -188,10 +188,9 @@ export function AssetEditor({
         <h3 className="form-section full">장비 식별</h3>
         {input("asset_no", "자산번호 *", 64, "대소문자를 구분하지 않고 유일해야 합니다.", { id: "asset-no", required: true, "aria-required": true })}
         <FormField label="구분 *" hint={kindUnclear ? "수집된 구분을 알 수 없어 물리/VM을 직접 선택해야 합니다." : undefined} error={errors.kind}>
-          <select id="asset-kind" name="kind" required aria-required="true" value={draft.kind} disabled={!!disabledReason} title={disabledReason}
-            onChange={(event) => change("kind", event.target.value)}>
-            <option value="" disabled>선택하세요</option><option value="physical">물리</option><option value="virtual">VM</option>
-          </select>
+          <FormSelect id="asset-kind" name="kind" label="구분" aria-required="true" value={draft.kind}
+            disabled={!!disabledReason} title={disabledReason} onChange={(kind) => change("kind", kind)}
+            searchable={false} options={[["", "선택하세요", true], ["physical", "물리"], ["virtual", "VM"]]} />
         </FormField>
         {input("serial", "시리얼", 128, "비워 두면 수집된 시리얼을 씁니다. 자리표시자 값(To Be Filled…)은 연결에 쓰지 않습니다.")}
         <h3 className="form-section full">호스트 연결</h3>
@@ -199,17 +198,16 @@ export function AssetEditor({
         {input("domain", "도메인", 255, undefined, { placeholder: "corp.example.com" })}
         {input("ip", "관리 IP", 45, "수집된 IP와 다르면 ‘불일치’로 표시합니다.", { placeholder: "관리 IP" })}
         <FormField label="상위 호스트" hint="VM이 올라간 물리 장비(구분이 VM일 때만)." error={errors.parent_asset_id}>
-          <select name="parent_asset_id" value={draft.parent_asset_id ?? ""} disabled={!!disabledReason || draft.kind !== "virtual"} title={disabledReason}
-            onChange={(event) => change("parent_asset_id", Number(event.target.value) || null)}>
-            <option value="">없음</option>{physical.map((row) => <option key={row.asset.id} value={row.asset.id}>{row.asset.asset_no} · {row.hostname || "-"}</option>)}
-          </select>
+          <FormSelect name="parent_asset_id" label="상위 호스트" value={draft.parent_asset_id ?? ""}
+            disabled={!!disabledReason || draft.kind !== "virtual"} title={disabledReason}
+            onChange={(id) => change("parent_asset_id", id || null)}
+            options={[["", "없음"], ...physical.map((row) => [row.asset.id, `${row.asset.asset_no} · ${row.hostname || "-"}`])]} />
         </FormField>
         <FormField label="수집 호스트 지정" hint="자동 연결이 안 될 때 직접 지정합니다." error={errors.host_id}>
-          <select name="host_id" value={draft.host_id || ""} disabled={!!disabledReason} title={disabledReason}
-            onChange={(event) => change("host_id", event.target.value || null)}>
-            <option value="">자동 연결(시리얼·호스트명·IP)</option>
-            {hosts.map((host) => <option key={host.host_id} value={host.host_id}>{host.hostname} ({host.ips[0] || host.host_id.slice(0, 8)})</option>)}
-          </select>
+          <FormSelect name="host_id" label="수집 호스트 지정" value={draft.host_id || ""}
+            disabled={!!disabledReason} title={disabledReason} onChange={(id) => change("host_id", id || null)}
+            options={[["", "자동 연결(시리얼·호스트명·IP)"],
+              ...hosts.map((host) => [host.host_id, `${host.hostname} (${host.ips[0] || host.host_id.slice(0, 8)})`])]} />
         </FormField>
         <h3 className="form-section full">담당자 및 비고</h3>
         {input("primary_owner", "담당자(정)", 128, "이름이나 식별정보를 입력하세요.", { placeholder: "이름 또는 식별정보" })}

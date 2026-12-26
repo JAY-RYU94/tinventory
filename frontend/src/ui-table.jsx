@@ -100,7 +100,19 @@ export function GridFilter({ label, active, children }) {
   </span>;
 }
 
-export function GridSelect({ label, ariaLabel = label, options, value, onChange }) {
+export function GridSelect({ label, options, value, ...props }) {
+  const active = String(value ?? "") !== String(options[0]?.[0] ?? "");
+  return <GridFilter label={label} active={active}>
+    <SelectMenu label={label} options={options} value={value} {...props} />
+  </GridFilter>;
+}
+
+export function FormSelect(props) {
+  return <SelectMenu field {...props} />;
+}
+
+function SelectMenu({ label, ariaLabel = label, options, value, onChange, field = false, searchable = true,
+  id: inputId, name, disabled, title, "aria-invalid": invalid, "aria-required": required, "aria-describedby": describedBy }) {
   const id = useId();
   const root = useRef(null);
   const trigger = useRef(null);
@@ -110,8 +122,6 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
   const [activeIndex, setActiveIndex] = useState(0);
   const [menuStyle, setMenuStyle] = useState({});
   const selected = options.find(([key]) => String(key) === String(value));
-  const defaultValue = options[0]?.[0];
-  const active = String(value ?? "") !== String(defaultValue ?? "");
   const term = query.trim().toLocaleLowerCase();
   const filtered = options.map((option, index) => ({ option, index }))
     .filter(({ option: [key, name] }) => !term || `${name} ${key}`.toLocaleLowerCase().includes(term));
@@ -121,7 +131,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
   const activeOption = enabled[safeActiveIndex];
 
   useEffect(() => {
-    if (open) searchInput.current?.focus();
+    if (open) (searchInput.current || trigger.current)?.focus({ preventScroll: true });
   }, [open]);
   useEffect(() => {
     if (open) document.getElementById(activeOption ? `${id}-option-${activeOption.index}` : "")?.scrollIntoView({ block: "nearest" });
@@ -141,7 +151,13 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
     const selectedPosition = selectable.findIndex(([key]) => String(key) === String(value));
     setActiveIndex(selectedPosition >= 0 && selectedPosition < 150 ? selectedPosition : 0);
     const rect = root.current?.getBoundingClientRect();
-    if (rect) {
+    if (rect && field) {
+      const below = window.innerHeight - rect.bottom;
+      const above = rect.top;
+      const upwards = below < Math.min(384, options.length * 36 + (searchable ? 64 : 24)) && above > below;
+      setMenuStyle({ ...(upwards && { top: "auto", bottom: "calc(100% + 5px)" }),
+        maxHeight: `${Math.max(128, (upwards ? above : below) - 12)}px` });
+    } else if (rect) {
       const width = Math.min(340, Math.max(0, window.innerWidth - 16));
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
       setMenuStyle({ insetInlineStart: `${left - rect.left}px`, width: `${width}px` });
@@ -158,6 +174,13 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
     closeMenu(true);
   }
   function moveActive(event) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === "Enter") event.preventDefault();
     if (!enabled.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -169,39 +192,40 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
     } else if (event.key === "End") {
       event.preventDefault();
       setActiveIndex(enabled.length - 1);
-    } else if (event.key === "Enter" && activeOption) {
+    } else if ((event.key === "Enter" || (!searchable && event.key === " ")) && activeOption) {
       event.preventDefault();
       choose(activeOption.option);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      closeMenu(true);
     }
   }
 
-  return <GridFilter label={label} active={active}>
-    <span className="grid-select" ref={root} onBlur={(event) => {
+  const activeId = open && activeOption ? `${id}-option-${activeOption.index}` : undefined;
+  return <span className={classes("grid-select", field && "field-select")} ref={root} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
     }}>
       <button ref={trigger} type="button" className="grid-select-trigger" data-focus-key={ariaLabel}
-        aria-label={`${ariaLabel}: ${selected?.[1] ?? value ?? "선택"}`}
+        id={inputId} name={name} disabled={disabled} title={title}
+        role={field ? "combobox" : undefined} aria-invalid={invalid} aria-required={required} aria-describedby={describedBy}
+        aria-label={field ? undefined : `${ariaLabel}: ${selected?.[1] ?? value ?? "선택"}`}
+        aria-activedescendant={!searchable ? activeId : undefined}
         aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
+        onKeyDown={(event) => {
+          if (open) moveActive(event);
+          else if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); openMenu(); }
+        }}
         onClick={() => open ? closeMenu() : openMenu()}>
         <span className="grid-select-value">{selected?.[1] ?? value ?? "선택"}</span>
         <span className={`grid-select-chevron${open ? " is-open" : ""}`} aria-hidden="true">⌄</span>
       </button>
       <div className="grid-select-menu" style={menuStyle} hidden={!open}>
-        <label className="grid-select-search">
+        {searchable && open && <label className="grid-select-search">
           <Icon name="search" />
           <input ref={searchInput} type="search" role="combobox" aria-label={`${ariaLabel} 검색`}
             aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={open} aria-controls={`${id}-options`}
-            aria-activedescendant={activeOption ? `${id}-option-${activeOption.index}` : undefined}
+            aria-activedescendant={activeId}
             autoComplete="off" placeholder={`${label} 검색`} value={query}
             onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") { event.preventDefault(); closeMenu(true); }
-              else moveActive(event);
-            }} />
-        </label>
+            onKeyDown={moveActive} />
+        </label>}
         <div className="grid-select-options" role="listbox" id={`${id}-options`} aria-label={`${ariaLabel} 선택지`}>
           {limited.map(({ option: [key, name, disabled], index }) => {
             const isSelected = String(key) === String(value);
@@ -217,8 +241,7 @@ export function GridSelect({ label, ariaLabel = label, options, value, onChange 
         {!filtered.length && <p className="grid-select-empty" role="status">검색 결과가 없습니다.</p>}
         {filtered.length > 150 && <p className="grid-select-more" role="status">{filtered.length.toLocaleString("ko-KR")}개 중 150개 표시 · 검색어를 더 입력하세요.</p>}
       </div>
-    </span>
-  </GridFilter>;
+    </span>;
 }
 
 export function SortSelect({ columns, value, onChange, label }) {
