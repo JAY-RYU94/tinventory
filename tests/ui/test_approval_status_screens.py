@@ -522,6 +522,7 @@ def test_choosing_a_host_shows_progress_and_can_be_tried_again(office, make_page
     chooser.get_by_role("button", name="다시 시도").click()
     expect(chooser.get_by_role("listitem")).to_have_text(["app1.example · 자산 미등록 · 설치 버전 1.0", "app2.example · 자산 미등록 · 설치 버전 1.0",
                                                           "app3.example · IT-0003 · 설치 버전 1.0"])
+    expect(chooser.get_by_role("link", name="app1.example")).to_be_focused()     # 창이 열린 채로 '취소'에 남으면 Enter 가 창을 닫는다
     assert "/v1/hosts" not in asked                                          # 서버가 많으면 몇 MB 다
     chooser.get_by_role("link", name="app3.example").click()
     expect(page.get_by_role("heading", name="app3.example")).to_be_visible()

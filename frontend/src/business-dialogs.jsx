@@ -67,6 +67,9 @@ export function ClassificationHistory({ product, rows, opener, onClose }) {
   </EditorDialog>;
 }
 
+const focusOnArrival = (link) => link?.focus();
+
+// 호스트는 창을 연 뒤에 온다. 그때까지 초점은 하나뿐인 '취소'에 있다가 첫 호스트로 간다.
 export function HostRequestChoices({ product, load, opener, onClose }) {
   return <EditorDialog title="호스트별 사용 승인 요청" className="host-request-chooser-dialog" opener={opener} onClose={onClose}>
     {(close) => <div className="host-request-chooser">
@@ -75,8 +78,8 @@ export function HostRequestChoices({ product, load, opener, onClose }) {
         const names = new Map(hostOptions(hosts)); // 이름이 같은 호스트에는 ID 가 붙는다
         return <>
           <p>{product.product_name || product.name}을 사용할 호스트를 선택하세요. 한 번 승인하면 같은 제품의 모든 버전에 적용됩니다.</p>
-          <ul className="host-request-choice-list">{hosts.map(({ host_id, asset_no, href, versions }) => <li key={host_id} className="host-request-choice">
-            <a className="host-request-choice-link" href={href}>{names.get(host_id)}</a><span className="muted"> · {asset_no || "자산 미등록"} · 설치 버전 {versions}</span>
+          <ul className="host-request-choice-list">{hosts.map(({ host_id, asset_no, href, versions }, index) => <li key={host_id} className="host-request-choice">
+            <a className="host-request-choice-link" href={href} ref={index ? null : focusOnArrival}>{names.get(host_id)}</a><span className="muted"> · {asset_no || "자산 미등록"} · 설치 버전 {versions}</span>
           </li>)}</ul>
         </>;
       }}</Lazy>
