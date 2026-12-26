@@ -213,11 +213,12 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
                         product_name: str | None = Query(None, min_length=1, max_length=512),
                         product_arch: str | None = Query(None, max_length=32),
                         product_version: str | None = Query(None, max_length=256),
-                        sort: VulnerabilitySort = "priority", direction: Direction = "desc",
+                        sort: VulnerabilitySort = "priority", direction: Direction | None = None,
                         page: DbInt = 1, page_size: int = Query(50, ge=1, le=200), fmt: str = FORMAT,
                         seen: Inventory = Depends(access.inventory)):
         """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
 
+        direction 을 빼면 기본 순서(priority)는 급한 것부터(desc), 나머지는 오름차순(asc)이다.
         담당자는 할당된 서버에서 걸렸거나 사람이 판정한 것만 본다.
         호스트나 제품으로 좁히면 그 범위에서 판정하지 못한 소프트웨어를 까닭마다 센 unjudged 가 함께 온다. 목록이 비어 있어도 이것이 있으면 안전하다는
         뜻이 아니다. 좁히지 않으면 null 이다.
@@ -225,7 +226,8 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
         """
         installed = {"host_id": host, "product_source": product_source, "product_name": product_name, "product_arch": product_arch,
                      "product_version": product_version}
-        wanted = {"q": q.strip(), "kev_only": kev, "impact_status": None if impact == "all" else impact, "sort": sort, "direction": direction, **installed}
+        wanted = {"q": q.strip(), "kev_only": kev, "impact_status": None if impact == "all" else impact, "sort": sort,
+                  "direction": direction or ("desc" if sort == "priority" else "asc"), **installed}
         if fmt == "csv":
             return installations(seen, wanted)
         with seen.repo.snapshot():

@@ -714,7 +714,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=&format=csv` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체. `sort` 는 `priority`·`cve`·`score`·`modified`·`kev` 와 판정의 이름) / 상세와 설치된 서버. CSV 는 고른 판정을 받은 설치를 한 줄씩 내보내고, 1,048,575줄을 넘으면 422 다. 서버나 제품으로 좁힌 목록과 담당자의 목록에는 판정하지 못한 소프트웨어의 수와 까닭(`unjudged`)이 함께 온다. 목록이 비어도 이것이 있으면 안전하다는 뜻이 아니다 |
+| GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=&format=csv` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체. `sort` 는 `priority`·`cve`·`score`·`modified`·`kev` 와 판정의 이름, `direction` 을 빼면 `priority` 는 급한 것부터이고 나머지는 오름차순) / 상세와 설치된 서버. CSV 는 고른 판정을 받은 설치를 한 줄씩 내보내고, 1,048,575줄을 넘으면 422 다. 서버나 제품으로 좁힌 목록과 담당자의 목록에는 판정하지 못한 소프트웨어의 수와 까닭(`unjudged`)이 함께 온다. 목록이 비어도 이것이 있으면 안전하다는 뜻이 아니다 |
 | GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품과 설치된 버전 찾기 |
 | PUT, POST | `/v1/vulnerabilities/matches` , `/v1/vulnerabilities/matches/revert` | 제품의 영향 판정과 근거 저장 / 사람이 고친 판정을 지우고 자동 판정으로 되돌리기. 로그인한 관리자 |
 | GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |

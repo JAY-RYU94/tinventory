@@ -90,6 +90,9 @@ def _npm(name, version):
     return PackageRecord("npm", name, version)
 
 
+LISTED = {"CVE-2024-999": "A", "CVE-2024-1000": "B", "CVE-2024-2000": "C", "MAL-2024-7": "D", "CVE-2023-5000": "E"}
+
+
 @pytest.fixture
 def listing(repo, clock, install):
     """정렬 기준마다 순서가 다르고 값이 빈 줄도 섞인 목록."""
@@ -121,12 +124,20 @@ def listing(repo, clock, install):
 ])
 def test_the_whole_list_is_sorted_before_it_is_cut_into_pages(listing, sort, descending, ascending):
     """값이 없는 줄은 어느 방향이든 뒤에 놓인다."""
-    names = {"CVE-2024-999": "A", "CVE-2024-1000": "B", "CVE-2024-2000": "C", "MAL-2024-7": "D", "CVE-2023-5000": "E"}
     for direction, expected in (("desc", descending), ("asc", ascending)):
         pages = [listing.get("/v1/vulnerabilities", headers=RD, params={"impact": "all", "sort": sort, "direction": direction, "page_size": 2, "page": page}).json()
                  for page in (1, 2, 3, 4)]
         assert [len(page["items"]) for page in pages] == [2, 2, 1, 0] and {page["total"] for page in pages} == {5}
-        assert " ".join(names[row["cve_id"]] for page in pages for row in page["items"]) == expected, direction
+        assert " ".join(LISTED[row["cve_id"]] for page in pages for row in page["items"]) == expected, direction
+
+
+@pytest.mark.parametrize("params, expected", [
+    ({}, "D C B A E"), ({"sort": "priority"}, "D C B A E"), ({"sort": "cve"}, "E A B C D"), ({"sort": "score"}, "A C B E D"), ({"sort": "modified"}, "D B C A E"),
+])
+def test_a_list_without_a_direction_goes_up_unless_it_is_the_urgent_first(listing, params, expected):
+    """다른 목록과 같이 방향을 빼면 오름차순이다. 기본 순서만 급한 것이 먼저다."""
+    rows = listing.get("/v1/vulnerabilities", headers=RD, params={"impact": "all", **params}).json()["items"]
+    assert " ".join(LISTED[row["cve_id"]] for row in rows) == expected
 
 
 def test_the_default_list_is_the_work_that_is_left_with_the_urgent_first(listing):
