@@ -299,6 +299,28 @@ def test_software_can_be_requested_after_the_scope_is_read_again(tmp_path, make_
         expect(choose).to_be_enabled()
 
 
+def test_no_more_software_is_chosen_than_one_request_can_hold(tmp_path, make_page):
+    """한 묶음은 100개까지다. 101개를 고르게 두면 사유까지 적은 뒤 제출할 때에야 거절된다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[PackageRecord("dpkg", f"App{n:03d}", "1.0", package_type="application") for n in range(101)])
+        page = make_page()
+        open_route(page, fleet.base, "#/hosts/app1?section=software")
+        everything, chosen = page.get_by_role("button", name="현재 화면에 보이는 항목 선택"), page.locator(".batch-selection-count")
+        everything.click()
+        expect(page.get_by_role("alert").filter(has_text="모두 선택하면 100개를 넘습니다")).to_be_visible()
+        expect(chosen).to_contain_text("선택 0개")
+        search = page.get_by_role("searchbox", name="설치된 소프트웨어 검색")
+        search.fill("App0")
+        everything.click()
+        expect(chosen).to_contain_text("선택 100개")
+        search.fill("App100")
+        expect(chosen).to_contain_text("선택 100개 · 필터로 숨긴 항목 100개")
+        last = page.get_by_role("checkbox", name="App100 1.0 선택")
+        expect(last).to_be_disabled()
+        expect(last).to_have_attribute("title", "한 번에 최대 100개까지 요청할 수 있습니다.")
+        expect(everything).to_be_disabled()
+
+
 def _preapprove(page, table, name: str) -> None:
     table.get_by_role("button", name=f"{name} 1.0 중앙 사전 허용").click()
     page.get_by_role("dialog", name="중앙 사전 허용 등록").get_by_role("button", name="사전 허용 등록").click()
