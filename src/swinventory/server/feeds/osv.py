@@ -143,9 +143,10 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         saved = self._repo.osv_advisories(self._read, "withdrawn", "aliases", "upstream", "severity", "severity_label", "module")
         advisories = {row["id"]: Advisory.read(row) for row in saved}
         found = set().union(*self._listed.values())
+        unanswered = {product[:3] for product, asked in self._questions.items() if not asked.queries <= self._listed.keys()}
         with self._repo.transaction():
             self._repo.fill_vulnerabilities(self._vulnerabilities({advisory_id: advisories[advisory_id] for advisory_id in found if advisory_id in advisories}))
-            records = self._repo.replace_assessments(self.source, assess(self._questions, self._listed, self._issued, advisories), self._started)
+            records = self._repo.replace_assessments(self.source, assess(self._questions, self._listed, self._issued, advisories), self._started, unanswered)
         problems = self._problems()
         return FeedResult("partial" if problems else "ok", records=records, data_version="", error=" ".join(problems))
 

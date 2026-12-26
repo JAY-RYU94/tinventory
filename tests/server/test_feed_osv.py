@@ -527,7 +527,9 @@ def test_a_binary_from_several_ubuntu_sources_is_confirmed_only_when_all_are_aff
 
 
 def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, install, sync):
-    """데비안 공지는 소스 이름으로만, Rocky 공지는 둘을 섞어 적는다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
+    """데비안 공지는 소스 이름으로만, Rocky 공지는 둘을 섞어 적는다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다.
+
+    AlmaLinux 공지에는 바이너리 이름이 있어 그것으로 충분하다."""
     install("h1", "Debian:12", PackageRecord("dpkg", "libssl3", "3.0.11-1", "amd64"), PackageRecord("dpkg", "curl", "7.88-1", "amd64"))
     install("h2", "Rocky Linux:9", PackageRecord("rpm", "openssl-libs", "1:3.0.7-24.el9", "x86_64"), PackageRecord("rpm", "curl", "7.76-1.el9", "x86_64"))
     osv.put("DSA-1", ("Debian:12", "curl", "7.88-1"), upstream=["CVE-2024-1000"])
@@ -535,6 +537,9 @@ def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, instal
     sync()
     assert on_tab(repo, "h1") == {"libssl3": ("not_assessed", 0), "curl": ("confirmed", 1)}
     assert on_tab(repo, "h2") == {"openssl-libs": ("not_assessed", 0), "curl": ("confirmed", 1)}
+    install("h3", "AlmaLinux:8", PackageRecord("rpm", "openssl-libs", "1:1.1.1k-9.el8", "x86_64"))
+    sync()
+    assert on_tab(repo, "h3") == {"openssl-libs": ("no_observed_match", 0)}
 
 
 # ---- 우분투 Pro. 표준 지원이 끝난 뒤의 취약점과, 유료 지원으로만 고친 것은 다른 생태계에 적혀 있다
@@ -867,6 +872,30 @@ def test_a_refused_release_is_unassessed_and_the_rest_is_judged(repo, osv, insta
     sync()
     assert on_hosts(repo, "CVE-2024-1000") == {"h1": "confirmed", "h2": "not_assessed"}
     assert repo.vulnerability_overview()["unassessed_systems"] == [{"os_name": "Ubuntu 23.10", "os_version": "23.10", "host_count": 1}]
+
+
+def test_a_refused_release_keeps_its_old_judgements(repo, osv, install, sync):
+    """어제 판정한 배포판의 조회를 오늘 거절당했다. 확정한 취약점이 목록에서 사라지면 고친 것으로 읽힌다. 통신이 끊긴 날과 같아야 한다."""
+    openssl, fixed = deb("openssl", "3.0.11-1"), deb("openssl", "3.0.19-1")
+    osv.put("DSA-1", *((system, "openssl", "3.0.11-1") for system in ("Debian:12", "Debian:13")), upstream=["CVE-2024-1000"])
+    osv.put("DSA-2", ("Debian:12", "zlib", "1.2.13-1"), upstream=["CVE-2024-2000"])
+    install("h1", "Debian:12", openssl, deb("curl", "7.88-1"), deb("zlib", "1.2.13-1"))
+    install("h2", "Debian:13", openssl)
+    assert sync().records == 2
+    before = repo.vulnerability_detail("CVE-2024-1000")["matches"][0]["observed_installations"][0]
+
+    osv.unknown = {"Debian:12"}
+    install("h1", "Debian:12", openssl, deb("curl", "7.88-1"), deb("zlib", "1.3-1"), deb("nginx", "1.22-1"))
+    install("h2", "Debian:13", fixed)
+    result = sync()
+    assert (result.state, result.records) == ("partial", 2) and "Debian:12" in result.error
+    assert on_hosts(repo, "CVE-2024-1000") == {"h1": "confirmed", "h2": "no_observed_match"}
+    assert repo.vulnerability_detail("CVE-2024-1000")["matches"][0]["observed_installations"][0]["assessed_at"] == before["assessed_at"]
+    assert on_tab(repo, "h1") == {"openssl": ("confirmed", 1), "curl": ("no_observed_match", 0), "zlib": ("pending", 1), "nginx": ("not_assessed", 0)}
+
+    osv.unknown = set()
+    assert sync().records == 1
+    assert on_tab(repo, "h1") == {"openssl": ("confirmed", 1), **dict.fromkeys(("curl", "zlib", "nginx"), ("no_observed_match", 0))}
 
 
 def test_a_product_waits_while_one_of_its_advisories_cannot_be_read(repo, osv, install, sync):
