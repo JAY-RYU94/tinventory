@@ -25,13 +25,14 @@ class SqlProtectionMethods(SqlMethods, ProtectionRepository):
                     rows = read_page(c, table, columns, after)
                 if not rows:
                     break
-                result.count += self._renew(keys, table, columns, rows, result.unreadable)
-                after = rows[-1]
+                count, complete = self._renew(keys, table, columns, rows, result.unreadable)
+                result.count += count
+                after = rows[-1] if complete else after
         self._adopt_current_key(keys)  # 읽지 못한 값이 남아도 바꾼다. 이전 키로도 읽지 못한 값이라 이전 키를 두어도 되살아나지 않는다
         return result
 
     @retry_once_on(DeadlockError)
-    def _renew(self, keys: DataKeys, table: Table, columns: Sequence[Column], rows: Sequence[Row], unreadable: set[str]) -> int:
+    def _renew(self, keys: DataKeys, table: Table, columns: Sequence[Column], rows: Sequence[Row], unreadable: set[str]) -> tuple[int, bool]:
         def renewed(column: Column, value: str) -> str:
             try:
                 return keys.renewed(value)

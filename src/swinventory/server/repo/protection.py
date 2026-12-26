@@ -65,8 +65,9 @@ def settle(conn: Connection, *, convert: bool = True) -> bool:
     for table, columns in todo:
         after: Row | None = None
         while rows := read_page(conn, table, columns, after):
-            changed += write_page(conn, table, columns, rows, lambda _, value: _protected(keys, value))
-            after = rows[-1]
+            count, complete = write_page(conn, table, columns, rows, lambda _, value: _protected(keys, value))
+            changed += count
+            after = rows[-1] if complete else after
     if name_of(S.assets.c.asset_no) not in done:
         set_asset_keys(conn, keys, key_check)
     values = {"key_check": key_check, "columns": json.dumps(sorted(name_of(c) for _, columns in ENCRYPTED for c in columns))}
@@ -98,8 +99,9 @@ def read_page(conn: Connection, table: Table, columns: Sequence[Column], after: 
     return conn.execute(page).mappings().all()
 
 
-def write_page(conn: Connection, table: Table, columns: Sequence[Column], rows: Sequence[Row], change: Callable[[Column, str], str]) -> int:
-    """값을 바꿔 쓴다. 읽은 뒤 다른 트랜잭션이 바꾼 행은 건드리지 않는다. 바꾸려 한 값의 수를 돌려준다."""
+def write_page(conn: Connection, table: Table, columns: Sequence[Column], rows: Sequence[Row], change: Callable[[Column, str], str]) -> tuple[int, bool]:
+    """값을 바꿔 쓰고 (바꾸려 한 값의 수, 모든 행을 썼는가)를 돌려준다. 읽은 뒤 다른 트랜잭션이 바꾼 행은 건드리지 않는다.
+    그 트랜잭션이 한 열만 새로 썼을 수 있으므로, 쓰지 못한 행이 있으면 다음 묶음으로 넘어가지 말고 같은 묶음을 다시 읽는다."""
     named = list(dict.fromkeys((*table.primary_key.columns, *columns)))
     params, changed = [], 0
     for row in rows:
@@ -107,9 +109,10 @@ def write_page(conn: Connection, table: Table, columns: Sequence[Column], rows: 
         if differing := sum(new[c.name] != row[c.name] for c in columns):
             changed += differing
             params.append({f"old_{c.name}": row[c.name] for c in named} | {f"new_{name}": value for name, value in new.items()})
-    if params:
-        conn.execute(update(table).where(*map(_as_read, named)).values({c: bindparam(f"new_{c.name}", type_=Text) for c in columns}), params)
-    return changed
+    if not params:
+        return 0, True
+    written = conn.execute(update(table).where(*map(_as_read, named)).values({c: bindparam(f"new_{c.name}", type_=Text) for c in columns}), params)
+    return changed, written.rowcount == len(params)
 
 
 def _as_read(column: Column) -> ColumnElement[bool]:

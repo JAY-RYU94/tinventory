@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
 from swinventory.server.main import create_app_from_env
+from swinventory.server.repo import protection
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.base import ConflictError
 from swinventory.server.repo.crypto import DATA_PREFIX, DataKeys
@@ -24,6 +25,7 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.rotation import SecretRotation
 from swinventory.server.secrets import SecretBox, SecretError
 from tests.server.access import STATIC, bearer
+from tests.server.approvals import office, product
 from tests.server.conftest import DATA_BOX, DATA_KEY, hw, iface, k8s, make_snapshot, port
 from tests.server.guard import misused
 
@@ -176,6 +178,22 @@ def test_a_file_that_could_not_be_rewritten_is_told_and_the_server_starts(tmp_pa
     opened.close()
 
 
+def test_a_row_changed_while_the_upgrade_encrypts_it_is_encrypted_too(empty_engines, start, monkeypatch):
+    """PostgreSQL 에서 아직 끄지 않은 옛 서버가 묶음을 읽은 뒤에 한 열을 고친 경우."""
+    engine, _ = empty_engines
+    start().create_assets([_asset("A-1", ip="10.0.0.1", note="옛 메모")], AT)
+    read = protection.read_page
+
+    def changed_since(conn, table, *rest):
+        rows = read(conn, table, *rest)
+        conn.execute(text("UPDATE assets SET note = '새 메모' WHERE note = '옛 메모'"))
+        return rows
+
+    monkeypatch.setattr(protection, "read_page", changed_since)
+    assert [(a["ip"], a["note"]) for a in start(DATA_BOX).list_assets()] == [("10.0.0.1", "새 메모")]
+    assert all(v.startswith(DATA_PREFIX) for values in _stored(engine).values() for v in values)
+
+
 def test_a_text_that_only_looks_encrypted_does_not_stop_the_upgrade(empty_engines, start):
     engine, _ = empty_engines
     start().create_assets([_asset("A-1", note=DATA_PREFIX + "gAAAAA")], AT)
@@ -286,6 +304,30 @@ def test_a_rotation_cut_off_keeps_what_it_moved(empty_engines, start, monkeypatc
     with pytest.raises(SecretError):
         start(SecretBox(NEW_KEY))       # 끝나지 않았으므로 쓰던 키를 아직 지울 수 없다
     assert rotation.run().reencrypted == 0 and _read(start(SecretBox(NEW_KEY))) == before
+
+
+@pytest.mark.usefixtures("quick_passwords")
+@pytest.mark.parametrize("table, action", [("software_requests", "reject"), ("software_approvals", "revoke_approval")])
+def test_a_row_changed_while_it_is_being_moved_is_moved_too(start, clock, monkeypatch, table, action):
+    """묶음을 읽은 뒤 누가 신청을 처리하면 그 행은 읽은 것과 달라 건너뛴다. 처리는 한 열만 새로 쓰므로, 그대로 두면 나머지 열이 이전 키로
+    남고 이전 키를 지운 뒤에는 그 신청과 목록이 열리지 않는다."""
+    site, desk = office(start(DATA_BOX), clock), product("CorpDesk")
+    request = (site.requested("kim", "app1", desk) if action == "reject" else site.approved("kim", "app1", desk, days=30))["id"]
+    changing = site.repo = start(SecretBox(NEW_KEY, previous=(DATA_KEY,)))
+    site.restart()
+    move, acted = changing._renew, []
+
+    def interrupted(keys, moving, *rest):
+        if moving.name == table and not acted:
+            acted.append(site.act("alice", request, action, reason="그 사이에 적은 사유").status_code)
+        return move(keys, moving, *rest)
+
+    monkeypatch.setattr(changing, "_renew", interrupted)
+    assert changing.reencrypt().unreadable == set() and acted == [200]
+    site.repo = start(SecretBox(NEW_KEY))
+    site.restart()
+    seen = site.request(request)
+    assert seen["purpose"] == "업무에 필요한 앱입니다." and seen["history"][-1]["reason"] == "그 사이에 적은 사유"
 
 
 def test_a_value_no_key_can_read_does_not_stop_the_rotation(empty_engines, start):
