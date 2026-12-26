@@ -136,7 +136,7 @@ class DailySync(Planned):
 
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], sync: FeedSyncJob):
         self._repo, self._clock, self.job, self.plans = repo, clock, sync, PlanStore(repo, clock)
-        self._corrected: str | None = ""  # 틀렸다고 보고 마지막으로 고친 때. 아직 없으면 빈 글자다
+        self._corrected_at: datetime | None = None  # 틀린 때를 마지막으로 고친 시각
 
     # ---- 때를 보고 시작하기
 
@@ -145,8 +145,9 @@ class DailySync(Planned):
         if run is None:  # 처음 떴다. 첫 실행은 다음에 오는 때다
             self._update(lambda found: found or Run(next_run_at=plan.next_daily(now)))
         elif run.is_adrift(plan, now):
-            if run.next_run_at != self._corrected:  # 시계가 며칠 다른 서버가 함께 떠 있으면 서로 고치며 쉬지 않고 돌게 된다. 같은 때는 한 번만 고친다
-                self._corrected = run.next_run_at
+            # 시계가 며칠 다른 서버가 함께 떠 있으면 고칠 때마다 그 서버가 바로 돈다. 쉬지 않고 돌지 않게 하루에 한 번만 고친다
+            if self._corrected_at is None or abs(now - self._corrected_at) >= timedelta(days=1):
+                self._corrected_at = now
                 self._update(lambda found: run.restarted(plan, now) if found == run else None)
         elif run.begun(plan, now) and now >= _resumable(run, last, now) and (begin := self._reserve(runner, now)):
             begin()

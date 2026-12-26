@@ -19,7 +19,7 @@ from swinventory.server.jobs import JobResult, JobRunner
 from swinventory.server.main import create_app_from_env, schedules
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.scheduler import Schedule
-from tests.server.conftest import DATA_BOX, DATA_KEY, TEST_DB_URL, Clock
+from tests.server.conftest import DATA_BOX, DATA_KEY, TEST_DB_URL, Clock, put_setting
 from tests.server.access import bearer, create_user, session
 
 ALL = ["cisa_kev", "nvd", "osv", "nvd_cpe"]
@@ -392,9 +392,22 @@ def test_a_clock_that_was_ahead_does_not_stop_the_schedule(server, world, clock,
     assert (one.view()["state"], one.view()["next_run_at"]) == ("ok", "2026-11-07T18:00:00.000000Z")
 
 
-@pytest.mark.parametrize("behind, most", [(timedelta(minutes=1), 1), (timedelta(days=3), 3)])
-def test_servers_whose_clocks_disagree_do_not_keep_restarting_each_other(repo, world, clock, behind, most):
+def test_a_wrong_time_that_comes_back_is_corrected_again(server, clock, repo):
+    """한 번 고친 때라고 그냥 두면, 같은 때가 다시 남았을 때 서버를 다시 띄울 때까지 멈춘다."""
+    one = server()
+    one.tick()
+    for _ in range(2):
+        put_setting(repo, DailySync.KEY, json.dumps({**json.loads(repo.get_setting(DailySync.KEY)), "next_run_at": "2099-01-01T18:00:00.000000Z"}))
+        for _ in range(25):
+            one.tick(), clock.advance(hours=1)
+        assert one.view()["state"] == "ok" and one.view()["next_run_at"] < "2026-11-08"
+
+
+@pytest.mark.parametrize("behind, failing, most", [
+    (timedelta(minutes=1), (), 1), (timedelta(minutes=1), ("nvd",), 4), (timedelta(days=3), (), 3), (timedelta(days=3), ("nvd",), 12)])
+def test_servers_whose_clocks_disagree_do_not_keep_restarting_each_other(repo, world, clock, behind, failing, most):
     """느린 서버가 다른 서버의 다음 때를 틀렸다고 고칠 때마다 새로 돌면, 받는 곳에 쉬지 않고 묻게 된다."""
+    world.failing = failing
     slow = Clock(clock() - behind)
     servers = [(DailySync(repo, at, Sync(repo, at, world)), JobRunner(repo, at, spawn=lambda work: work()), at) for at in (clock, slow)]
     for _ in range(24 * 60):
