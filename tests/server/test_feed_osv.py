@@ -573,6 +573,7 @@ def test_a_release_without_ubuntu_pro_is_not_judged_from_half_an_answer(repo, os
     ("Debian:11", "2026-08-31T12:00:00+00:00", "no_observed_match"),
     ("Debian:11", "2026-09-01T12:00:00+00:00", "not_assessed"),
     ("Debian:12", "2026-09-01T12:00:00+00:00", "no_observed_match"),
+    ("Debian:7", "2026-09-01T12:00:00+00:00", "not_assessed"),
     ("Ubuntu:23.10", "2024-07-31T12:00:00+00:00", "no_observed_match"),
     ("Ubuntu:23.10", "2024-08-01T12:00:00+00:00", "not_assessed"),
 ])

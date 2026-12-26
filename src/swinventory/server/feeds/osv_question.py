@@ -18,8 +18,8 @@ _SIGNED_KERNEL = re.compile(r"linux-signed(?P<flavour>-.+?)??(?:-(?:amd64|arm64|
 _BACKPORT = re.compile(r"(?P<version>.+)~bpo(?P<release>[0-9]+)\+.*")
 
 # 장기 지원까지 끝나는 날. 우분투의 장기 지원판은 Pro 의 공지가 뒤를 잇고, 중간판은 나온 달부터 아홉 달이다.
-_ENDS = {"Debian:8": "2020-06-30", "Debian:9": "2022-06-30", "Debian:10": "2024-06-30", "Debian:11": "2026-08-31", "Debian:12": "2028-06-30",
-         "Debian:13": "2030-06-30"}
+_ENDS = {"Debian:6": "2016-02-29", "Debian:7": "2018-05-31", "Debian:8": "2020-06-30", "Debian:9": "2022-06-30", "Debian:10": "2024-06-30",
+         "Debian:11": "2026-08-31", "Debian:12": "2028-06-30", "Debian:13": "2030-06-30"}
 _UBUNTU_INTERIM = re.compile(r"Ubuntu:([0-9]{2})\.([0-9]{2})")
 _INTERIM_MONTHS = 9
 

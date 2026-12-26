@@ -24,6 +24,7 @@ SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트�
     "Debian:13": OsInfo("debian", "Debian GNU/Linux 13 (trixie)", "13"),
     "Debian:12": OsInfo("debian", "Debian GNU/Linux 12 (bookworm)", "12"),
     "Debian:11": OsInfo("debian", "Debian GNU/Linux 11 (bullseye)", "11"),
+    "Debian:7": OsInfo("debian", "Debian GNU/Linux 7 (wheezy)", "7"),
     "Ubuntu:22.04:LTS": OsInfo("debian", "Ubuntu 22.04.5 LTS", "22.04"),
     "Ubuntu:20.04:LTS": OsInfo("debian", "Ubuntu 20.04.6 LTS", "20.04"),
     "Ubuntu:23.10": OsInfo("debian", "Ubuntu 23.10", "23.10"),
