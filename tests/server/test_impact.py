@@ -665,6 +665,24 @@ def test_a_requester_cannot_tell_which_products_and_versions_others_have(client,
     assert (found(asker, host="mine", q="curl"), found(asker, host="mine", q="OpenSSL"), found(READ, q="curl")) == (0, 1, 1)
 
 
+def test_a_requester_still_sees_the_notice_after_someone_rewrites_the_text(client, admin, asker, known, answers):
+    """사람이 고친 문구는 다른 서버의 이야기일 수 있어 담당자에게 주지 않는다. 그 자리를 비우지 않고 걸린 공지를 그대로 보인다."""
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+
+    def match(headers):
+        [found] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=headers).json()["matches"]
+        return found
+
+    before = match(asker)
+    response = client.put("/v1/vulnerabilities/matches", headers=admin, json={
+        "cve_id": "CVE-2026-1000", "source": "dpkg", "name": "openssl", "arch": "amd64", "status": "affected_confirmed", "affected_versions": ["3"],
+        "evidence": "other 서버의 담당자와 확인했습니다.", "expected_revision": before["revision"]})
+    assert response.status_code == 200, response.text
+    assert match(READ)["evidence"] == "other 서버의 담당자와 확인했습니다."
+    assert "DSA-1" in before["evidence"] and match(asker) == before
+
+
 def test_a_server_is_judged_the_same_whoever_looks(client, asker, install, known, answers):
     """아직 묻지 않은 새 버전에는 다른 서버의 버전에 걸린 것이 '재판정 대기'로 붙는다. 담당자에게만 빼면 할 일이 없는 서버로 보인다."""
     install("other", "Debian:12", dpkg("openssl", "2"))
