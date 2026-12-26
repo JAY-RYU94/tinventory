@@ -275,6 +275,7 @@ def test_a_program_name_cannot_stall_the_server(repo, place, judge):
     ("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*", "confirmed"), ("cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*", "confirmed"),
     ("cpe:2.3:o:linux:linux_kernel:-:*:*:*:*:*:*:*", None), ("cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*", None),
     ("cpe:2.3:o:microsoft:windows_11_23h2:-:*:*:*:*:*:*:*", "confirmed"), ("cpe:2.3:o:microsoft:windows_server_2022:-:*:*:*:*:*:*:*", "no_observed_match"),
+    ("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:x86:*", "needs_review"),  # 어느 CPU 의 Windows 인지는 수집하지 않는다
     ("cpe:2.3:h:example:board:-:*:*:*:*:*:*:*", "needs_review"),
 ])
 def test_the_environment_of_a_program_is_checked(repo, place, judge, environment, status):

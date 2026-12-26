@@ -266,7 +266,7 @@ def _windows(match: Mapping[str, Any], parts: Sequence[str], system: System | No
         return False
     unbounded = not any(match.get(key) is not None for key in _BOUNDS)
     if parts[4] == "windows":
-        return True if parts[5] in _ANY and unbounded else None
+        return True if parts[5] in _ANY and parts[11] in _ANY and unbounded else None
     if system is None:
         return None
     if parts[4] not in system.names or parts[11] not in (*_ANY, architecture):
