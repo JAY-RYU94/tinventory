@@ -234,6 +234,7 @@ def test_windows_registry_does_not_confirm_ambiguous_product_or_other_or_branch(
     assert judge([{"nodes": [{"cpeMatch": [cpe(APP), cpe(OS, False)]}]}]) == 1 and rows(repo)[0]["impact_status"] == "needs_review"
     assert judge([{"nodes": [{"cpeMatch": [cpe(APP.replace(":windows:", ":linux:"))]}]}]) == 0
     assert judge([{"nodes": [{"negate": True, "cpeMatch": [cpe(APP)]}]}]) == 0
+    assert judge([{"nodes": [{"cpeMatch": [cpe(APP, False)]}]}]) == 0, "취약한 것이 아니라 함께 있는 제품으로 적힌 것이다"
 
 
 def test_windows_build_comparison_is_independent_of_application_versions(repo, place, judge):
@@ -280,6 +281,10 @@ def test_windows_build_comparison_is_independent_of_application_versions(repo, p
     ("Example CorpDesk", "1.2-beta", "x64", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:*:*", {"versionEndExcluding": "1.3"}, "needs_review"),
     ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corp_desk:*:*:*:*:*:*:*:*", {}, None),
     ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:x86:*", {}, None),
+    ("Example CorpDesk", "1.2", "", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:x86:*", {}, "needs_review"),  # 설치한 것의 구조를 모른다
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:wordpress:*:*", {}, "needs_review"),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:1.*:*:*:*:*:*:*:*", {}, "needs_review"),
+    ("Example Viewer", "1.2", "x64", "cpe:2.3:a:example:example_viewer:*:*:*:*:*:*:*:*", {}, "confirmed"),  # 제품 이름에 제조사까지 적은 것
     ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:*:corpdesk:*:*:*:*:*:*:*:*", {}, None),
 ])
 def test_programs_are_matched_by_name_version_and_architecture(repo, place, judge, name, version, arch, criterion, bounds, status):
@@ -301,6 +306,7 @@ def test_a_program_name_cannot_stall_the_server(repo, place, judge):
     ("cpe:2.3:o:linux:linux_kernel:-:*:*:*:*:*:*:*", None), ("cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*", None),
     ("cpe:2.3:o:microsoft:windows_11_23h2:-:*:*:*:*:*:*:*", "confirmed"), ("cpe:2.3:o:microsoft:windows_server_2022:-:*:*:*:*:*:*:*", "no_observed_match"),
     ("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:x86:*", "needs_review"),  # 어느 CPU 의 Windows 인지는 수집하지 않는다
+    ("cpe:2.3:o:microsoft:windows_11_23h2:-:*:*:*:*:*:arm64:*", "needs_review"),
     ("cpe:2.3:h:example:board:-:*:*:*:*:*:*:*", "needs_review"),
 ])
 def test_the_environment_of_a_program_is_checked(repo, place, judge, environment, status):
@@ -319,13 +325,13 @@ def test_a_program_that_runs_on_two_systems_is_judged_on_each(repo, place, judge
 
 def test_a_program_unknown_to_nvd_is_not_safe(repo, place, judge):
     """NVD 에 없는 이름은 걸린 것이 없는 것이 아니라 찾지 못한 것이다. NVD 를 끝까지 받기 전에는 없는지도 알 수 없다."""
-    place(WINDOWS, registry("Example CorpDesk", "9"), registry("사내 업무 도구", "1"), running="10.0.22631.1")
+    place(WINDOWS, registry("Example CorpDesk", "9"), registry("CorpDesk", "9"), registry("사내 업무 도구", "1"), running="10.0.22631.1")
     config = [{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2")]}]}]
     shown = lambda: {row["name"]: (row["impact_status"], row["unassessed_reason"]) for row in repo.host_software_summary("one", "2026-11-05T00:00:00.000000Z")}  # noqa: E731
     judge(config, nvd="partial")
     assert set(shown().values()) == {("pending", None)}
     judge(config)
-    assert shown() == {"Example CorpDesk": ("no_observed_match", None), "사내 업무 도구": ("not_assessed", "unmatched")}
+    assert shown() == {"Example CorpDesk": ("no_observed_match", None), "CorpDesk": ("not_assessed", "unmatched"), "사내 업무 도구": ("not_assessed", "unmatched")}
 
 
 def test_a_program_without_a_version_is_not_judged(repo, place, judge):
