@@ -131,6 +131,24 @@ def test_a_renewal_approved_together_with_a_first_request_explains_both(office, 
     assert abs(starts["CorpDesk"] - until) < timedelta(seconds=1) and starts["CorpDraw"] < until - timedelta(days=10)
 
 
+def test_renewals_approved_together_are_extended_past_the_last_end(office, make_page):
+    """함께 고른 것은 기한 하나를 쓴다. 먼저 끝나는 것부터 세면 나중에 끝나는 것에는 지금보다 이른 기한이 되어 모두 거절된다."""
+    until, draw = ends(office, "CorpDesk"), product("CorpDraw", "3.0")
+    office.install("app1", dpkg("CorpDesk", "1.0"), dpkg("CorpNotes", "2.0"), dpkg("CorpDraw", "3.0"))
+    office.classify("CorpDraw")
+    office.approved("kim", "app1", draw, days=5)
+    batch = office.submit("kim", "app1", draw, DESK).json()
+    for item in batch["items"]:
+        office.assign(item["id"])
+    page = open_page(office, make_page, "alice", f"#/sw-requests/batches/{batch['id']}")
+    page.get_by_role("button", name="현재 처리할 수 있는 요청 모두 선택").click()
+    page.get_by_role("button", name="선택한 요청 승인").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text(f"지금 승인은 늦어도 {until:%Y-%m-%d %H:%M}에 끝나고")
+    dialog.get_by_role("button", name="끝난 뒤 30일").click()
+    expect(dialog.get_by_label("승인 유효 기한", exact=True)).to_have_value(f"{until + timedelta(days=30):%Y-%m-%dT%H:%M}")
+
+
 def test_the_first_approval_still_counts_from_now(office, make_page):
     request = office.requested("kim", "app2", DESK)
     office.assign(request["id"])
