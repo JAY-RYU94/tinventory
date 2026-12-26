@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 import pytest
@@ -652,15 +653,35 @@ def test_a_requester_is_not_given_the_totals_of_the_feeds(client, repo, asker, k
             assert (feed["source"], feed["state"], feed["last_success_at"], feed["records"], feed["last_error"]) == ("osv", "partial", AT, *expected)
 
 
+@contextmanager
+def watched(repo):
+    """그동안 실행한 SQL."""
+    statements = []
+    listen = lambda *event_args: statements.append(event_args[2])  # noqa: E731
+    event.listen(repo._engine, "before_cursor_execute", listen)
+    try:
+        yield statements
+    finally:
+        event.remove(repo._engine, "before_cursor_execute", listen)
+
+
+def test_the_overview_scans_the_installations_once(repo, install, known, answers):
+    """설치는 서버 수천 대면 수백만 행이다. 숫자마다 다시 훑으면 첫 화면이 그만큼 늦게 열린다."""
+    install("h1", "Debian:12", dpkg("openssl", "1"), dpkg("curl", "1"))
+    install("h2", "Debian:12", dpkg("openssl", "2"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "1"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    for seen in (repo, repo.visible_to({"h1", "h2"})):
+        with watched(repo) as statements:
+            found = seen.vulnerability_overview()
+        assert (found["confirmed_cve_count"], found["pending_host_count"], found["unassessed_software_count"]) == (1, 1, 1)
+        assert sum("installed_packages" in statement for statement in statements) == 1
+
+
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):
     def queries(path, headers=READ):
-        statements = []
-        count = lambda *event_args: statements.append(event_args[2])  # noqa: E731
-        event.listen(repo._engine, "before_cursor_execute", count)
-        try:
+        with watched(repo) as statements:
             response = client.get(path, headers=headers)
-        finally:
-            event.remove(repo._engine, "before_cursor_execute", count)
         assert response.status_code == 200, response.text
         return len(statements)
 

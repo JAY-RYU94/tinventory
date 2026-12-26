@@ -177,11 +177,6 @@ class Impacts:
             yield stmt
 
     @cached_property
-    def _variants(self) -> set[_Variant]:
-        """범위 안에 설치된 서로 다른 제품 버전."""
-        return {_variant(*row) for stmt in self._installed(*_KEY) for row in self._conn.execute(stmt.distinct())}
-
-    @cached_property
     def _hosts(self) -> list[Row]:
         """이름 순서의 서버. 여기서의 자리가 서버 집합의 비트 번호다."""
         h, k = S.hosts, S.host_kernel_state
@@ -191,7 +186,7 @@ class Impacts:
 
     def names(self) -> set[_Name]:
         """범위 안에 설치된 제품의 이름."""
-        return {variant[:2] for variant in self._variants}
+        return {variant[:2] for variant in self._placements}
 
     def versions(self, products: Collection[_Product]) -> dict[_Product, list[dict[str, Any]]]:
         """제품마다 설치된 버전과 그 서버 수. 새 버전부터다."""
@@ -206,7 +201,8 @@ class Impacts:
     def _servers(self, names: Iterable[_Name] | None = None) -> dict[_Variant, int]:
         """제품 버전마다 설치된 서버의 집합. 집합을 정수의 비트로 나타내 서버 수천 대의 합집합을 취약점 수만 건마다 구해도 빠르다."""
         hosts = self._hosts
-        number = table_of(self._conn, "numbers", {"host_id": String, "number": String}, ((row.host_id, str(bit)) for bit, row in enumerate(hosts)))
+        bits = {str(bit): 1 << bit for bit in range(len(hosts))}
+        number = table_of(self._conn, "numbers", {"host_id": String, "number": String}, ((row.host_id, bit) for row, bit in zip(hosts, bits)))
 
         @cache
         def places(source: str) -> Mapping[str, int]:
@@ -222,7 +218,7 @@ class Impacts:
             key = [found.c[column] for column in _BUILT]
             grouped = select(*key, func.aggregate_strings(number.c.number, ",")).join_from(found, number, number.c.host_id == found.c.host_id).group_by(*key)
             for source, name, arch, version, source_name, source_version, numbers in self._conn.execute(grouped):
-                installed = sum(1 << int(bit) for bit in numbers.split(","))
+                installed = reduce(or_, map(bits.__getitem__, numbers.split(",")))
                 for place, members in places(source).items():
                     if here := installed & members:
                         servers[source, name, arch, version, place, origin(source, arch, source_name, source_version)] |= here
@@ -308,17 +304,6 @@ class Impacts:
 
     # ---- 취약점 단위
 
-    @cached_property
-    def _decided(self) -> tuple[dict[str, int], set[_Variant]]:
-        """사람이 판정한 취약점마다 가장 앞선 판정과, 그중 재판정을 기다리는 제품 버전."""
-        ranks: dict[str, int] = {}
-        waiting = set()
-        for cve_id, variant, rank, _ in self._judged(None, self._variants, self._known):
-            ranks[cve_id] = min(rank, ranks.get(cve_id, rank))
-            if rank == PENDING:
-                waiting.add(variant)
-        return ranks, waiting
-
     def _placed(self, cve_ids: Collection[str]) -> Iterator[tuple[str, _Variant, int, int]]:
         """취약점과 거기 연결된 제품 버전마다 판정과, 그 버전이 설치된 서버의 집합."""
         names = self._linked_names(cve_ids)
@@ -356,6 +341,7 @@ class Impacts:
 
     @cached_property
     def _placements(self) -> dict[_Variant, int]:
+        """범위 안에 설치된 제품 버전마다 그 서버의 집합. 설치를 모두 훑는 일이라 한 번만 하고 함께 쓴다."""
         return self._servers()
 
     def installation_count(self, cve_ids: Collection[str], ranks: Collection[int]) -> int:
@@ -462,9 +448,9 @@ class Impacts:
 
     def waiting_host_count(self) -> int:
         """재판정을 기다리는 제품 버전이 하나라도 설치된 서버 수."""
-        waiting = self._decided[1] | {variant for variant in self._variants if self._waits(variant)}
-        servers = self._servers({variant[:2] for variant in waiting}) if waiting else {}
-        return reduce(or_, (servers.get(variant, 0) for variant in waiting), 0).bit_count()
+        judged = (variant for _, variant, rank, _ in self._judged(None, self._placements, self._known) if rank == PENDING)
+        waiting = {*judged, *(variant for variant in self._placements if self._waits(variant))}
+        return reduce(or_, (self._placements[variant] for variant in waiting), 0).bit_count()
 
     def unassessed_systems(self) -> list[dict[str, Any]]:
         """OS 패키지를 판정하지 못하는 서버를 OS 별로 센다. 우리가 지원하지 않거나 제조사의 지원이 끝난 배포판과, 조회를 끄거나 거절당했거나 아직 조회하지
@@ -483,14 +469,14 @@ class Impacts:
             answer, judged = self._known.of(variant), self._by_person.get(variant[:3], set()) - {None}
             return answer.finding_set is None and answer.otherwise != NO_MATCH and not judged and not self._waits(variant)
 
-        counts = Counter(source for source, *_ in {variant[:4] for variant in self._variants if is_unassessed(variant)})
+        counts = Counter(source for source, *_ in {variant[:4] for variant in self._placements if is_unassessed(variant)})
         return [{"source": source, "software_count": number} for source, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
     # ---- 제품과 승인 신청 단위
 
     def unjudged(self) -> list[dict[str, Any]]:
         """범위 안에서 재판정을 기다리거나 평가하지 못한 제품 버전을 판정과 까닭, 출처마다 센다. 많은 것부터다."""
-        impacts = self._product_impacts(self._variants)
+        impacts = self._product_impacts(self._placements)
         found = {(impact.status, impact.unassessed, *variant[:4]) for variant, impact in impacts.items() if impact.rank in (PENDING, NOT_ASSESSED)}
         counts = Counter((status, reason, source) for status, reason, source, *_ in found)
         return [{"impact_status": status, "unassessed_reason": reason, "source": source, "software_count": number}
