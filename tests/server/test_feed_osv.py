@@ -840,6 +840,15 @@ def test_libraries_are_judged_the_same_on_every_system(repo, osv, install, sync)
     assert on_hosts(repo, "CVE-2024-1000") == {"known": "confirmed", "unknown": "confirmed"}
 
 
+def test_a_prebuilt_gem_is_asked_by_its_version_alone(repo, osv, install, sync):
+    """Gemfile.lock 은 미리 빌드한 젬의 버전 뒤에 플랫폼을 붙인다. 공지에는 버전만 있어, 그대로 물으면 걸리는 것이 없다."""
+    install("one", "Debian:12", PackageRecord("rubygems", "nokogiri", "1.16.4-x86_64-linux"), PackageRecord("rubygems", "rails", "8.0.0.beta1"))
+    osv.put("GHSA-1", ("RubyGems", "nokogiri", "1.16.4"), aliases=["CVE-2024-34459"])
+    sync()
+    assert osv.queried == {("RubyGems", "nokogiri", "1.16.4"), ("RubyGems", "rails", "8.0.0.beta1")}
+    assert judged(repo, "nokogiri") == {"CVE-2024-34459": (["1.16.4-x86_64-linux"], [])}
+
+
 def test_a_version_that_was_not_asked_about_waits_for_the_next_run(repo, osv, install, sync):
     """취약한 버전을 다른 취약한 버전으로 올린 직후다. 묻지 않은 것을 '일치 없음'으로 보이면 안 된다."""
     osv.put("GHSA-1", ("npm", "left-pad", "1.0.1"), ("npm", "left-pad", "1.0.2"), aliases=["CVE-2024-1000"])

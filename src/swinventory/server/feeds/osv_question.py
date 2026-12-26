@@ -57,6 +57,8 @@ def lacks_source(product: Product, packages: Collection[Package]) -> bool:
 def question(product: Product, packages: Collection[Package], today: str) -> Question:
     """OSV 에 물을 이름과 버전. 배포판마다 공지에 적는 이름이 다르다."""
     release, source, name, version, _ = product
+    if source == "rubygems":  # 미리 빌드한 젬은 플랫폼까지 적혀 있다(1.16.4-x86_64-linux). 공지에는 버전만 있다
+        version = version.partition("-")[0]
     if not version:  # 버전 없이 물으면 OSV 는 그 패키지의 공지를 모두 돌려준다
         return Question()
     itself = frozenset({(release, name, version)})
