@@ -153,6 +153,16 @@ def test_an_address_without_a_source_asks_which_product_is_meant(software, make_
     assert page.problems == []
 
 
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_an_open_server_row_is_readable(software, make_page, scheme):
+    """펼친 행은 바탕이 짙다. 흐린 글자의 색을 함께 바꾸지 않으면 담당자 앞의 '정'·'부'가 대비 4.42 로 흐려진다."""
+    page = make_page(token=RD, scheme=scheme)
+    open_route(page, software, "#/software/lib-07?below=1.2.0")
+    expand_groups(page)
+    expect(page.locator("details.server-group[open] .asset-owner-label").first).to_have_text("정")
+    assert_usable(page)
+
+
 def test_a_name_from_one_source_opens_without_asking(software, make_page):
     page = make_page(token=RD)
     open_route(page, software, "#/software/lib-07?below=1.2.0")

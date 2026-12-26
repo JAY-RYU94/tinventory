@@ -221,7 +221,6 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .server-groups .with-owners { grid-template-columns: minmax(0, 1fr) minmax(9em, 12em) 100px; }
 .server-groups .with-preview.with-owners { grid-template-columns: minmax(0, 1fr) minmax(9em, 12em) minmax(0, .65fr) 100px; }
 .server-group > summary { position: relative; margin: 0; color: var(--text); cursor: pointer; list-style: none; }
-.server-group > summary > .grid-value { height: auto; min-height: var(--grid-row-height); }
 .group-compact-preview { display: none; }
 .server-group > summary::-webkit-details-marker { display: none; }
 .server-group > summary:focus-visible { outline-offset: -2px; z-index: 2; }
@@ -231,7 +230,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 }
 .server-group[open] > summary::before { transform: rotate(45deg); border-color: var(--accent); }
 .server-group > summary:hover { background: var(--hover); }
-.server-group[open] > summary { background: var(--selected); box-shadow: inset 2px 0 var(--accent); }
+.server-group[open] > summary { --muted: var(--sidebar-muted); background: var(--selected); box-shadow: inset 2px 0 var(--accent); } /* 펼친 표의 행과 같은 까닭 */
 .server-group[open] > summary :is(.row-preview, .server-count, .muted) { color: var(--sidebar-text); }
 .server-group[open] .server-name .icon { color: var(--accent); }
 .server-group:last-child:not([open]) > summary > .grid-cell { border-bottom: 0; }
