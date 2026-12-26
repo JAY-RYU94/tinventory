@@ -47,6 +47,14 @@ class Clock:
         self.now += timedelta(**kw)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _own_home(tmp_path_factory):
+    """키 파일의 기본 자리는 홈이다. 시험이 개발자의 키를 읽거나 그 자리에 새 키를 만들지 않게 한다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+        yield
+
+
 @pytest.fixture
 def clock():
     return Clock()
