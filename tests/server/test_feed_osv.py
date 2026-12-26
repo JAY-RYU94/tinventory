@@ -527,9 +527,7 @@ def test_a_binary_from_several_ubuntu_sources_is_confirmed_only_when_all_are_aff
 
 
 def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, install, sync):
-    """데비안 공지는 소스 이름으로만, Rocky 공지는 둘을 섞어 적는다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다.
-
-    AlmaLinux 공지에는 바이너리 이름이 있어 그것으로 충분하다."""
+    """데비안 공지는 소스 이름으로만, Rocky 와 AlmaLinux 공지는 둘을 섞어 적는다. 바이너리 이름으로 물어 나온 것은 믿되, 나오지 않은 것은 없는 것이 아니다."""
     install("h1", "Debian:12", PackageRecord("dpkg", "libssl3", "3.0.11-1", "amd64"), PackageRecord("dpkg", "curl", "7.88-1", "amd64"))
     install("h2", "Rocky Linux:9", PackageRecord("rpm", "openssl-libs", "1:3.0.7-24.el9", "x86_64"), PackageRecord("rpm", "curl", "7.76-1.el9", "x86_64"))
     osv.put("DSA-1", ("Debian:12", "curl", "7.88-1"), upstream=["CVE-2024-1000"])
@@ -539,7 +537,7 @@ def test_without_the_source_name_no_match_is_not_taken_as_safe(repo, osv, instal
     assert on_tab(repo, "h2") == {"openssl-libs": ("not_assessed", 0), "curl": ("confirmed", 1)}
     install("h3", "AlmaLinux:8", PackageRecord("rpm", "openssl-libs", "1:1.1.1k-9.el8", "x86_64"))
     sync()
-    assert on_tab(repo, "h3") == {"openssl-libs": ("no_observed_match", 0)}
+    assert on_tab(repo, "h3") == {"openssl-libs": ("not_assessed", 0)}
 
 
 # ---- 우분투 Pro. 표준 지원이 끝난 뒤의 취약점과, 유료 지원으로만 고친 것은 다른 생태계에 적혀 있다

@@ -63,9 +63,7 @@ def question(product: Product, packages: Collection[Package], today: str) -> Que
     if source in LIBRARY_ECOSYSTEMS:
         return Question(itself)
     sources = frozenset(_published(release, package, version) for package in packages)
-    if release.startswith("AlmaLinux:"):  # 바이너리 이름을 적는다. 소스와 같은 이름의 패키지 하나만 적은 공지가 섞여 있다
-        return Question(sources | itself)
-    if release.startswith("Rocky Linux:"):  # 소스 이름을 적은 공지와 바이너리 이름을 적은 공지가 섞여 있다
+    if release.startswith(("Rocky Linux:", "AlmaLinux:")):  # 소스 이름만 적은 공지와 바이너리 이름을 적은 공지가 섞여 있다
         return Question(sources | itself, complete=bool(sources))
     return Question(sources, every=True, complete=all(_supported(query[0], today) for query in sources)) if sources else Question(itself, complete=False)
 
