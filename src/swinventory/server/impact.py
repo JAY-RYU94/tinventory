@@ -10,11 +10,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-# 한 서버나 제품에 판정이 여럿 걸리면 앞의 것이 이긴다.
-Impact = Literal["confirmed", "needs_review", "pending", "no_observed_match", "not_affected", "not_assessed"]
+# 한 서버나 제품에 판정이 여럿 걸리면 앞의 것이 이긴다. 판정하지 못한 것은 일치가 없거나 영향이 없다는 판정에 가려지지 않는다.
+Impact = Literal["confirmed", "needs_review", "pending", "not_assessed", "no_observed_match", "not_affected"]
 IMPACTS: tuple[str, ...] = get_args(Impact)
-CONFIRMED, NEEDS_REVIEW, PENDING, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED = range(len(IMPACTS))
-AFFECTED = IMPACTS[:NO_MATCH]  # 사람이 할 일이 남은 판정
+CONFIRMED, NEEDS_REVIEW, PENDING, NOT_ASSESSED, NO_MATCH, NOT_AFFECTED = range(len(IMPACTS))
+AFFECTED = IMPACTS[:NOT_ASSESSED]  # 사람이 할 일이 남은 판정
 WITHOUT_FINDING = (NO_MATCH, NOT_ASSESSED)  # 걸린 것도 사람이 판정한 것도 아니다. 같은 제품의 다른 버전에 걸린 취약점이라 연결됐을 뿐이다
 
 # not_assessed 인 까닭. 지원하지 않는 배포판이나 출처, 끈 조회, 끝까지 돈 적이 없는 동기화, 마지막 동기화 뒤에 설치된 버전, 답을 얻지 못한 조회.

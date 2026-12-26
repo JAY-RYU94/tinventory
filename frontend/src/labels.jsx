@@ -39,10 +39,10 @@ export const APPROVAL_STATUS = {
   active: ["승인됨", "ok"], not_active: ["미승인", "warn"], not_required: ["대상 제외", ""], classification_required: ["분류 확인 필요", "warn"],
 };
 const APPROVAL_PERIOD = { active: ["유효", "ok"], scheduled: ["시작 전(갱신)", "neutral"], expired: ["만료", ""], revoked: ["취소됨", ""] };
-// 급한 순서다. 한 서버나 제품에 여럿이 걸리면 앞의 것으로 본다.
+// 급한 순서다. 한 서버나 제품에 여럿이 걸리면 앞의 것으로 본다(server/impact.py:IMPACTS 와 같다).
 export const IMPACT_STATUS = {
   confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"], pending: ["재판정 대기", "warn"],
-  no_observed_match: ["확정 일치 없음", "neutral"], not_affected: ["영향 없음 판정", "ok"], not_assessed: ["미평가", ""],
+  not_assessed: ["미평가", ""], no_observed_match: ["확정 일치 없음", "neutral"], not_affected: ["영향 없음 판정", "ok"],
 };
 const JUDGED_BY = { osv: ["OSV 자동 매핑", "neutral"], nvd_cpe: ["Windows NVD CPE 자동 판정", "neutral"], manual: ["수동 판정", "neutral"] };
 // 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).

@@ -465,9 +465,13 @@ class Impacts:
 
     def unassessed_sources(self) -> list[dict[str, Any]]:
         """평가하지 않은 소프트웨어(제품 버전)를 출처별로 센다. 피드가 다루지 않거나, 조회를 끄거나 제외했거나, 아직 조회하지 않은 것이다."""
+        judged = self._product_impacts({variant for variant in self._placements if variant[:3] in self._by_person})
+
         def is_unassessed(variant: _Variant) -> bool:
-            answer, judged = self._known.of(variant), self._by_person.get(variant[:3], set()) - {None}
-            return answer.finding_set is None and answer.otherwise != NO_MATCH and not judged and not self._waits(variant)
+            if variant in judged:
+                return judged[variant].rank == NOT_ASSESSED
+            answer = self._known.of(variant)
+            return answer.finding_set is None and answer.otherwise != NO_MATCH and not self._waits(variant)
 
         counts = Counter(source for source, *_ in {variant[:4] for variant in self._placements if is_unassessed(variant)})
         return [{"source": source, "software_count": number} for source, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
@@ -541,9 +545,9 @@ class Impacts:
             ranks[variant] = dict(found.get(answer.finding_set, {}))
             for cve_id, person in people.get(variant[:3], {}).items():
                 ranks[variant][cve_id] = person.judge(variant[3], ranks[variant].get(cve_id, answer.otherwise))
-        # 걸리지 않은 취약점도 있어야 답이 정해지는 버전은, 재판정을 기다리는 것과 걸린 것을 사람이 모두 영향 없음으로 판정한 것뿐이다.
-        unsettled = [variant for variant in variants if answers.of(variant).otherwise == PENDING
-                     or answers.of(variant).otherwise == NO_MATCH and set(ranks[variant].values()) == {NOT_AFFECTED}]
+        # 걸리지 않은 취약점도 보아야 하는 버전. 재판정을 기다리는 것은 그 취약점까지 목록에 나오고, 걸린 것을 사람이 모두 영향 없음으로 판정한 것은 나머지가 판정을 정한다.
+        unsettled = [variant for variant in variants if (otherwise := answers.of(variant).otherwise) == PENDING
+                     or ranks[variant] and otherwise < min(ranks[variant].values())]
         linked = self._linked_cves({variant[:2] for variant in unsettled})
         for variant in unsettled:
             ranks[variant] = dict.fromkeys(linked.get(variant[:2], ()), answers.of(variant).otherwise) | ranks[variant]

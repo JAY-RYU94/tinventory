@@ -140,7 +140,7 @@ def test_the_queue_counts_with_the_same_names(site, make_page):
     expect(page.get_by_role("columnheader", name="보안 영향 (참고)")).to_be_visible()
     cell = page.get_by_role("region", name="호스트별 승인 요청").locator("tbody tr .batch-queue-security")
     assert cell.locator(".badge").all_inner_texts() == ["영향 확인", "확인 필요"]                    # 가장 급한 둘. 나머지는 묶어 행이 길어지지 않는다
-    expect(cell.get_by_text("외 5개")).to_have_attribute("title", "재판정 대기 1개, 확정 일치 없음 2개, 영향 없음 판정 1개, 미평가 1개")
+    expect(cell.get_by_text("외 5개")).to_have_attribute("title", "재판정 대기 1개, 미평가 1개, 확정 일치 없음 2개, 영향 없음 판정 1개")
     choose_grid_option(page, "보안 영향 필터", "재판정 대기")
     expect(cell).to_have_count(1)
 

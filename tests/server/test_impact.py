@@ -126,8 +126,8 @@ class Rules:
         candidates = set(found)
         if asked and (asked[1] == "pending" or not found):
             candidates.add(asked[1])
-        if not asked and found:
-            candidates.add(self.unasked(place, source, name))
+        if not asked and found and self.unasked(place, source, name) == "pending":
+            candidates.add("pending")
         status = first(candidates)
         return status, 0 if status in ("no_observed_match", "not_assessed") else found[status]
 
@@ -373,6 +373,30 @@ def test_a_judged_product_waits_only_when_an_answer_will_come(client, admin, ins
     assert summary(client, "h1") == {("dpkg", "corp-tool", "amd64", "2"): shown}
     assert overview(client)["pending_host_count"] == (shown[0] == "pending")
     assert listed(client, impact="all")["CVE-2026-1000"]["impact_status"] == "not_affected"
+
+
+def test_what_was_not_judged_is_not_hidden_by_what_needs_no_work(client, admin, install, known, answers):
+    """'확정 일치 없음'이나 '영향 없음 판정'으로 합치면 확인이 끝난 것으로 읽혀, 판정하지 못한 것을 아무도 보지 않는다."""
+    install("h1", "Debian:12", dpkg("openssl", "1"), dpkg("openssl", "2"), dpkg("curl", "1"))
+    known("CVE-2026-1000", "CVE-2026-2000")
+    answers({("Debian:12", "dpkg", "openssl", "1"): ({}, "not_assessed"), ("Debian:12", "dpkg", "openssl", "2"): ({}, "no_observed_match"),
+             ("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "curl", "1"): ({}, "not_assessed"), ("Debian:12", "dpkg", "curl", "2"): ({"CVE-2026-2000": "confirmed"}, "no_observed_match")})
+    # 한 제품의 두 버전
+    row = listed(client, impact="all")["CVE-2026-1000"]
+    assert (row["impact_status"], row["not_assessed_host_count"], row["no_observed_match_host_count"]) == ("not_assessed", 1, 1)
+    assert [match["impact_status"] for match in client.get("/v1/vulnerabilities/CVE-2026-1000", headers=READ).json()["matches"]] == ["not_assessed"]
+    created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.",
+        "items": [{"source": "dpkg", "name": "openssl", "arch": "amd64"}]}).json()
+    assert created["items"][0]["security_impact"] == {"status": "not_assessed", "cve_count": 0, "unassessed_reason": "no_answer"}
+    # 한 버전의 두 취약점
+    judgement = {"source": "dpkg", "name": "curl", "arch": "amd64", "status": "not_affected", "evidence": "쓰지 않는 기능입니다."}
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", **judgement}).status_code == 200
+    assert summary(client, "h1")["dpkg", "curl", "amd64", "1"] == ("not_assessed", 0)
+    assert overview(client)["unassessed_software_count"] == 2
+    assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-2000", **judgement}).status_code == 200
+    assert summary(client, "h1")["dpkg", "curl", "amd64", "1"] == ("not_affected", 2)
+    assert overview(client)["unassessed_software_count"] == 1
 
 
 def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
