@@ -18,7 +18,7 @@ from swinventory.server.jobs import JobResult, JobRunner
 from swinventory.server.main import create_app_from_env, schedules
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.scheduler import Schedule
-from tests.server.conftest import DATA_BOX, DATA_KEY, TEST_DB_URL
+from tests.server.conftest import DATA_BOX, DATA_KEY, TEST_DB_URL, Clock
 from tests.server.access import bearer, create_user, session
 
 ALL = ["cisa_kev", "nvd", "osv", "nvd_cpe"]
@@ -234,6 +234,15 @@ def test_a_stored_value_that_cannot_be_read_turns_the_schedule_off(server, world
     assert one.view()["enabled"] and one.view()["next_run_at"] == "2026-11-07T03:00:00.000000Z"
 
 
+def test_a_plan_that_can_no_longer_be_read_only_stops_the_schedule(server, world, clock, repo):
+    """잘 돌던 일정이 나중에 깨져도 때를 보는 일은 실패하지 않는다. 실패하면 1분마다 오류가 쌓인다."""
+    one = server()
+    one.tick()
+    repo.replace_setting(PlanStore.key, None, "{", "2026-11-05T00:00:00.000000Z")
+    clock.advance(days=2), one.tick()
+    assert world.runs == [] and one.view()["enabled"] is False
+
+
 def test_the_value_c9cdf51_stored_is_read(server, clock, repo):
     repo.replace_setting(PlanStore.key, None, json.dumps({"enabled": True, "time": "05:45", "timezone": "UTC", "retries": 1, "revision": 4, "next_run_at": "2026-11-05T05:45:00.000000Z",
                                                 "last_attempt_at": None, "last_success_at": None, "state": "idle", "retries_used": 0, "failed_sources": []}), "2026-11-05T00:00:00.000000Z")
@@ -352,6 +361,50 @@ def test_a_run_that_was_taken_over_does_not_write_its_own_ending(server, world, 
     world.failing = ("osv",)
     late.pop()()
     assert old.view() == done
+
+
+@pytest.mark.parametrize("state, runs", [("ok", 1), ("retry_wait", 1), ("running", 2)])  # 도중에 죽은 것은 바로 이어받고, 그날의 때에 또 돈다
+def test_a_clock_that_was_ahead_does_not_stop_the_schedule(server, world, clock, state, runs):
+    """앞서 있던 시계가 남긴 때와 신호를 그대로 믿으면, 바로잡은 뒤 그날까지 아무 알림 없이 멈춘다."""
+    world.failing = ("osv",) if state == "retry_wait" else ()
+    ahead = server(spawn=(lambda work: None) if state == "running" else lambda work: work())
+    ahead.tick(), clock.advance(days=365), ahead.tick()
+    assert ahead.view()["state"] == state
+    clock.advance(days=-364)
+    before, world.failing = len(world.runs), ()
+    one = server()
+    for _ in range(24 * 60):
+        one.tick(), clock.advance(minutes=1)
+    assert [run[1] for run in world.runs[before:]] == [("kev", "nvd", "osv")] * runs
+    assert (one.view()["state"], one.view()["next_run_at"]) == ("ok", "2026-11-07T18:00:00.000000Z")
+
+
+@pytest.mark.parametrize("behind, most", [(timedelta(minutes=1), 1), (timedelta(days=3), 3)])
+def test_servers_whose_clocks_disagree_do_not_keep_restarting_each_other(repo, world, clock, behind, most):
+    """느린 서버가 다른 서버의 다음 때를 틀렸다고 고칠 때마다 새로 돌면, 받는 곳에 쉬지 않고 묻게 된다."""
+    slow = Clock(clock() - behind)
+    servers = [(DailySync(repo, at, Sync(repo, at, world)), JobRunner(repo, at, spawn=lambda work: work()), at) for at in (clock, slow)]
+    for _ in range(24 * 60):
+        for schedule, runner, at in servers:
+            schedule.start_if_due(runner, next(iter(runner.status()), None), at())
+            at.advance(minutes=1)
+    assert 1 <= len(world.runs) <= most, f"하루에 {len(world.runs)}번 돌았다"
+
+
+def test_a_time_chosen_while_a_wrong_one_is_corrected_is_kept(server, clock, repo, monkeypatch):
+    one, read, late = server(), repo.get_setting, []
+
+    def interrupted(key):
+        found = read(key)
+        if key == DailySync.KEY and not late:
+            late.append(key)
+            one.change(None, time="04:00")
+        return found
+
+    one.tick(), clock.advance(days=365), one.tick(), clock.advance(days=-364)
+    monkeypatch.setattr(repo, "get_setting", interrupted)
+    one.tick()
+    assert late and one.view()["next_run_at"] == "2026-11-06T19:00:00.000000Z"
 
 
 # ---- 조회와 저장

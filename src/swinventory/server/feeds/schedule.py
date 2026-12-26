@@ -114,10 +114,18 @@ class Run:
 
     def replanned(self, before: Plan, after: Plan, now: datetime) -> Run:
         """관리자가 일정을 바꾼 뒤의 상태. 재시도 횟수만 바꿨으면 정해진 때를 옮기지 않는다."""
-        waiting = self.state == "retry_wait"
-        if before.daily_part() == after.daily_part() and not (waiting and self.retries_used >= after.retries):
+        if before.daily_part() == after.daily_part() and not (self.state == "retry_wait" and self.retries_used >= after.retries):
             return self
-        return replace(self, next_run_at=after.next_daily(now), state="failed" if waiting else self.state)
+        return self.restarted(after, now)
+
+    def restarted(self, plan: Plan, now: datetime) -> Run:
+        """다음 때를 지금부터 다시 구한 상태. 기다리던 재시도는 그만둔다."""
+        return replace(self, next_run_at=plan.next_daily(now), state="failed" if self.state == "retry_wait" else self.state)
+
+    def is_out_of_reach(self, plan: Plan, now: datetime) -> bool:
+        """앞서 있던 시계가 남긴 때인가. 바른 시계로는 다음다음 때보다 뒤일 수 없다. 그대로 두면 그날까지 아무도 시작하지 않는다."""
+        latest = plan.next_daily(now + timedelta(days=1))
+        return None not in (latest, self.next_run_at) and self.next_run_at > latest
 
 
 class DailySync(Planned):
@@ -127,6 +135,7 @@ class DailySync(Planned):
 
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], sync: FeedSyncJob):
         self._repo, self._clock, self.job, self.plans = repo, clock, sync, PlanStore(repo, clock)
+        self._corrected: str | None = None  # 앞선 시계가 남겼다고 보고 마지막으로 고친 때
 
     # ---- 때를 보고 시작하기
 
@@ -134,7 +143,11 @@ class DailySync(Planned):
         plan, run = self.plans.load(), _parse(self._repo.get_setting(self.KEY))
         if run is None:  # 처음 떴다. 첫 실행은 다음에 오는 때다
             self._update(lambda found: found or Run(next_run_at=plan.next_daily(now)))
-        elif run.begun(plan, now) and now >= _resumable(run, last) and (begin := self._reserve(runner, now)):
+        elif run.is_out_of_reach(plan, now):
+            if run.next_run_at != self._corrected:  # 시계가 며칠 다른 서버가 함께 떠 있으면 서로 고치며 쉬지 않고 돌게 된다. 같은 때는 한 번만 고친다
+                self._corrected = run.next_run_at
+                self._update(lambda found: run.restarted(plan, now) if found == run else None)
+        elif run.begun(plan, now) and now >= _resumable(run, last, now) and (begin := self._reserve(runner, now)):
             begin()
 
     def _reserve(self, runner: JobRunner, now: datetime) -> Callable[[], None] | None:
@@ -174,10 +187,10 @@ class DailySync(Planned):
 
     def view(self, last: Mapping[str, Any] | None) -> dict[str, Any]:
         """화면에 보일 일정과 상태. last 는 JobRunner.status 의 행이다."""
-        plan, revision = self.plans.read()
-        run = _parse(self._repo.get_setting(self.KEY)) or Run(next_run_at=plan.next_daily(self._clock()))
+        (plan, revision), now = self.plans.read(), self._clock()
+        run = _parse(self._repo.get_setting(self.KEY)) or Run(next_run_at=plan.next_daily(now))
         if run.state == "running" and not _alive(last):  # 도중에 서버가 죽었다. 켜져 있으면 곧 이어받는다
-            resume = max(run.next_run_at, normalize_ts(_resumable(run, last))) if run.next_run_at else None
+            resume = max(run.next_run_at, normalize_ts(_resumable(run, last, now))) if run.next_run_at else None
             run = replace(run, state="failed", next_run_at=resume)
         return {**plan.model_dump(), "revision": revision, **asdict(run)}
 
@@ -219,11 +232,14 @@ def _alive(last: Mapping[str, Any] | None) -> bool:
     return last is not None and last["state"] == "running" and last["actor_name"] == ACTOR
 
 
-def _resumable(run: Run, last: Mapping[str, Any] | None) -> datetime:
+def _resumable(run: Run, last: Mapping[str, Any] | None, now: datetime) -> datetime:
     """도중에 죽은 실행을 이어받아도 되는 시각. 메모리가 모자라 죽었다면 살아날 때마다 바로 시작해서는 서버를 계속 죽인다."""
     if run.state != "running" or last is None or last["state"] not in ("running", "interrupted") or last["actor_name"] != ACTOR:
         return datetime.min.replace(tzinfo=timezone.utc)
-    return parse_ts(last["heartbeat_at"]) + min(timedelta(days=1), RETRY * 2 ** min(last["failures"] + 1, 20))
+    heard = parse_ts(last["heartbeat_at"])
+    if last["state"] == "interrupted" and heard > now:  # 앞서 있던 시계가 남긴 신호다. 언제 죽었는지 알 수 없다
+        return now
+    return heard + min(timedelta(days=1), RETRY * 2 ** min(last["failures"] + 1, 20))
 
 
 def _parse(raw: str | None) -> Run | None:
