@@ -9,7 +9,7 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import expect, fresh_url, hash_query, held_answer, open_and_stop_timers, open_route, settle
+from tests.ui.browser import choose_grid_option, expect, fresh_url, hash_query, held_answer, open_and_stop_timers, open_route, settle
 from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
@@ -700,6 +700,17 @@ def test_a_reviewer_has_a_list_of_their_own_work(office, make_page):
     expect(queue(page)).to_have_count(1)
     page.get_by_role("button", name="초기화").click()
     expect(queue(page)).to_have_count(2)                                        # 초기화는 고른 목록을 바꾸지 않는다
+
+
+def test_a_finished_status_is_looked_for_among_all_requests(office, make_page):
+    """'검토 대기'에는 끝난 요청이 없다. 거기서만 찾으면 '승인'을 골라도 늘 0건이라, 승인한 적이 없는 것으로 읽힌다."""
+    page = opened(office, make_page, "alice", "#/sw-requests")
+    expect(scopes(page).filter(has_text="검토 대기")).to_have_attribute("aria-current", "page")
+    choose_grid_option(page, "요청 상태 필터", "승인")
+    expect(page.locator(".table-toolbar-result")).to_have_text("전체 2건")
+    expect(scopes(page).filter(has_text="전체")).to_have_attribute("aria-current", "page")
+    open_route(page, office.base, "#/sw-requests?scope=pending&status=approved")   # 예전에 저장해 둔 주소
+    expect(queue(page)).to_have_count(2)
 
 
 def test_a_queue_that_could_not_be_read_can_be_asked_again(office, make_page):
