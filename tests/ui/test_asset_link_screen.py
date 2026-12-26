@@ -6,7 +6,7 @@ import re
 import pytest
 
 from tests.server.conftest import hw, iface
-from tests.ui.browser import expect, open_route, pick, spilled_cells
+from tests.ui.browser import cut_words, expect, open_route, pick, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import running_fleet
 from tests.ui.site import RD
@@ -326,3 +326,4 @@ def test_ordinary_values_fit_a_laptop(fleet, make_page):
     rows = heights(page)
     assert len(rows) == 4 and [row for row in rows if row[1] > TWO_LINES] == []
     assert page.locator("#app .scroll").evaluate("(box) => box.scrollWidth - box.clientWidth") == 0
+    assert cut_words(page.locator("#app tbody td.asset-parent")) == []

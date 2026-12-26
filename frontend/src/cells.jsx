@@ -26,6 +26,9 @@ export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
 export const assetLink = (path, text, className = "") => detailLink(path, text, `nobreak ${className}`.trim());
 
+// 칸이 좁으면 점 뒤에서 줄을 바꾼다. 낱말 가운데서 끊긴 서버 이름은 다른 이름으로 읽힌다.
+export const dottedName = (name) => name.split(".").flatMap((part, index) => (index ? [".", <wbr key={index} />, part] : [part]));
+
 // 호스트를 가진 모든 목록이 같은 두 열을 쓴다. 자산이 없어도 수집된 구분(감지)이 보이고 자산번호만 '미등록'이다.
 // 자산번호 칸은 nowrap 이 아니다: 자산번호와 불일치 묶음은 저마다 끊기지 않고, 묶음은 아래 줄로 내려간다(cls: "asset" 은 칸의 최소 너비).
 const assetCell = (r) => <>{r.asset_no ? assetLink(`#/assets/${r.asset_id}`, r.asset_no)

@@ -1,7 +1,7 @@
 import { AssetCsvImportDialog } from "./asset-csv-import";
 import { viewAssetDetail } from "./asset-detail-routes";
 import { AssetEditor } from "./asset-editor";
-import { assetLink, assetOwnerCell, hostColumn, hostLink, linkedHost } from "./cells";
+import { assetLink, assetOwnerCell, dottedName, hostColumn, hostLink, linkedHost } from "./cells";
 import { AdminNote } from "./form-controls";
 import { InventoryList } from "./inventory-list";
 import {
@@ -62,7 +62,7 @@ export async function viewAssets(rest, q, alive) {
     { title: "IP", icon: "network", mono: true, nowrap: true, sort: (r) => r.ip, render: (r) => r.ip || "-" },
     { title: "시리얼", mono: true, cls: "asset-serial", sort: (r) => r.serial, render: (r) => (r.serial ? <span className="two-lines" title={r.serial}>{r.serial}</span> : "-") },
     { title: "상위 호스트", cls: "asset-parent", sort: (row) => row.parent_asset_no, render: (row) => row.parent_asset_no
-      ? <>{assetLink(`#/assets/${row.parent_asset_id}`, row.parent_asset_no)} {row.parent_hostname || ""}</>
+      ? <>{assetLink(`#/assets/${row.parent_asset_id}`, row.parent_asset_no)} {dottedName(row.parent_hostname || "")}</>
       : row.vm_count ? badge(`VM ${number(row.vm_count)}대`, "neutral") : "" },
     { title: "상태", sort: (row) => assetStatusLabel(row.status), render: (row) => <>
       {assetStatusBadge(row.status)}

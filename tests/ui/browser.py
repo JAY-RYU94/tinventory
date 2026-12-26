@@ -245,6 +245,23 @@ def cut_lines(rows) -> list[list[str]]:
     return rows.evaluate_all(CUT_LINES_JS)
 
 
+CUT_WORDS_JS = """(cells) => cells.flatMap((cell) => {
+  const cut = [], texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  for (let text; (text = texts.nextNode());) for (const { 0: word, index } of text.data.matchAll(/[^\\s.-]+[.-]?/g)) {
+    const range = document.createRange();
+    range.setStart(text, index); range.setEnd(text, index + word.length);
+    if (range.getClientRects().length > 1) cut.push(word);
+  }
+  return cut;
+})"""
+
+
+def cut_words(cells) -> list[str]:
+    """줄이 낱말 가운데서 바뀐 낱말. 빈칸·점·붙임표 뒤에서 바뀐 것은 괜찮다."""
+    assert cells.count()
+    return cells.evaluate_all(CUT_WORDS_JS)
+
+
 def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
     """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
     with page.expect_request(lambda r: "format=csv" in r.url) as info:
