@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
 from tests.ui.account_site import heading, now, phone, running_accounts
-from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, held_answer, log_in, open_route
+from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, held_answer, intercept, log_in, open_route
 from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, ING, call, host_snapshot, sign_in
 
@@ -275,7 +275,7 @@ def test_a_lost_answer_is_settled_by_the_list_once_the_window_is_closed(server, 
     dialog(page).get_by_label("계정 활성").check()
     dialog(page).get_by_role("button", name="변경 적용").click()
     failed()
-    page.route("**/v1/users", lambda route: route.abort())          # 아직 끊겨 있다
+    intercept(page, "**/v1/users", lambda route: route.abort())     # 아직 끊겨 있다
     page.keyboard.press("Escape")
     expect(page.locator(".feedback")).to_have_text("목록은 새로 불러오지 못했습니다. " + NET_DOWN + "닫기")
 

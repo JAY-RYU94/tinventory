@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.ui.browser import expect, held_answer, open_route, settle, spilled_cells
+from tests.ui.browser import expect, held_answer, intercept, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.site import ADM, RD
@@ -358,7 +358,7 @@ def test_a_lost_answer_is_settled_by_the_page_once_the_window_is_closed(site, op
     dialog.get_by_label("판정", exact=True).select_option(label="영향 없음 판정")
     save(dialog)
     expect(dialog.get_by_role("alert")).to_be_visible()
-    page.route(f"**/v1/vulnerabilities/{product.cve}*", lambda route: route.abort())    # 아직 끊겨 있다
+    intercept(page, f"**/v1/vulnerabilities/{product.cve}*", lambda route: route.abort())    # 아직 끊겨 있다
     page.keyboard.press("Escape")
     expect(page.locator(".feedback")).to_contain_text("화면을 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
 

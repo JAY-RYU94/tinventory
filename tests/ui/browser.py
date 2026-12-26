@@ -91,6 +91,13 @@ def open_and_stop_timers(page, base: str, route: str) -> None:
     page.clock.pause_at(datetime.now() + timedelta(minutes=1))
 
 
+def intercept(page, path, handler, **options) -> None:
+    """page.route 를 걸고 브라우저가 정말 가로채기 시작한 뒤에 돌아온다. page.route 는 조금 먼저 돌아와서, 바로 이어 누른 글쇠의 요청은 천 번에 한 번쯤
+    가로채이지 않고 서버로 간다. 단추를 누를 때는 누르기 전에 화면을 다녀오므로 page.route 로 충분하다."""
+    page.route(path, handler, **options)
+    page.evaluate("0")
+
+
 @contextmanager
 def held_answer(page, path):
     """블록 안에서 path 로 묻는 것의 답을 그때 서버에서 받아 붙들어 둔다. 넘겨받은 함수를 부르면 화면에 주고, 화면이 그 답을 처리할 때까지 기다린다."""
@@ -103,7 +110,7 @@ def held_answer(page, path):
         late.value.finished()
         page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
-    page.route(path, lambda route: held.append((route, route.fetch())), times=1)
+    intercept(page, path, lambda route: held.append((route, route.fetch())), times=1)
     yield release
     for _ in range(100):
         if held:
