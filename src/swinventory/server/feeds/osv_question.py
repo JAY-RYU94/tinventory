@@ -60,9 +60,11 @@ def question(product: Product, packages: Collection[Package], today: str) -> Que
     if not version:  # 버전 없이 물으면 OSV 는 그 패키지의 공지를 모두 돌려준다
         return Question()
     itself = frozenset({(release, name, version)})
-    if source in LIBRARY_ECOSYSTEMS or release.startswith("AlmaLinux:"):  # AlmaLinux 공지에는 바이너리 이름만 있다
+    if source in LIBRARY_ECOSYSTEMS:
         return Question(itself)
     sources = frozenset(_published(release, package, version) for package in packages)
+    if release.startswith("AlmaLinux:"):  # 바이너리 이름을 적는다. 소스와 같은 이름의 패키지 하나만 적은 공지가 섞여 있다
+        return Question(sources | itself)
     if release.startswith("Rocky Linux:"):  # 소스 이름을 적은 공지와 바이너리 이름을 적은 공지가 섞여 있다
         return Question(sources | itself, complete=bool(sources))
     return Question(sources, every=True, complete=all(_supported(query[0], today) for query in sources)) if sources else Question(itself, complete=False)

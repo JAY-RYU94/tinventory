@@ -462,7 +462,8 @@ def test_when_disabled_nothing_is_sent_and_nothing_stale_remains(repo, clock, os
 @pytest.mark.parametrize("system, package, asked", [
     ("Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9", of="openssl"), {"openssl", "openssl-libs"}),  # 두 이름이 섞여 있다
     ("Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9"), {"openssl-libs"}),
-    ("AlmaLinux:8", rpm("vim-minimal", "2:8.0.1763-19.el8", of="vim"), {"vim-minimal"}),                  # 소스 이름이 없는 공지가 있다
+    ("AlmaLinux:8", rpm("vim-minimal", "2:8.0.1763-19.el8", of="vim"), {"vim", "vim-minimal"}),           # 둘 가운데 하나만 적은 공지가 있다
+    ("AlmaLinux:8", rpm("vim-minimal", "2:8.0.1763-19.el8"), {"vim-minimal"}),
     ("Debian:12", deb("libssl3", "3.0.11-1", of="openssl"), {"openssl"}),
     ("Ubuntu:23.10", deb("libssl3", "3.0.2-0", of="openssl"), {"openssl"}),
 ])
@@ -473,12 +474,14 @@ def test_each_distribution_is_asked_with_the_names_its_advisories_use(osv, insta
     assert {name for _, name, _ in osv.queried} == asked
 
 
-@pytest.mark.parametrize("name", ["openssl", "openssl-libs"])
-def test_rocky_advisories_match_by_either_name(repo, osv, install, sync, name):
-    install("h1", "Rocky Linux:9", rpm("openssl-libs", "1:3.0.7-24.el9", of="openssl"))
-    osv.put("RLSA-2024:6783", ("Rocky Linux:9", name, "1:3.0.7-24.el9"), upstream=["CVE-2024-6119"])
+@pytest.mark.parametrize("system", ["Rocky Linux:9", "AlmaLinux:8"])
+@pytest.mark.parametrize("name", ["java-21-openjdk", "java-21-openjdk-headless"])
+def test_an_advisory_may_name_the_source_or_the_binary(repo, osv, install, sync, system, name):
+    """AlmaLinux 는 바이너리를 적지만 ALSA-2026:88349 처럼 소스와 같은 이름 하나만 적은 공지가 있다. 그 이름의 패키지는 깔려 있지 않을 수 있다."""
+    install("h1", system, rpm("java-21-openjdk-headless", "1:21.0.12.1.1-1.1.el8", of="java-21-openjdk"))
+    osv.put("ALSA-2026:88349", (system, name, "1:21.0.12.1.1-1.1.el8"), upstream=["CVE-2026-1000"])
     sync()
-    assert judged(repo, "openssl-libs") == {"CVE-2024-6119": (["1:3.0.7-24.el9"], [])}
+    assert on_tab(repo, "h1") == {"java-21-openjdk-headless": ("confirmed", 1)}
 
 
 @pytest.mark.parametrize("fixed", ["2:9.16.23-11.el9", "32:9.16.23-11.el9"])

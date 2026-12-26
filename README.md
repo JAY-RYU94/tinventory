@@ -369,7 +369,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **Ubuntu 장기 지원판**: Ubuntu Pro(ESM)의 공지까지 본다. 표준 지원이 끝난 18.04·20.04 의 취약점과 ESM 으로 고친 버전이 거기에 있다.
 - **지원이 끝난 Debian(11 이하)과 Ubuntu 중간판**: 공지가 더 나오지 않으므로, 걸린 취약점이 없는 패키지는 "확정 일치 없음"이 아니라 "미평가"다.
 - **Debian 백포트**(`~bpo`): 버전을 옮겨 온 다음 릴리스의 공지로 판정한다.
-- **어느 이름으로 견주나**: Debian·Ubuntu 는 소스 패키지, AlmaLinux 는 설치한 패키지, Rocky Linux 는 둘 다 쓴다. Debian·Ubuntu 의 서명한 커널 이미지는 서명용 소스가 아니라 거기 쓴 커널 소스(`Built-Using`)의 공지로 본다.
+- **어느 이름으로 견주나**: Debian·Ubuntu 는 소스 패키지, Rocky Linux·AlmaLinux 는 소스 패키지와 설치한 패키지 둘 다 쓴다. Debian·Ubuntu 의 서명한 커널 이미지는 서명용 소스가 아니라 거기 쓴 커널 소스(`Built-Using`)의 공지로 본다.
 
 ### 판정
 
