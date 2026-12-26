@@ -348,6 +348,16 @@ def test_adding_a_secret_key_over_an_existing_key_file_is_refused(start, tmp_pat
         assert start(**settled)[1] == ""
 
 
+def test_a_changed_signing_key_tells_how_many_tokens_it_killed(start):
+    """토큰의 서명 키만 바꾸면 서버는 뜬다. 알리지 않으면 에이전트가 하나씩 401 을 받고 나서야 안다."""
+    client, _ = start(SWINV_JWT_SECRET=JWT_OLD)
+    assert client.post("/v1/enroll", headers=bearer("i" * 32), json={"host_id": "h1", "hostname": "web01"}).status_code == 201
+    warned = start(SWINV_JWT_SECRET=JWT_NEW)[1]
+    assert "무효가 된 토큰이 1개" in warned and "SWINV_JWT_SECRET_PREVIOUS" in warned
+    assert JWT_OLD not in warned and JWT_NEW not in warned
+    assert start(SWINV_JWT_SECRET=JWT_NEW, SWINV_JWT_SECRET_PREVIOUS=JWT_OLD)[1] == ""
+
+
 def test_key_file_warning_mentions_tokens_only_when_they_depend_on_it(start, tmp_path):
     (tmp_path / "secret.key").write_text(OLD)
     assert "로그인" in start(SWINV_SECRET_KEY=NEW)[1]
