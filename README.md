@@ -223,6 +223,7 @@ Linux 에이전트(Python)와 **같은 구조·같은 의미**다: 수집기 격
 - **스위치도 주지 않으면 그대로 둔다.** 끄려면 `-CheckCertificateRevocation:$false` 처럼 값을 적는다.
 - **`doctor`** 는 레지스트리·PowerShell·네트워크 API·설정·인증서 파일·서버 연결과 토큰을 항목마다 PASS/WARN/FAIL/SKIP 으로 알려 준다. 토큰이 이 서버용이 아니면 FAIL, 7일 안에 만료되면 WARN 이다. 서버에는 아무것도 저장하지 않고 토큰도 출력하지 않는다.
 - **인증서**: `ca_file` 을 주면 그 CA 만 믿는다(Linux 와 같다). 다만 화면이 만드는 명령은 `Invoke-WebRequest` 로 내려받으므로 Windows 인증서 저장소가 서버 인증서를 믿어야 한다. 서버 인증서가 폐기됐는지까지 보려면 `-CheckCertificateRevocation` 을 준다(사내 PKI 의 폐기 정보에 접근할 수 있어야 한다).
+- **서명한 스크립트만 실행하게 한 서버**(그룹 정책 `AllSigned`)에서는 `-ExecutionPolicy Bypass` 가 듣지 않아 화면의 명령이 "디지털 서명되지 않았습니다"로 멈춘다. 관리 서버의 `SWINV_AGENT_DIR` 에 있는 `install.ps1` 을 조직의 코드 서명 인증서로 서명한 것으로 바꾼 뒤 명령을 새로 만든다(명령의 해시는 바꾼 파일로 다시 계산된다).
 - 명령·설정 키·종료 코드는 아래 "에이전트"와 같다. 이름이 15자를 넘는 서버도 잘리지 않은 DNS 이름으로 보낸다.
 
 **보내지 못할 때**는 `C:\ProgramData\swinventory\logs\agent.log` 와 `doctor` 를 먼저 본다. 작업 스케줄러의 "마지막 실행 결과"는 에이전트의 종료 코드인데 Windows 가 자기 오류 문구로 바꿔 보여 준다.
@@ -239,7 +240,7 @@ Linux 에이전트(Python)와 **같은 구조·같은 의미**다: 수집기 격
 예전 버전을 mTLS 로 썼다면 클라이언트 인증서의 개인키 사본이 `LOCAL SERVICE` 의 `Microsoft\Crypto` 폴더에 남아 있을 수 있다. 다른 프로그램의 키와 구별할 수 없어 제거해도 지우지 않는다. 걱정되면 인증서를 다시 발급한다.
 
 **검증**: 푸시할 때마다 GitHub Actions 의 Windows Server 2022·2025 에서 실제로 설치해 본다(`scripts/e2e_windows_install.ps1`): 설치와 폴더·계정 권한, `LOCAL SERVICE` 수집, `powershell.exe`·`pwsh` 로 업그레이드, 사설 CA 와 mTLS, 전송 실패와 복구, 제거, 화면이 만든 설치 명령.
-Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 정책을 켠 서버, 한국어 판에서는 확인하지 못했다. 이런 서버는 한 대에 먼저 설치하고 `doctor` 로 확인한다.
+Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 나 `AllSigned` 정책을 켠 서버, 한국어 판에서는 확인하지 못했다. 이런 서버는 한 대에 먼저 설치하고 `doctor` 로 확인한다.
 
 ## 화면
 
