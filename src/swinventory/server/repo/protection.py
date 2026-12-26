@@ -49,16 +49,16 @@ def check(conn: Connection) -> None:
         raise SecretError("DB 데이터 암호화 키가 다르다. 기존 키를 복원해야 한다. 키를 바꾸는 중이면 이전 키를 SWINV_SECRET_KEY_PREVIOUS 에 적는다")
 
 
-def settle(conn: Connection, *, convert: bool = True) -> bool:
-    """평문으로 남은 열을 암호화한다. 하나라도 바꿨으면 True."""
+def settle(conn: Connection, *, convert: bool = True) -> None:
+    """평문으로 남은 열을 암호화한다."""
     keys, t = keys_of(conn.dialect), S.data_protection_state
     state = conn.execute(select(t)).mappings().first()
     if keys is None:
-        return False
+        return
     done = set(json.loads(state["columns"])) if state else set()
     todo = [(table, left) for table, columns in ENCRYPTED if (left := [c for c in columns if name_of(c) not in done])]
     if not todo:
-        return False
+        return
     if not convert:
         raise SecretError("이 DB 에는 아직 암호화하지 않은 자료가 있습니다. 이 버전의 서버를 먼저 한 번 시작하세요.")
     key_check, changed = state["key_check"] if state else keys.check, 0
@@ -72,7 +72,15 @@ def settle(conn: Connection, *, convert: bool = True) -> bool:
         set_asset_keys(conn, keys, key_check)
     values = {"key_check": key_check, "columns": json.dumps(sorted(name_of(c) for _, columns in ENCRYPTED for c in columns))}
     conn.execute(update(t).values(values) if state else t.insert().values(id=1, **values))
-    return changed > 0
+    if changed and conn.dialect.name == "sqlite":
+        conn.exec_driver_sql("PRAGMA user_version = 1")  # 파일의 빈 자리에 평문이 남았다. 이 표시도 변환과 함께 저장되고 forget_plaintext 가 지운다
+
+
+def forget_plaintext(conn: Connection) -> None:
+    """SQLite 는 덮어쓴 값을 파일의 빈 자리에 남긴다. 파일을 다시 써서 지운다. 끝내지 못했으면(죽거나 자리가 모자라면) 다음에 다시 한다."""
+    if conn.exec_driver_sql("PRAGMA user_version").scalar():
+        conn.exec_driver_sql("VACUUM")
+        conn.exec_driver_sql("PRAGMA user_version = 0")
 
 
 def _protected(keys: DataKeys, value: str) -> str:

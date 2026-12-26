@@ -159,23 +159,35 @@ def test_a_converted_file_keeps_no_plaintext(tmp_path):
     assert not [word for word in (b"SN-SECRET-1", b"Secret-A-1", b"secret-owner", b"10.77.0.5") if word in path.read_bytes()]
 
 
-def test_a_file_that_could_not_be_rewritten_is_told_and_the_server_starts(tmp_path, caplog):
-    """파일을 다시 쓰려면 DB 만큼의 자리가 더 있어야 한다. 자리가 없다고 멈추면 이미 암호화한 서버가 뜨지 않는다."""
-    url = f"sqlite:///{tmp_path / 'old.db'}"
-    old = SqlInventoryRepository.from_url(url)
+def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_start(tmp_path, caplog):
+    """파일을 다시 쓰려면 DB 만큼의 자리가 더 있어야 한다. 자리가 없다고 멈추면 이미 암호화한 서버가 뜨지 않는다. 그 사이에 죽은 것과도 같다."""
+    path = tmp_path / "old.db"
+    old = SqlInventoryRepository.from_url(f"sqlite:///{path}")
     before = _fill(old)
     old.close()
 
     def full(conn, cursor, statement, *_):
         if statement == "VACUUM":
             raise OperationalError(statement, None, sqlite3.OperationalError("database or disk is full"))
+
+    def opened(**how):
+        repo = SqlInventoryRepository.from_url(f"sqlite:///{path}", box=DATA_BOX, **how)
+        seen = _read(repo)
+        repo.close()
+        return seen, b"secret-path" in path.read_bytes(), "DB 파일을 다시 쓰지 못했습니다" in caplog.text
+
     event.listen(Engine, "before_cursor_execute", full)
     try:
-        opened = SqlInventoryRepository.from_url(url, box=DATA_BOX)
+        assert opened() == (before, True, True)
+        caplog.clear()
+        assert opened(convert=False) == (before, True, False), "관리 명령은 서버가 쓰는 파일을 다시 쓰지 않는다"
+        assert opened() == (before, True, True), "그대로면 띄울 때마다 알린다"
     finally:
         event.remove(Engine, "before_cursor_execute", full)
-    assert "VACUUM 을 실행하세요" in caplog.text and _read(opened) == before
-    opened.close()
+    caplog.clear()
+    assert opened() == (before, False, False)
+    written = path.stat().st_mtime_ns
+    assert opened() == (before, False, False) and path.stat().st_mtime_ns == written, "다 지운 뒤에는 다시 쓰지 않는다"
 
 
 def test_a_row_changed_while_the_upgrade_encrypts_it_is_encrypted_too(empty_engines, start, monkeypatch):

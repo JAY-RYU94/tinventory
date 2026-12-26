@@ -17,7 +17,7 @@ from swinventory.server.repo import schema as S
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.repo.crypto import DataKeys, use_keys
 from swinventory.server.repo.migrations import MIGRATIONS, SchemaManager
-from swinventory.server.repo.protection import check, settle
+from swinventory.server.repo.protection import check, forget_plaintext, settle
 from swinventory.server.repo.sql_accounts import SqlAccountMethods
 from swinventory.server.repo.sql_approval import SqlApprovalMethods
 from swinventory.server.repo.sql_approval_status import SqlApprovalStatusMethods
@@ -48,9 +48,8 @@ class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods
         super().__init__(engine)
         if box is not None:
             use_keys(engine, DataKeys(box))
-        converted: list[bool] = []
-        SchemaManager(engine, S.metadata, MIGRATIONS, check=check, settle=lambda conn: converted.append(settle(conn, convert=convert))).upgrade()
-        if any(converted):
+        SchemaManager(engine, S.metadata, MIGRATIONS, check=check, settle=lambda conn: settle(conn, convert=convert)).upgrade()
+        if convert:
             self._forget_plaintext()
         # 인증 상태를 직렬화하는 잠금 행. 여러 프로세스가 동시에 만들어도 하나만 남는다(auth_lock 의 UPDATE 대상).
         with engine.begin() as c:
@@ -60,15 +59,15 @@ class SqlInventoryRepository(SqlIngestMethods, SqlHostMethods, SqlSettingMethods
         self._engine.dispose()
 
     def _forget_plaintext(self) -> None:
-        """암호화하기 전의 값이 파일의 빈 자리에 남는다. SQLite 는 파일을 다시 써서 지운다. PostgreSQL 은 관리자가 VACUUM FULL 을 돌린다(README)."""
+        """암호화하기 전의 값을 DB 파일에서 지운다. PostgreSQL 은 관리자가 VACUUM FULL 을 돌린다(README)."""
         if self._engine.dialect.name != "sqlite" or isinstance(self._engine.pool, StaticPool):
             return
         try:
             with self._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-                c.exec_driver_sql("VACUUM")
+                forget_plaintext(c)
         except OperationalError:
             log.warning("DB 파일을 다시 쓰지 못했습니다. 암호화하기 전의 값이 파일의 빈 자리에 남아 있습니다. "
-                        "디스크에 DB 만큼의 여유를 두고 sqlite3 로 VACUUM 을 실행하세요.")
+                        "디스크에 DB 만큼의 여유를 두고 서버를 다시 시작하세요.")
 
     @cached_property
     def _probe(self) -> Engine:
