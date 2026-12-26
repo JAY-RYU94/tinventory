@@ -19,6 +19,7 @@ type Judged = tuple[bool | None, bool | None]  # (조건이 맞는지, 판정할
 
 _NUMERIC_VERSION = re.compile(r"\d+(?:\.\d+)*")
 _BOUNDS = {"versionStartIncluding": (0, 1), "versionStartExcluding": (1,), "versionEndIncluding": (-1, 0), "versionEndExcluding": (-1,)}
+_AT_VERSION = ("versionStartExcluding", "versionEndIncluding")  # 적힌 버전 그 자체가 경계에 걸리는 조건
 _ANY = ("*", "-")
 _ARCHITECTURES = ("x64", "x86", "arm64")
 # 빌드 번호로 정해지는 커널 버전. 예전 에이전트는 이 빌드에도 10.0 을 붙여 보낸다.
@@ -315,15 +316,15 @@ def _program(match: Mapping[str, Any], parts: Sequence[str], program: Program, e
     for key, allowed in _BOUNDS.items():
         if match.get(key) is None:
             continue
-        order = _compared(program.version, str(match[key]))
-        if order is None:
+        order = _compared(program.version, bound := str(match[key]))
+        if order is None or key in _AT_VERSION and _with_build(program.version, bound):
             certain = False
         elif order not in allowed:
             return False
     if parts[5] == "-" and all(match.get(key) is None for key in _BOUNDS):
         certain = False  # 버전을 적지 않은 조건이다. 고친 버전이 있는지 알 수 없다
     elif parts[5] not in _ANY:
-        if "*" in parts[5] or "?" in parts[5]:
+        if "*" in parts[5] or "?" in parts[5] or _with_build(program.version, parts[5]):
             certain = False
         elif _compared(program.version, parts[5]) != 0 and program.version != parts[5]:
             return False
@@ -336,6 +337,11 @@ def _compared(left: str, right: str) -> int | None:
         return None
     a, b = zip(*zip_longest(a, b, fillvalue=0))  # 1.2 와 1.2.0 은 같은 버전이다
     return (a > b) - (a < b)
+
+
+def _with_build(version: str, written: str) -> bool:
+    """적힌 버전에 빌드 번호가 더 붙은 설치인가(6.0.11 과 6.0.11.2400). 적힌 그 버전인지 그 뒤에 나온 것인지 번호로는 알 수 없다."""
+    return _compared(version, written) == 1 and _begins(version, written)
 
 
 def _numbers(version: str) -> Version | None:
