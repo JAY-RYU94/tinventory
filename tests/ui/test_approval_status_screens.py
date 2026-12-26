@@ -12,7 +12,8 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, hidden_details, open_route, settle, spilled_cells
+from tests.ui.browser import (choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, held_answer, hidden_details, open_route, settle,
+                              spilled_cells)
 from tests.ui.site import serving
 
 UNAPPROVED, EXPIRING = "#/business-apps/unapproved", "#/business-apps/expiring"
@@ -313,6 +314,26 @@ def test_a_button_that_went_away_behind_the_window_does_not_break_what_follows(o
     refused("이미 중앙 허용 목록에 등록된 소프트웨어입니다.")
     waiting.pop().continue_()
     expect(row.get_by_role("link", name="CorpModel")).to_be_focused()
+
+
+def test_a_late_answer_does_not_take_back_what_was_allowed_after_it(office, make_page):
+    """허용할 때마다 그 서버의 목록을 다시 묻는다. 앞에 물은 답이 늦게 오면 그사이 허용한 제품이 허용 전으로 보인다."""
+    def allow(name: str) -> None:
+        buttons(name).click()
+        page.get_by_role("dialog").get_by_role("button", name="사전 허용 등록").click()
+
+    def buttons(name: str):
+        return page.locator("tbody tr", has_text=name).get_by_role("button", name=re.compile("중앙 사전 허용$"))
+
+    page = make_page(token(office, "alice"))
+    office.install("late1", unclassified("CorpFirst"), unclassified("CorpSecond"), sources=("win_registry",))
+    open_route(page, office.base, "#/hosts/late1?section=software")
+    with held_answer(page, "**/software-summary") as release:
+        allow("CorpFirst")
+    allow("CorpSecond")
+    expect(buttons("CorpSecond")).to_have_count(0)
+    release()
+    expect(buttons("CorpSecond")).to_have_count(0)
 
 
 @pytest.mark.parametrize("meanwhile", ["lost", "released"])

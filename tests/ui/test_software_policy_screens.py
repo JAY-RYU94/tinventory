@@ -101,9 +101,27 @@ def test_sorting_leaves_no_extra_row_of_a_product_reported_with_two_types(office
         expect(shown).to_have_text(expected)
 
 
-def set_policy(office, *, minimum=(), blocked=()) -> None:
-    policy = {"source": "win_registry", "name": "Runtime", "arch": "x64", "minimum_versions": list(minimum), "blocked_versions": list(blocked), "expected_revision": None}
+def set_policy(office, *, minimum=(), blocked=(), revision: int | None = None) -> None:
+    policy = {"source": "win_registry", "name": "Runtime", "arch": "x64", "minimum_versions": list(minimum), "blocked_versions": list(blocked), "expected_revision": revision}
     assert office.client.put("/v1/software-products/version-policy", json=policy, headers=office.headers("alice")).status_code == 200
+
+
+def test_a_policy_changed_meanwhile_is_kept_and_shown(office, make_page):
+    """창을 연 뒤에 다른 관리자가 바꾼 정책을 덮지 않는다. 거절된 창을 닫으면 뒤의 목록에 지금 정책이 보인다."""
+    set_policy(office, minimum=["3.13.14"])
+    page = make_page(token=token(office, "alice"))
+    page.on("dialog", lambda question: question.accept())
+    open_route(page, office.base, f"{APPS}?q=Runtime")
+    row = product_row(page, "Runtime")
+    row.get_by_role("button", name="버전 정책").click()
+    save_policy(page, "3.14.9", "")
+    expect(row).to_contain_text("최소 3.14.9")
+    row.get_by_role("button", name="버전 정책").click()
+    set_policy(office, blocked=["3.15.1"], revision=2)
+    save_policy(page, "3.13.14", "")
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("버전 정책이 변경되었습니다.")
+    page.keyboard.press("Escape")
+    expect(row).to_contain_text("제한 3.15.1")
 
 
 @pytest.mark.parametrize("width", [390, 1280, 1360])
