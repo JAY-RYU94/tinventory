@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.ui.browser import open_and_stop_timers, poll_once, settle  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import held_answer, open_and_stop_timers, open_route, poll_once, settle  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.jobs import Job, JobResult, JobRunner
@@ -360,6 +360,23 @@ def test_a_run_that_ended_before_the_visit_is_not_announced_again(launch, make_p
     page.wait_for_timeout(100)
     expect(page.get_by_text("지난번 실행의 오류")).to_have_count(0)
     assert len(listed) == 1, listed
+
+
+def test_a_run_started_before_the_first_answer_came_is_still_followed(launch, make_page):
+    """목록을 열자마자 누르면, 누르기 전에 물은 것의 늦은 답이 방금 시작한 동기화를 지난번 것으로 덮었다. 마쳤다고 알리고 따라가기를 멈췄다."""
+    server = launch()
+    server.runner.start(server.sync, "admin-b")
+    server.advance(JobResult("ok", steps()))
+    page = make_page(token=server.admin)
+    with held_answer(page, FEEDS) as arrive:
+        open_route(page, server.base, "#/cves", expand_inventory=False)
+    button(page).click()
+    expect(button(page)).to_have_text("피드 동기화 중…")
+    arrive()
+    expect(button(page)).to_have_text("피드 동기화 중…")
+    expect(page.get_by_text("마지막 동기화를 마쳤습니다.")).to_have_count(0)
+    server.advance(JobResult("ok", steps()))
+    expect(page.get_by_text("마지막 동기화를 마쳤습니다.")).to_be_visible()
 
 
 def test_the_vulnerability_list_locks_the_button_while_another_run_is_going(launch, make_page):
