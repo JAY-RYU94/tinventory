@@ -5,7 +5,6 @@ from urllib.parse import parse_qs
 
 import pytest
 from swinventory.common.models import PackageRecord
-from tests.server.approvals import product
 from tests.ui.approval_site import catch_up, past_office, token, unclassified
 from tests.ui.browser import choose_grid_option, expect, hash_query, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
@@ -109,11 +108,17 @@ def set_policy(office, *, minimum=(), blocked=()) -> None:
 
 @pytest.mark.parametrize("width", [390, 1280, 1360])
 def test_the_mark_of_a_broken_policy_stays_in_its_column(office, make_page, width):
-    """서버의 소프트웨어 탭은 열이 여덟이라 버전 칸이 좁다. 줄을 바꾸지 않으면 배지가 옆 칸의 출처를 덮었다."""
+    """배지가 들어가는 칸은 좁다. 줄을 바꾸지 않으면 옆 칸의 출처를 덮었다."""
     set_policy(office, minimum=["3.14.0"], blocked=["3.15.1"])
     page = make_page(token=token(office, "alice"), width=width)
     open_route(page, office.base, "#/hosts/win1?section=software&software_filter=violation")
-    expect(page.locator(".software-table td.software-version .badge")).to_have_text(["버전 위반 · 미허용 계열", "버전 위반 · 제한 버전"])
+    expect(page.locator(".software-table td .badge.err")).to_have_text(["버전 위반 · 미허용 계열", "버전 위반 · 제한 버전"])
+    assert spilled_cells(page) == []
+    assert_usable(page)
+    open_route(page, office.base, f"{SOFTWARE}?q=Runtime", expand_inventory=False)
+    for name in ("Runtime", "3.13.13"):
+        page.get_by_role("button", name=name, exact=True).click()
+    expect(region(page, "Runtime 3.13.13 설치 호스트").locator(".badge")).to_have_text("버전 위반 · 미허용 계열")
     assert spilled_cells(page) == []
     assert_usable(page)
 

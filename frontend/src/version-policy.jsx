@@ -11,7 +11,7 @@ const policyText = (policy) => (policy ? [
 
 export function VersionStatus({ row }) {
   const [label, tone] = versionStatus(row) || [];
-  return label ? <div><span className={`badge ${tone}`} title={policyText(row.version_policy)}>{label}</span></div> : null;
+  return label ? <div className="version-status"><span className={`badge ${tone}`} title={policyText(row.version_policy)}>{label}</span></div> : null;
 }
 
 export function PolicySummary({ product }) {
