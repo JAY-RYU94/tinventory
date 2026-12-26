@@ -7,6 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.feeds.schedule import DailySync, Plan
+from swinventory.server.feeds.sync import FeedSyncJob
 from swinventory.server.jobs import Job, JobResult, JobRunner
 from swinventory.server.scheduler import Schedule
 from swinventory.server.timeutil import normalize_ts
@@ -71,6 +73,21 @@ def test_scheduled_job_that_stopped_succeeding_is_overdue(overview, repo, clock)
     assert repo.claim_job("prune", "x", "예약 실행", now, now)
     (job,) = overview(daily)["jobs"]
     assert (job["state"], job["problem"]) == ("running", "overdue"), "끝나지 않는 실행도 드러나야 한다"
+
+
+def test_daily_sync_that_stopped_succeeding_is_overdue_unless_it_is_off(overview, repo, clock):
+    """매일 정한 시각에 도는 동기화도 멈추면 실패 기록을 남기지 않는다. 관리자가 끈 것은 멈춘 것이 아니다."""
+    class Sync(_Job):
+        name = FeedSyncJob.name
+
+    daily = DailySync(repo, clock, Sync())
+    JobRunner(repo, clock).run(Sync(), "예약 실행")
+    clock.advance(days=1, hours=23)
+    assert overview(daily)["jobs"][0]["problem"] is None
+    clock.advance(hours=1)
+    assert overview(daily)["jobs"][0]["problem"] == "overdue"
+    daily.change(Plan(enabled=False), None)
+    assert overview(daily)["jobs"][0]["problem"] is None
 
 
 def test_first_run_that_never_ends_is_overdue(overview, repo, clock):
