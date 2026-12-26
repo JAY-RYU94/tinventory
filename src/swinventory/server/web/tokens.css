@@ -47,7 +47,7 @@
   --shadow-menu: 0 12px 38px rgb(30 34 55 / 12%);
 }
 
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) { /* 종이에는 쓰지 않는다 */
   :root {
     color-scheme: dark;
     --bg: #191a21;

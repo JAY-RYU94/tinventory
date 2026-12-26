@@ -137,7 +137,7 @@ dl.kv .nobreak { white-space: normal; } /* 표와 달리 옆으로 밀 수 없�
   @page { size: A4; margin: 16mm 17mm; }
   html, body { min-width: 0 !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; color: #15191e !important; }
   .app-wrapper { display: block !important; min-height: 0 !important; max-width: none !important; }
-  .app-sidebar, .app-header, .app-footer, .screen-only, .skip-link { display: none !important; }
+  .app-sidebar, .app-header, .app-footer, .section-links, .screen-only, .skip-link { display: none !important; }
   .app-main { display: block !important; width: auto !important; overflow: visible !important; background: #fff !important; }
   .app-content { width: auto !important; max-width: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }
   .report-detail-screen, .report-document { width: auto !important; max-width: none !important; margin: 0 !important; }
@@ -148,7 +148,7 @@ dl.kv .nobreak { white-space: normal; } /* 표와 달리 옆으로 밀 수 없�
   .report-document-body { max-width: none; }
   .report-document-body .md h2, .report-document-body .md h3 { break-after: avoid; color: #172536 !important; }
   .report-document-body .md p, .report-document-body .md li { orphans: 3; widows: 3; }
-  .report-document-body .md li, .report-document-body .list-dataset { break-inside: avoid; }
+  .report-document-body .md li, .report-document-body tr { break-inside: avoid; }
   .report-document-body .list-dataset { background: #fff !important; }
   .report-document-body .table-wrap > .scroll { max-width: none !important; max-height: none !important; overflow: visible !important; }
   .report-document a { color: #15191e !important; text-decoration: none !important; }

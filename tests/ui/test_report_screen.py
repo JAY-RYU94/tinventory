@@ -1,6 +1,8 @@
 """AI 리포트 화면. 글의 모양은 모델이 정하므로 어떤 글이 와도 화면이 멈추지 않아야 한다."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from tests.ui.browser import expect, fresh_url, open_route, settle
 from tests.ui.checks import assert_usable
@@ -89,6 +91,35 @@ def test_a_long_table_does_not_run_into_the_text_after_it_on_paper(site, make_pa
     page.emulate_media(media="print")
     table, text = body.locator("table").bounding_box(), after.bounding_box()
     assert table["y"] + table["height"] <= text["y"]
+
+
+def test_only_the_report_is_printed(site, make_page):
+    """메뉴와 탭은 종이에서 누를 수 없다. 넘겨주는 문서의 첫 줄에 다른 화면의 이름이 찍힌다."""
+    page = make_page()
+    expect(open_report(page, site, "본문")).to_be_visible()
+    expect(page.locator("nav:visible")).not_to_have_count(0)
+    page.emulate_media(media="print")
+    expect(page.locator(":is(nav, header.app-header, button, summary):visible")).to_have_count(0)
+
+
+def test_paper_is_white_for_a_person_who_uses_the_dark_colours_too(site, make_page):
+    """어두운 배경에 맞춘 옅은 글자는 흰 종이에서 읽히지 않는다."""
+    colours = []
+    for scheme in ("light", "dark"):
+        page = make_page(scheme=scheme)
+        body = open_report(page, site, "`openssl`\n\n| 호스트 |\n|---|\n| web01 |")
+        expect(body).to_be_visible()
+        page.emulate_media(media="print")
+        colours.append(body.locator(":is(code, th, td)").evaluate_all(
+            "(nodes) => nodes.map((node) => { const { color, borderBottomColor, borderInlineEndColor } = getComputedStyle(node); return [color, borderBottomColor, borderInlineEndColor]; })"))
+    assert colours[0] == colours[1]
+
+
+def test_a_table_longer_than_a_page_starts_under_the_text_before_it(site, make_page):
+    """표를 통째로 다음 쪽에 넘기면 첫 쪽이 제목만 남고 빈다. 한 쪽에 다 들어가지 않는 표는 어차피 나뉜다."""
+    page = make_page()
+    expect(open_report(page, site, "## 할 일\n| 호스트 |\n|---|\n" + "| web01 |\n" * 40)).to_be_visible()
+    assert len(re.findall(rb"/Type\s*/Page\b", page.pdf(prefer_css_page_size=True))) == 2
 
 
 def test_a_long_command_is_not_cut_off_on_paper(site, make_page):
