@@ -172,9 +172,9 @@ def serve(repo, clock, job):
     return run
 
 
-def test_the_request_returns_before_the_work_and_the_result_can_be_followed(serve, installed):
+def test_the_request_returns_before_the_work_and_the_result_can_be_followed(serve, installed, clock):
     client, admin, started = serve()
-    assert client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json() == {"feeds": [], "job": None}
+    assert client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json() == {"feeds": [], "job": None, "now": normalize_ts(clock())}
     response = client.post("/v1/vulnerabilities/sync", headers=admin)
     assert response.status_code == 202 and response.json()["started"] is True and response.json()["job"]["state"] == "running"
     [work] = started
@@ -235,9 +235,11 @@ def test_a_finished_run_comes_with_the_results_of_that_run(file_repo, clock, web
             syncing.start()
             syncing.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
 
-    assert client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json() == {"feeds": [], "job": None}
+    ask = lambda: client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json()  # noqa: E731
+    body = ask()
+    assert (body["feeds"], body["job"]) == ([], None)
     syncing.join(30)
-    body = client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json()
+    body = ask()
     assert (body["job"]["state"], [row["state"] for row in body["feeds"]]) == ("ok", ["ok"] * 4)
 
 

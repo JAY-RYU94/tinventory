@@ -527,6 +527,7 @@ def test_a_new_server_does_not_ask_outside_before_the_first_time_comes(tmp_path,
             if stored.get_setting(DailySync.KEY):
                 break
             threading.Event().wait(0.02)
-        assert client.get(URL).json()["state"] == "idle" and client.get("/v1/vulnerability-feeds").json() == {"feeds": [], "job": None}
+        body = client.get("/v1/vulnerability-feeds").json()
+        assert client.get(URL).json()["state"] == "idle" and (body["feeds"], body["job"]) == ([], None)
     assert json.loads(stored.get_setting(DailySync.KEY))["next_run_at"] and not ran.is_set()
     stored._engine.dispose()

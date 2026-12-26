@@ -160,6 +160,19 @@ def test_a_started_sync_shows_which_feed_is_running_how_far_it_got_and_its_resul
     assert page.problems == []
 
 
+def test_the_time_keeps_running_while_a_step_waits_for_an_answer(launch, make_page):
+    """답하지 않는 곳을 기다리는 동안에는 작업의 신호가 1분마다만 온다. 그 사이에 걸린 시간이 멈춰 있으면 동기화가 멈춘 것으로 읽힌다."""
+    server = launch()
+    page = make_page(token=server.admin)
+    open_stopped(page, server.base, "#/settings/feeds")
+    button(panel(page)).click()
+    expect(panel(page)).to_contain_text("0초째")
+    server.now += timedelta(seconds=40)
+    poll(page)
+    expect(panel(page)).to_contain_text("40초째")
+    server.advance(JobResult("ok", steps()))
+
+
 def test_a_run_started_by_the_schedule_is_followed_across_screens_and_by_readers(launch, make_page):
     server = launch(every=24)
     server.runner.start(server.sync, ACTOR)
@@ -248,6 +261,7 @@ def test_an_interrupted_sync_says_so_and_can_be_continued(launch, make_page):
     poll(page)
     expect(panel(page)).to_contain_text("도중에 끊겼습니다")
     expect(panel(page)).to_contain_text("다시 동기화하면 받지 못한 것부터 이어집니다")
+    expect(panel(page)).to_contain_text("admin-b · 0초 걸림")     # 끊긴 뒤에 흐른 시간은 걸린 시간이 아니다
     expect(button(panel(page))).to_be_enabled()
 
 
