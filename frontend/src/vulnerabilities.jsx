@@ -37,7 +37,7 @@ export function ScopeChips({ scope, hostLabel, impact, clear }) {
 }
 
 // 공지에는 점수 없이 등급만, NVD 의 오래된 자료에는 등급 없이 점수만 있기도 하다.
-export const severityText = ({ cvss_severity: severity, cvss_score: score }) =>
+const severityText = ({ cvss_severity: severity, cvss_score: score }) =>
   score == null ? severity || "점수 없음" : `${severity || "CVSS"} ${score}`;
 export const severityCell = (row) => <>
   {row.malicious && <span className="is-urgent nobreak">악성 패키지</span>}

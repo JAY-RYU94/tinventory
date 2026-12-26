@@ -446,9 +446,6 @@ class Impacts:
 
     # ---- 서버 단위
 
-    def has_installations(self) -> bool:
-        return any(self._conn.execute(stmt.limit(1)).first() for stmt in self._installed("host_id"))
-
     @cached_property
     def _by_person(self) -> dict[_Product, set[str | None]]:
         """사람이 취약점에 연결한 제품과 거기 내린 판정들. 문구만 고친 것은 None 이다."""
