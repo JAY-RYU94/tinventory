@@ -601,6 +601,17 @@ def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, re
     assert detail(asker, "MAL-2026-1") == (404, []), "담당자의 목록에 없는 번호는 상세도 없다"
 
 
+def test_a_requester_sees_only_the_architecture_that_was_hit(client, asker, install, known, answers):
+    """제품은 CPU 구조까지다. 같은 이름의 i386 이 걸리지 않았으면 목록의 수에도 상세와 CSV 에도 없다."""
+    install("mine", "Debian:12", dpkg("openssl", "3"), PackageRecord("dpkg", "openssl", "9", "i386"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"), ("Debian:12", "dpkg", "openssl", "9"): ({}, "no_observed_match")})
+    [row] = client.get("/v1/vulnerabilities", headers=asker).json()["items"]
+    matches = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
+    exported = client.get("/v1/vulnerabilities", headers=asker, params={"impact": "all", "format": "csv"}).text.splitlines()
+    assert (row["confirmed_host_count"], row["no_observed_match_host_count"], [match["arch"] for match in matches], len(exported)) == (1, 0, ["amd64"], 2)
+
+
 def test_an_empty_list_tells_what_could_not_be_judged(client, repo, asker, install, known, answers):
     """걸린 것이 없다는 목록만으로는 판정하지 못한 서버와 깨끗한 서버가 구분되지 않는다."""
     repo.record_vulnerability_feed("osv", "ok", AT, AT)

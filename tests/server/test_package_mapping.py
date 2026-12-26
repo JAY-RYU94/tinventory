@@ -175,6 +175,7 @@ def test_stale_kernel_sample_cannot_claim_running_kernel(repo, clock, osv, servi
 @pytest.mark.parametrize("name, version, release", [
     ("linux-image-6.1.0-21-amd64", "6.1.90-1", "6.1.0-21-amd64"),
     ("linux-image-6.11-amd64", "6.11-1~exp1", "6.11-amd64"),
+    ("linux-image-5.10.0-acme", "5.10.0.7-1", "5.10.0-acme"),  # 세 자리면 메타 패키지가 아니다. 직접 만든 커널은 패키지 버전이 더 길 수 있다
     ("linux-image-6.1.0-21-amd64-dbg", "6.1.90-1", None),
     ("linux-image-unsigned-5.15.0-91-generic-dbgsym", "5.15.0-91.101", None),
     ("linux-image-6.1-amd64", "6.1.90-1~deb11u1", None),  # 6.1 의 최신 커널을 따라가는 메타 패키지
