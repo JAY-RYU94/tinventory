@@ -32,8 +32,9 @@ def heading(page, name: str):
 
 def register_app(page, password: str = PASSWORD) -> str:
     """비밀번호를 확인하고 받은, 인증 앱에 직접 입력할 키."""
-    page.get_by_label("현재 비밀번호").last.fill(password)
-    page.get_by_role("button", name="인증 앱 등록").click()
+    form = page.locator("form").filter(has=page.get_by_role("button", name="인증 앱 등록"))  # 비밀번호 변경 양식에도 같은 이름의 칸이 있다
+    form.get_by_label("현재 비밀번호").fill(password)
+    form.get_by_role("button", name="인증 앱 등록").click()
     return page.locator("dt:text-is('직접 입력할 키') + dd > .mono").inner_text()
 
 
