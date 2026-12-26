@@ -1,9 +1,11 @@
 """취약점 자료 동기화 작업: 순서와 실패 처리, 화면의 요청, sync-feeds 명령."""
 import json
+import re
 import threading
 import time
 from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +25,7 @@ from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import make_snapshot
 from tests.server.feed_fakes import FakeKev, FakeTimer, FakeWeb, unavailable
 
+FEED_SCREEN = Path(__file__).resolve().parents[2] / "frontend" / "src" / "vulnerability-feeds.jsx"
 SOURCES = ["cisa_kev", "nvd", "osv", "nvd_cpe"]
 TOKENS = {"ingest_tokens": (STATIC["ingest"],), "read_tokens": (STATIC["read"],), "admin_tokens": (STATIC["admin"],)}
 
@@ -121,6 +124,14 @@ def test_progress_tells_what_is_running_and_what_is_left(job, web, clock, instal
     assert [(row["done"], row["total"]) for row in pages] == [(0, 0), (1, 2), (2, 2)]
     assert [row["state"] for row in seen[-1]["feeds"]][:3] == ["ok", "ok", "ok"]
     assert all(row["title"] and "error" in row for row in result.detail["feeds"])
+
+
+@pytest.mark.parametrize("osv_enabled", [True, False])
+def test_messages_call_a_feed_what_the_screen_calls_it(job, osv_enabled):
+    """실패 문구와 로그와 AI 리포트의 이름이 화면의 카드와 다르면 어느 자료를 말하는지 알 수 없다."""
+    names = re.search(r"const TITLES = \{(.+?)\};", FEED_SCREEN.read_text(encoding="utf-8"))[1]
+    result = job(ApiSettings(osv_enabled=osv_enabled)).run(lambda detail: None)
+    assert {row["source"]: row["title"] for row in result.detail["feeds"]} == dict(re.findall(r'(\w+): "([^"]+)"', names))
 
 
 @pytest.mark.parametrize("only, contacted, reported", [

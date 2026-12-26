@@ -27,7 +27,7 @@ _DISTRIBUTION_NOTICES = ("RLSA-", "RXSA-", "ALSA-", "DSA-", "DLA-", "DTSA-", "US
 class OsvDisabled(BaseFeed):
     """OSV 조회를 끈 서버. 통신할 수단을 아예 받지 않는다. 갱신되지 않을 판정을 남겨 두면 새 버전이 안전해 보인다."""
 
-    source, title = "osv", "OSV"
+    source, title = "osv", "OSV 자동 매핑"
 
     def _run(self, report: Report) -> FeedResult:
         self._repo.replace_assessments(self.source, (), self._started)
@@ -35,7 +35,7 @@ class OsvDisabled(BaseFeed):
 
 
 class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
-    source, title = "osv", "OSV"
+    source, title = "osv", "OSV 자동 매핑"
 
     def __init__(self, repo, clock, web: JsonFetcher, timer: Timer, exclude: Collection[str] = ()):
         super().__init__(repo, clock)

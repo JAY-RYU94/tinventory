@@ -557,7 +557,7 @@ def test_old_values_are_not_reported_as_the_present(client, judged, clock, repo)
 
 
 @pytest.mark.parametrize("source, state, shown", [
-    ("nvd", "failed", "NVD(마지막 2026-11-05 00:00 UTC)"), ("osv", "disabled", None), ("osv", None, "OSV(받은 적 없음)")])
+    ("nvd", "failed", "NVD(마지막 2026-11-05 00:00 UTC)"), ("osv", "disabled", None), ("osv", None, "OSV 자동 매핑(받은 적 없음)")])
 def test_vulnerability_data_that_did_not_arrive_is_told(client, judged, repo, source, state, shown):
     judged()
     with repo._conn(write=True) as c:

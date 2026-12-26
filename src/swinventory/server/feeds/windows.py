@@ -8,7 +8,7 @@ from swinventory.server.impact import IMPACTS, NO_MATCH, PENDING
 
 
 class WindowsFeed(BaseFeed):
-    source, title = "nvd_cpe", "Windows 판정"
+    source, title = "nvd_cpe", "Windows NVD CPE 자동 판정"
 
     def _run(self, report: Report) -> FeedResult:
         systems, programs = self._repo.windows_vulnerability_inputs(), self._repo.windows_program_inputs()
