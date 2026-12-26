@@ -228,7 +228,27 @@ def test_equipment_of_others_is_not_named(company):
     assert saved.status_code == 200, saved.text
     for path in ("hosts/mine", "hosts", "assets", f"assets/{mine['id']}", "k8s/clusters", "network/ips"):
         _clean(company.raw("kim", path), path)
+    for path in ("hosts/mine", f"assets/{mine['id']}"):
+        assert company.raw("kim", path).json()["asset"]["parent_asset_id"] is None, path
     assert company.raw("read", "hosts/mine").json()["asset"]["parent_asset_no"] == "asset-private-host"
+
+
+def test_the_deleted_server_an_asset_was_assigned_to_is_not_named(company):
+    """관리자가 지정한 서버가 지워지면 시리얼이 같은 내 서버가 그 자산에 이어진다. 지워진 서버의 ID 와 이름은 전체를 보는 사람만 본다."""
+    for host, serial in (("old-private-host", "SN-old"), ("spare", "SN-spare")):
+        company.clock.advance(minutes=1)
+        snapshot = make_snapshot(host_id=host, hostname=host, at=company.clock.now, packages=[dpkg("sample", "1")], hardware=hw(serial=serial))
+        assert company.client.post("/v1/ingest", headers=company.headers("ingest"), json=snapshot.to_dict()).status_code == 200
+    made = company.client.post("/v1/assets", headers=company.headers("admin"),
+                               json={"asset_no": "asset-spare", "kind": "physical", "host_id": "old-private-host", "serial": "SN-spare"})
+    assert made.status_code == 201, made.text
+    assert company.client.delete("/v1/hosts/old-private-host", headers=company.headers("admin")).status_code in (200, 204)
+    company.allow_hosts("kim", "spare")
+    number = made.json()["id"]
+    whole = company.raw("read", f"assets/{number}").json()
+    assert (whole["asset"]["host_id"], whole["missing_host"]["hostname"]) == ("old-private-host", "old-private-host") and whole["host_id"] == "spare"
+    for path in ("assets", "assets?format=csv", f"assets/{number}", "hosts/spare"):
+        assert "asset-spare" in _clean(company.raw("kim", path), path).text, path
 
 
 def test_an_ambiguous_asset_is_linked_for_nobody(company):
