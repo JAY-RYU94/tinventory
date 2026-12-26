@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -391,6 +392,19 @@ def test_times_written_by_a_clock_that_ran_ahead_become_the_time_of_arrival(empt
         assert repo.get_host(name).last_snapshot_at == expected
         assert [(row["source"], row["last_success_at"], row["last_attempt_at"]) for row in repo.source_freshness(name)] == [
             ("kernel", expected, expected), ("os", None, expected)]
+
+
+def test_login_failures_written_without_a_key_do_not_survive_the_upgrade(empty_engines):
+    """예전에는 접속 주소와 ID 를 키 없는 해시로 적었다. 남겨 두면 다음에 누가 틀릴 때까지, DB 만 얻은 사람이 후보를 넣어 보며 되찾는다."""
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    with engine.begin() as c:
+        c.execute(text('INSERT INTO login_attempts ("key", started_at, count) VALUES (:key, 1, 3)'), {"key": sha256(b"10.88.3.77").hexdigest()})
+    SqlInventoryRepository(engine)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM login_attempts")).scalar_one() == 0
 
 
 def test_starting_twice_on_the_test_database_changes_nothing(repo):
