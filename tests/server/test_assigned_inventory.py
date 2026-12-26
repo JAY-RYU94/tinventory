@@ -189,6 +189,19 @@ def test_unassigning_hides_old_requests_but_deleting_the_server_does_not(company
     assert kept.status_code == 200 and kept.json()["items"][0]["status"] == "withdrawn"
 
 
+def test_requests_of_others_on_an_own_server_are_not_listed(company):
+    """한 서버를 둘이 맡아도 신청은 각자 본다. 다른 사람이 무엇을 왜 신청했는지도, 신청이 있다는 것도 알려 주지 않는다."""
+    company.classify("sample")
+    company.allow_hosts("lee", "mine")
+    theirs = company.requested("lee", "mine", product("sample", "1"))["id"]
+    for path in ("software-requests", "software-requests?q=sample", "software-request-batches", "software-request-batches?host=mine", "software-request-batches?scope=pending"):
+        assert company.raw("kim", path).json()["total"] == 0 and company.raw("lee", path).json()["total"] == 1, path
+    assert company.raw("kim", f"software-requests/{theirs}").text == company.raw("kim", "software-requests/999").text
+    company.requested("kim", "mine", product("sample", "1"))
+    for path in ("software-requests", "software-request-batches"):
+        assert [row["requester_name"] for row in company.raw("kim", path).json()["items"]] == ["kim"], path
+
+
 def test_a_server_assigned_while_the_submission_waits(company, monkeypatch):
     """접수는 잠금 안의 지금 범위로 받는다. 받아 놓고 요청이 시작할 때의 범위로 답을 읽으면 500 이 되고, 다시 신청하면 이미 진행 중이라고 한다."""
     company.classify("sample")
@@ -297,6 +310,16 @@ def test_what_could_not_be_judged_is_told(company):
         summary = company.raw(who, "overview").json()["vulnerability_summary"]
         assert summary["confirmed_cve_count"] == 0 and summary["unassessed_host_count"] == 1
         assert [system["os_name"] for system in summary["unassessed_systems"]] == [SYSTEMS["RHEL"].name]
+
+
+def test_a_narrowed_repository_refuses_to_write(repo):
+    """좁힌 저장소로 쓰면 범위 밖에 있는 것을 모른 채 바꾼다. 변경 라우트에 잘못 넘기면 바로 드러나야 한다."""
+    narrowed = repo.visible_to({"mine"})
+    with pytest.raises(RuntimeError), narrowed.transaction():
+        pass
+    with pytest.raises(RuntimeError):
+        narrowed.record_vulnerability_feed("osv", "ok", AT, AT)
+    assert repo.vulnerability_feed_status() == []
 
 
 def test_reboot_filter(company):
