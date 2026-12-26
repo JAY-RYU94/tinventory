@@ -27,7 +27,8 @@ _WINDOWS_11 = 22000
 _LAST_WITHOUT_ARM = 17763  # 1809 까지는 지원이 남은 판(LTSC)이 x86·x64 뿐이다
 
 _COMPONENT = re.compile(r"(?<!\\):")
-_NAMED = re.compile(r'cpe:2\.3:a:((?:[^:\\"]|\\\\.)+):((?:[^:\\"]|\\\\.)+):')  # JSON 원문에서 프로그램의 제조사와 제품. 원문에는 백슬래시가 둘씩 적힌다
+# JSON 원문에서 프로그램의 제조사와 제품, 판(sw_edition). 원문에는 백슬래시가 둘씩 적힌다
+_NAMED = re.compile(r'cpe:2\.3:a:((?:[^:\\"]|\\\\.)+):((?:[^:\\"]|\\\\.)+):(?:(?:[^:\\"]|\\\\.)*:){4}((?:[^:\\"]|\\\\.)*):')
 _CPU = {"x64": "x64", "amd64": "x64", "x86_64": "x64", "x86": "x86", "i386": "x86", "arm64": "arm64", "aarch64": "arm64"}
 _BUILDS = {*_CPU, "32-bit", "64-bit", "32비트", "64비트"}
 _LANGUAGE = re.compile(r"[a-z]{2}(?:-[A-Z]{2})?")
@@ -156,12 +157,14 @@ def _begins(version: str, written: str) -> bool:
 
 
 @lru_cache(maxsize=65536)
-def _names(vendor: str, product: str) -> tuple[str, ...]:
-    """CPE 의 제조사와 제품이 표시 이름에 적히는 모양. 앞의 것은 제조사까지 있고, 뒤의 것은 다른 제조사의 제품일 수 있다."""
-    vendor, product = (_title(re.sub(r"\\(.)", r"\1", value)) for value in (vendor, product))
+def _names(vendor: str, product: str, edition: str) -> tuple[str, ...]:
+    """CPE 의 제조사와 제품이 표시 이름에 적히는 모양. 첫째는 'Mozilla Firefox ESR' 처럼 판까지 다 적은 것이고 둘째는 판을 뺀 것이다.
+    셋째에는 제조사가 없어 다른 제조사의 제품일 수 있다."""
+    vendor, product, edition = (_title(re.sub(r"\\(.)", r"\1", value)) for value in (vendor, product, "" if edition in _ANY else edition))
     if not vendor or not product:
         return ()
-    return product if product.startswith(f"{vendor} ") else f"{vendor} {product}", product
+    full = product if product.startswith(f"{vendor} ") else f"{vendor} {product}"
+    return f"{full} {edition}".rstrip(), full, product
 
 
 # ---- 조건
@@ -246,12 +249,11 @@ def _about_program(program: Program, system: System | None, architecture: str, g
         return None, False
     if parts[2] == "o":
         return _windows(match, parts, system, architecture, False), False
-    names = _names(parts[3], parts[4]) if parts[2] == "a" and "*" not in parts[3:5] else ()
+    names = _names(parts[3], parts[4], parts[9]) if parts[2] == "a" and "*" not in parts[3:5] else ()
     if program.title not in names:
         return None, False
-    exact = program.title == names[0]
-    item.named |= exact
-    state = _program(match, parts, program, exact)
+    item.named |= program.title in names[:2]
+    state = _program(match, parts, program, program.title == names[0])
     if match.get("vulnerable") is not True or state is False:
         return state, False
     grounds.add(_note(match))
@@ -301,10 +303,10 @@ def _affected(match: Mapping[str, Any], name: str, version: str, system: System)
 
 
 def _program(match: Mapping[str, Any], parts: Sequence[str], program: Program, exact: bool) -> bool | None:
-    """설치된 프로그램이 조건의 버전 범위 안에 있는지. 제품 이름만 맞거나, 판·언어·플랫폼처럼 수집하지 않는 것이 적혀 있으면 알 수 없다."""
+    """설치된 프로그램이 조건의 버전 범위 안에 있는지. exact 가 아니거나(제조사나 판을 모른다) 언어·플랫폼처럼 수집하지 않는 것이 적혀 있으면 알 수 없다."""
     if parts[10] in _OTHER_SYSTEMS:
         return False
-    certain = exact and parts[10] in ("windows", *_ANY) and all(parts[i] in _ANY for i in (6, 7, 8, 9, 12))
+    certain = exact and parts[10] in ("windows", *_ANY) and all(parts[i] in _ANY for i in (6, 7, 8, 12))
     if parts[11] not in _ANY:
         wanted = _CPU.get(parts[11])
         if wanted and program.arch and wanted != program.arch:
