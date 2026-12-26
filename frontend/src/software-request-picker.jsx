@@ -63,7 +63,8 @@ function BulkRequestDialog({ selected, opener, reread, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null); // 보일 글과, 목록을 다시 읽으면 풀릴 수 있는 일인지
   const [receipts, setReceipts] = useState(null);
-  useLayoutEffect(() => { if (receipts) receiptList.current.querySelector("a").focus(); }, [receipts]); // 누른 단추는 사라졌다
+  // 열면 사유부터 적는다. 두면 그 위의 목록(길면 글쇠로 밀어 볼 수 있게 초점을 받는다)이 먼저 받는다. 접수한 뒤에는 누른 단추가 사라졌다.
+  useLayoutEffect(() => { (receipts ? receiptList.current.querySelector("a") : purposeField.current).focus(); }, [receipts]);
 
   async function submit(event) {
     event.preventDefault();

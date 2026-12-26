@@ -65,7 +65,9 @@ def ask(page, purpose: str = PURPOSE):
     """고른 것을 신청하는 창을 열고 사유를 쓴다."""
     page.get_by_role("button", name="선택 항목 일괄 신청").click()
     dialog = page.get_by_role("dialog", name="SW 사용 신청 확인")
-    dialog.get_by_role("textbox", name="공통 요청 사유").fill(purpose)
+    reason = dialog.get_by_role("textbox", name="공통 요청 사유")
+    expect(reason).to_be_focused()                                      # 창이 열리면 바로 사유를 적을 수 있다
+    reason.fill(purpose)
     return dialog
 
 
