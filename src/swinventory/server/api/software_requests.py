@@ -573,10 +573,10 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
         items = [item.model_dump(exclude={"purpose"}) for item in body.items]
         if body.mode == "individual":
             with submission(authorization, at) as actor_id:
-                batch_ids = service.submit([BatchToSubmit(body.host_id, (item,), selected.purpose or body.purpose)
-                                            for selected, item in zip(body.items, items)], actor_id, at, record)
-            return {"host_id": body.host_id, "batches": [{**item, "id": batch_id, "batch_no": f"SWB-{batch_id:06d}"}
-                                                         for item, batch_id in zip(items, batch_ids)]}
+                accepted = service.submit([BatchToSubmit(body.host_id, (item,), selected.purpose or body.purpose)
+                                           for selected, item in zip(body.items, items)], actor_id, at, record)
+            return {"host_id": body.host_id, "batches": [{**batch.products[0], "id": batch_id, "batch_no": f"SWB-{batch_id:06d}"}
+                                                         for batch_id, batch in accepted.items()]}
         with submission(authorization, at) as actor_id:
             [batch_id] = service.submit([BatchToSubmit(body.host_id, tuple(items), body.purpose)], actor_id, at, record)
         return describe_batch(repo.get_software_request_batch(batch_id), seen, authorization, at)  # seen 에는 기다리는 동안 맡긴 서버가 없다

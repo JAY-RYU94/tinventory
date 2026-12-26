@@ -111,8 +111,8 @@ class SoftwareApprovalService:
         self._repo = repo
         self._allow_self_approval = allow_self_approval
 
-    def submit(self, batches: Sequence[NewBatch], requester_id: str, now: str, record: Recorder) -> list[int]:
-        """신청 묶음들을 접수하고 묶음 번호를 순서대로 돌려준다. 신청할 수 없는 제품이 하나라도 있으면 아무것도 접수하지 않는다."""
+    def submit(self, batches: Sequence[NewBatch], requester_id: str, now: str, record: Recorder) -> dict[int, NewBatch]:
+        """신청 묶음들을 접수하고, 저장한 묶음을 번호와 함께 받은 순서대로 돌려준다. 신청할 수 없는 제품이 하나라도 있으면 아무것도 접수하지 않는다."""
         host_ids = {batch.host_id for batch in batches}
         if refusal := self._requester_refusal(host_ids, requester_id):
             raise refusal
@@ -136,7 +136,7 @@ class SoftwareApprovalService:
         record.many(AuditedChange("request.create", "software_request_batch", batch_id,
                                   after={"host_id": batch.host_id, "purpose": batch.purpose, "items": list(batch.products)})
                     for batch_id, batch in zip(batch_ids, batches))
-        return batch_ids
+        return dict(zip(batch_ids, batches))
 
     def _requester_refusal(self, host_ids: Collection[str], requester_id: str) -> ApprovalError | None:
         if requester_id == ADMIN_TOKEN_ACTOR_ID and not self._allow_self_approval:

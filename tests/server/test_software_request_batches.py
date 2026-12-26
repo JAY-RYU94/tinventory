@@ -140,6 +140,15 @@ def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(cl
         assert detail["purpose"] == item.get("purpose", body["purpose"])
 
 
+def test_an_individual_receipt_names_the_version_that_is_installed(client):
+    """버전을 보내지 않아도 접수한 답에는 신청 상세와 같은 설치 버전이 적힌다."""
+    *_, requester = _setup(client)
+    body = _batch_body()
+    chosen = {**body, "mode": "individual", "items": [_product(item) for item in body["items"]]}
+    receipts = client.post("/v1/software-request-batches", headers=requester, json=chosen).json()["batches"]
+    assert [(receipt["name"], receipt["version"]) for receipt in receipts] == [("CorpDesk", "1.2.3"), ("CorpNotes", "4.5")]
+
+
 def test_central_preapproval_covers_all_versions_of_same_product_without_requests(client):
     _user(client, "policy-admin", "admin")
     admin = _login(client, "policy-admin")
