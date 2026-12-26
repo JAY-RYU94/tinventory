@@ -192,7 +192,6 @@ def test_bulk(site):
     wrong = [*items[:-1], {"host_id": "app1", **DESK, "version": "7"}]
     refused = site.post("kim", "/v1/software-request-batches/bulk", {"items": wrong, "purpose": "업무에 필요합니다."})
     assert refused.status_code == 422, refused.text
-    assert refused.json()["detail"].startswith("CorpDesk (app1.example): 등록된 서버에")  # 여러 서버를 함께 신청하므로 화면에서 보는 이름으로 알린다
     assert rows(site, select(S.software_requests)) == []
     done = site.post("kim", "/v1/software-request-batches/bulk", {"items": items, "purpose": "업무에 필요합니다."})
     assert done.status_code == 201, done.text
@@ -203,13 +202,23 @@ def test_bulk(site):
     assert [r["name"] for r in stored] == [f"app-{i:03d}" for i in range(150)] + ["CorpDesk", "CorpDesk"] and {r["version"] for r in stored} == {"1.0"}
     assert len(site.get("alice", "/v1/audit", action="request.create")["items"]) == 3
     again = site.post("kim", "/v1/software-request-batches/bulk", {"items": items[-1:], "purpose": "업무에 필요합니다."})
-    assert again.status_code == 409 and again.json()["detail"].startswith("CorpDesk (app1.example): 이미 진행 중인 신청이 있습니다.")
+    assert again.status_code == 409
     listed = site.get("kim", "/v1/software-request-batches/installations")["items"]
     pending = {(r["host_id"], r["name"]): r["has_pending"] for r in listed}
     assert pending["app1", "CorpDesk"] and pending["app2", "CorpDesk"] and not pending["app2", "CorpNotes"]
     others = {(r["host_id"], r["name"]): r["has_pending"] for r in site.get("alice", "/v1/software-request-batches/installations")["items"]}
     assert not any(others.values())
     assert {r["host_id"] for r in site.get("lee", "/v1/software-request-batches/installations")["items"]} == {"app1"}
+
+
+def test_a_refusal_names_the_software_and_the_server(site):
+    """화면에는 서버의 이름만 나온다. 기계 ID 로 적으면 여러 서버에 함께 신청한 사람은 어느 서버 때문인지 알 수 없다."""
+    site.requested("kim", "app2", DESK)
+    ask = lambda who, *host_ids: site.post(who, "/v1/software-request-batches/bulk", {
+        "items": [{"host_id": host_id, **DESK} for host_id in host_ids], "purpose": "업무에 필요합니다."}).json()["detail"]
+    assert ask("kim", "app1", "app2").startswith("CorpDesk (app2.example): 이미 진행 중인 신청이 있습니다.")
+    assert ask("alice", "app1", "gone").startswith("CorpDesk (gone): 등록된 서버에")
+    assert "app2.example" not in ask("lee", "app1", "app2"), "맡지 않은 서버의 이름은 알려 주지 않는다"
 
 
 def test_requests_tell_how_fresh_the_vulnerability_data_is(site):
