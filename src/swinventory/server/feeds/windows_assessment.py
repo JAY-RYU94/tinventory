@@ -34,6 +34,8 @@ _CPU = {"x64": "x64", "amd64": "x64", "x86_64": "x64", "x86": "x86", "i386": "x8
 _BUILDS = {*_CPU, "32-bit", "64-bit", "32비트", "64비트"}
 _LANGUAGE = re.compile(r"[a-z]{2}(?:-[A-Z]{2})?")
 _OTHER_SYSTEMS = {"linux", "linux_kernel", "android", "macos", "mac_os_x", "iphone_os", "ipados", "ios", "unix"}
+# 앞선 제품의 이름을 그대로 쓰는 프로그램. NVD 는 적어 둔 버전부터 다른 제품으로 적는다
+_SUCCESSORS = {"microsoft edge": (79, "microsoft edge chromium"), "adobe acrobat": (15, "adobe acrobat dc"), "adobe acrobat reader": (15, "adobe acrobat reader dc")}
 
 
 @dataclass(frozen=True)
@@ -70,9 +72,11 @@ class Program:
 
     @classmethod
     def of(cls, name: str, version: str, arch: str) -> Program:
-        title = _without_build(name.strip())
-        front, _, last = title.rpartition(" ")
-        return cls(_title(front if front and _begins(version, last) else title), version.casefold(), _CPU.get(arch.casefold(), ""))
+        shown = _without_build(name.strip())
+        front, _, last = shown.rpartition(" ")
+        title = _title(front if front and _begins(version, last) else shown)
+        since, successor = _SUCCESSORS.get(title, (0, title))
+        return cls(successor if (_numbers(version) or (0,))[0] >= since else title, version.casefold(), _CPU.get(arch.casefold(), ""))
 
 
 @dataclass
