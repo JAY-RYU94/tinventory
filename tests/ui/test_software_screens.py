@@ -79,6 +79,25 @@ def test_the_same_name_from_two_sources_is_two_products(software, make_page):
     assert page.problems == []
 
 
+CUT_WORDS_JS = """(cells) => cells.flatMap((cell) => {
+  const cut = [], texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  for (let text; (text = texts.nextNode());) for (const { 0: word, index } of text.data.matchAll(/[^\\s-]+-?/g)) {
+    const range = document.createRange();
+    range.setStart(text, index); range.setEnd(text, index + word.length);
+    if (range.getClientRects().length > 1) cut.push(word);
+  }
+  return cut;
+})"""
+
+
+def test_a_name_with_its_source_is_not_cut_inside_a_word_on_a_phone(software, make_page):
+    page = make_page(token=RD, width=390)
+    open_route(page, software, "#/software?q=openssl")
+    names = catalog(page).get_by_role("button")
+    expect(names).to_have_text(["openssl · dpkg", "openssl · rpm"])
+    assert names.evaluate_all(CUT_WORDS_JS) == []
+
+
 def test_the_type_filter_narrows_the_whole_list(software, make_page):
     page = make_page(token=RD)
     open_route(page, software, "#/software")

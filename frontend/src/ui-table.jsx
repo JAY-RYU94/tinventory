@@ -30,9 +30,10 @@ function HeaderCell({ column, index, active, direction, toggle }) {
   </th>;
 }
 
-// 펼칠 수 있는 표(options.renderExpanded)에서 행을 여닫는 칸의 render
+// 펼칠 수 있는 표(options.renderExpanded)에서 행을 여닫는 칸의 render.
+// 이름과 그 옆에 붙인 출처는 한 상자에 담는다. 단추가 flex 라 따로 두면 좁은 칸에서 저마다 줄어 낱말 가운데가 끊긴다.
 export const expandCell = (label, className) => (row, { expanded, toggle }) => <button type="button"
-  className={classes("row-expand-toggle", className)} aria-expanded={expanded} onClick={toggle}>{label(row)}</button>;
+  className={classes("row-expand-toggle", className)} aria-expanded={expanded} onClick={toggle}><span>{label(row)}</span></button>;
 
 function DataTable({ columns, rows, options, sortIndex, direction, toggle }) {
   const [expandedRows, setExpandedRows] = useState(() => new Set());
