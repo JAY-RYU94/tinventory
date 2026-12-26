@@ -104,6 +104,22 @@ def test_a_slow_answer_does_not_bring_back_the_schedule_of_before_the_save(launc
     expect(form(page).locator(".schedule-summary dl")).to_contain_text("05:45")
 
 
+def test_nothing_is_asked_while_a_save_is_on_its_way(launch, make_page):
+    """저장을 보낸 뒤에 물은 답은 저장보다 새것으로 친다. 서버가 저장하기 전에 답했으면 저장했다는 글 옆에 예전 시각이 남는다."""
+    base, admin = launch()
+    page, asked = make_page(admin), []
+    page.clock.install()
+    open_route(page, base, ROUTE)
+    page.on("request", lambda request: asked.append(request.method) if request.url.endswith(PATH) else None)
+    form(page).get_by_label("실행 시각").fill("05:45")
+    with held_answer(page, f"**{PATH}") as release:
+        form(page).get_by_role("button", name="일정 저장").click()
+    page.clock.fast_forward(60_000)
+    release()
+    expect(form(page).get_by_role("status")).to_have_text("일정을 저장했습니다.")
+    assert asked == ["PUT"]
+
+
 def test_a_time_zone_the_server_refuses_is_explained(launch, make_page):
     base, admin = launch()
     page = make_page(admin)

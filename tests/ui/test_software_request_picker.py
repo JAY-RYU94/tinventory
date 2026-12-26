@@ -7,7 +7,7 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import expect, fresh_url, hash_query, held_answer, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
@@ -240,6 +240,25 @@ def test_the_list_behind_a_failed_window_is_read_again(office, make_page):
     page.keyboard.press("Escape")
     expect(chosen(page)).to_have_text("선택한 서버 0대 · 설치 0건")
     expect(server_line(page, "win1.example")).to_contain_text("신청 진행 중")          # 펼쳐 둔 것은 그대로다
+
+
+def test_a_late_answer_does_not_offer_again_what_was_requested_after_it(office, make_page):
+    """실패한 창을 닫을 때마다 목록을 다시 묻는다. 앞에 물은 답이 늦게 오면 그사이 신청한 것을 다시 고를 수 있어 보인다."""
+    page = opened(office, make_page)
+    page.on("dialog", lambda question: question.accept())
+    page.get_by_role("button", name="Draw 1.0 추가", exact=True).click()
+    page.route(BULK, lambda route: route.abort(), times=1)
+    send(ask(page))
+    expect(page.get_by_role("alert")).to_be_visible()
+    with held_answer(page, INSTALLATIONS) as release:
+        page.keyboard.press("Escape")
+    page.route(BULK, lambda route: (route.fetch(), route.abort()))
+    send(ask(page))
+    expect(page.get_by_role("alert")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(product_row(page, "Draw")).to_contain_text("신청 진행 중 1대")
+    release()
+    expect(product_row(page, "Draw")).to_contain_text("신청 진행 중 1대")
 
 
 def test_a_list_that_cannot_be_read_again_says_so_and_stays(office, make_page):
