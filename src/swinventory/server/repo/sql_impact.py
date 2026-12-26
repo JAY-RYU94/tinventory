@@ -10,7 +10,8 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache, cached_property, reduce
-from operator import or_
+from itertools import groupby
+from operator import itemgetter, or_
 from typing import Any, NamedTuple, get_args
 
 from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select, true,
@@ -33,6 +34,7 @@ _WHY = (None, *get_args(Unassessed))
 type _Name = tuple[str, str]                    # (source, name)
 type _Product = tuple[str, str, str]            # (source, name, arch)
 type _Variant = tuple[str, str, str, str, str, str]  # (source, name, arch, version, 생태계, origin). 지원하지 않는 배포판이면 생태계가 빈 문자열이다
+type _Judgement = tuple[str, _Variant, int, int]  # (취약점, 제품 버전, 판정, 피드만 본 판정)
 
 _BUILT = ("source", "name", "arch", "version", "source_name", "source_version")
 _KEY = (*_BUILT, "os_name", "os_version", "os_build")
@@ -188,6 +190,11 @@ class Impacts:
         """범위 안에 설치된 제품의 이름."""
         return {variant[:2] for variant in self._placements}
 
+    def mentioning(self, words: str) -> set[str]:
+        """이름에 words 가 든 제품이 범위 안에서 걸렸거나, 사람이 그 제품에 판정한 취약점."""
+        impacts = self._product_impacts([variant for variant in self._placements if words.lower() in variant[1].lower()])
+        return {cve_id for impact in impacts.values() for cve_id in impact.cves(*range(len(IMPACTS)))}
+
     def versions(self, products: Collection[_Product]) -> dict[_Product, list[dict[str, Any]]]:
         """제품마다 설치된 버전과 그 서버 수. 새 버전부터다."""
         found: dict[_Product, list[dict[str, Any]]] = {product: [] for product in products}
@@ -279,8 +286,21 @@ class Impacts:
             return "feed_off"
         return "not_asked" if succeeded or state == "partial" else "not_synced"
 
-    def _judged(self, cve_ids: Collection[str] | None, variants: Iterable[_Variant], answers: _Answers) -> Iterator[tuple[str, _Variant, int, int]]:
+    def _judged(self, cve_ids: Collection[str] | None, variants: Iterable[_Variant], answers: _Answers) -> Iterator[_Judgement]:
         """취약점과 거기 연결된 제품 버전의 조합마다 판정과, 사람의 판정을 빼고 본 피드의 판정. cve_ids 가 None 이면 사람이 판정한 취약점 전부다."""
+        judged = self._linked(cve_ids, variants, answers)
+        return judged if self._scope.visible is None else self._told(judged)
+
+    @staticmethod
+    def _told(judged: Iterable[_Judgement]) -> Iterator[_Judgement]:
+        """담당자에게는 맡은 서버에서 걸렸거나 사람이 판정한 제품만 보인다. 나머지는 다른 서버에 있는 버전 때문에 연결된 것이다."""
+        for _, linked in groupby(judged, key=itemgetter(0)):
+            rows = list(linked)
+            shown = {variant[:3] for _, variant, rank, _ in rows if rank not in WITHOUT_FINDING}
+            yield from (row for row in rows if row[1][:3] in shown)
+
+    def _linked(self, cve_ids: Collection[str] | None, variants: Iterable[_Variant], answers: _Answers) -> Iterator[_Judgement]:
+        """취약점마다 차례로 낸다."""
         people = self._people(cve_ids)
         wanted = select(_PERSON.c.cve_id) if cve_ids is None else cve_ids
         found: dict[str, dict[int | None, int]] = defaultdict(dict)
@@ -313,10 +333,10 @@ class Impacts:
 
     def host_counts(self) -> dict[str, tuple[int, ...]]:
         """범위 안의 설치에 연결된 취약점마다 판정별 서버 수(IMPACTS 순서). 한 서버는 한 판정에 한 번만 세고, 판정이 다른 설치가 함께 있으면 그 판정마다 센다."""
-        servers = self._placements
-        installed: dict[_Name, list[tuple[_Answer, int]]] = defaultdict(list)
+        servers, shows_all = self._placements, self._scope.visible is None
+        installed: dict[_Name, dict[str, list[tuple[_Answer, int]]]] = defaultdict(lambda: defaultdict(list))
         for variant, hosts in servers.items():
-            installed[variant[:2]].append((self._known.of(variant), hosts))
+            installed[variant[:2]][variant[2]].append((self._known.of(variant), hosts))
 
         @cache
         def counted(listed: str) -> tuple[int, ...]:
@@ -325,8 +345,10 @@ class Impacts:
                      for finding_set, _, status in (item.partition(":") for item in listed.split(","))}
             found = [0] * len(IMPACTS)
             for name in set().union(*(self._known.names.get(finding_set, ()) for finding_set in ranks)):
-                for answer, hosts in installed.get(name, ()):
-                    found[ranks.get(answer.finding_set, answer.otherwise)] |= hosts
+                for answers in installed.get(name, {}).values():
+                    if shows_all or any(ranks.get(answer.finding_set, answer.otherwise) not in WITHOUT_FINDING for answer, _ in answers):  # _told 와 같다
+                        for answer, hosts in answers:
+                            found[ranks.get(answer.finding_set, answer.otherwise)] |= hosts
             return tuple(hosts.bit_count() for hosts in found)
 
         by_person: dict[str, list[int]] = defaultdict(lambda: [0] * len(IMPACTS))

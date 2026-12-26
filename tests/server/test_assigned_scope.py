@@ -61,6 +61,7 @@ URLS = {
     "/v1/vulnerabilities": [f"/v1/vulnerabilities{query}" for query in ("", "?impact=all", "?impact=no_observed_match", "?impact=not_assessed", "?impact=pending", "?q=nodejs",
                                                                         "?q=openssl&impact=all", "?kev=true", "?sort=confirmed", "?sort=pending&impact=all",
                                                                         "?product_name=openssl", "?product_name=nodejs&impact=all",
+                                                                        "?q=curl", "?q=curl&impact=all", "?product_name=curl&impact=all", "?format=csv", "?impact=all&format=csv",
                                                                         *(f"?impact=all&host={host}" for host in BOTH))],
     "/v1/vulnerabilities/{cve_id}": [f"/v1/vulnerabilities/{cve_id}" for cve_id in ("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000", "MAL-2026-1", "MAL-2026-2")],
     "/v1/vulnerability-products": [f"/v1/vulnerability-products{query}" for query in ("", "?q=openssl", "?q=nodejs", "?q=windows")],
@@ -111,7 +112,8 @@ class Company(ApprovalSite):
     def grow(self) -> None:
         self.repo.fill_vulnerabilities([{"cve_id": f"MAL-2026-{number}", "description": "", "references": [], "malicious": True} for number in (1, 2)])
         self._judge({("openssl", "2"): {"CVE-2026-1000": "confirmed", "CVE-2026-3000": "confirmed", "MAL-2026-1": "confirmed"},
-                     ("nodejs", "20"): {"CVE-2026-3000": "confirmed", "MAL-2026-2": "confirmed"}})
+                     ("nodejs", "20"): {"CVE-2026-3000": "confirmed", "MAL-2026-2": "confirmed"},
+                     ("curl", "8"): {"CVE-2026-1000": "confirmed"}})  # 내 curl 7 은 이 취약점과 관계없다
         extra = {"ports": [port("tcp", 3306), port("tcp", 6379)], "kernel": "5.15-91", "serial": "SN-OTHER", "address": "10.0.0.5/24",
                  "containers": [ctr("app", "nginx:1.25", pod="web-2", namespace="prod"), ctr("cache", "redis:7", pod="cache-1", namespace="prod")]}
         self._report(OTHER, "a-web-other", [dpkg("openssl", "2"), dpkg("nodejs", "20")], **extra)
