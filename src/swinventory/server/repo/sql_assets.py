@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
-from typing import Any, Collection, Iterator, Sequence
+from functools import partial
+from typing import Any, Callable, Collection, Iterator, Sequence
 
-from sqlalchemy import bindparam, delete, false, insert, select, text, update
+from sqlalchemy import Connection, bindparam, delete, false, insert, select, text, update
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.assets import AssetRepository
+from swinventory.server.repo.crypto import keys_of
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import one_of
 
@@ -22,11 +24,19 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
     _ASSET_FIELDS = ("asset_no", "kind", "serial", "hostname", "domain", "ip", "parent_asset_id", "host_id", "note",
                      "primary_owner", "secondary_owner")
 
-    def _asset_values(self, values: dict[str, Any]) -> dict[str, Any]:
+    def _asset_values(self, values: dict[str, Any], key_of: Callable[[str], str]) -> dict[str, Any]:
         # 구형 저장소 호출자도 담당자 없이 자산을 저장할 수 있다.
         out = {k: values.get(k, "") if k in {"primary_owner", "secondary_owner"} else values[k] for k in self._ASSET_FIELDS}
-        out["asset_no_key"] = values["asset_no"].casefold()
+        out["asset_no_key"] = key_of(values["asset_no"])
         return out
+
+    @staticmethod
+    def _key_of(c: Connection) -> Callable[[str], str]:
+        """자산번호의 유일성을 지키는 값. 암호화 키를 바꾸는 동안에는 DB 가 아직 쓰는 키로 만들어야 서로 견줄 수 있다."""
+        keys = keys_of(c.dialect)
+        if keys is None:
+            return str.casefold
+        return partial(keys.asset_no_key, check=c.execute(select(S.data_protection_state.c.key_check)).scalar_one())
 
     @contextmanager
     def asset_transaction(self) -> Iterator[None]:
@@ -53,8 +63,9 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
     def create_assets(self, rows: Sequence[dict[str, Any]], at: str) -> list[int]:
         if not rows:
             return []
-        values = [{**self._asset_values(row), "created_at": at, "updated_at": at, "revision": _first_revision(at)} for row in rows]
         with self.transaction(), self._conn(write=True) as c:    # 돌아오는 순서는 정해져 있지 않으므로 유일한 자산번호로 맞춘다
+            key_of = self._key_of(c)
+            values = [{**self._asset_values(row, key_of), "created_at": at, "updated_at": at, "revision": _first_revision(at)} for row in rows]
             ids = {r.asset_no_key: r.id for r in c.execute(insert(S.assets).returning(S.assets.c.asset_no_key, S.assets.c.id), values)}
         return [ids[row["asset_no_key"]] for row in values]
 
@@ -63,9 +74,10 @@ class SqlAssetMethods(SqlMethods, AssetRepository):
             return
         t = S.assets
         with self.transaction(), self._conn(write=True) as c:
+            key_of = self._key_of(c)
             c.execute(update(t).where(t.c.id == bindparam("asset_id"))
                       .values(revision=t.c.revision + 1, updated_at=at, **{key: bindparam(key) for key in (*self._ASSET_FIELDS, "asset_no_key")}),
-                      [{**self._asset_values(values), "asset_id": asset_id} for asset_id, values in changes])
+                      [{**self._asset_values(values, key_of), "asset_id": asset_id} for asset_id, values in changes])
 
     def delete_asset(self, asset_id: int) -> None:
         with self.transaction(), self._conn(write=True) as c:

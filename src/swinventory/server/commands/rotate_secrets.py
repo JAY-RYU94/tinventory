@@ -15,12 +15,12 @@ from swinventory.server.secrets import SecretBox, SecretError
 
 class RotateSecretsCommand(BaseCommand):
     name = "rotate-secrets"
-    help = "저장된 AI 키와 다중 인증 비밀을 지금 암호화 키로 다시 암호화한다. 여러 번 실행해도 된다"
+    help = "저장된 비밀과 암호화한 DB 자료를 지금 암호화 키로 다시 암호화한다. 여러 번 실행해도 된다"
 
     def run(self, args: argparse.Namespace, context: CommandContext) -> int:
         ServerConfig.from_env(context.env)
         try:
-            box = SecretBox.from_env(context.env)
+            box = SecretBox.from_env(context.env, create=False)
         except SecretError as exc:
             raise CommandError(str(exc)) from None
         repo = context.open_repo()

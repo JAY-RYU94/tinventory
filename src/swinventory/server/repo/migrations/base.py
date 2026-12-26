@@ -16,8 +16,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Callable, ClassVar, Iterator, Sequence
 
-from sqlalchemy import Column, Connection, Engine, MetaData, Table, inspect, literal, text
+from sqlalchemy import Column, Connection, Engine, MetaData, Table, Text, inspect, literal, text
 from sqlalchemy.schema import CreateColumn, CreateTable
+from sqlalchemy.types import TypeDecorator
 
 from swinventory.server.timeutil import normalize_ts
 
@@ -44,11 +45,14 @@ class Migration(ABC):
 
 class SchemaManager:
     def __init__(self, engine: Engine, metadata: MetaData, migrations: Sequence[Migration],
-                 clock: Callable[[], str] = lambda: normalize_ts(datetime.now(timezone.utc))):
+                 clock: Callable[[], str] = lambda: normalize_ts(datetime.now(timezone.utc)),
+                 check: Callable[[Connection], None] = lambda conn: None, settle: Callable[[Connection], None] = lambda conn: None):
         self._engine = engine
         self._metadata = metadata
         self._migrations = sorted(migrations, key=lambda m: m.version)
         self._clock = clock
+        self._check = check  # 값을 읽는 이관보다 먼저, 이 DB 를 읽을 수 있는지 본다
+        self._settle = settle  # 구조를 다 맞춘 뒤 같은 트랜잭션에서 값을 맞추는 마지막 단계
 
     def upgrade(self) -> None:
         with self._exclusive() as conn:
@@ -61,6 +65,7 @@ class SchemaManager:
             self._metadata.create_all(conn)
             if not fresh:
                 self._add_missing(conn, existing)
+            self._check(conn)
             for migration in self._migrations:
                 if migration.version in applied:
                     continue
@@ -68,6 +73,7 @@ class SchemaManager:
                     migration.apply(conn)
                 conn.execute(self._metadata.tables[_HISTORY].insert().values(
                     version=migration.version, name=migration.name, applied_at=self._clock()))
+            self._settle(conn)
 
     @contextmanager
     def _exclusive(self) -> Iterator[Connection]:
@@ -96,7 +102,8 @@ class SchemaManager:
     def _add_missing(self, conn: Connection, existing: set[str]) -> None:
         inspector = inspect(conn)
         names = sorted(existing & set(self._metadata.tables))
-        columns = {key[1]: {c["name"]: c["nullable"] for c in found} for key, found in inspector.get_multi_columns(filter_names=names).items()}
+        described = {key[1]: {c["name"]: c for c in found} for key, found in inspector.get_multi_columns(filter_names=names).items()}
+        columns = {name: {c: found["nullable"] for c, found in described[name].items()} for name in described}
         indexes = {key[1]: {i["name"] for i in found} for key, found in inspector.get_multi_indexes(filter_names=names).items()}
         references = {key[1]: {(tuple(f["constrained_columns"]), f["referred_table"]): f["name"] for f in found}
                       for key, found in inspector.get_multi_foreign_keys(filter_names=names).items()}
@@ -105,13 +112,17 @@ class SchemaManager:
             for column in table.columns:
                 if column.name not in columns[name]:
                     conn.execute(text(self._add_column_sql(conn, table, column)))
+            widened = [column.name for column in table.columns if self._is_unlimited(column) and column.name in described[name]
+                       and getattr(described[name][column.name]["type"], "length", None)]
             required = [column.name for column in table.columns if column.nullable and columns[name].get(column.name) is False]
             wanted = {(tuple(c.name for c in key.columns), key.referred_table.name) for key in table.foreign_key_constraints}
             unlinked = [constraint for key, constraint in references.get(name, {}).items() if key not in wanted]
-            if conn.dialect.name == "sqlite" and (required or unlinked or self._reuses_numbers(conn, table)):
+            if conn.dialect.name == "sqlite" and (widened or required or unlinked or self._reuses_numbers(conn, table)):
                 self._rebuild(conn, table)
                 indexes[name] = set()  # 옛 테이블과 함께 지워졌다
             else:
+                for column in widened:
+                    conn.execute(text(f"ALTER TABLE {name} ALTER COLUMN {column} TYPE TEXT"))
                 for column in required:
                     conn.execute(text(f"ALTER TABLE {name} ALTER COLUMN {column} DROP NOT NULL"))
                 for constraint in unlinked:
@@ -119,6 +130,12 @@ class SchemaManager:
             for index in table.indexes:
                 if index.name not in indexes.get(name, set()):
                     index.create(conn)
+
+    @staticmethod
+    def _is_unlimited(column: Column) -> bool:
+        """길이 제한이 없는 글자 열인가. 암호화하는 열(TypeDecorator)은 안에 든 형식으로 본다."""
+        kind = column.type.impl_instance if isinstance(column.type, TypeDecorator) else column.type
+        return isinstance(kind, Text)
 
     @staticmethod
     def _reuses_numbers(conn: Connection, table: Table) -> bool:
@@ -153,7 +170,8 @@ class SchemaManager:
         """기존 행을 채울 기본값까지 담은 ALTER 문. 모델의 파이썬 기본값도 DB 기본값으로 옮긴다."""
         default = column.server_default.arg if column.server_default is not None else None
         if default is None and column.default is not None and column.default.is_scalar:
-            value = literal(column.default.arg, column.type).compile(dialect=conn.dialect, compile_kwargs={"literal_binds": True})
+            # 암호화하는 열의 기본값은 빈 값이라 평문으로 둔다
+            value = literal(column.default.arg, Text() if isinstance(column.type, TypeDecorator) else column.type).compile(dialect=conn.dialect, compile_kwargs={"literal_binds": True})
             default = text(str(value))
         if default is None and not column.nullable:
             raise RuntimeError(f"{table.name}.{column.name}: 기존 테이블에 더하는 필수 열에는 기본값이 있어야 한다")

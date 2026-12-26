@@ -18,7 +18,7 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.retention import Retention
 from swinventory.server.scheduler import Schedule, Scheduler
 from swinventory.server.services.ingest import IngestService
-from tests.server.conftest import TEST_DB_URL, make_snapshot
+from tests.server.conftest import DATA_KEY, TEST_DB_URL, make_snapshot
 
 DAY, HOUR, MINUTE = timedelta(days=1), timedelta(hours=1), timedelta(minutes=1)
 THREAD = "swinventory-scheduler"
@@ -222,7 +222,8 @@ def test_configured_cleanup_removes_only_what_was_named(tmp_path, repo, clock):
     stored = repo if TEST_DB_URL else SqlInventoryRepository.from_url(url)
     clock.now = datetime.now(timezone.utc) - timedelta(days=10)  # 서버는 실제 시각을 쓴다
     IngestService(stored, clock).ingest(make_snapshot(host_id="gone", at=clock.now))
-    app = create_app_from_env({"SWINV_DB_URL": url, "SWINV_READ_TOKENS": "r" * 32, "SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_PRUNE_EVENT_DAYS": "365"})
+    app = create_app_from_env({"SWINV_DB_URL": url, "SWINV_SECRET_KEY": DATA_KEY, "SWINV_READ_TOKENS": "r" * 32,
+                               "SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_PRUNE_EVENT_DAYS": "365"})
     with TestClient(app):
         for _ in range(500):
             if (runs := JobRunner(stored, lambda: datetime.now(timezone.utc)).status()) and runs[0]["state"] != "running":
@@ -235,7 +236,7 @@ def test_configured_cleanup_removes_only_what_was_named(tmp_path, repo, clock):
 def test_server_downloads_the_feeds_on_the_configured_interval(tmp_path, repo, monkeypatch):
     """화면의 단추와 같은 작업이어야 사람이 시작한 실행도 간격에 들고, 화면이 예약 실행의 진행과 결과를 보인다."""
     monkeypatch.setattr(FeedSyncJob, "run", lambda self, progress: JobResult("ok", {"feeds": []}))
-    env = {"SWINV_DB_URL": TEST_DB_URL or f"sqlite:///{tmp_path / 'app.db'}", "SWINV_READ_TOKENS": "r" * 32}
+    env = {"SWINV_DB_URL": TEST_DB_URL or f"sqlite:///{tmp_path / 'app.db'}", "SWINV_SECRET_KEY": DATA_KEY, "SWINV_READ_TOKENS": "r" * 32}
 
     def last_run(**settings):
         with TestClient(create_app_from_env({**env, **settings}), headers={"Authorization": f"Bearer {'r' * 32}"}) as client:

@@ -6,6 +6,8 @@ from sqlalchemy import (
     String, Table, Text, UniqueConstraint,
 )
 
+from swinventory.server.repo.crypto import EncryptedText
+
 metadata = MetaData()
 _TS = String(32)
 
@@ -15,6 +17,14 @@ schema_migrations = Table(
     Column("version", Integer, primary_key=True, autoincrement=False),
     Column("name", String(100), nullable=False),
     Column("applied_at", _TS, nullable=False),
+)
+
+# 민감한 열을 암호화한 키의 확인값과, 암호화를 마친 열. 행이 없으면 아직 평문이다.
+data_protection_state = Table(
+    "data_protection_state", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("key_check", String(64), nullable=False),
+    Column("columns", Text, nullable=False, default="[]"),
 )
 
 hosts = Table(
@@ -28,8 +38,9 @@ hosts = Table(
     Column("first_seen", _TS, nullable=False),
     Column("last_seen", _TS, nullable=False),
     Column("last_snapshot_at", _TS, nullable=False),
-    Column("last_errors", Text, nullable=False, default="{}"),    # 마지막 수집에서 실패한 수집기 → 사유(JSON)
-    Column("last_warnings", Text, nullable=False, default="{}"),  # 마지막 수집에서 일부만 모은 수집기 → 사유(JSON)
+    Column("last_errors", EncryptedText, nullable=False, default="{}"),    # 마지막 수집에서 실패한 수집기 → 사유(JSON)
+    Column("has_errors", Boolean, nullable=False, default=False),  # last_errors 가 비어 있지 않은가. 암호문은 SQL 로 견줄 수 없다
+    Column("last_warnings", EncryptedText, nullable=False, default="{}"),  # 마지막 수집에서 일부만 모은 수집기 → 사유(JSON)
     Column("clock_skew_seconds", BigInteger, nullable=True),      # 이 서버의 시계보다 앞선 초. 오차가 작거나 모르면 NULL
     Column("identity_conflict", Text, nullable=True),             # 여러 서버가 이 host_id 를 쓰는 것으로 보이면 그 이름과 시각(JSON)
 )
@@ -59,7 +70,7 @@ host_source_freshness = Table(
     Column("last_success_at", _TS, nullable=True),
     Column("last_attempt_at", _TS, nullable=False),
     Column("state", String(16), nullable=False),
-    Column("last_error", Text, nullable=False, default=""),
+    Column("last_error", EncryptedText, nullable=False, default=""),
     PrimaryKeyConstraint("host_id", "source"),
 )
 
@@ -70,9 +81,9 @@ snapshots = Table(
     Column("collected_at", _TS, nullable=False),  # 보낸 서버의 시계
     Column("received_at", _TS, nullable=False),   # 이 서버의 시계
     Column("collected", Text, nullable=False, default="[]"),
-    Column("errors", Text, nullable=False, default="{}"),
+    Column("errors", EncryptedText, nullable=False, default="{}"),
     Column("hostname", String(255), nullable=False, default=""),
-    Column("address", String(64), nullable=False, default=""),
+    Column("address", EncryptedText, nullable=False, default=""),
     Column("token_id", String(32), nullable=True),  # NULL: 환경변수 토큰
     UniqueConstraint("host_id", "collected_at", name="uq_snapshot_host_collected_at"),
     sqlite_autoincrement=True,  # SQLite 도 지운 번호를 다시 쓰지 않게 한다. 등록 화면이 번호를 커서로 쓴다
@@ -121,14 +132,13 @@ change_events = Table(
     Column("occurred_at", _TS, nullable=False),
     Column("event_type", String(48), nullable=False),
     Column("subject_type", String(32), nullable=False),
-    Column("subject_key", String(512), nullable=False),
-    Column("old_value", Text, nullable=True),
-    Column("new_value", Text, nullable=True),
-    Column("detail", Text, nullable=False, default="{}"),
+    Column("subject_key", EncryptedText, nullable=False),
+    Column("old_value", EncryptedText, nullable=True),
+    Column("new_value", EncryptedText, nullable=True),
+    Column("detail", EncryptedText, nullable=False, default="{}"),
 )
 Index("ix_events_host_time", change_events.c.host_id, change_events.c.occurred_at)
 Index("ix_events_type_time", change_events.c.event_type, change_events.c.occurred_at)
-Index("ix_events_subject", change_events.c.subject_key)
 Index("ix_events_time", change_events.c.occurred_at)
 Index("ix_events_snapshot", change_events.c.snapshot_id)
 
@@ -145,8 +155,8 @@ reports = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("created_at", _TS, nullable=False),
     Column("model", String(128), nullable=False),
-    Column("markdown", Text, nullable=False),
-    Column("facts", Text, nullable=False),  # 리포트 작성 근거가 된 집계(JSON) — 나중에 검증할 수 있게 보관
+    Column("markdown", EncryptedText, nullable=False),
+    Column("facts", EncryptedText, nullable=False),  # 리포트 작성 근거가 된 집계(JSON) — 나중에 검증할 수 있게 보관
     Column("prompt_tokens", Integer, nullable=True),
     Column("completion_tokens", Integer, nullable=True),
     sqlite_autoincrement=True,  # 감사 기록이 번호로 대상을 가리킨다. 지운 번호를 다시 쓰면 지운 것의 기록이 새것의 일로 보인다
@@ -158,7 +168,7 @@ host_interfaces = Table(
     "host_interfaces", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
     Column("name", String(64), nullable=False),
-    Column("mac", String(17), nullable=False, default=""),
+    Column("mac", EncryptedText, nullable=False, default=""),
     Column("state", String(16), nullable=False, default="unknown"),
     PrimaryKeyConstraint("host_id", "name"),
 )
@@ -167,19 +177,19 @@ host_addresses = Table(
     "host_addresses", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
     Column("interface", String(64), nullable=False),
-    Column("address", String(64), nullable=False),   # CIDR (10.0.0.5/24)
-    Column("ip", String(45), nullable=False),        # 접두사 없는 주소 — 'IP 가 누구 것인가' 조회·충돌 탐지용
+    Column("address", EncryptedText, nullable=False),   # CIDR (10.0.0.5/24)
+    Column("ip", EncryptedText, nullable=False),        # 접두사 없는 주소 — 'IP 가 누구 것인가' 조회·충돌 탐지용
     Column("family", Integer, nullable=False),       # 4 | 6
     PrimaryKeyConstraint("host_id", "interface", "address"),
 )
-Index("ix_addresses_ip", host_addresses.c.ip)
 
 host_ports = Table(
     "host_ports", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), nullable=False),
     Column("proto", String(8), nullable=False),
     Column("port", Integer, nullable=False),
-    Column("bind", String(64), nullable=False),
+    Column("bind", EncryptedText, nullable=False),
+    Column("exposure", String(8), nullable=False, default="specific"),  # bind 가 여는 범위(common.net.bind_exposure). 암호문은 SQL 로 견줄 수 없다
     PrimaryKeyConstraint("host_id", "proto", "port", "bind"),
 )
 Index("ix_ports_port", host_ports.c.port)
@@ -189,12 +199,12 @@ host_hardware = Table(
     "host_hardware", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), primary_key=True),
     Column("kind", String(16), nullable=False, default="unknown"),
-    Column("virt", String(64), nullable=False, default=""),
-    Column("vendor", String(255), nullable=False, default=""),
-    Column("model", String(255), nullable=False, default=""),
-    Column("serial", String(128), nullable=False, default=""),
-    Column("fqdn", String(255), nullable=False, default=""),
-    Column("domain", String(255), nullable=False, default=""),
+    Column("virt", EncryptedText, nullable=False, default=""),
+    Column("vendor", EncryptedText, nullable=False, default=""),
+    Column("model", EncryptedText, nullable=False, default=""),
+    Column("serial", EncryptedText, nullable=False, default=""),
+    Column("fqdn", EncryptedText, nullable=False, default=""),
+    Column("domain", EncryptedText, nullable=False, default=""),
     Column("updated_at", _TS, nullable=False),
 )
 
@@ -203,18 +213,18 @@ host_hardware = Table(
 assets = Table(
     "assets", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("asset_no", String(64), nullable=False),
+    Column("asset_no", EncryptedText, nullable=False),
     Column("asset_no_key", String(64), nullable=False, unique=True),      # 대소문자 무시 유일성
     Column("kind", String(16), nullable=False),                           # physical | virtual
-    Column("serial", String(128), nullable=False, default=""),
-    Column("hostname", String(255), nullable=False, default=""),
-    Column("domain", String(255), nullable=False, default=""),
-    Column("ip", String(45), nullable=False, default=""),
+    Column("serial", EncryptedText, nullable=False, default=""),
+    Column("hostname", EncryptedText, nullable=False, default=""),
+    Column("domain", EncryptedText, nullable=False, default=""),
+    Column("ip", EncryptedText, nullable=False, default=""),
     Column("parent_asset_id", Integer, ForeignKey("assets.id"), nullable=True),   # VM → 올라간 물리 장비
     Column("host_id", String(128), nullable=True, unique=True),
-    Column("note", String(500), nullable=False, default=""),
-    Column("primary_owner", String(128), nullable=False, default="", server_default=""),
-    Column("secondary_owner", String(128), nullable=False, default="", server_default=""),
+    Column("note", EncryptedText, nullable=False, default=""),
+    Column("primary_owner", EncryptedText, nullable=False, default=""),
+    Column("secondary_owner", EncryptedText, nullable=False, default=""),
     Column("created_at", _TS, nullable=False),
     Column("updated_at", _TS, nullable=False),
     Column("revision", Integer, nullable=False, server_default="1"),
@@ -244,13 +254,12 @@ Index("ix_containers_image", host_containers.c.image)
 host_k8s = Table(
     "host_k8s", metadata,
     Column("host_id", String(128), ForeignKey("hosts.host_id"), primary_key=True),
-    Column("cluster_id", String(64), nullable=False, default=""),
-    Column("api_server", String(255), nullable=False, default=""),
+    Column("cluster_id", EncryptedText, nullable=False, default=""),
+    Column("api_server", EncryptedText, nullable=False, default=""),
     Column("version", String(64), nullable=False, default=""),
     Column("runtime", String(32), nullable=False, default=""),
     Column("updated_at", _TS, nullable=False),
 )
-Index("ix_host_k8s_cluster", host_k8s.c.cluster_id)
 
 
 # 사용자 비밀번호는 단방향 해시, 발급 JWT 는 원문 없이 SHA-256 과 회수 상태만 보관한다.
@@ -270,9 +279,9 @@ access_tokens = Table("access_tokens", metadata,
     Column("id", String(32), primary_key=True), Column("token_hash", String(64), nullable=False, unique=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=True),
     Column("host_id", String(128), nullable=True),  # 최초 수집 전에도 등록할 수 있다.
-    Column("generation", Integer, nullable=False), Column("name", String(100), nullable=False),  # 로그인(session)이면 브라우저 이름
+    Column("generation", Integer, nullable=False), Column("name", EncryptedText, nullable=False),  # 로그인(session)이면 브라우저 이름
     Column("role", String(16), nullable=False), Column("kind", String(16), nullable=False),
-    Column("address", String(64), nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
+    Column("address", EncryptedText, nullable=False, default=""),  # 로그인한 곳. API 토큰은 빈 값
     Column("created_at", _TS, nullable=False),
     Column("expires_at", Integer),  # NULL = 만료 없음(한 호스트에 고정된 수집 토큰만)
     Column("revoked_at", _TS),  # NULL = 회수하지 않음
@@ -307,7 +316,7 @@ software_classifications = Table("software_classifications", metadata,
     Column("arch", String(32), nullable=False), Column("category", String(32), nullable=False),
     Column("product_name", String(512), nullable=False, default=""),
     Column("publisher", String(255), nullable=False, default=""),
-    Column("evidence", String(1000), nullable=False), Column("updated_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("evidence", EncryptedText, nullable=False), Column("updated_by", String(32), ForeignKey("users.id"), nullable=False),
     Column("updated_at", _TS, nullable=False), Column("revision", Integer, nullable=False, default=1),
     PrimaryKeyConstraint("source", "name", "arch"),
 )
@@ -315,7 +324,7 @@ software_classification_events = Table("software_classification_events", metadat
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("old_category", String(32), nullable=True),
-    Column("new_category", String(32), nullable=False), Column("evidence", String(1000), nullable=False),
+    Column("new_category", String(32), nullable=False), Column("evidence", EncryptedText, nullable=False),
     Column("changed_by", String(32), ForeignKey("users.id"), nullable=False), Column("changed_at", _TS, nullable=False),
 )
 Index("ix_software_class_events", software_classification_events.c.source,
@@ -339,7 +348,7 @@ software_request_scope_events = Table("software_request_scope_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=False),
     Column("actor_id", String(32), ForeignKey("users.id"), nullable=False),
-    Column("old_host_ids", Text, nullable=False), Column("new_host_ids", Text, nullable=False),
+    Column("old_host_ids", EncryptedText, nullable=False), Column("new_host_ids", EncryptedText, nullable=False),
     Column("occurred_at", _TS, nullable=False),
 )
 Index("ix_software_request_scope_events", software_request_scope_events.c.user_id,
@@ -349,10 +358,10 @@ software_requests = Table("software_requests", metadata,
     Column("requester_id", String(32), ForeignKey("users.id"), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("product_name", String(512), nullable=False),
-    Column("version", String(256), nullable=False), Column("purpose", String(2000), nullable=False),
+    Column("version", String(256), nullable=False), Column("purpose", EncryptedText, nullable=False),
     Column("status", String(32), nullable=False), Column("assignee_id", String(32), ForeignKey("users.id"), nullable=True),
     Column("due_at", _TS, nullable=True), Column("approval_until", _TS, nullable=True),
-    Column("decision_reason", String(2000), nullable=False, default=""),
+    Column("decision_reason", EncryptedText, nullable=False, default=""),
     Column("revision", Integer, nullable=False, default=1),
     Column("created_at", _TS, nullable=False), Column("updated_at", _TS, nullable=False),
 )
@@ -363,7 +372,7 @@ software_request_batches = Table("software_request_batches", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("requester_id", String(32), ForeignKey("users.id"), nullable=False),
     Column("host_id", String(128), nullable=False),
-    Column("purpose", String(2000), nullable=False),
+    Column("purpose", EncryptedText, nullable=False),
     Column("created_at", _TS, nullable=False),
 )
 Index("ix_software_request_batches_owner", software_request_batches.c.requester_id,
@@ -379,8 +388,8 @@ software_request_events = Table("software_request_events", metadata,
     Column("request_id", Integer, ForeignKey("software_requests.id"), nullable=False),
     Column("actor_id", String(32), ForeignKey("users.id"), nullable=True),  # NULL = 서버가 스스로 바꿈(호스트 삭제 등)
     Column("action", String(32), nullable=False), Column("from_status", String(32), nullable=True),
-    Column("to_status", String(32), nullable=False), Column("reason", String(2000), nullable=False, default=""),
-    Column("detail", Text, nullable=False, default="{}"), Column("revision", Integer, nullable=False),
+    Column("to_status", String(32), nullable=False), Column("reason", EncryptedText, nullable=False, default=""),
+    Column("detail", EncryptedText, nullable=False, default="{}"), Column("revision", Integer, nullable=False),
     Column("occurred_at", _TS, nullable=False),
 )
 Index("ix_software_request_events", software_request_events.c.request_id, software_request_events.c.id)
@@ -401,8 +410,8 @@ software_approvals = Table("software_approvals", metadata,
     Column("host_id", String(128), nullable=False),
     Column("state", String(16), nullable=False), Column("valid_from", _TS, nullable=False),
     Column("valid_until", _TS, nullable=False), Column("decided_by", String(32), ForeignKey("users.id"), nullable=False),
-    Column("reason", String(2000), nullable=False), Column("ended_at", _TS, nullable=True),
-    Column("end_reason", String(2000), nullable=False, default=""),
+    Column("reason", EncryptedText, nullable=False), Column("ended_at", _TS, nullable=True),
+    Column("end_reason", EncryptedText, nullable=False, default=""),
 )
 Index("ix_software_approval_scope", software_approvals.c.source, software_approvals.c.name,
       software_approvals.c.arch, software_approvals.c.version, software_approvals.c.host_id, software_approvals.c.state)
@@ -438,7 +447,7 @@ osv_advisories = Table("osv_advisories", metadata,
 vulnerability_feed_status = Table("vulnerability_feed_status", metadata,
     Column("source", String(16), primary_key=True), Column("state", String(16), nullable=False),
     Column("last_success_at", _TS, nullable=True), Column("last_attempt_at", _TS, nullable=True),
-    Column("last_error", String(500), nullable=False, default=""), Column("data_version", Text, nullable=False, default=""),
+    Column("last_error", EncryptedText, nullable=False, default=""), Column("data_version", Text, nullable=False, default=""),
     Column("records", Integer, nullable=False, default=0),
 )
 # 설치된 제품 버전마다 피드에 물은 기록. 행이 없으면 아직 묻지 않은 버전이다. 같은 답을 받은 버전들은 finding_set 하나를 함께 쓴다.
@@ -464,7 +473,7 @@ vulnerability_product_matches = Table("vulnerability_product_matches", metadata,
     Column("cve_id", String(32), ForeignKey("vulnerability_cves.cve_id"), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("status", String(24), nullable=False),
-    Column("evidence", String(2000), nullable=False), Column("conditions", String(1000), nullable=False, default=""),
+    Column("evidence", EncryptedText, nullable=False), Column("conditions", EncryptedText, nullable=False, default=""),
     Column("match_source", String(16), nullable=False, default="manual"),
     Column("updated_by", String(32), ForeignKey("users.id"), nullable=True),
     Column("updated_at", _TS, nullable=False),
@@ -475,7 +484,7 @@ vulnerability_match_events = Table("vulnerability_match_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True), Column("cve_id", String(32), nullable=False),
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False), Column("arch", String(32), nullable=False),
     Column("old_status", String(24), nullable=True), Column("new_status", String(24), nullable=False),
-    Column("evidence", String(2000), nullable=False), Column("changed_by", String(32), ForeignKey("users.id"), nullable=True),
+    Column("evidence", EncryptedText, nullable=False), Column("changed_by", String(32), ForeignKey("users.id"), nullable=True),
     Column("changed_at", _TS, nullable=False),
 )
 vulnerability_match_versions = Table("vulnerability_match_versions", metadata,
@@ -491,7 +500,7 @@ job_runs = Table("job_runs", metadata,
     Column("owner", String(32), nullable=False), Column("actor_name", String(200), nullable=False),
     Column("started_at", _TS, nullable=False), Column("heartbeat_at", _TS, nullable=False),
     Column("finished_at", _TS, nullable=True), Column("last_success_at", _TS, nullable=True),
-    Column("detail", Text, nullable=False, default="{}"), Column("error", String(500), nullable=False, default=""),
+    Column("detail", EncryptedText, nullable=False, default="{}"), Column("error", EncryptedText, nullable=False, default=""),
     Column("failures", Integer, nullable=False, default=0),  # 마지막으로 성공한 뒤 끝까지 하지 못한 실행의 수
 )
 
@@ -503,10 +512,10 @@ audit_log = Table(
     Column("actor_kind", String(16), nullable=False),
     Column("actor_id", String(64), nullable=True),
     Column("actor_name", String(200), nullable=False),
-    Column("address", String(64), nullable=False),
+    Column("address", EncryptedText, nullable=False),
     Column("action", String(64), nullable=False),
     Column("target_type", String(32), nullable=False),
     Column("target_id", String(512), nullable=False),
-    Column("detail", Text, nullable=False),
+    Column("detail", EncryptedText, nullable=False),
 )
 Index("ix_audit_log_target", audit_log.c.target_type, audit_log.c.target_id)

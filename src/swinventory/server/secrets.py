@@ -31,6 +31,10 @@ def key_file(env: Mapping[str, str]) -> Path:
     return Path(env.get("SWINV_SECRET_FILE") or Path.home() / ".swinventory" / "secret.key")
 
 
+def has_key(env: Mapping[str, str]) -> bool:
+    return bool(env.get("SWINV_SECRET_KEY")) or key_file(env).exists()
+
+
 def unlisted_key_file(env: Mapping[str, str]) -> Path | None:
     """SWINV_SECRET_KEY 를 쓰는데 다른 키가 든 키 파일이 남아 있고, 그 키를 이전 키로 적지 않았으면 그 파일."""
     if not env.get("SWINV_SECRET_KEY"):
@@ -46,15 +50,18 @@ def unlisted_key_file(env: Mapping[str, str]) -> Path | None:
 class SecretBox:
     def __init__(self, key: bytes | str, previous: Iterable[bytes | str] = ()):
         """새 값은 언제나 key 로 암호화하고, previous 는 이미 저장된 값을 읽을 때만 쓴다."""
+        keys = (key, *previous)
         try:
-            self._key = base64.urlsafe_b64decode(key)
-            self._current, *self._previous = (Fernet(k) for k in (key, *previous))
+            self._keys = tuple(base64.urlsafe_b64decode(k) for k in keys)
+            self._current, *self._previous = (Fernet(k) for k in keys)
         except (ValueError, TypeError):
             raise SecretError(f"SWINV_SECRET_KEY 는 Fernet 키여야 합니다. 생성: {KEY_HINT}") from None
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> "SecretBox":
-        """SWINV_SECRET_KEY 가 없으면 키 파일을 쓰고, 파일도 없으면 만든다."""
+    def from_env(cls, env: Mapping[str, str], *, create: bool = True) -> "SecretBox":
+        """SWINV_SECRET_KEY 가 없으면 키 파일을 쓰고, 파일도 없으면 만든다. 서버가 아닌 명령은 만들지 않는다(create=False)."""
+        if not create and not has_key(env):
+            raise SecretError("암호화 키가 없습니다. 서버와 같은 SWINV_SECRET_KEY 를 주거나 SWINV_SECRET_FILE 로 서버의 키 파일을 가리키세요.")
         return cls(env.get("SWINV_SECRET_KEY") or _file_key(key_file(env)), listed(env.get("SWINV_SECRET_KEY_PREVIOUS")))
 
     def encrypt(self, plaintext: str) -> str:
@@ -81,9 +88,17 @@ class SecretBox:
             return value
         return self.encrypt_literal(self.decrypt(value))
 
+    def derive_keys(self, purpose: bytes) -> tuple[bytes, ...]:
+        """용도를 나눠 파생한 키. 첫 번째가 지금 키에서, 나머지가 이전 키에서 나온 것이다. 원본 키는 노출하지 않는다."""
+        return tuple(hmac.new(key, purpose, hashlib.sha256).digest() for key in self._keys)
+
     def derive_key(self, purpose: bytes) -> bytes:
-        """서명 키는 암호화 키와 용도를 분리해 파생한다. 원본 키는 노출하지 않는다."""
-        return hmac.new(self._key, purpose, hashlib.sha256).digest()
+        return self.derive_keys(purpose)[0]
+
+    def derive_box(self, purpose: bytes) -> "SecretBox":
+        """그 용도에만 쓰는 암호 상자. 이전 키로 암호화한 값도 읽는다."""
+        current, *previous = map(base64.urlsafe_b64encode, self.derive_keys(purpose))
+        return SecretBox(current, previous)
 
 
 def _opened(fernet: Fernet, value: str) -> str | None:

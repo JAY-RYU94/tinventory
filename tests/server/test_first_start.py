@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.secrets import SecretBox
 from tests.server.live import call, free_ports, is_up, start, wait_until
 
 SERVERS = 4
@@ -46,10 +47,11 @@ def servers(tmp_path, empty_engines):
             process.wait(30)
 
 
-def test_servers_starting_together_on_an_empty_database_share_one_admin_and_one_signing_key(servers, empty_engines):
-    with ThreadPoolExecutor(SERVERS) as pool:  # 키 파일은 처음 로그인할 때 만들어진다
+def test_servers_starting_together_on_an_empty_database_share_one_admin_and_one_signing_key(servers, empty_engines, tmp_path):
+    with ThreadPoolExecutor(SERVERS) as pool:
         logins = list(pool.map(lambda port: call(port, "/v1/auth/login", body=ADMIN), servers))
     assert [status for status, _ in logins] == [200] * SERVERS, logins
     seen = {(port, i): call(port, "/v1/auth/me", token=login["access_token"])[0] for i, (_, login) in enumerate(logins) for port in servers}
     assert set(seen.values()) == {200}, f"다른 서버가 발급한 토큰을 받지 않는다: {seen}"
-    assert [user["username"] for user in SqlInventoryRepository(empty_engines[0]).list_users()] == [ADMIN["username"]]
+    box = SecretBox.from_env({"SWINV_SECRET_FILE": str(tmp_path / "keys" / "secret.key")}, create=False)
+    assert [user["username"] for user in SqlInventoryRepository(empty_engines[0], box=box).list_users()] == [ADMIN["username"]]

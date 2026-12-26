@@ -289,9 +289,16 @@ def test_account_changes_wait_until_the_rotation_ends(repo, clock, monkeypatch, 
             assert not done.wait(0.2)
         update_user(user_id, values)
 
+    reencrypt = repo.reencrypt
+
+    def after_accounts():
+        others[0].join(10)
+        assert done.is_set(), "자료가 많으면 오래 걸린다. 그동안 로그인과 계정 작업을 막지 않는다"
+        return reencrypt()
+
     monkeypatch.setattr(repo, "update_user", while_rotating)
+    monkeypatch.setattr(repo, "reencrypt", after_accounts)
     assert SecretRotation(repo, clock, SecretBox(NEW, previous=(OLD,))).run().reencrypted == 5
-    others[0].join(10)
     assert done.is_set()
 
 
@@ -326,14 +333,17 @@ def start(tmp_path, caplog):
     return run
 
 
-def test_adding_a_secret_key_over_an_existing_key_file_warns(start, tmp_path):
+def test_adding_a_secret_key_over_an_existing_key_file_is_refused(start, tmp_path):
+    """DB 의 자료를 그 파일의 키로 암호화했다. 그대로 띄우면 자산대장과 이력을 읽지 못하고, 새로 쓴 것만 새 키로 남는다."""
     client, warned = start()
-    issued = client.post("/v1/enroll", headers=bearer("i" * 32), json={"host_id": "h1", "hostname": "web01"})
-    assert warned == "" and issued.status_code == 201
+    assert str(tmp_path / "secret.key") in warned and "보관" in warned, "이 파일을 잃으면 자료를 읽을 수 없다고 한 번 알린다"
+    client.post("/v1/enroll", headers=bearer("i" * 32), json={"host_id": "h1", "hostname": "web01"})
     in_file = (tmp_path / "secret.key").read_text()
-    _, warned = start(SWINV_SECRET_KEY=NEW)
-    assert all(part in warned for part in (str(tmp_path / "secret.key"), "SWINV_SECRET_KEY_PREVIOUS", "무효가 된 토큰이 1개"))
-    assert in_file not in warned and NEW not in warned
+    with pytest.raises(SystemExit) as refused:
+        start(SWINV_SECRET_KEY=NEW)
+    message = str(refused.value)
+    assert all(part in message for part in ("DB 데이터 암호화 키가 다르다", "SWINV_SECRET_KEY_PREVIOUS", str(tmp_path / "secret.key")))
+    assert in_file not in message and NEW not in message
     for settled in ({"SWINV_SECRET_KEY": NEW, "SWINV_SECRET_KEY_PREVIOUS": f"{OTHER},{in_file}"}, {"SWINV_SECRET_KEY": in_file}):
         assert start(**settled)[1] == ""
 
@@ -351,10 +361,12 @@ def test_server_refuses_to_start_with_a_key_file_it_cannot_use(start, tmp_path, 
     (tmp_path / "secret.key").write_text("")
     with pytest.raises(SystemExit, match="secret.key"):
         start(**accounts)
-    assert start(**accounts, SWINV_JWT_SECRET=JWT_NEW)[1] == "", "그 키를 쓰지 않는 서버는 뜬다"
+    with pytest.raises(SystemExit, match="secret.key"):
+        start(**accounts, SWINV_JWT_SECRET=JWT_NEW)  # 토큰의 서명 키가 따로 있어도 DB 의 자료를 이 키로 암호화한다
 
 
-def test_no_key_is_made_before_it_is_needed(start, tmp_path):
-    """환경변수 토큰만 쓰는 서버는 키 파일을 쓸 곳이 없어도 뜬다."""
-    start(SWINV_ADMIN_USERNAME="", SWINV_ADMIN_PASSWORD="")
-    assert not (tmp_path / "secret.key").exists()
+def test_a_server_that_cannot_keep_its_key_does_not_start(start, tmp_path):
+    """그대로 띄우면 다음에 켤 때 DB 의 자료를 읽지 못한다."""
+    (tmp_path / "file").write_text("")
+    with pytest.raises(SystemExit, match="SWINV_SECRET_KEY"):
+        start(SWINV_SECRET_FILE=str(tmp_path / "file" / "secret.key"))

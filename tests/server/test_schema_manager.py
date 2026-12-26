@@ -355,6 +355,23 @@ def test_tokens_revoked_before_the_upgrade_stay_revoked(empty_engines):
     assert rows["회수한 토큰"] is not None and rows["회수한 토큰"] > NOW, "언제 회수했는지 모르므로 올린 때부터 센다"
 
 
+def test_servers_left_assigned_to_someone_who_changed_role_are_released(empty_engines):
+    """화면은 담당자의 할당만 고친다. 남겨 두면 그 서버는 할당이 있다는 까닭으로 계속 지울 수 없다."""
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    with engine.begin() as c:
+        for name, role in (("담당자", "request"), ("담당자였던 사람", "read")):
+            c.execute(text("INSERT INTO users (id, username, password_hash, role, active, generation, failed_logins, locked_until, created_at) "
+                           "VALUES (:name, :name, '-', :role, :active, 1, 0, 0, :at)"), {"name": name, "role": role, "active": True, "at": NOW})
+            c.execute(text("INSERT INTO hosts (host_id, hostname, os_family, os_name, os_version, agent_version, first_seen, last_seen, last_snapshot_at, last_errors) "
+                           "VALUES (:name, 'web', 'debian', 'Ubuntu', '22.04', '', :at, :at, :at, '{}')"), {"name": name, "at": NOW})
+            c.execute(text("INSERT INTO software_request_host_scopes (user_id, host_id, granted_by, granted_at) VALUES (:name, :name, :name, :at)"), {"name": name, "at": NOW})
+    repo = SqlInventoryRepository(engine)
+    assert {name: list(repo.get_software_request_scope(name)) for name in ("담당자", "담당자였던 사람")} == {"담당자": ["담당자"], "담당자였던 사람": []}
+
+
 def test_starting_twice_on_the_test_database_changes_nothing(repo):
     from swinventory.server.repo.sql import SqlInventoryRepository
 

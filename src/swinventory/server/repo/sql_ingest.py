@@ -12,6 +12,7 @@ from typing import Any, Iterable, Iterator
 from sqlalchemy import Table, and_, bindparam, delete, exists, func, insert, select, update
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, PackageRecord, Snapshot
+from swinventory.common.net import bind_exposure
 from swinventory.server.domain import ChangeEvent, HostRecord, KernelState
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.ingest import IngestRepository
@@ -40,7 +41,8 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id, self._seen(S.hosts.c.host_id))).mappings().first()
         if row is None:
             return None
-        return HostRecord(**{**row, "last_errors": json.loads(row["last_errors"]), "last_warnings": json.loads(row["last_warnings"]),
+        kept = {name: value for name, value in row.items() if name != "has_errors"}
+        return HostRecord(**{**kept, "last_errors": json.loads(row["last_errors"]), "last_warnings": json.loads(row["last_warnings"]),
                              "identity_conflict": json.loads(row["identity_conflict"] or "null")})
 
     def upsert_host(self, host: HostRecord) -> None:
@@ -48,7 +50,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             "hostname": host.hostname, "os_family": host.os_family, "os_name": host.os_name,
             "os_version": host.os_version, "agent_version": host.agent_version,
             "last_seen": host.last_seen, "last_snapshot_at": host.last_snapshot_at,
-            "last_errors": json.dumps(host.last_errors, sort_keys=True), "last_warnings": json.dumps(host.last_warnings, sort_keys=True),
+            "last_errors": json.dumps(host.last_errors, sort_keys=True), "has_errors": bool(host.last_errors), "last_warnings": json.dumps(host.last_warnings, sort_keys=True),
             "clock_skew_seconds": host.clock_skew_seconds,
             "identity_conflict": json.dumps(host.identity_conflict, sort_keys=True) if host.identity_conflict else None,
         }
@@ -220,7 +222,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             c.execute(delete(S.host_ports).where(S.host_ports.c.host_id == host_id))
             unique = dict.fromkeys(ports)
             if unique:
-                c.execute(insert(S.host_ports), [{"host_id": host_id, **p.to_dict()} for p in unique])
+                c.execute(insert(S.host_ports), [{"host_id": host_id, **p.to_dict(), "exposure": bind_exposure(p.bind)} for p in unique])
 
     def save_hardware(self, host_id: str, hardware: HardwareInfo, at: str) -> None:
         values = {**hardware.to_dict(), "updated_at": at}

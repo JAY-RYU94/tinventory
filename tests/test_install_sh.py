@@ -37,6 +37,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(PAYLOAD)))
             self.end_headers()
             self.wfile.write(PAYLOAD)
+        elif self.path == "/moved.pyz":
+            self.send_response(302)
+            self.send_header("Location", "/agent.pyz")
+            self.end_headers()
         else:
             self.send_response(404)
             self.end_headers()
@@ -104,6 +108,12 @@ def test_hash_mismatch_fails_and_leaves_no_file_behind(server, tmp_path):
     r = run("--download-only", "--agent-url", f"{server}/agent.pyz", "--sha256", "0" * 64, "--allow-insecure-http", "--out", str(out),
             env={"TMPDIR": str(tmp_path)})
     assert r.returncode == 1 and not list(tmp_path.iterdir())     # 검증에 실패한 파일은 남기지 않는다(실행 금지)
+
+
+def test_a_redirect_is_refused_even_when_the_hash_would_match(server, tmp_path):
+    """따라가면 HTTPS 로 연 주소가 다른 호스트나 HTTP 로 넘길 수 있다."""
+    r = run("--download-only", "--agent-url", f"{server}/moved.pyz", "--sha256", GOOD, "--allow-insecure-http", env={"TMPDIR": str(tmp_path)})
+    assert r.returncode == 1 and "302" in r.stderr and "Traceback" not in r.stderr and not list(tmp_path.iterdir())
 
 
 def test_out_option_writes_the_verified_file(server, tmp_path):

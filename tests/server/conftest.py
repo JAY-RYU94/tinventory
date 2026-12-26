@@ -7,14 +7,19 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import Engine, event
+from sqlalchemy.sql import ClauseElement
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
 from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.secrets import SecretBox
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
+from tests.server.guard import misused
 
 T0 = datetime(2026, 11, 5, 0, 0, 0, tzinfo=timezone.utc)
+DATA_KEY = "dHR0" * 10 + "dHQ="  # 시험 DB 의 자료를 암호화하는 키. 같은 DB 로 서버를 띄우는 시험도 이 키를 준다
+DATA_BOX = SecretBox(DATA_KEY)
 SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트가 보내는 OS. 뒤의 셋은 판정하지 못하는 OS 다
     "Debian:13": OsInfo("debian", "Debian GNU/Linux 13 (trixie)", "13"),
     "Debian:12": OsInfo("debian", "Debian GNU/Linux 12 (bookworm)", "12"),
@@ -91,10 +96,11 @@ def _empty_tables(engine, metadata) -> None:
 
     with engine.begin() as c:
         if _clean_shape and c.execute(text(_SHAPE_SQL)).scalar_one() == _clean_shape[0]:
-            c.execute(text(f"TRUNCATE {', '.join(t.name for t in metadata.sorted_tables)} RESTART IDENTITY CASCADE"))
+            c.execute(text(f"TRUNCATE {', '.join(t.name for t in metadata.sorted_tables if t.name != 'data_protection_state')} RESTART IDENTITY CASCADE"))
             return
     metadata.drop_all(engine)
     metadata.create_all(engine)
+    SqlInventoryRepository(engine, box=DATA_BOX)  # 암호화 키의 확인값을 적는다
     with engine.connect() as c:
         _clean_shape[:] = [c.execute(text(_SHAPE_SQL)).scalar_one()]
 
@@ -119,7 +125,7 @@ def _one_connection_each(repo):
 def repo():
     """기본은 SQLite 인메모리. SWINV_TEST_DB_URL 이 있으면 그 DB(PostgreSQL 등)로 같은 테스트를 돌린다."""
     if not TEST_DB_URL:
-        with _one_connection_each(SqlInventoryRepository.from_url("sqlite://")) as r:
+        with _one_connection_each(SqlInventoryRepository.from_url("sqlite://", box=DATA_BOX)) as r:
             yield r
         return
     from sqlalchemy.engine import make_url
@@ -129,7 +135,7 @@ def repo():
         pytest.exit(f"SWINV_TEST_DB_URL 의 DB 이름에 'test' 가 있어야 한다: {TEST_DB_URL}", returncode=2)
     from swinventory.server.repo.schema import metadata
 
-    r = SqlInventoryRepository.from_url(TEST_DB_URL)
+    r = SqlInventoryRepository.from_url(TEST_DB_URL, box=DATA_BOX)
     _empty_tables(r._engine, metadata)
     with _one_connection_each(r):
         yield r
@@ -140,7 +146,7 @@ def repo():
 def shared_repo():
     """한 파일의 읽기 전용 테스트가 함께 쓰는 저장소. 데이터를 바꾸는 테스트는 repo 를 쓴다(서로 영향을 주지 않게)."""
     if not (TEST_DB_URL or "").startswith("postgresql"):
-        with _one_connection_each(SqlInventoryRepository.from_url("sqlite://")) as r:
+        with _one_connection_each(SqlInventoryRepository.from_url("sqlite://", box=DATA_BOX)) as r:
             yield r
         return
     from uuid import uuid4
@@ -153,7 +159,7 @@ def shared_repo():
         c.execute(text(f'CREATE SCHEMA "{name}"'))
     query = {k: v for k, v in make_url(TEST_DB_URL).query.items() if k != "options"}
     url = make_url(TEST_DB_URL).set(query={**query, "options": f"-csearch_path={name}"})
-    repo = SqlInventoryRepository.from_url(url.render_as_string(hide_password=False))
+    repo = SqlInventoryRepository.from_url(url.render_as_string(hide_password=False), box=DATA_BOX)
     try:
         with _one_connection_each(repo):
             yield repo
@@ -268,4 +274,11 @@ def k8s(cluster="a" * 64, api="https://10.0.0.1:6443", version="v1.29.3", runtim
 @pytest.fixture
 def file_repo(repo, tmp_path):
     """동시 요청 시험용. 인메모리 SQLite 는 연결 하나를 스레드가 함께 써서 한 요청이 다른 요청의 트랜잭션을 되돌린다."""
-    return repo if TEST_DB_URL else SqlInventoryRepository.from_url(f"sqlite:///{tmp_path / 'server.db'}")
+    return repo if TEST_DB_URL else SqlInventoryRepository.from_url(f"sqlite:///{tmp_path / 'server.db'}", box=DATA_BOX)
+
+
+@event.listens_for(Engine, "before_execute")
+def _no_comparing_ciphertext(_conn, statement, *_):
+    """암호화한 열을 견주는 문장이 나가면 그 시험은 실패한다. DB 는 말없이 0건이나 틀린 순서를 준다."""
+    if isinstance(statement, ClauseElement) and (names := misused(statement)):
+        raise AssertionError(f"암호화한 열을 SQL 이 견준다: {sorted(names)}\n{statement}")

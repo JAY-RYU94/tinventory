@@ -6,8 +6,7 @@ from fastapi.testclient import TestClient
 
 from swinventory.server.accounts import service
 from swinventory.server.app import ApiSettings, create_app
-from swinventory.server.main import create_app_from_env
-from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.main import create_app_from_env, repo_from_env
 from tests.server.access import PASSWORD, STATIC, TEMPORARY, api_routes, bearer, change_password, create_user, session
 from tests.server.test_permissions import INGEST, PUBLIC, _call
 
@@ -215,7 +214,8 @@ def test_refused_new_passwords_do_not_use_up_the_attempts(client):
 # --- 최초 관리자 --------------------------------------------------------------
 
 def first_admin(tmp_path, password=TEMPORARY):
-    return {"SWINV_DB_URL": f"sqlite:///{tmp_path}/first.db", "SWINV_JWT_SECRET": "k" * 40, "SWINV_ADMIN_USERNAME": "root", "SWINV_ADMIN_PASSWORD": password}
+    return {"SWINV_DB_URL": f"sqlite:///{tmp_path}/first.db", "SWINV_SECRET_FILE": f"{tmp_path}/secret.key", "SWINV_JWT_SECRET": "k" * 40,
+            "SWINV_ADMIN_USERNAME": "root", "SWINV_ADMIN_PASSWORD": password}
 
 
 def test_a_guessable_first_password_stops_the_start_with_a_clear_reason(tmp_path, capsys):
@@ -225,7 +225,7 @@ def test_a_guessable_first_password_stops_the_start_with_a_clear_reason(tmp_path
     assert main(["serve"], env=env, run=lambda app, **options: pytest.fail("기동하면 안 된다")) == 2
     error = capsys.readouterr().err
     assert "SWINV_ADMIN_PASSWORD" in error and "쉽게 맞힐" in error and "password1234" not in error
-    assert SqlInventoryRepository.from_url(env["SWINV_DB_URL"]).list_users() == []
+    assert repo_from_env(env).list_users() == []
 
 
 def test_a_leftover_first_password_does_not_stop_later_starts(tmp_path):

@@ -196,11 +196,7 @@ def test_existing_varchar64_feed_status_is_migrated_without_losing_rows(repo):
     SqlInventoryRepository(engine)
 
     columns = {column["name"]: column for column in inspect(engine).get_columns("vulnerability_feed_status")}
-    if engine.dialect.name == "postgresql":
-        assert columns["data_version"]["type"].__class__.__name__.lower() == "text"
-    else:
-        # SQLite 는 VARCHAR(n) 길이를 강제하지 않으므로 기존 테이블을 재작성하지 않는다.
-        assert columns["data_version"]["type"].length == 64
+    assert {str(columns[name]["type"]) for name in ("data_version", "last_error")} == {"TEXT"}
     migrated = {row["source"]: row for row in repo.vulnerability_feed_status()}["cisa_kev"]     # 나머지 피드의 옛 상태는 m0100 이 지운다
     assert migrated["data_version"] == '{"scope":"legacy"}'
     assert migrated["last_attempt_at"] == "2026-01-02T00:00:00Z" and migrated["records"] == 200

@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import json
+from array import array
 from collections import defaultdict
+from itertools import batched, chain, islice
 from time import sleep
-from typing import Any, Collection, Iterator, Literal
+from typing import Any, Collection, Iterable, Iterator, Literal
 
 from sqlalchemy import (
-    Column, ColumnElement, Connection, Integer, Select, String, and_, asc, case, delete, desc, distinct, exists, func, insert, or_, select, true, tuple_, update,
+    Column, ColumnElement, Connection, Integer, Select, String, and_, asc, case, delete, desc, distinct, exists, func, insert, select, true, tuple_, update,
 )
 
-from swinventory.common.net import bind_exposure
 from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.common.versioning import version_key
 from swinventory.server.netview import is_internal
@@ -129,7 +130,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
 
     @staticmethod
     def _host_dict(row: Any) -> dict[str, Any]:
-        d = dict(row)
+        d = {name: value for name, value in dict(row).items() if name != "has_errors"}
         d["last_errors"], d["warnings"] = json.loads(d["last_errors"]), json.loads(d.pop("last_warnings"))
         d["identity_conflict"] = json.loads(d["identity_conflict"] or "null")
         return d
@@ -219,7 +220,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
             total, skewed, conflicted = c.execute(
                 select(func.count(), func.count(h.c.clock_skew_seconds), func.count(h.c.identity_conflict)).select_from(h).where(self._seen(h.c.host_id))).one()
             healthy, stale = (c.execute(select(func.count()).select_from(h).where(self._seen(h.c.host_id), *state)).scalar_one()
-                              for state in ([h.c.last_errors == "{}", h.c.last_snapshot_at >= stale_before], [h.c.last_snapshot_at < stale_before]))
+                              for state in ([h.c.has_errors.is_(False), h.c.last_snapshot_at >= stale_before], [h.c.last_snapshot_at < stale_before]))
             reboot, undecided = (c.execute(select(func.count()).select_from(k).where(self._seen(k.c.host_id), k.c.reboot_required.is_(state))).scalar_one()
                                  for state in (True, None))
         return {
@@ -272,21 +273,42 @@ class SqlHostMethods(SqlMethods, HostRepository):
         e, h = S.change_events, S.hosts
         turn = asc if direction == "asc" else desc
         order = ([turn(e.c.occurred_at), turn(e.c.id)] if sort == "occurred_at" else
-                 [turn(h.c.hostname if sort == "hostname" else e.c[sort]), e.c.occurred_at.desc(), e.c.id.desc()])
+                 [turn(h.c.hostname if sort == "hostname" else e.c.event_type), e.c.occurred_at.desc(), e.c.id.desc()])
         return (select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id))
                 .where(*self._event_filters(host_id, event_type, since, until)).order_by(*order))
 
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
                     since: str | None = None, limit: int = 100, offset: int = 0, *, until: str | None = None,
                     sort: EventSort = "occurred_at", direction: Direction = "desc") -> list[dict[str, Any]]:
-        stmt = self._events(host_id, event_type, since, until, sort, direction).limit(limit).offset(offset)
+        filters = (host_id, event_type, since, until)
         with self._conn() as c:
+            if sort == "subject_key":
+                return list(self._events_by_id(c, islice(self._ids_by_subject(c, filters, direction), offset, offset + limit)))
+            stmt = self._events(*filters, sort, direction).limit(limit).offset(offset)
             return [{**row, "detail": json.loads(row["detail"])} for row in c.execute(stmt).mappings()]
+
+    def _ids_by_subject(self, c: Connection, filters: tuple[Any, ...], direction: Direction) -> Iterator[int]:
+        """대상의 이름은 암호문이라 읽은 뒤에 정렬한다. 같은 이름끼리는 새것이 먼저다. 이력이 많아도 되게 번호만 이름별로 모은다."""
+        e, ids = S.change_events, defaultdict(lambda: array("q"))
+        newest = select(e.c.subject_key, e.c.id).where(*self._event_filters(*filters)).order_by(e.c.occurred_at.desc(), e.c.id.desc())
+        for row in read_all(c, newest):
+            ids[row["subject_key"]].append(row["id"])
+        return chain.from_iterable(ids[subject] for subject in sorted(ids, reverse=direction == "desc"))
+
+    def _events_by_id(self, c: Connection, ids: Iterable[int]) -> Iterator[dict[str, Any]]:
+        e, h = S.change_events, S.hosts
+        for some in batched(ids, 1000):
+            found = {row["id"]: row for row in c.execute(select(e, h.c.hostname).join_from(e, h, h.c.host_id == e.c.host_id).where(e.c.id.in_(some))).mappings()}
+            yield from ({**row, "detail": json.loads(row["detail"])} for number in some if (row := found.get(number)))
 
     def every_event(self, host_id: str | None = None, event_type: str | None = None, since: str | None = None, *,
                     until: str | None = None, sort: EventSort = "occurred_at", direction: Direction = "desc") -> Iterator[dict[str, Any]]:
+        filters = (host_id, event_type, since, until)
         with self._conn() as c:
-            for row in read_all(c, self._events(host_id, event_type, since, until, sort, direction)):
+            if sort == "subject_key":
+                yield from self._events_by_id(c, self._ids_by_subject(c, filters, direction))
+                return
+            for row in read_all(c, self._events(*filters, sort, direction)):
                 yield {**row, "detail": json.loads(row["detail"])}
 
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
@@ -340,20 +362,17 @@ class SqlHostMethods(SqlMethods, HostRepository):
         return sorted(rows, key=lambda r: (r["proto"], r["port"], r["hostname"], bind_sort_key(r["bind"])))
 
     @staticmethod
-    def _port_reach(c: Connection, exposure: str | None) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
-        """루프백인지와 exposure 에 드는지. 노출 범위의 규칙은 bind_exposure 하나고 SQL 에는 그 결과만 준다."""
-        bind_column = S.host_ports.c.bind
-        binds: dict[str, list[str]] = defaultdict(list)
-        for bind in c.scalars(select(bind_column).distinct()):
-            binds[bind_exposure(bind)].append(bind)
-        loopback, every = one_of(bind_column, binds["loopback"]), one_of(bind_column, binds["any"])
-        return loopback, {None: true(), "loopback": loopback, "exposed": ~loopback, "any": every, "specific": ~or_(loopback, every)}[exposure]
+    def _port_reach(exposure: str | None) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+        """루프백인지와 exposure 에 드는지. 범위는 저장할 때 bind_exposure 로 정해 둔다."""
+        reach = S.host_ports.c.exposure
+        loopback = reach == "loopback"
+        return loopback, true() if exposure is None else ~loopback if exposure == "exposed" else reach == exposure
 
     def port_summary(self, tags: dict[str, str] | None = None, *, host_id: str | None = None,
                      exposure: str | None = None) -> list[dict[str, Any]]:
         p = S.host_ports
         with self._conn() as c:
-            loopback, within = self._port_reach(c, exposure)
+            loopback, within = self._port_reach(exposure)
             # 먼저 호스트마다 한 줄로 묶는다. 기본키의 순서를 따라가므로 정렬이 없다. count(distinct) 는 PostgreSQL 이 모든 행을 정렬한다
             rows = (select(p.c.proto, p.c.port, func.max(case((loopback, 0), else_=1)).label("exposed"))
                     .where(within, *self._host_filters(p.c.host_id, tags)).group_by(p.c.host_id, p.c.proto, p.c.port))
@@ -364,9 +383,9 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def port_hosts(self, tags: dict[str, str] | None = None, *, host_id: str | None = None, exposure: str | None = None,
                    notable: bool = False, ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
         p, h = S.host_ports, S.hosts
+        loopback, within = self._port_reach(exposure)
+        risky = and_(~loopback, tuple_(p.c.proto, p.c.port).in_(list(NOTABLE_PORTS)))
         with self._snapshot() as c:
-            loopback, within = self._port_reach(c, exposure)
-            risky = and_(~loopback, tuple_(p.c.proto, p.c.port).in_(list(NOTABLE_PORTS)))
             def asked(*columns: ColumnElement[Any]) -> Select[Any]:
                 query = select(*columns).select_from(p).where(within, *self._host_filters(p.c.host_id, tags))
                 if host_id is not None:

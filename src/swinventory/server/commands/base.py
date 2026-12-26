@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Callable, ClassVar, Mapping
 
 from swinventory.server.repo.base import InventoryRepository
+from swinventory.server.secrets import SecretError
 
 OK, FAILED, USAGE = 0, 1, 2
 
@@ -29,7 +30,10 @@ class CommandContext:
             return self.repo
         from swinventory.server.main import repo_from_env  # noqa: PLC0415 - 명령을 고르기 전에 DB 드라이버를 부르지 않는다
 
-        return repo_from_env(self.env, statement_timeout_ms=0)
+        try:
+            return repo_from_env(self.env, statement_timeout_ms=0)
+        except SecretError as exc:
+            raise CommandError(str(exc)) from None
 
 
 class BaseCommand(ABC):

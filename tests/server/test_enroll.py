@@ -4,10 +4,12 @@ import os
 import shlex
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -113,7 +115,7 @@ def test_linux_command_pins_the_hash_and_masks_the_token_by_default(client):
     assert cmd.isascii() and "\n" not in cmd                                       # 어떤 터미널 인코딩에서 붙여 넣어도 같다
     parts = shlex.split(cmd)
     assert parts[:3] == ["python3", "-I", "-c"]
-    assert parts[4:6] == ["https://inv.example.com/install/linux.sh", sha(client.get("/install/linux.sh").content)]
+    assert parts[5:7] == ["https://inv.example.com/install/linux.sh", sha(client.get("/install/linux.sh").content)]
     assert parts[parts.index("--sha256") + 1] == sha(PYZ)
     assert "--token-file" in parts and "--token-stdin" not in parts
     assert parts[parts.index("--agent-url") + 1] == "https://inv.example.com/download/swinventory-agent.pyz"
@@ -127,6 +129,7 @@ def test_windows_command_pins_the_hash_and_masks_the_token_by_default(client):
     assert sha(EXE) in cmd and "-AgentUrl 'https://inv.example.com/download/swinventory-agent-win-x64.exe'" in cmd
     assert "-ServerUrl 'https://inv.example.com'" in cmd and "-AllowInsecureHttp" not in cmd
     assert "Get-FileHash" in cmd and sha(client.get("/install/windows.ps1").content) in cmd
+    assert "env:TEMP" not in cmd, "관리자 권한이 없는 프로그램도 쓸 수 있는 폴더라, 확인한 뒤 실행하기 전에 바꿔치기할 수 있다"
     assert "-TokenFile" in cmd and "SWINV_TOKEN" not in cmd
 
 
@@ -168,7 +171,7 @@ class Target:
         self.tmp.mkdir()
         (self.bin / "sh").symlink_to("/bin/sh")
         (self.bin / "python3").symlink_to(Path(sys.base_prefix) / "bin" / "python3")
-        (self.bin / "sudo").write_text('#!/bin/sh\necho "SUDO $1"\nexec "$@"\n')
+        (self.bin / "sudo").write_text('#!/bin/sh\necho "SUDO ${1##*/}"\nexec "$@"\n')
         (self.bin / "sudo").chmod(0o755)
 
     def command(self, **params) -> str:
@@ -211,7 +214,7 @@ def test_linux_command_runs_as_given_on_a_minimal_server(target, private_ca):
         r = target.paste(target.command(), SSL_CERT_FILE=str(target.cert))          # 이 CA 를 믿는 서버
     expected = ["--token-file", "/path/to/ingest-token", "--server-url", target.url,
                 "--agent-url", f"{target.url}/download/swinventory-agent.pyz", "--sha256", sha(PYZ)] + ["--ca-file", str(target.cert)] * private_ca
-    assert r.stdout.splitlines() == ["SUDO sh"] * (os.getuid() != 0) + ["INSTALLER", *expected], r.stderr
+    assert r.stdout.splitlines() == ["SUDO python3"] * (os.getuid() != 0) + ["INSTALLER", *expected], r.stderr
     assert r.returncode == 6 and list(target.tmp.iterdir()) == []                   # 설치 스크립트의 종료 코드로 끝나고 사본을 남기지 않는다
 
 
@@ -220,6 +223,39 @@ def test_linux_command_does_not_run_a_changed_installer(target, agents):
     (agents / "install.sh").write_text("#!/bin/sh\necho INSTALLER\n")
     r = target.paste(command, SSL_CERT_FILE=str(target.cert))
     assert r.returncode == 1 and r.stdout == "" and "SHA-256" in r.stderr and list(target.tmp.iterdir()) == []
+
+
+def test_linux_command_does_not_follow_a_redirect(target):
+    """따라가면 HTTPS 로 연 주소가 다른 호스트나 HTTP 로 넘길 수 있다."""
+    class Moved(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", target.url + self.path)      # 가면 해시까지 맞는 파일이 있다
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server, tls = HTTPServer(("127.0.0.1", 0), Moved), ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(target.cert, target.cert.with_name("key.pem"))
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    command = target.command().replace(target.url, f"https://localhost:{server.server_port}")
+    r = target.paste(command, SSL_CERT_FILE=str(target.cert))
+    server.shutdown()
+    server.server_close()
+    assert r.returncode == 1 and r.stdout.replace("SUDO python3\n", "") == "" and "302" in r.stderr and list(target.tmp.iterdir()) == []
+
+
+def test_linux_command_downloads_nothing_until_it_is_root(target):
+    """권한을 얻기 전에 받아 둔 파일은 같은 사용자의 다른 프로그램이 바꿀 수 있다. sudo 가 비밀번호를 묻는 동안이 그때다."""
+    command = target.command()
+    before, as_root = shlex.split(command)[3:5]
+    assert "sudo" in before and "urllib" not in before and "sudo" not in as_root
+    if os.getuid() != 0:
+        (target.bin / "sudo").write_text('#!/bin/sh\necho REFUSED; exit 1\n')
+        r = target.paste(command)                                               # 이 CA 를 믿지 않으므로 내려받으려 했다면 그 오류가 보인다
+        assert (r.returncode, r.stdout, r.stderr) == (1, "REFUSED\n", "") and list(target.tmp.iterdir()) == []
 
 
 @pytest.mark.parametrize("params,reason", [({}, "CERTIFICATE_VERIFY_FAILED"), ({"ca": "true"}, "'/path/to/ca.pem'")])

@@ -132,6 +132,8 @@ save_agent() { # 사설 CA
     "$PYTHON" -I - "$AGENT_URL" "$1" "$STAGE/agent.pyz" <<'PY' || die "에이전트를 내려받지 못했습니다: $AGENT_URL. 주소와 네트워크를, 사설 CA 를 쓰면 --ca-file 도 확인하세요."
 import ssl, sys, urllib.request
 url, ca, target = sys.argv[1:]
+# Redirect 를 따라가면 HTTPS 원본이 다른 호스트나 HTTP 로 넘길 수 있다. 고정 SHA-256 확인 전에 리다이렉트하지 않는다.
+urllib.request.HTTPRedirectHandler.redirect_request = lambda *_: None
 try:
     with urllib.request.urlopen(url, context=ssl.create_default_context(cafile=ca or None), timeout=60) as response, open(target, "wb") as out:
         out.write(response.read())

@@ -30,10 +30,11 @@ class SecretRotation:
     def run(self) -> Rotated:
         with self._repo.auth_lock():
             settings, members = self._ai_settings(), self._mfa_secrets()
-            result = Rotated(settings.reencrypted + members.reencrypted, settings.unreadable + members.unreadable)
-            if result.reencrypted:
-                record = Recorder(AuditTrail(self._repo, self._clock), SYSTEM)
-                record("secrets.rotate", "setting", "encryption_key", after={"reencrypted": result.reencrypted, "unreadable": len(result.unreadable)})
+        fields = self._repo.reencrypt()  # 행이 많아 나눠서 커밋한다. 그동안 로그인을 막지 않게 잠금 밖에서 한다
+        result = Rotated(settings.reencrypted + members.reencrypted + fields.count, [*settings.unreadable, *members.unreadable, *sorted(fields.unreadable)])
+        if result.reencrypted:
+            record = Recorder(AuditTrail(self._repo, self._clock), SYSTEM)
+            record("secrets.rotate", "setting", "encryption_key", after={"reencrypted": result.reencrypted, "unreadable": len(result.unreadable)})
         return result
 
     def _renewed(self, value: str, place: str, result: Rotated) -> str:
