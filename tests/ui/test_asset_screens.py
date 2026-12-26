@@ -1,8 +1,10 @@
 """자산 화면: 수집 시각, 읽지 못한 탭, 저장하지 않은 입력."""
 from __future__ import annotations
 
+import re
+
 import pytest
-from tests.ui.browser import dialog_removed, expect, log_in, open_route, settle
+from tests.ui.browser import dialog_removed, expect, log_in, open_route, pick, settle
 from tests.ui.site import PASSWORD, call, sign_in
 
 
@@ -113,6 +115,26 @@ def test_an_expired_login_keeps_what_was_typed_until_the_same_person_returns(sit
     page.evaluate("(hash) => { location.hash = hash; }", EDIT.format(asset_id))
     settle(page)
     expect(page.get_by_text(RESTORED)).to_have_count(0)
+
+
+def test_a_parent_deleted_meanwhile_is_still_shown_as_the_choice(site, make_page, ledger):
+    """보내는 값은 지워진 장비인데 칸에 '없음'으로 보이면 저장을 거절한 까닭을 알 수 없다."""
+    asset_id, username, token = ledger
+    rack = call(site.base, "/v1/assets", method="POST", body={"asset_no": "UX-rack", "kind": "physical", "hostname": "rack01"})["id"]
+    page = make_page(token=token)
+    open_route(page, site.base, EDIT.format(asset_id))
+    pick(page, "구분 *", "VM")
+    pick(page, "상위 호스트", "UX-rack · rack01")
+    end_login_while_saving(site, page, token)
+    call(site.base, f"/v1/assets/{rack}", method="DELETE")
+    log_in(page, username, PASSWORD)
+    parent = page.get_by_role("combobox", name="상위 호스트", exact=True)
+    expect(parent).to_have_text(re.compile(f"^자산 ID {rack}"))
+    page.get_by_role("button", name="저장", exact=True).click()
+    expect(page.get_by_role("alert").filter(has_text="상위 자산으로 지정한 장비를 찾을 수 없습니다.")).to_be_visible()
+    pick(page, "상위 호스트", "없음")
+    page.get_by_role("button", name="저장", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="자산 정보를 저장했습니다.")).to_be_visible()
 
 
 def test_a_change_made_by_someone_else_meanwhile_is_not_overwritten(site, make_page, ledger):

@@ -164,6 +164,8 @@ def test_private_ca_adds_ca_arguments(client):
 class Target:
     """설치할 서버. python3 와 sh, sudo 만 있다(curl·wget·sha256sum 이 없는 최소 설치)."""
 
+    SUDO = "SUDO python3\n" * (os.getuid() != 0)  # root 가 아니면 먼저 권한을 얻는다
+
     def __init__(self, folder: Path, client: TestClient, url: str, cert: Path):
         self.client, self.url, self.cert = client, url, cert
         self.bin, self.tmp = folder / "bin", folder / "tmp"
@@ -214,7 +216,7 @@ def test_linux_command_runs_as_given_on_a_minimal_server(target, private_ca):
         r = target.paste(target.command(), SSL_CERT_FILE=str(target.cert))          # 이 CA 를 믿는 서버
     expected = ["--token-file", "/path/to/ingest-token", "--server-url", target.url,
                 "--agent-url", f"{target.url}/download/swinventory-agent.pyz", "--sha256", sha(PYZ)] + ["--ca-file", str(target.cert)] * private_ca
-    assert r.stdout.splitlines() == ["SUDO python3"] * (os.getuid() != 0) + ["INSTALLER", *expected], r.stderr
+    assert r.stdout == target.SUDO + "\n".join(["INSTALLER", *expected, ""]), r.stderr
     assert r.returncode == 6 and list(target.tmp.iterdir()) == []                   # 설치 스크립트의 종료 코드로 끝나고 사본을 남기지 않는다
 
 
@@ -222,7 +224,7 @@ def test_linux_command_does_not_run_a_changed_installer(target, agents):
     command = target.command()
     (agents / "install.sh").write_text("#!/bin/sh\necho INSTALLER\n")
     r = target.paste(command, SSL_CERT_FILE=str(target.cert))
-    assert r.returncode == 1 and r.stdout == "" and "SHA-256" in r.stderr and list(target.tmp.iterdir()) == []
+    assert (r.returncode, r.stdout) == (1, target.SUDO) and "SHA-256" in r.stderr and list(target.tmp.iterdir()) == []
 
 
 def test_linux_command_does_not_follow_a_redirect(target):
@@ -244,7 +246,7 @@ def test_linux_command_does_not_follow_a_redirect(target):
     r = target.paste(command, SSL_CERT_FILE=str(target.cert))
     server.shutdown()
     server.server_close()
-    assert r.returncode == 1 and r.stdout.replace("SUDO python3\n", "") == "" and "302" in r.stderr and list(target.tmp.iterdir()) == []
+    assert (r.returncode, r.stdout) == (1, target.SUDO) and "302" in r.stderr and list(target.tmp.iterdir()) == []
 
 
 def test_linux_command_downloads_nothing_until_it_is_root(target):
@@ -261,7 +263,7 @@ def test_linux_command_downloads_nothing_until_it_is_root(target):
 @pytest.mark.parametrize("params,reason", [({}, "CERTIFICATE_VERIFY_FAILED"), ({"ca": "true"}, "'/path/to/ca.pem'")])
 def test_linux_command_explains_why_it_could_not_download(target, params, reason):
     r = target.paste(target.command(**params))
-    assert r.returncode == 1 and r.stdout == "" and reason in r.stderr and "Traceback" not in r.stderr
+    assert (r.returncode, r.stdout) == (1, target.SUDO) and reason in r.stderr and "Traceback" not in r.stderr
 
 
 @pytest.mark.parametrize("bad", [

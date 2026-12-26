@@ -201,14 +201,18 @@ def test_an_ambiguous_asset_is_linked_for_nobody(company):
     assert company.raw("read", "hosts/twin-a").json()["asset"]["asset_no"] is None
 
 
-def test_what_an_administrator_wrote_stays_with_administrators(company):
+@pytest.mark.parametrize("affected, unaffected, judged_by", [(["1", "2"], [], "osv"), (["1"], ["2"], "manual")], ids=["wording", "verdict"])
+def test_what_an_administrator_wrote_stays_with_administrators(company, affected, unaffected, judged_by):
+    """근거만 고친 것과 판정까지 새로 정한 것은 담당자에게 보일 때 지나는 길이 다르다."""
     shown = next(match for match in company.raw("alice", "vulnerabilities/" + CVE).json()["matches"] if match["name"] == "sample")
     saved = company.client.put("/v1/vulnerabilities/matches", headers=company.headers("alice"), json={
-        "cve_id": CVE, "source": "dpkg", "name": "sample", "arch": "amd64", "status": "affected_confirmed", "affected_versions": ["1", "2"], "not_affected_versions": [],
+        "cve_id": CVE, "source": "dpkg", "name": "sample", "arch": "amd64", "status": "affected_confirmed", "affected_versions": affected, "not_affected_versions": unaffected,
         "evidence": "private-host 에서 재현", "conditions": "결제망 안쪽", "expected_revision": shown["revision"]})
-    assert saved.status_code == 200, saved.text
+    assert (saved.status_code, saved.json()["match_source"]) == (200, judged_by), saved.text
     company.classify("sample")
-    text = _clean(company.raw("kim", "vulnerabilities/" + CVE), "상세").text
+    answer = _clean(company.raw("kim", "vulnerabilities/" + CVE), "상세")
+    match, text = answer.json()["matches"][0], answer.text
+    assert (match["match_source"], match["affected_versions"], match["not_affected_versions"]) == (judged_by, ["1"], [])
     assert "결제망" not in text and "alice" not in text and company.ids["alice"] not in text
     products = company.raw("kim", "software-products").text
     assert "제품과 사용 범위를 확인했습니다." not in products and company.ids["alice"] not in products
