@@ -45,7 +45,7 @@ class OwnAccount(AccountPart):
                  keys: SigningKeys, require_mfa: str):
         super().__init__(repo, clock)
         self.tokens = TokenRegistry(repo, clock, keys)
-        self.limits = LoginLimits(repo, clock)
+        self.limits = LoginLimits(repo, clock, keys)
         self.mfa = SecondFactor(repo, clock, box)
         self._mfa_required_for = MFA_REQUIRED_FOR[require_mfa]
 

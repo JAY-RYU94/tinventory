@@ -106,7 +106,7 @@ class InventoryApp(FastAPI):
 
 
 def _lazy_secret_box(env: Mapping[str, str]) -> Callable[[], SecretBox]:
-    """비밀 키(파일)는 처음 필요할 때 만든다 — AI 기능을 쓰지 않는 배포는 키 파일을 만들지 않는다."""
+    """키는 처음 필요할 때 읽는다. 앱을 만들기만 하는 시험과 도구는 키 파일을 만들지 않는다."""
     lock, box = threading.Lock(), []
 
     def get() -> SecretBox:

@@ -1,7 +1,7 @@
 """비밀번호와 인증 코드, 환경변수 토큰을 맞혀 보는 시도의 제한."""
 from __future__ import annotations
 
-import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -10,12 +10,15 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cached_property
 from typing import Callable, Iterable
 
 from fastapi import HTTPException
 
 from swinventory.common.net import parse_ip
 from swinventory.server.accounts.base import AccountPart
+from swinventory.server.accounts.keys import SigningKeys
+from swinventory.server.repo.base import InventoryRepository
 
 WINDOW_SECONDS = 900
 MAX_PER_ADDRESS = 30
@@ -39,10 +42,6 @@ class Counter:
     limit: int
 
 
-def _digest(*parts: str) -> str:
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
-
-
 def place_of(address: str) -> str:
     """한 사람이 마음대로 바꿀 수 있는 주소는 한 곳으로 센다. IPv6 는 가입자마다 /64 를 준다."""
     try:
@@ -60,29 +59,36 @@ class LoginLimits(AccountPart):
     """로그인 실패의 횟수. DB 에 두어 프로세스가 여럿이어도 함께 센다.
 
     막는 단위는 (사용자, 접속 주소)와 접속 주소다. 사용자 단위로 막으면 ID 만 아는 사람이 남의 로그인을 계속 막을 수 있으므로,
-    사용자 전체의 횟수는 시도를 늦추는 데만 쓴다. 키는 해시로 저장한다. ID 칸에 비밀번호를 잘못 넣는 사람이 있다.
+    사용자 전체의 횟수는 시도를 늦추는 데만 쓴다. 사용자와 주소는 서버의 키를 섞은 해시로 저장한다. ID 칸에 비밀번호를 잘못 넣는 사람이
+    있고, 키 없는 해시는 DB 만 얻은 사람이 후보를 하나씩 넣어 보며 되찾는다.
 
     refusal 은 던지지 않고 돌려준다. 실패를 기록한 트랜잭션 안에서 던지면 그 기록도 취소된다."""
 
-    @staticmethod
-    def _by_address(address: str) -> Counter:
-        return Counter(_digest("address", place_of(address)), "", MAX_PER_ADDRESS)
+    def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], keys: SigningKeys):
+        super().__init__(repo, clock)
+        self._keys = keys
 
-    @staticmethod
-    def _here(username: str, address: str) -> Counter:
-        return Counter(_digest("user and address", username, place_of(address)), _digest("user", username), MAX_PER_USER_AND_ADDRESS)
+    @cached_property
+    def _key(self) -> bytes:
+        return self._keys.derive(b"swinventory.login-attempts.v1")
 
-    @staticmethod
-    def _everywhere(username: str) -> Counter:
-        return Counter(_digest("user", username), _digest("user", username), FREE_FAILURES)
+    def _digest(self, *parts: str) -> str:
+        return hmac.digest(self._key, json.dumps(parts).encode(), "sha256").hex()
 
-    @staticmethod
-    def _confirmation(username: str) -> Counter:
-        return Counter(_digest("confirmation", username), "", MAX_PER_CONFIRMATION)
+    def _by_address(self, address: str) -> Counter:
+        return Counter(self._digest("address", place_of(address)), "", MAX_PER_ADDRESS)
 
-    @staticmethod
-    def _codes(username: str) -> Counter:
-        return Counter(_digest("code", username), "", MAX_CODE_GUESSES)
+    def _here(self, username: str, address: str) -> Counter:
+        return Counter(self._digest("user and address", username, place_of(address)), self._digest("user", username), MAX_PER_USER_AND_ADDRESS)
+
+    def _everywhere(self, username: str) -> Counter:
+        return Counter(self._digest("user", username), self._digest("user", username), FREE_FAILURES)
+
+    def _confirmation(self, username: str) -> Counter:
+        return Counter(self._digest("confirmation", username), "", MAX_PER_CONFIRMATION)
+
+    def _codes(self, username: str) -> Counter:
+        return Counter(self._digest("code", username), "", MAX_CODE_GUESSES)
 
     def refusal(self, username: str, address: str) -> HTTPException | None:
         return self._refusal(self._by_address(address), self._here(username, address))
@@ -107,7 +113,7 @@ class LoginLimits(AccountPart):
         """여러 번 틀려 막힌 곳이 있는 사용자와 모두 풀리는 시각(유닉스). 관리자가 초기화하면(forgive) 바로 풀린다."""
         limits: dict[str, tuple[str, int]] = {}
         for username in usernames:
-            limits[_digest("user", username)] = (username, MAX_PER_USER_AND_ADDRESS)
+            limits[self._digest("user", username)] = (username, MAX_PER_USER_AND_ADDRESS)
             limits.update({counter.key: (username, counter.limit) for counter in (self._confirmation(username), self._codes(username))})
         locked: dict[str, int] = {}
         for key, subject, started_at, count in self.repo.repeated_login_failures(MAX_PER_USER_AND_ADDRESS, self.now() - WINDOW_SECONDS):
@@ -155,7 +161,7 @@ class LoginLimits(AccountPart):
         """옛 비밀번호로 틀린 횟수는 뜻이 없다. 모든 주소에서 다시 시도할 수 있다.
 
         코드와 본인 확인의 횟수는 남긴다. 지우면 비밀번호를 아는 사람이 비밀번호를 바꿔 가며 코드를 끝없이 시험할 수 있다."""
-        self.repo.clear_user_login_failures(_digest("user", username))
+        self.repo.clear_user_login_failures(self._digest("user", username))
 
     def forgive(self, username: str) -> None:
         """관리자가 초기화해 준 사용자는 막혀 있던 것도 모두 풀린다."""

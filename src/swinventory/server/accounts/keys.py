@@ -36,3 +36,7 @@ class SigningKeys:
     @property
     def current_id(self) -> str:
         return next(iter(self.accepted))
+
+    def derive(self, purpose: bytes) -> bytes:
+        """토큰에 서명하는 일이 아닌 다른 용도의 키. 지금 키에서 나온다."""
+        return hmac.digest(self.accepted[self.current_id], purpose, hashlib.sha256)

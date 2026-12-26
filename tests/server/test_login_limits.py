@@ -7,9 +7,10 @@ from contextlib import contextmanager
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, update
+from sqlalchemy import delete, event, select, update
 
 from swinventory.server.accounts import passwords
+from swinventory.server.accounts.keys import SigningKeys
 from swinventory.server.accounts.limits import LoginLimits
 from swinventory.server.api import accounts as accounts_api
 from swinventory.server.app import ApiSettings, create_app
@@ -23,9 +24,9 @@ HOME, OFFICE = "198.51.100.7", "192.0.2.10"
 NEW_PASSWORD = "another-long-password"
 
 
-def _app(repo, clock):
+def _app(repo, clock, signing_key="k" * 40):
     settings = ApiSettings(ingest_tokens=(STATIC["ingest"],), read_tokens=(STATIC["read"],), admin_tokens=(STATIC["admin"],))
-    return create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": "k" * 40})
+    return create_app(repo, settings, clock=clock, env={"SWINV_JWT_SECRET": signing_key})
 
 
 @pytest.fixture
@@ -228,6 +229,20 @@ def test_forms_posted_by_other_sites_are_refused_and_not_counted(app, pauses, co
     assert login(client).status_code == 200
 
 
+def test_the_stored_counts_do_not_tell_who_failed_from_where(repo, clock, pauses):
+    """DB 만 얻은 사람은 주소를 하나씩 넣어 보며 어디에서 실패했는지 되찾고, ID 칸에 잘못 넣은 비밀번호를 사전으로 맞힌다. 서버의 키 없이는 견줄 수 없게 한다."""
+    def counted(key):
+        with repo._engine.begin() as c:
+            c.execute(delete(S.login_attempts))
+        fail(at(_app(repo, clock, key), HOME), 1, "typed-a-password")
+        with repo._engine.connect() as c:
+            return {value for row in c.execute(select(S.login_attempts.c.key, S.login_attempts.c.subject)) for value in row if value}
+
+    once, again, elsewhere = counted("k" * 40), counted("k" * 40), counted("another-key-" * 4)
+    assert len(once) == 3 and once == again, "같은 키를 쓰는 서버끼리는 함께 센다"
+    assert not once & elsewhere
+
+
 def test_expired_counts_do_not_pile_up(repo):
     repo.add_login_failure("old", "", 100, 0)
     repo.add_login_failure("new", "", 1_000, 100)
@@ -241,7 +256,7 @@ def test_recording_a_failure_does_not_read_every_count(repo, clock):
         pytest.skip("행이 없어도 색인을 쓰는지는 SQLite 의 실행 계획으로만 알 수 있다")
     ran = []
     event.listen(repo._engine, "before_cursor_execute", lambda conn, cursor, statement, parameters, *_: ran.append((statement, parameters)))
-    limits = LoginLimits(repo, clock)
+    limits = LoginLimits(repo, clock, SigningKeys({"SWINV_JWT_SECRET": "k" * 40}, box=None))
     limits.failed("alice", HOME)
     limits.forgive("alice")
     with repo._engine.connect() as c:
