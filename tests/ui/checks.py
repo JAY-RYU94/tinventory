@@ -68,7 +68,7 @@ ROW_METRICS_JS = """() => {
   const td = document.querySelector('#app tbody td');
   const cs = getComputedStyle(td);
   const box = document.querySelector('#app .scroll');
-  const flagged = [...document.querySelectorAll('#app td.asset')].find((c) => c.querySelectorAll('.badge').length >= 2);
+  const flagged = document.querySelector('#app td.asset:has(.flag-badges)');
   return {
     lineHeight: parseFloat(cs.lineHeight),
     gutter: parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderBottomWidth),     // 행의 세로 여백: 칸 위아래 패딩 + 아래 선

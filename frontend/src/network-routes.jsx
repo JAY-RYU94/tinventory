@@ -34,7 +34,7 @@ async function ipsView(q) {
     { title: "IP", mono: true, sort: (r) => r.cidr, render: (r) => r.cidr },
     { title: "지역", sort: (r) => r.region, render: (r) => r.region
       ? <span title={`${r.region_cidr} 대역`}>{r.region}</span> : <span className="muted">{r.internal ? "-" : "미지정"}</span> },
-    hostColumn, ...assetCols,
+    hostColumn("network"), ...assetCols,
     { title: "인터페이스", mono: true, sort: (r) => r.interface, render: (r) => interfaceName(r.interface, r.internal) },
     { title: "MAC", mono: true, sort: (r) => r.mac, render: (r) => r.mac || "-" },
     { title: "상태", sort: (r) => r.state, render: (r) => interfaceState(r.state) },
@@ -78,11 +78,16 @@ async function ipsView(q) {
 function listeningColumns() {
   return [
     { title: "포트", mono: true, sort: (r) => r.port, render: (r) => link(`${r.proto}/${r.port}`, `#/network/ports/${r.proto}/${r.port}?host=${enc(r.host_id)}`) },
-    hostColumn, ...assetCols,
+    hostColumn("network"), ...assetCols,
     { title: "서비스", sort: (r) => r.service, render: (r) => r.service || "-" },
     { title: "바인딩", mono: true, sort: (r) => r.bind, render: (r) => r.bind },
     { title: "노출", sort: (r) => r.exposure, render: exposureCell },
   ];
+}
+
+function portNames(ports) {
+  const names = ports.slice(0, 2).map(({ service, proto, port }) => `${service || proto}/${port}`).join(", ");
+  return ports.length > 2 ? `${names} 외 ${number(ports.length - 2)}개` : names;
 }
 
 const protocols = [["", "tcp·udp"], ["tcp", "tcp"], ["udp", "udp"]];
@@ -106,11 +111,11 @@ async function portsView(q) {
       itemsOf: (host) => api(`/v1/network/listening?${params({ ...criteria, host })}`) };
   };
   const [initialResult, hosts] = await Promise.all([load(initial), api("/v1/hosts")]);
-  const preview = ([row]) => <>{row.notable_count > 0 && <span className="badge err">주의 {number(row.notable_count)}개</span>}{" "}
+  const preview = ([row]) => <>{row.notable_ports.length > 0 && <><span className="badge err">주의</span> {portNames(row.notable_ports)} · </>}
     {row.exposed_count > 0 ? `외부 바인딩 ${number(row.exposed_count)}개` : "로컬 전용"}</>;
   return <CollectionGrid title="네트워크" tabs={netTabs("ports")} frame={{ title: "호스트별 열린 포트", icon: "network" }}
     initial={initial} initialResult={initialResult} columns={listeningColumns()}
-    groups={{ label: "열린 포트", previewTitle: "노출", preview, count: ([row]) => row.port_count }}
+    groups={{ label: "열린 포트", previewTitle: "서비스 · 포트", preview, count: ([row]) => row.port_count }}
     load={load} replace={(criteria) => replaceQuery(base, criteria)} navigate={(criteria) => setQuery(base, criteria)}
     download={(criteria) => download(`/v1/network/listening?${withFormat(params(criteria))}`, "listening-ports.csv")}
     search={{ label: "포트·서비스 검색", placeholder: "포트·서비스 검색 (예: 22, ssh)" }}

@@ -1,32 +1,11 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-
-// 세 번째 값은 누가 여는지다: 없음=조회 역할 이상, "all"=로그인한 모두, "request"=요청자와 관리자, "admin"=관리자.
-// 요청자는 지정된 호스트만 볼 수 있어, 서버가 범위를 적용하는 화면만 보인다.
-const menus = [
-  ["현황", [["overview", "개요"]]],
-  ["인벤토리", [
-    ["hosts", "호스트", "all"], ["assets", "자산"], ["software", "소프트웨어"], ["kernels", "커널"],
-    ["containers", "컨테이너"], ["network", "네트워크"],
-  ]],
-  ["보안·승인", [["business-apps", "업무용 앱"], ["sw-requests", "SW 사용 승인", "request"], ["cves", "취약점", "all"]]],
-  ["운영", [["events", "변경 이력", "all"], ["reports", "AI 리포트"], ["enroll", "서버 등록"]]],
-  ["관리", [["users", "사용자 관리", "admin"], ["tokens", "API 토큰", "admin"], ["audit", "감사 기록", "admin"], ["settings", "설정"]]],
-  ["계정", [["accounts", "내 계정", "all"]]],
-];
-
-function canOpen(access, role, authKind) {
-  if (role === "admin" || access === "all") return true;
-  if (access === "request") return role === "request" && authKind === "session";
-  return !access && role === "read";
-}
-
-export const screenNames = Object.fromEntries(menus.flatMap(([, links]) => links.map(([route, label]) => [route, label])));
+import { locate, menuFor, searchable } from "./menu";
 
 const roleLabels = {
   admin: ["관리자", "ok", "관리자 권한으로 로그인했습니다"],
-  request: ["요청자", "warn", "지정된 호스트를 보고 업무용 SW 사용 승인을 요청할 수 있습니다"],
+  request: ["담당자", "warn", "할당 서버를 조회하고 개인 계정으로 SW 사용을 신청할 수 있습니다"],
   read: ["조회 전용", "neutral", "조회 권한으로 접속했습니다."],
 };
 
@@ -59,7 +38,14 @@ export function LogoutButton({ onLogout, id }) {
   }}>로그아웃</button>;
 }
 
-function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dialog }) {
+// 본문 위의 탭. 메뉴의 하위 화면과 상세 화면 안의 탭이 함께 쓴다.
+export function SectionLinks({ label, links }) {
+  return <nav className="section-links" aria-label={label}>
+    {links.map(({ href, title, active }) => <a key={href} href={href} aria-current={active ? "page" : undefined}>{title}</a>)}
+  </nav>;
+}
+
+function Workspace({ signedIn, path, role, assigned, submits, view, retry, onLogout, dialog }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
   const sidebar = useRef(null);
@@ -68,20 +54,17 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
   const pickerInput = useRef(null);
   const firstResult = useRef(null);
   const main = useRef(null);
-  const groups = menus.map(([group, links]) => [group, links.filter(([, , access]) => canOpen(access, role, authKind))])
-    .filter(([, links]) => links.length);
-  const groupName = menus.find(([, links]) => links.some(([id]) => id === route))?.[0] || "현황";
+  const menu = menuFor({ role, assigned, submits });
+  const { screen, section, name: pageName } = locate(menu, path, assigned);
   const term = query.trim().toLowerCase();
-  const results = groups.flatMap(([group, links]) => links
-    .filter(([id, label]) => `${group} ${label} ${id}`.toLowerCase().includes(term))
-    .map(([id, label]) => ({ id, label, group })));
+  const results = searchable(menu).filter(({ id, label, group }) => `${group} ${label} ${id}`.toLowerCase().includes(term));
   const [roleLabel, roleClass, roleHint] = roleLabels[role] || [];
 
   useLayoutEffect(() => {
     document.body.classList.toggle("signed-in", signedIn);
     if (!signedIn && picker.current.open) picker.current.close();
   }, [signedIn]);
-  useLayoutEffect(() => { setMenuOpen(false); }, [route, signedIn, view]);
+  useLayoutEffect(() => { setMenuOpen(false); }, [path, signedIn, view]);
 
   const openPicker = useCallback(() => {
     if (!role || document.querySelector("dialog[open]")) return;
@@ -93,6 +76,11 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
 
   useEffect(() => {
     function keydown(event) {
+      if (event.key === "Escape" && !event.isComposing && picker.current.open) { // 검색칸은 첫 Escape 에 글자만 지운다
+        event.preventDefault();
+        picker.current.close();
+        return;
+      }
       if (event.key === "Escape" && sidebar.current.classList.contains("nav-open")) {
         setMenuOpen(false);
         menuButton.current.focus();
@@ -131,12 +119,11 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
         </div>
         <div className="sidebar-wrapper">
           <nav id="nav" className="sidebar-menu" aria-label="주 메뉴">
-            {groups.map(([group, links]) => (
-              <div className={`nav-group${group === "계정" ? " mobile-personal" : ""}`} key={group}>
-                <span className="nav-label nav-header">{group}</span>
-                {links.map(([id, label]) => (
-                  <a className={`nav-link${route === id ? " active" : ""}`} href={`#/${id}`} data-route={id}
-                    aria-current={route === id ? "page" : undefined} key={id}><Icon name={id} />{label}</a>
+            {menu.map((links) => (
+              <div className={`nav-group${links[0].id === "settings" ? " nav-settings" : ""}`} key={links[0].id}>
+                {links.map(({ id, label }) => (
+                  <a className={`nav-link${section?.id === id ? " active" : ""}`} href={`#/${id}`} data-route={id}
+                    aria-current={section?.id === id ? "page" : undefined} key={id}><Icon name={id} />{label}</a>
                 ))}
               </div>
             ))}
@@ -145,7 +132,8 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
       </header>
       <header id="workspace-bar" className="app-header">
         <div className="workspace-path" aria-label="현재 위치">
-          <span id="nav-section">{groupName}</span><span aria-hidden="true">/</span><strong id="nav-page">{screenNames[route]}</strong>
+          {section && section.label !== pageName && <><span id="nav-section">{section.label}</span><span aria-hidden="true">/</span></>}
+          <strong id="nav-page">{pageName}</strong>
         </div>
         <button id="find-screen" type="button" aria-haspopup="dialog" aria-controls="screen-picker"
           onClick={openPicker}>
@@ -153,12 +141,14 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
         </button>
         <div className="account-tools">
           <span id="role" className={roleClass ? `badge ${roleClass}` : "badge"} title={roleHint} hidden={!role}>{roleLabel}</span>
-          <a href="#/accounts" id="my-account" aria-current={route === "accounts" ? "page" : "false"}><Icon name="accounts" />내 계정</a>
+          <a href="#/accounts" id="my-account" aria-current={screen === "accounts" ? "page" : "false"}><Icon name="accounts" />내 계정</a>
           <LogoutButton id="logout" onLogout={onLogout} />
         </div>
       </header>
       <div className="app-main">
         <main id="app" className="app-content" tabIndex={-1} ref={main}>
+          {signedIn && section?.tabs.length > 0 && <SectionLinks label={`${section.label} 하위 메뉴`}
+            links={section.tabs.map(([id, title]) => ({ href: `#/${id}`, title, active: id === screen }))} />}
           {view.loading && <div className="muted" role="status">불러오는 중…</div>}
           {view.error && <ScreenError message={view.error} retry={retry} />}
           {view.element && <ScreenBoundary retry={retry}>{view.element}{dialog}</ScreenBoundary>}
@@ -176,7 +166,7 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
       <nav id="picker-results" aria-label="검색 결과">
         {results.length ? results.map(({ id, label, group }, index) => (
           <a href={`#/${id}`} key={id} ref={index === 0 ? firstResult : null} onClick={() => picker.current.close()}>
-            <Icon name={id} />{label}<small>{group}</small>
+            <Icon name={id.split("/")[0]} />{label}<small>{group}</small>
           </a>
         )) : <div className="empty">일치하는 메뉴가 없습니다.</div>}
       </nav>
@@ -185,7 +175,7 @@ function Workspace({ signedIn, route, role, authKind, view, retry, onLogout, dia
 }
 
 let root;
-let state = { signedIn: false, route: "overview", role: "", authKind: "", view: {} };
+let state = { signedIn: false, path: "overview", role: "", assigned: false, submits: false, view: {} };
 
 export function updateWorkspace(patch) {
   state = { ...state, ...(patch.view ? { dialog: null } : {}), ...patch };

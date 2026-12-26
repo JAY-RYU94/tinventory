@@ -7,29 +7,33 @@ import { viewBusinessSoftware } from "./business-app-routes";
 import { viewContainers } from "./container-routes";
 import { viewEnroll } from "./enrollment-routes";
 import { viewEvents } from "./event-routes";
+import { focusTitle, rememberFocus, restoreFocus, resumePlace } from "./focus";
 import { viewHosts } from "./host-routes";
 import { viewKernels } from "./kernel-routes";
+import { screenName } from "./menu";
 import { parseHash } from "./navigation";
 import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
 import { claimDrafts, expandedServers, forgetDrafts, inventorySort, leaveScreens, unsavedAsset } from "./screen-state";
-import { api, canOpenScreen, endSession, loadIdentity, onSessionEnd, session } from "./session";
+import { api, canOpenScreen, canSubmitSoftware, endSession, loadIdentity, onSessionEnd, session } from "./session";
 import { viewSettings } from "./settings-routes";
 import { Login, unfinishedSignIn } from "./sign-in";
 import { viewSoftware } from "./software-routes";
 import { viewTokens } from "./token-routes";
 import { viewVulnerabilities } from "./vulnerability-routes";
-import { SCREEN_BROKEN, screenNames, updateWorkspace } from "./workspace";
+import { SCREEN_BROKEN, updateWorkspace } from "./workspace";
 
 // 주소의 첫 마디로 고르는 화면. 화면 함수는 (나머지 마디, 주소의 조건, 아직 이 화면인지 묻는 함수)를 받아 그릴 요소를 돌려준다.
-// 그 요소의 documentTitle 또는 data-title 이 문서 제목 앞에 붙는다.
+// 그 요소의 documentTitle 또는 data-title 이 문서 제목 앞에 붙고, section 은 그 화면 안에서 연 탭의 이름이다.
 const VIEWS = {
   overview: viewOverview, hosts: viewHosts, assets: viewAssets, software: viewSoftware, kernels: viewKernels,
   containers: viewContainers, network: viewNetwork, "business-apps": viewBusinessSoftware, "sw-requests": viewSoftwareRequests,
   cves: viewVulnerabilities, events: viewEvents, reports: viewReports, enroll: viewEnroll, users: viewUsers, tokens: viewTokens,
   audit: viewAudit, settings: viewSettings, accounts: viewMyAccount,
 };
+
+const identity = () => ({ role: session.role, assigned: session.assigned, submits: canSubmitSoftware() });
 
 let generation = 0; // 느린 응답이 나중 화면을 덮어쓰지 않게 한다
 let currentName = "overview"; // 지금 메뉴 이름 — 문서 제목과 표 정렬 기억의 범위
@@ -38,34 +42,19 @@ let loginViewId = 0;
 let door = ""; // 지금 보이는, 주소와 상관없는 화면. 로그인은 "login", 먼저 끝낼 일은 그 이름(session.pending)이다
 const doorNow = () => (session.token ? session.pending : "login");
 
-const documentTitle = (name, sub) => (sub ? `${sub} · ${screenNames[name]} · swinventory` : `${screenNames[name]} · swinventory`);
+const documentTitle = (name, sub) => [sub, screenName(name, session.assigned), "swinventory"].filter(Boolean).join(" · ");
 
-// 초점: 화면(경로)을 옮기면 제목(h1)으로 보낸다. 같은 화면에서 주소의 query 만 바뀌어 다시 그릴 때(필터 select·체크박스 등)는
-// 새로 그려진 컨트롤은 고정 키 또는 접근 가능한 이름으로 찾아 초점을 되돌린다.
-// 접근 가능한 이름이 같은 컨트롤이 한 화면에 둘이면 첫 번째로 돌아간다(지금 화면에는 그런 필터 컨트롤이 없다).
-let lastPath = "";
+let lastScreen = "";
 let pendingFocus = null; // 다시 그리기 직전에 초점이 있던 컨트롤의 키(afterRender 가 쓰고 비운다)
-const screen = () => document.getElementById("app");
-const FOCUSABLE = "a[href], button, input, select, textarea";
-const controlKey = (el) => `${el.localName}|${(el.dataset.focusKey || el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || "").trim()}`;
-const findControl = (key) => [...screen().querySelectorAll(FOCUSABLE)].find((el) => controlKey(el) === key);
-const rememberFocus = () => { const el = document.activeElement; return el && screen().contains(el) && el.matches(FOCUSABLE) ? controlKey(el) : null; };
-function restoreFocus(key) {
-  const el = findControl(key);
-  if (el) el.focus(); // 화면 밖이면 브라우저가 필요한 만큼만 스크롤한다. 꺼진(disabled) 컨트롤은 초점을 받지 못한다
-  return !!el && document.activeElement === el;
-}
-function focusTitle() {
-  const title = screen().querySelector("h1");
-  if (title) { title.setAttribute("tabindex", "-1"); title.focus({ preventScroll: true }); }
-}
-function afterRender(segments) {
-  const key = segments.join("/");
-  const moved = key !== lastPath; // 다른 화면으로 옮겼는가(같은 화면에서 필터 query 만 바뀐 것은 아니다)
+// path 는 주소의 경로, section 은 그 안에서 연 탭이다. 탭을 옮긴 것도 화면을 옮긴 것이고, 필터 같은 다른 query 만 바뀐 것은 아니다.
+function afterRender(path, section) {
+  const screen = `${path}?${section || ""}`;
+  const moved = screen !== lastScreen;
   const mark = pendingFocus;
-  lastPath = key; pendingFocus = null;
+  lastScreen = screen; pendingFocus = null;
+  if (moved && resumePlace(path)) return;
   if (moved) window.scrollTo(0, 0);
-  // 같은 화면이면 만지던 컨트롤로 돌려보내고, 그 컨트롤이 사라졌을 때(필터 칩 해제 등)만 제목으로 — 초점이 문서 처음으로 떨어지지 않게.
+  // 화면을 옮기면 초점을 제목으로 보낸다. 같은 화면이면 만지던 컨트롤로 돌려보내고, 그 컨트롤이 사라졌을 때(필터 칩 해제 등)만 제목으로 — 초점이 문서 처음으로 떨어지지 않게.
   // 초점이 화면 바깥(메뉴 링크 등)에 있었다면 건드리지 않는다.
   if (moved || (mark && !restoreFocus(mark))) focusTitle();
 }
@@ -91,26 +80,24 @@ async function render() {
   const mine = ++generation;
   pendingFocus = rememberFocus() || pendingFocus;
   const kept = session.pending && leaveScreens(); // 화면을 바꾸기 전에 남겨야 한다. 바꾸면 양식이 사라진다
-  updateWorkspace({ signedIn: !session.pending, route: name, role: session.role, authKind: session.authKind, retry: render, view: { loading: true } });
+  updateWorkspace({ signedIn: !session.pending, path: segments[0] === name ? path : name, ...identity(), retry: render, view: { loading: true } });
   try {
     if (!session.role && !(await loadIdentity())) return;
     if (mine !== generation) return;
     claimDrafts(session.userId);
     if (session.pending) return renderUnfinished(kept);
-    updateWorkspace({ role: session.role, authKind: session.authKind });
-    if (!canOpenScreen(path)) {
-      if (name === "overview") { location.replace("#/hosts"); return; }
-      throw new ApiError(403, "요청자 계정으로 볼 수 없는 화면입니다. 메뉴에서 다른 화면을 여세요.");
-    }
+    updateWorkspace(identity());
+    document.title = documentTitle(name);
+    if (segments[0] === name && !canOpenScreen(path)) { location.replace("#/overview"); return; } // 담당자에게 없는 화면이다
     const node = await VIEWS[name](segments.slice(1), query, () => mine === generation);
     if (mine === generation && node) {
       updateWorkspace({ view: { element: node } });
       document.title = documentTitle(name, node.props?.documentTitle || node.props?.["data-title"]);
-      afterRender(segments);
+      afterRender(path, node.props?.section);
     }
   } catch (err) {
     if (mine !== generation || err.status === 401) return;
-    lastPath = ""; // 오류 화면은 어느 화면도 아니다 — 다시 그려지면(원래 보던 화면으로 돌아와도) 새 화면으로 보고 제목으로 초점을 보낸다
+    lastScreen = ""; // 오류 화면은 어느 화면도 아니다 — 다시 그려지면(원래 보던 화면으로 돌아와도) 새 화면으로 보고 제목으로 초점을 보낸다
     if (!(err instanceof ApiError)) console.error(err);
     updateWorkspace({ view: { error: err instanceof ApiError ? `불러오지 못했습니다: ${err.message}` : SCREEN_BROKEN } });
   }
@@ -118,9 +105,9 @@ async function render() {
 
 function renderSignedOut(title, element) {
   door = doorNow();
-  lastPath = "";
+  lastScreen = "";
   document.title = `${title} · swinventory`;
-  updateWorkspace({ signedIn: false, role: "", authKind: "", view: { element } });
+  updateWorkspace({ signedIn: false, role: "", view: { element } });
 }
 const renderLogin = (message) => renderSignedOut("로그인", <Login key={++loginViewId} message={message} />);
 function renderUnfinished(keptAsset) {

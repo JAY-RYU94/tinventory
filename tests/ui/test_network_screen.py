@@ -331,7 +331,8 @@ def test_only_the_ports_of_an_opened_server_are_read(fleet, make_page):
     page = make_page(token=RD)
     with asked_ports(page) as asked:
         open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
-        assert servers(page) == {"web01": ("주의 2개 외부 바인딩 3개", "열린 포트 4개"), "web02": ("로컬 전용", "열린 포트 2개")}
+        expect(page.locator(".group-preview")).to_have_text("서비스 · 포트")
+        assert servers(page) == {"web01": ("주의 snmp/161, mysql/3306 · 외부 바인딩 3개", "열린 포트 4개"), "web02": ("로컬 전용", "열린 포트 2개")}
         expect(page.locator(".grid-toolbar-count")).to_have_text("6개")
         assert asked == []
         for _ in range(3):                                              # 접었다 다시 펼쳐도 한 번만 받는다
@@ -351,10 +352,10 @@ def test_an_opened_server_shows_the_ports_that_were_counted(fleet, make_page):
     with asked_ports(page) as asked:
         page.get_by_label("포트·서비스 검색").fill("mysql")               # 화면을 새로 그리지 않는 조건
         expect(rows).to_have_count(2)
-        assert servers(page) == {"web01": ("주의 1개 외부 바인딩 1개", "열린 포트 2개"), "web02": ("로컬 전용", "열린 포트 1개")}
+        assert servers(page) == {"web01": ("주의 mysql/3306 · 외부 바인딩 1개", "열린 포트 2개"), "web02": ("로컬 전용", "열린 포트 1개")}
         page.get_by_label("주의 포트만").press("Space")                   # 화면을 새로 그리는 조건
         expect(rows).to_have_count(1)
-        assert servers(page) == {"web01": ("주의 1개 외부 바인딩 1개", "열린 포트 1개")}
+        assert servers(page) == {"web01": ("주의 mysql/3306 · 외부 바인딩 1개", "열린 포트 1개")}
         assert asked == ["host=web01&q=mysql", "host=web01&notable=true&q=mysql"]
     assert hash_query(page) == {"q": ["mysql"], "notable": ["1"]}
     assert csv_query(page) == {"q": ["mysql"], "notable": ["true"], "format": ["csv"]}
@@ -386,9 +387,22 @@ def test_asking_again_and_finding_nothing_does_not_lose_the_place(fleet, make_pa
     expect(page.get_by_text("조건에 맞는 서버 데이터가 없습니다.")).to_be_focused()
 
 
+def test_the_folded_line_names_two_ports_and_counts_the_rest(fleet, make_page):
+    page = make_page()
+    found = [{"proto": proto, "port": number, "service": service} for proto, number, service in
+             (("tcp", 21, "ftp"), ("udp", 11211, "memcached"), ("tcp", 11211, "memcached"), ("tcp", 27017, ""))]
+    rows = [{"host_id": f"h{count}", "hostname": f"node{count}", "port_count": 9, "exposed_count": 5, "notable_count": 7, "notable_ports": found[:count]} for count in (1, 3, 4)]
+    rows.append({**rows[0], "host_id": "h0", "hostname": "node0", "notable_ports": found[3:]})
+    page.route("**/v1/network/port-hosts?*", lambda route: route.fulfill(json=rows))
+    open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
+    assert {host: preview for host, (preview, _) in servers(page).items()} == {
+        "h0": "주의 tcp/27017 · 외부 바인딩 5개", "h1": "주의 ftp/21 · 외부 바인딩 5개",
+        "h3": "주의 ftp/21, memcached/11211 외 1개 · 외부 바인딩 5개", "h4": "주의 ftp/21, memcached/11211 외 2개 · 외부 바인딩 5개"}
+
+
 def test_a_long_list_of_servers_is_drawn_in_parts(fleet, make_page):
     page = make_page()
-    many = [{"host_id": f"h{n}", "hostname": f"node{n:03}", "port_count": n, "exposed_count": 0, "notable_count": 0} for n in range(1, 451)]
+    many = [{"host_id": f"h{n}", "hostname": f"node{n:03}", "port_count": n, "exposed_count": 0, "notable_count": 0, "notable_ports": []} for n in range(1, 451)]
     page.route("**/v1/network/port-hosts?*", lambda route: route.fulfill(json=many))
     open_route(page, fleet.base, "#/network/ports", expand_inventory=False)
     groups, more = page.locator("details.server-group"), page.get_by_role("button", name="개 더 보기")

@@ -77,8 +77,9 @@ def test_long_lists_are_counted_so_the_number_can_be_read(fleet, make_page):
     open_route(page, fleet.base, "#/hosts", expand_inventory=False)
     expect(page.get_by_role("heading", level=1)).to_have_text("호스트 (1,234)")
     expect(page.locator("#app tbody tr").first).to_contain_text("10.0.0.0, 10.0.0.1 +1,234")
-    open_route(page, fleet.base, "#/hosts/a", expand_inventory=False)
-    expect(page.locator("#app summary h2")).to_have_text([f"{name} (1,234)" for name in ("설치된 소프트웨어", "컨테이너", "네트워크 인터페이스", "열린 포트")])
+    for section, shown in (("software", ["설치 항목 1,234개"]), ("containers", ["수집된 컨테이너 1,234개"]), ("network", ["인터페이스 1,234개", "포트 1,234개"])):
+        open_route(page, fleet.base, f"#/hosts/a?section={section}", expand_inventory=False)
+        assert [" ".join(heading.split()) for heading in page.locator("#app .grid-heading").all_inner_texts()] == shown
     open_route(page, fleet.base, "#/network", expand_inventory=False)
     expect(page.locator(".conflict-notice strong")).to_have_text("IP 충돌 1,234건")
     assert page.problems == []

@@ -96,7 +96,7 @@ async function softwareHosts(name, initial, back) {
   const base = `#/software/${enc(name)}`;
   const [detail, hosts] = await Promise.all([api(`${path}?${queryOf(initial)}`), api("/v1/hosts")]);
   const columns = [
-    hostColumn, ...assetCols,
+    hostColumn("software"), ...assetCols,
     { title: "버전", mono: true, sort: (r) => r.version, render: (r) => r.version || "-" },
     { title: "아키텍처", sort: (r) => r.arch, render: (r) => r.arch || "-" },
     { title: "출처", sort: (r) => r.source, render: (r) => r.source },

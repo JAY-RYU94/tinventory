@@ -30,7 +30,7 @@ const PREVIOUS_KEY = `이전 키: 이전 서명 키로 만든 토큰입니다. �
 
 const enrolledHref = (id) => `${base}?enrolled_with=${enc(id)}`;
 const Owner = ({ token }) => token.host_id ? <>
-  <div className="one-line" title={token.hostname}>{token.hostname ? hostLink(token, "record-link") : <span className="muted">수집 기록 없음</span>}</div>
+  <div className="one-line" title={token.hostname}>{token.hostname ? hostLink(token, { cls: "record-link" }) : <span className="muted">수집 기록 없음</span>}</div>
   <div className="one-line cell-note mono" title={token.host_id}>{token.host_id}</div>
 </> : isEnrollment(token) ? <>여러 서버<div className="cell-note"><a href={enrolledHref(token.id)}>등록한 서버</a></div></> : token.username || "-";
 

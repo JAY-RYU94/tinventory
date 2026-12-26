@@ -92,8 +92,8 @@ def test_a_change_says_what_happened(history, make_page, kind, shown):
 
 def test_host_and_asset_screens_describe_changes_the_same_way(history, make_page):
     page = make_page()
-    open_route(page, history.base, "#/hosts/cloned")
-    recent = page.get_by_role("region", name="최근 변경 이력", exact=True)
+    open_route(page, history.base, "#/hosts/cloned?section=events")
+    recent = page.get_by_role("region", name="변경 이력", exact=True)
     assert [row.split("\n")[0] for row in recent.locator("tbody td:nth-child(2)").all_inner_texts()] == ["식별자 중복 의심", "호스트명 변경"]
     expect(recent).to_contain_text("db01, web01 이름으로 번갈아 보고함")
     expect(recent.get_by_role("columnheader")).to_have_text(["시각", "유형", "대상", "변경"])      # 한 서버의 화면이라 서버 열이 없다
@@ -270,6 +270,6 @@ def test_a_long_address_does_not_push_the_change_out_of_sight(history, make_page
 @pytest.mark.parametrize("width", [390, 1360])
 def test_the_history_screen_is_usable(history, make_page, width, scheme):
     page = make_page(width=width, scheme=scheme)
-    for route in ("#/events?since=2026-11-06&until=2026-11-05", "#/events?sort=event_type&direction=desc", "#/hosts/cloned", history.spree_asset):
+    for route in ("#/events?since=2026-11-06&until=2026-11-05", "#/events?sort=event_type&direction=desc", "#/hosts/cloned?section=events", history.spree_asset):
         open_route(page, history.base, route)
         assert_usable(page)

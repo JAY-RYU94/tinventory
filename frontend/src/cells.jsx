@@ -1,3 +1,4 @@
+import { markPlace } from "./focus";
 import { badge, eventBadge, eventLabel, flagBadges, kindBadge, kindLabel, MATCH_LABELS, number } from "./labels";
 import { enc, hashOf, withReturn } from "./navigation";
 import { canOpenScreen } from "./session";
@@ -6,9 +7,14 @@ import { stamp, timeEl } from "./time";
 const opens = (hash) => canOpenScreen(hash.slice(2).split("?")[0]);
 // 열 수 없는 화면으로 가는 링크는 글자만 적는다. 눌러도 거절만 보인다.
 export const link = (text, hash, cls) => (opens(hash) ? <a href={hash} className={cls}>{text}</a> : text);
-export const hostLink = (row, cls = "", params = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
-  : link(row.hostname || row.host_id, hashOf(`#/hosts/${enc(row.host_id)}`, params), `long-name ${cls}`.trim()));
-export const hostColumn = { title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row) };
+// 상세로 가는 링크는 '지금 보던 화면'을 return 으로 싣고 누른 자리를 적어 둔다. 상세에서 돌아오면 같은 조건의 같은 자리에서 이어 본다.
+// 그린 뒤에 검색어 입력으로 주소가 바뀌었을 수 있으므로 돌아올 주소는 누르는 순간의 화면으로 다시 적는다.
+const detailLink = (path, text, cls) => (opens(path) ? <a href={withReturn(path)} className={cls} data-focus-key={path}
+  onClick={({ currentTarget }) => { markPlace(currentTarget, path); currentTarget.href = withReturn(path); }}>{text}</a> : <span className={cls}>{text}</span>);
+// section 은 상세에서 먼저 열 탭이다. 보던 목록과 같은 내용의 탭을 연다.
+export const hostLink = (row, { section, cls = "" } = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
+  : detailLink(hashOf(`#/hosts/${enc(row.host_id)}`, { section }), row.hostname || row.host_id, `long-name ${cls}`.trim()));
+export const hostColumn = (section) => ({ title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row, { section }) });
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));
 // 이름이 같아도 출처가 다르면 다른 소프트웨어다. 출처를 빼면 열린 화면에서 다시 골라야 한다.
@@ -18,9 +24,7 @@ export const softwareLink = (text, product, { scope, cls } = {}) => (product.sou
 export const tagsView = (tags) => Object.entries(tags || {}).map(([key, value]) => <span className="tag" key={key}>{key}={value}</span>);
 
 // 자산번호(P-1099 처럼 하이픈이 있는 토큰)는 하이픈에서 끊기면 읽을 수 없다 — 링크 자체만 줄바꿈 금지(.nobreak). 칸을 통째로 nowrap 으로 두면 옆의 불일치 배지까지 한 줄로 묶여 열이 넓어진다.
-// 그린 뒤에 검색어 입력으로 주소가 바뀌었을 수 있으므로 돌아올 주소는 누르는 순간의 화면으로 다시 계산한다.
-export const assetLink = (path, text, className = "") => (opens(path) ? <a href={withReturn(path)} className={`nobreak ${className}`.trim()}
-  onClick={(event) => { event.currentTarget.href = withReturn(path); }}>{text}</a> : <span className="nobreak">{text}</span>);
+export const assetLink = (path, text, className = "") => detailLink(path, text, `nobreak ${className}`.trim());
 
 // 호스트를 가진 모든 목록이 같은 두 열을 쓴다. 자산이 없어도 수집된 구분(감지)이 보이고 자산번호만 '미등록'이다.
 // 자산번호 칸은 nowrap 이 아니다: 자산번호와 불일치 묶음은 저마다 끊기지 않고, 묶음은 아래 줄로 내려간다(cls: "asset" 은 칸의 최소 너비).
@@ -99,7 +103,7 @@ const EVENT_CHANGES = {
 export function eventColumns(withHost = true) {
   return [
     { title: "시각", desc: true, serverSort: "occurred_at", sort: (e) => stamp(e.occurred_at), render: (e) => timeEl(e.occurred_at) },
-    ...(withHost ? [{ ...hostColumn, serverSort: "hostname" }, ...assetCols] : []),
+    ...(withHost ? [{ ...hostColumn("events"), serverSort: "hostname" }, ...assetCols] : []),
     { title: "유형", serverSort: "event_type", sort: (e) => eventLabel(e.event_type), render: (e) => eventBadge(e.event_type) },
     { title: "대상", mono: true, cls: "event-subject", serverSort: "subject_key", sort: (e) => e.subject_key, render: (e) => EVENT_SUBJECTS[e.event_type] ?? e.subject_key },
     { title: "변경", mono: true, cls: "event-change", render: (e) => EVENT_CHANGES[e.event_type]?.(e) ?? `${e.old_value ?? "∅"} → ${e.new_value ?? "∅"}` },

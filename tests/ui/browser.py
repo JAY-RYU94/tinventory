@@ -41,6 +41,14 @@ def choose_grid_option(scope, label: str, option: str | None = None, *, search: 
     scope.get_by_role("option", name=option, exact=option is not None).click()
 
 
+def pick(scope, label: str, option: str, *, search: str | None = None) -> None:
+    """양식의 선택 칸(FormSelect)을 펴서 고른다."""
+    scope.get_by_role("combobox", name=label, exact=True).click()
+    if search is not None:
+        scope.get_by_role("combobox", name=f"{label} 검색", exact=True).fill(search)
+    scope.get_by_role("option", name=option, exact=True).click()
+
+
 _seq = itertools.count(1)
 READY = "#app table, #app .server-groups, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
 LOADING = "#app > [role=status]"
@@ -64,6 +72,13 @@ def open_route(page, base: str, route: str, *, expand_inventory: bool = True) ->
     settle(page)
     if expand_inventory:
         expand_groups(page)
+
+
+def press_menu(page, section: str, tab: str | None = None) -> None:
+    """왼쪽 메뉴를 누른다. tab 을 주면 이어서 본문 위의 탭까지 누른다."""
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name=section, exact=True).click()
+    if tab:
+        page.get_by_role("navigation", name=f"{section} 하위 메뉴").get_by_role("link", name=tab, exact=True).click()
 
 
 def open_and_stop_timers(page, base: str, route: str) -> None:

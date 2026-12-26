@@ -8,7 +8,7 @@ import { CollectionGrid, ExportButton } from "./collection-grid";
 import { PersonalLoginNote } from "./form-controls";
 import { number, PRODUCT_CATEGORIES, productLabel, requestLabel } from "./labels";
 import { LazyCollectionGrid } from "./lazy-grid";
-import { ServerFilter, ViewTabs } from "./list-controls";
+import { ServerFilter } from "./list-controls";
 import { enc, optionFrom, pageNumber, queryOf, replaceQuery, setQuery, withFormat } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
 import { api, canSubmitSoftware, download, errMsg, isAdminSession, session } from "./session";
@@ -18,21 +18,16 @@ import { closeDialog, showDialog } from "./workspace";
 
 const base = "#/business-apps";
 const pageSize = 50;
-const productTab = ["products", "제품 목록", base];
-const unapprovedTab = ["unapproved", "승인 없이 사용", `${base}/unapproved`];
-const expiringTab = ["expiring", "곧 끝나는 승인", `${base}/expiring`];
-const allowlistTab = ["allowlist", "중앙 허용 목록", `${base}/allowlist`];
 
 const views = { unapproved: viewUnapproved, expiring: viewExpiring, allowlist: viewPreapprovals };
 export const viewBusinessSoftware = ([name], q, alive) => (Object.hasOwn(views, name) ? views[name] : viewProducts)(q, alive);
 
-function BusinessAppList({ tab: [key, , path], frame, ...list }) {
-  const requester = session.role === "request"; // 지정된 호스트로 거르는 두 목록만 연다
+// 담당자에게는 제품 목록이 없어 신청 화면으로 돌아간다.
+const Back = () => session.assigned ? <a className="back-link" href="#/sw-requests">← SW 사용 신청</a> : <a className="back-link" href={base}>← 업무용 앱</a>;
+
+function BusinessAppList({ path, frame, ...list }) {
   const inAddress = (criteria) => ({ ...criteria, page: criteria.page > 1 ? criteria.page : "" });
-  return <CollectionGrid title="업무용 앱" pageSize={pageSize} frame={{ icon: "business-apps", ...frame }}
-    before={requester && <a className="back-link" href="#/sw-requests">← SW 사용 승인</a>}
-    tabs={<ViewTabs label="업무용 앱 보기" active={key}
-      links={requester ? [expiringTab, allowlistTab] : [productTab, unapprovedTab, expiringTab, allowlistTab]} />}
+  return <CollectionGrid pageSize={pageSize} frame={{ icon: "business-apps", ...frame }} before={path !== base && <Back />}
     replace={(criteria) => replaceQuery(path, inAddress(criteria))} navigate={(criteria) => setQuery(path, inAddress(criteria))} {...list} />;
 }
 
@@ -89,8 +84,11 @@ async function viewProducts(q) {
   </span> });
   const load = loader("/v1/software-products");
   const initial = { q: q.get("q") || "", category: optionFrom(q, "category", allCategories), ...sortFrom(q, columns), page: pageNumber(q) };
-  return <BusinessAppList tab={productTab} frame={{ title: "제품 목록", countUnit: "건",
-    actions: canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a> }}
+  return <BusinessAppList path={base} frame={{ title: "업무용 앱", countUnit: "건", actions: <>
+    <a className="button-link" href={`${base}/unapproved`}>승인 없이 사용</a>
+    <a className="button-link" href={`${base}/expiring`}>곧 끝나는 승인</a>
+    {canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
+  </> }}
     before={<SubmitAccessNote />}
     initial={initial} initialResult={await load(initial)} load={load} sortControl={serverSortControl(columns)}
     columns={(refresh, notify) => [...columns, actionColumn(refresh, notify)]}
@@ -131,7 +129,7 @@ async function viewUnapproved(q) {
     q: q.get("q") || "", category: optionFrom(q, "category", requestableCategories), host: q.get("host") || "", ...sortFrom(q, columns), page: pageNumber(q),
   };
   const [hosts, initialResult] = await Promise.all([api("/v1/hosts"), load(initial)]);
-  return <BusinessAppList documentTitle="승인 없이 쓰는 소프트웨어" tab={unapprovedTab}
+  return <BusinessAppList documentTitle="승인 없이 쓰는 소프트웨어" path={`${base}/unapproved`}
     summary={<>
       <p className="hint">승인이나 중앙 허용 없이 설치된 업무용 앱과 아직 분류하지 않은 앱입니다. 행을 펼치면 설치된 호스트가 {
         canSubmitSoftware() ? "나오고, 거기서 승인을 신청할 수 있습니다." : "나옵니다."}</p>
@@ -163,7 +161,7 @@ function UnapprovedHosts({ software, host }) {
   }, [source, name, arch, version]);
   const [initial] = useState({ q: "", host, sort: "", direction: "", page: 1 });
   const columns = [
-    { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, "record-link") },
+    { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, { section: "software", cls: "record-link" }) },
     { ...assetCols[0], sort: undefined },
     { title: "담당자(정/부)", icon: "accounts", render: ownerLines },
     ...(canSubmitSoftware() ? [{ title: "작업", render: (row) => version
@@ -181,7 +179,7 @@ const periods = [RENEWAL_DAYS, 14, 7].map((days) => [String(days), `${days}일 �
 
 async function viewExpiring(q) {
   const columns = [
-    { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, "record-link") },
+    { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, { section: "software", cls: "record-link" }) },
     { title: "소프트웨어", cls: "long-name", icon: "software", serverSort: "name", render: (row) => <>{productName(row)}<span className="batch-item-sub">{origin(row)}</span></> },
     { title: "버전", mono: true, cls: "version-value", render: versionText },
     { title: "승인 만료", icon: "events", serverSort: "until",
@@ -191,7 +189,7 @@ async function viewExpiring(q) {
   ];
   const load = loader(expiringPath);
   const initial = { q: q.get("q") || "", days: optionFrom(q, "days", periods), ...sortFrom(q, columns), page: pageNumber(q) };
-  return <BusinessAppList documentTitle="곧 끝나는 승인" tab={expiringTab}
+  return <BusinessAppList documentTitle="곧 끝나는 승인" path={`${base}/expiring`}
     summary={<p className="hint">아직 갱신을 승인하지 않은 승인입니다. 끝나기 전에 갱신을 승인하면 끊기지 않고 이어집니다.</p>}
     frame={{ title: "곧 끝나는 승인", countUnit: "건" }}
     initial={initial} initialResult={await load(initial)} load={load} columns={columns} sortControl={serverSortControl(columns)}
@@ -211,7 +209,7 @@ const renewalActions = (row) => <span className="row-actions">
 </span>;
 
 async function viewPreapprovals(q, alive) {
-  const [, , path] = allowlistTab;
+  const path = `${base}/allowlist`;
   const columns = [
     { title: "패키지명", cls: "long-name", icon: "software", serverSort: "name", render: (row) => <strong>{row.name}</strong> },
     { title: "버전", mono: true, cls: "version-value", render: (row) => row.version },
@@ -251,7 +249,7 @@ async function viewPreapprovals(q, alive) {
       notify("중앙 허용 목록에 등록했습니다.");
       resetSearch();
     } })}>사전 허용 등록</button>;
-  return <BusinessAppList documentTitle="중앙 허용 목록" tab={allowlistTab} frame={{ title: "중앙 허용 목록", actions, countUnit: "건" }}
+  return <BusinessAppList documentTitle="중앙 허용 목록" path={path} frame={{ title: "중앙 허용 목록", actions, countUnit: "건" }}
     initial={initial} initialResult={initialResult} load={load} sortControl={serverSortControl(columns)}
     columns={(refresh, notify) => isAdminSession() ? [...columns, actionColumn(refresh, notify)] : columns}
     search={{ label: "중앙 허용 목록 검색", placeholder: "패키지명·버전·출처 검색" }}

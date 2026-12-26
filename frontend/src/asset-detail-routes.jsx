@@ -2,11 +2,12 @@ import { createRef } from "react";
 import { softwareAccess } from "./approval-actions";
 import { assetLink, assetOwnerDetails, assetOwnerValue, eventColumns, interfaceColumns, linkedHost } from "./cells";
 import { CollectionGrid } from "./collection-grid";
-import { CollectionNotices, CollectorTable, hostNotes } from "./host-collection";
+import { CollectionNotices, CollectorTable, hostNotes, OldValues } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
   assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions, number, statusBadge,
 } from "./labels";
+import { Unread } from "./lazy";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
 import { serverSortControl, sortFrom } from "./server-sort";
 import { api, errMsg, isAdmin } from "./session";
@@ -85,7 +86,7 @@ export async function viewAssetDetail(id, q) {
       <span><b>OS</b>{osName}</span>
       <span><b>담당자</b>정 {assetOwnerValue(asset.primary_owner) || "미지정"} · 부 {assetOwnerValue(asset.secondary_owner) || "미지정"}</span>
       <span><b>연결</b>{assetStatusLabel(detail.status)}</span>
-      <span><b>마지막 수집</b>{hostDetail ? <>{timeEl(hostDetail.host.last_seen)} {statusBadge(hostDetail.host)}{hostNotes(hostDetail.host)}</>
+      <span><b>마지막 수집</b>{hostDetail ? <>{timeEl(hostDetail.host.last_snapshot_at)} {statusBadge(hostDetail.host)}{hostNotes(hostDetail.host)}</>
         : <span className="muted">미수집</span>}</span>
     </div>
     <nav className="view-tabs" aria-label="자산 상세 보기">
@@ -113,16 +114,19 @@ function overviewTab(detail, hostDetail, hostError) {
       <dt>VM 자산</dt><dd>{detail.vms.length ? detail.vms.map((vm) => <div key={vm.id}>
         {assetLink(`#/assets/${vm.id}`, `${vm.asset_no} · ${vm.hostname || "호스트 미수집"}`)}
       </div>) : "없음"}</dd>
-      <dt>마지막 수집</dt><dd>{hostDetail ? timeEl(hostDetail.host.last_seen) : "-"}</dd>
+      <dt>마지막 수집</dt><dd>{hostDetail ? timeEl(hostDetail.host.last_snapshot_at) : "-"}</dd>
+      <dt>마지막 통신</dt><dd>{hostDetail ? timeEl(hostDetail.host.last_seen) : "-"}</dd>
     </dl>
     {hostError ? <><div className="error" role="alert">호스트 세부 정보를 불러오지 못했습니다. 대장 정보는 표시했으며 호스트 조회 오류: {hostError.message}</div>
       <button type="button" onClick={reloadScreen}>호스트 정보 다시 시도</button>
-    </> : hostDetail && <CollectionNotices host={hostDetail.host} freshness={hostDetail.source_freshness} />}
+    </> : hostDetail && <>
+      <CollectionNotices host={hostDetail.host} />
+      <OldValues host={hostDetail.host} freshness={hostDetail.source_freshness} />
+    </>}
   </section>;
 }
 
-const failed = (what, err) => <div className="error" role="alert">{what} 불러오지 못했습니다: {errMsg(err)}{" "}
-  <button type="button" onClick={reloadScreen}>다시 시도</button></div>;
+const failed = (what, err) => <Unread what={what} error={errMsg(err)} retry={reloadScreen} />;
 
 const collectorDetails = (title, prefix, { host, source_freshness: freshness }) => <details className="asset-collection-details">
   <summary>{title}</summary>
@@ -187,7 +191,7 @@ function networkTab(hostDetail) {
   ];
   return <div className="grid-stack">
     <SortableGrid frame={{ title: "네트워크 인터페이스", icon: "network",
-      actions: <a className="button-link" href={`#/hosts/${enc(host.host_id)}`}>호스트 상세에서 모든 네트워크 정보 보기 →</a> }}
+      actions: <a className="button-link" href={hashOf(`#/hosts/${enc(host.host_id)}`, { section: "network" })}>호스트 상세에서 모든 네트워크 정보 보기 →</a> }}
       columns={interfaceColumns(host.host_id)} rows={interfaces} emptyMessage="수집된 네트워크 인터페이스가 없습니다." />
     <SortableGrid frame={{ title: "열린 포트", icon: "network" }} columns={portColumns} rows={ports}
       emptyMessage="수집된 열린 포트가 없습니다." />

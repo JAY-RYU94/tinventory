@@ -11,7 +11,7 @@ from tests.server.conftest import ctr, dpkg, hw, iface, make_snapshot, port
 from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, held_answer, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import WINDOWS, running_fleet
-from tests.ui.site import RD, sign_in
+from tests.ui.site import ADM, RD, sign_in
 
 SHORTENED = "vEthernet (Intel(R) Ethernet 10G 2P X550-t Adapter - Vi~0A1B2C3D"
 
@@ -37,6 +37,7 @@ def fleet(tmp_path_factory):
         fleet.report("cloned", "db01", token=token, errors={"software.rpm": "잠김"})
         fleet.report("gone", hardware=hw(), ago=ago(days=6))
         fleet.report("own-kernel", reboot=None)
+        fleet.report("old-kernel", reboot=True)
         fleet.report("win", os=WINDOWS, interfaces=[iface(SHORTENED, addresses=("10.0.0.9/24",))])
         yield fleet
 
@@ -87,7 +88,7 @@ def test_a_collector_that_is_off_is_not_a_failure(fleet, make_page):
 def test_a_collector_that_stopped_reporting_is_marked_old(fleet, make_page):
     page = make_page()
     open_route(page, fleet.base, "#/hosts/aged")
-    expect(notice(page, "오래된 값이 섞여 있습니다.")).to_contain_text(re.compile(r"hardware: 마지막 성공 \d{4}-\d\d-\d\d \d\d:\d\d"))
+    expect(notice(page, "수집 자료가 오래되었거나 성공 기록이 없습니다.")).to_contain_text(re.compile(r"hardware · 마지막 성공 \d{4}-\d\d-\d\d \d\d:\d\d"))
     states = collectors(page)
     assert states["hardware"][0].split() == ["성공", "오래됨"] and states["kernel"] == ["성공", ""]
 
@@ -158,14 +159,14 @@ def test_the_senders_clock_is_shown_next_to_ours(fleet, make_page):
     assert (received, collected) == (snapshot["received_at"], snapshot["collected_at"]) and received[:10] != collected[:10]
 
 
-@pytest.mark.parametrize("role", ["read", "request"])
-def test_others_see_who_may_change_the_tags_but_not_who_sent(fleet, make_page, role):
-    """요청자도 이 화면을 연다. 조회 권한으로 접속했다고 하면 승인을 신청할 수 없는 계정으로 읽힌다."""
+@pytest.mark.parametrize("role, notes", [("read", ["변경·삭제·생성은 관리자 권한으로 로그인해야 합니다."]), ("request", [])])
+def test_others_see_who_may_change_the_tags_but_not_who_sent(fleet, make_page, role, notes):
+    """담당자에게는 고치는 칸이 아예 없으므로 누가 고칠 수 있는지도 적지 않는다."""
     page = make_page(RD if role == "read" else fleet.requester("cloned"))
     open_route(page, fleet.base, "#/hosts/cloned")
     expect(notice(page, "여러 서버가 같은 식별자로 보고하는 것으로 의심됩니다.")).to_be_visible()
     expect(page.get_by_text("받은 기록")).to_have_count(0)
-    expect(page.locator(".admin-note")).to_have_text("변경·삭제·생성은 관리자 권한으로 로그인해야 합니다.")
+    expect(page.locator(".admin-note")).to_have_text(notes)
     assert page.problems == []
 
 
@@ -200,13 +201,13 @@ def test_hostile_and_endless_texts_stay_inside_the_screen(tmp_path, make_page, w
 
 # --- 태그·설치 목록 ---
 
-def test_the_tag_box_does_not_touch_the_history_below_it(fleet, make_page):
-    """맞붙으면 태그 칸과 그 아래의 표가 한 상자로 보인다."""
+def test_the_tag_box_does_not_touch_what_is_below_it(fleet, make_page):
+    """맞붙으면 태그 칸과 그 아래의 수집기 상태가 한 상자로 보인다."""
     page = make_page()
     open_route(page, fleet.base, "#/hosts/healthy")
     tags = page.locator("form").filter(has=page.locator("textarea[name=tags]")).bounding_box()
-    history = page.get_by_role("region", name="최근 변경 이력", exact=True).bounding_box()
-    assert history["y"] - (tags["y"] + tags["height"]) >= 8
+    below = page.locator("details.asset-collection-details").first.bounding_box()
+    assert below["y"] - (tags["y"] + tags["height"]) >= 8
 
 
 def test_a_tag_written_twice_is_pointed_out(tmp_path, make_page):
@@ -305,19 +306,17 @@ def _preapprove(page, table, name: str) -> None:
 
 @pytest.mark.parametrize("screen", ["host", "asset"])
 def test_preapproving_one_product_keeps_what_was_chosen_and_typed(tmp_path, make_page, screen):
-    """사전 허용이 바꾸는 것은 설치 목록의 승인 상태뿐이다. 화면을 다시 그리면 신청하려고 고른 것과 정렬, 저장하지 않은 태그가 사라진다."""
+    """사전 허용이 바꾸는 것은 설치 목록의 승인 상태뿐이다. 화면을 다시 그리면 신청하려고 고른 것과 정렬이 사라진다."""
     with running_fleet(tmp_path) as fleet:
         fleet.report("app1", packages=[PackageRecord("dpkg", name, "1.0", package_type="application") for name in ("CorpCalc", "CorpDesk", "CorpDraw")])
         asset = fleet.call("/v1/assets", "POST", {"asset_no": "A-1", "kind": "virtual", "host_id": "app1"})["id"]
         page = make_page(sign_in(fleet.base, "manager", "admin"))
         open_route(page, fleet.base, "#/hosts/app1?section=software" if screen == "host" else f"#/assets/{asset}?tab=software")
         table = page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태")
-        by_name, tags = table.get_by_role("columnheader", name="소프트웨어"), page.get_by_label("태그 (key=value, 한 줄에 하나)")
+        by_name = table.get_by_role("columnheader", name="소프트웨어")
         by_name.get_by_role("button").dblclick()
         for name in ("CorpCalc", "CorpDesk"):
             table.get_by_role("checkbox", name=f"{name} 1.0 선택").check()
-        if screen == "host":
-            tags.fill("team=infra")
         _preapprove(page, table, "CorpDesk")
         row = table.locator("tbody tr").filter(has_text="CorpDesk")
         expect(row.get_by_text("중앙 사전 허용", exact=True)).to_be_visible()
@@ -326,7 +325,6 @@ def test_preapproving_one_product_keeps_what_was_chosen_and_typed(tmp_path, make
         expect(table.get_by_role("checkbox", name="CorpCalc 1.0 선택")).to_be_checked()
         expect(by_name).to_have_attribute("aria-sort", "descending")
         if screen == "host":
-            expect(tags).to_have_value("team=infra")
             expect(page.get_by_role("button", name=re.compile("^허용 목록"))).to_have_text("허용 목록1")
             page.get_by_role("button", name=re.compile("^신청 대상")).click()
             _preapprove(page, table, "CorpCalc")                                     # 거른 목록의 마지막 행은 허용하면 사라진다
@@ -422,7 +420,7 @@ def test_a_list_that_could_not_be_read_after_a_preapproval_does_not_redraw_anoth
 def test_the_reboot_state_has_three_values(fleet, make_page):
     page = make_page()
     for host, wanted in (("healthy", "필요 없음"), ("own-kernel", "확인하지 못함")):
-        open_route(page, fleet.base, f"#/hosts/{host}")
+        open_route(page, fleet.base, f"#/hosts/{host}?section=kernel")
         state = page.locator("dt:text-is('재부팅') + dd")
         expect(state).to_contain_text(wanted)
         expect(state).not_to_contain_text("최신")
@@ -433,7 +431,7 @@ def test_the_reboot_state_has_three_values(fleet, make_page):
 
 def test_a_shortened_adapter_name_says_so(fleet, make_page):
     page = make_page()
-    open_route(page, fleet.base, "#/hosts/win")
+    open_route(page, fleet.base, "#/hosts/win?section=network")
     cell = page.get_by_role("region", name="인터페이스", exact=True).locator("tbody td").first
     expect(cell).to_contain_text(SHORTENED)
     expect(cell).to_contain_text("줄인 이름")
@@ -451,7 +449,7 @@ def test_the_list_marks_hosts_that_need_a_look(fleet, make_page):
     open_route(page, fleet.base, "#/hosts")
     assert listed(page) == {
         "healthy": "정상", "failed": "수집 오류", "partial": "정상 일부만 수집", "off": "정상", "aged": "정상", "slow-clock": "정상 시계 오차",
-        "fast-clock": "정상 시계 오차", "db01": "수집 오류 식별자 중복 의심", "gone": "수집 끊김", "own-kernel": "정상", "win": "정상"}
+        "fast-clock": "정상 시계 오차", "db01": "수집 오류 식별자 중복 의심", "gone": "수집 끊김", "own-kernel": "정상", "old-kernel": "정상", "win": "정상"}
     assert spilled_cells(page) == [] and page.problems == []
 
 
@@ -471,6 +469,36 @@ def test_hosts_that_need_a_look_can_be_listed_on_their_own(fleet, make_page, opt
     assert count is None or fleet.call("/v1/overview")[count] == len(hosts)
     open_route(page, fleet.base, f"#/hosts?has={value}")                   # 개요가 이 주소로 잇는다
     assert set(listed(page)) == hosts
+
+
+def test_only_the_servers_that_need_a_reboot_can_be_listed(fleet, make_page):
+    page = make_page()
+    open_route(page, fleet.base, "#/hosts")
+    choose_grid_option(page, "재부팅 필터", "재부팅 필요")
+    expect(grid_trigger(page, "재부팅 필터", "재부팅 필요")).to_be_visible()
+    settle(page)
+    assert set(listed(page)) == {"old-kernel"} and hash_query(page) == {"reboot": ["1"]}
+    assert csv_query(page) == {"reboot_required": ["true"], "format": ["csv"]}
+
+
+@pytest.mark.parametrize("token, title, enroll", [(ADM, "호스트", 1), (RD, "호스트", 1), (None, "내 서버", 0)], ids=["admin", "read", "assigned"])
+def test_the_list_leads_to_enrolling_a_server_only_where_it_opens(fleet, make_page, token, title, enroll):
+    page = make_page(token or fleet.requester("healthy", "failed"))
+    open_route(page, fleet.base, "#/hosts")
+    expect(page.locator("#app h1")).to_contain_text(title)
+    expect(page.locator("#app").get_by_role("link", name="서버 등록", exact=True)).to_have_count(enroll)
+    assert_usable(page)
+
+
+@pytest.mark.parametrize("hosts, message", [((), "할당된 서버가 없습니다. 관리자에게 서버 할당을 요청하세요."), (("healthy",), "조건에 맞는 호스트가 없습니다.")])
+def test_no_assigned_server_is_told_apart_from_a_search_that_finds_nothing(fleet, make_page, hosts, message):
+    page = make_page(fleet.requester(*hosts))
+    open_route(page, fleet.base, "#/hosts")
+    expect(page.locator("#app tbody tr")).to_have_count(len(hosts))
+    with page.expect_response(lambda response: "/v1/hosts?q=" in response.url):
+        page.get_by_role("searchbox", name="호스트 검색").fill("없는-이름")
+    expect(page.locator("#app .empty")).to_have_text(message)
+    assert page.problems == []
 
 
 def test_the_list_never_shows_an_unknown_reboot_state_as_blank(fleet, make_page):
@@ -557,20 +585,28 @@ def test_a_host_with_an_awkward_id_can_be_opened_changed_and_deleted(tmp_path, m
         settle(page)
         expect(page.get_by_role("heading", level=1)).to_contain_text("awkward")
         expect(page.locator("dt:text-is('host_id') + dd")).to_have_text(host_id)
-        page.locator("details[data-kind=software] summary").click()
-        expect(page.locator("details[data-kind=software]").get_by_text("bash", exact=True).first).to_be_visible()
         page.get_by_text("받은 기록", exact=False).first.click()
         expect(page.get_by_role("region", name="받은 기록").locator("tbody tr")).to_have_count(1)
-        page.locator("details[data-kind=ports] summary").click()
+        tabs = page.get_by_role("navigation", name="서버 상세")
+        for name, text in (("소프트웨어", "bash"), ("취약점", "영향이 확인되거나 확인이 필요한 취약점이 없습니다."), ("커널", "설치된 커널"), ("컨테이너", "컨테이너가 없습니다.")):
+            tabs.get_by_role("link", name=name, exact=True).click()
+            settle(page)
+            expect(page.locator("#app").get_by_text(text, exact=True).first).to_be_visible()
+        tabs.get_by_role("link", name="네트워크").click()
+        settle(page)
         page.get_by_role("link", name="tcp/22").click()
         settle(page)
         expect(page.locator("details.server-group")).to_have_count(1)
         page.go_back()
         settle(page)
+        tabs.get_by_role("link", name="기본 정보").click()
+        settle(page)
         page.locator("textarea[name=tags]").fill("team=ops")
         page.get_by_role("button", name="저장", exact=True).click()
         expect(page.get_by_role("status").filter(has_text="저장했습니다.")).to_be_visible()
         assert fleet.call("/v1/hosts")[0]["tags"] == {"team": "ops"}
+        tabs.get_by_role("link", name="변경 이력").click()
+        settle(page)
         page.get_by_role("link", name="이 호스트의 전체 이력").click()
         settle(page)
         assert hash_query(page) == {"host": [host_id]}
@@ -583,17 +619,20 @@ def test_a_host_with_an_awkward_id_can_be_opened_changed_and_deleted(tmp_path, m
 
 
 def test_an_interface_with_thousands_of_addresses_is_summed_up(tmp_path, make_page):
-    """IPVS 를 쓰는 쿠버네티스 노드는 장치 하나에 서비스마다 주소가 붙는다. 다 적으면 그 아래의 포트와 태그까지 갈 수 없다."""
+    """IPVS 를 쓰는 쿠버네티스 노드는 장치 하나에 서비스마다 주소가 붙는다. 다 적으면 그 아래의 포트까지 갈 수 없다."""
     services = [f"10.96.{i // 250}.{i % 250 + 1}/32" for i in range(10_100)]
     with running_fleet(tmp_path) as fleet:
         fleet.report("node", interfaces=[iface("eth0", addresses=("192.0.2.1/24", "2001:db8::1/64")), iface("br0", "", ()),
                                          iface("four", "", [f"192.0.2.{n}/32" for n in range(11, 15)]), iface("kube-ipvs0", "", services)])
         asset = fleet.call("/v1/assets", "POST", {"asset_no": "P-1", "kind": "physical", "host_id": "node"})
         page = make_page(width=390)
-        for route in ("#/hosts/node", f"#/assets/{asset['id']}?tab=network"):
+        reason = "한 번에 받는 상한을 넘은 106건을 버렸습니다. 이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다."
+        for route in ("#/hosts/node?section=network", f"#/assets/{asset['id']}?tab=network"):
             open_route(page, fleet.base, route)
-            assert collectors(page)["network.interfaces"] == ["일부만 수집", "한 번에 받는 상한을 넘은 106건을 버렸습니다. 이전 회차와 비교할 수 없어 변경 이력은 남기지 않았습니다."]
-            page.evaluate("() => document.querySelectorAll('details.inventory-section').forEach((node) => { node.open = true; })")
+            if route.startswith("#/hosts"):
+                expect(notice(page, "일부만 수집했습니다.")).to_contain_text(f"network.interfaces: {reason}")
+            else:
+                assert collectors(page)["network.interfaces"] == ["일부만 수집", reason]
             table = page.get_by_role("region", name=re.compile("인터페이스")).locator("tbody")
             shown = {row.locator("td").first.inner_text().split()[0]: row.locator("td").last.inner_text().split("\n") for row in table.locator("tr").all()}
             assert shown == {"eth0": ["192.0.2.1/24", "2001:db8::1/64"], "kube-ipvs0": ["10.96.0.1/32", "10.96.0.2/32", "10.96.0.3/32", "외 9,991개"],

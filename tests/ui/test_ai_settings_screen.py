@@ -64,7 +64,7 @@ def server(tmp_path):
 def open_settings(server, make_page):
     def open_page(**options):
         page = make_page(token=ADM, **options)
-        open_route(page, server.base, "#/settings")
+        open_route(page, server.base, "#/settings/ai")
         return page
     return open_page
 

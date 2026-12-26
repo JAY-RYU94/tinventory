@@ -93,7 +93,7 @@ export function UserList({ initialRows, initial }) {
     if (from !== opener) closeDialog();
     open(ScopeDialog, opener, { user, initial, load, submit: async (host_ids, expected_host_ids) => {
       await api(path, { method: "PUT", body: JSON.stringify({ host_ids, expected_host_ids }) });
-      notify(`${user.username} 요청 가능 호스트 범위를 저장했습니다.`);
+      notify(`${user.username} 서버 할당을 저장했습니다.`);
     } });
   }
   const endLogins = (user, opener) => open(EndLoginsDialog, opener, { user, submit: async () => {
@@ -115,7 +115,7 @@ export function UserList({ initialRows, initial }) {
       return <span className="row-actions">
         <button type="button" disabled={!!loginOnly} title={loginOnly} onClick={(event) => edit(user, event.currentTarget)}>권한·계정 변경</button>
         {user.role === "request" && isAdminSession() && <button type="button"
-          onClick={(event) => assignScope(user, event.currentTarget).catch((failure) => notify(errMsg(failure), "alert"))}>요청 호스트 범위</button>}
+          onClick={(event) => assignScope(user, event.currentTarget).catch((failure) => notify(errMsg(failure), "alert"))}>서버 할당</button>}
         {user.active && !mine && <button type="button" onClick={(event) => endLogins(user, event.currentTarget)}>로그인 끝내기</button>}
         {user.mfa_enabled && !mine && <button type="button" disabled={!!loginOnly} title={loginOnly}
           onClick={(event) => resetMfa(user, event.currentTarget)}>다중 인증 초기화</button>}

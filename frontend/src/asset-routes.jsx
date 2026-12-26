@@ -57,11 +57,11 @@ export async function viewAssets(rest, q, alive) {
     { title: "자산번호", icon: "assets", nowrap: true, sort: (r) => (r.asset ? r.asset.asset_no : null), render: (r) => (r.asset ? assetLink(`#/assets/${r.asset.id}`, r.asset.asset_no) : <span className="muted">-</span>) },
     { title: "담당자", icon: "accounts", cls: "asset-owners", sort: (r) => `${r.asset?.primary_owner || ""} ${r.asset?.secondary_owner || ""}`, render: (r) => assetOwnerCell(r.asset) },
     { title: "구분", sort: (r) => kindLabel(r.kind), render: kindBadge },
-    { ...hostColumn, render: (r) => (r.host_id ? hostLink(r, "record-link") : <span className="muted long-name" title="에이전트가 아직 수집하지 않음">{r.hostname || "-"}</span>) },
+    { ...hostColumn(), render: (r) => (r.host_id ? hostLink(r, { cls: "record-link" }) : <span className="muted long-name" title="에이전트가 아직 수집하지 않음">{r.hostname || "-"}</span>) },
     { title: "도메인", cls: "long-name", sort: (r) => r.domain, render: (r) => r.domain || "-" },
     { title: "IP", icon: "network", mono: true, nowrap: true, sort: (r) => r.ip, render: (r) => r.ip || "-" },
-    { title: "시리얼", mono: true, sort: (r) => r.serial, render: (r) => r.serial || "-" },
-    { title: "상위 호스트", sort: (row) => row.parent_asset_no, render: (row) => row.parent_asset_no
+    { title: "시리얼", mono: true, cls: "asset-serial", sort: (r) => r.serial, render: (r) => (r.serial ? <span className="two-lines" title={r.serial}>{r.serial}</span> : "-") },
+    { title: "상위 호스트", cls: "asset-parent", sort: (row) => row.parent_asset_no, render: (row) => row.parent_asset_no
       ? <>{assetLink(`#/assets/${row.parent_asset_id}`, row.parent_asset_no)} {row.parent_hostname || ""}</>
       : row.vm_count ? badge(`VM ${number(row.vm_count)}대`, "neutral") : "" },
     { title: "상태", sort: (row) => assetStatusLabel(row.status), render: (row) => <>

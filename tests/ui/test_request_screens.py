@@ -50,7 +50,7 @@ def build(root):
     site.waiting = alone("kim", "app2", DESK)
     site.assign(site.waiting, "alice", days=1)
     act("alice", site.waiting, "request_changes", reason="대상 업무를 구체적으로 적어 주세요.")
-    assert site.client.delete("/v1/hosts/app9", headers=site.headers("alice")).status_code == 200
+    assert site.client.delete("/v1/hosts/app9", headers=site.headers("alice"), params={"close_requests": True}).status_code == 200
     catch_up(site)
     site.single = alone("lee", "app1", NOTES)
     submitted = site.submit("alice", "win1", *(product(name, version, "win_registry", "x64") for name, version in ((HTML, "1.0"), (QUOTED, "1.0"), (LONG, "9" * 250))))
@@ -718,3 +718,12 @@ def test_times_in_the_history_follow_the_clock_of_the_reader(office, make_page, 
     until = datetime.fromisoformat(office.request(office.desk)["approvals"][0]["valid_until"])
     page = opened(office, make_page, "alice", f"#/sw-requests/{office.desk}", timezone_id=zone)
     expect(history(page).last).to_contain_text(until.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M"))
+
+
+def test_hosts_with_the_same_name_can_be_told_apart(office, make_page):
+    """복제해 만든 서버는 이름이 같다. 이름만 보고 고르면 다른 서버에 신청한다."""
+    page = make_page(token(office, "alice"))
+    page.route("**/v1/hosts", lambda route: route.fulfill(json=[{**host, "hostname": "web"} for host in route.fetch().json()][:2]))
+    open_route(page, office.base, "#/sw-requests/new")
+    ids = [host["host_id"] for host in office.client.get("/v1/hosts", headers=office.headers("read")).json()][:2]
+    expect(page.get_by_role("region", name="신청할 호스트 선택", exact=True).get_by_role("link")).to_have_text([f"web ({host_id})" for host_id in sorted(ids)])

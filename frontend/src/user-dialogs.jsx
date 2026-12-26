@@ -32,18 +32,26 @@ function ScopeNext({ assignScope }) {
     catch (failure) { setState({ error: errMsg(failure) }); }
   }
   return <div className="full">
-    <p>요청자는 지정한 호스트만 볼 수 있습니다. 아직 지정한 호스트가 없습니다.{!isAdminSession() && " 개인 관리자 계정으로 로그인하면 범위를 지정할 수 있습니다."}</p>
-    {isAdminSession() && <><button type="button" disabled={state.busy} onClick={next}>요청 호스트 범위 지정</button> <FormMessage message={state} /></>}
+    <p>담당자는 할당된 서버만 볼 수 있습니다. 아직 할당된 서버가 없습니다.{!isAdminSession() && " 개인 관리자 계정으로 로그인하면 서버를 할당할 수 있습니다."}</p>
+    {isAdminSession() && <><button type="button" disabled={state.busy} onClick={next}>서버 할당</button> <FormMessage message={state} /></>}
   </div>;
 }
 
-const RoleField = ({ label, draft, change }) => <FormField label={label}>
-  <select value={draft.role} onChange={(event) => change({ role: event.target.value })}>
-    {["read", "request", "admin"].map((role) => <option value={role} key={role}>{roleLabel(role)}</option>)}
-  </select>
-</FormField>;
+const ROLES = {
+  read: ["전체 조회", "모든 서버를 조회할 수 있습니다. SW 사용 신청은 할 수 없습니다."],
+  request: [roleLabel("request"), "할당된 서버만 조회하고 SW 사용을 신청할 수 있습니다. 사용자 목록의 서버 할당에서 범위를 지정하세요."],
+  admin: [roleLabel("admin"), "전체 서버와 사용자, 설정을 관리할 수 있습니다."],
+};
+const RoleField = ({ label, draft, change }) => <>
+  <FormField label={label}>
+    <select value={draft.role} onChange={(event) => change({ role: event.target.value })}>
+      {Object.entries(ROLES).map(([role, [name]]) => <option value={role} key={role}>{name}</option>)}
+    </select>
+  </FormField>
+  <p className="hint full">{ROLES[draft.role][1]}</p>
+</>;
 
-// assignScope 는 이 창을 요청 호스트 범위 창으로 바꾼다.
+// assignScope 는 이 창을 서버 할당 창으로 바꾼다.
 export function NewUserDialog({ initial, remember, submit, assignScope, ...dialog }) {
   const [draft, change] = useDraft(initial, remember);
   return <ActionFormDialog title="사용자 추가" label="사용자 생성" {...dialog} submit={async (data) => {
@@ -89,7 +97,7 @@ export function EditUserDialog({ user, initial, remember, submit, assignScope, .
       !mine && " 비밀번호를 초기화하면 바로 풀립니다."}</p>}
     <p className="hint full">{mine ? <>본인 계정입니다. 변경하면 지금 로그인도 끝나 다시 로그인해야 합니다. 비밀번호는 <a href="#/accounts">내 계정</a>에서 바꾸세요.</>
       : "변경하면 이 사용자의 기존 로그인과 API 토큰이 해제됩니다."}
-    {user.role === "request" && draft.role !== "request" && " 지정한 호스트 범위도 비워집니다."}</p>
+    {user.role === "request" && draft.role !== "request" && " 할당한 서버도 비워집니다."}</p>
   </ActionFormDialog>;
 }
 
@@ -146,15 +154,15 @@ export function ScopeDialog({ user, initial, load, submit, ...dialog }) {
       throw new Error("저장하지 않았습니다. 그사이 범위나 호스트 목록이 바뀌어, 지금 상태에 여기서 넣고 뺀 것을 합쳤습니다. 확인하고 다시 저장하세요.");
     }
   }
-  return <ActionFormDialog title={`${user.username} · 요청 호스트 범위`} label="범위 저장" {...dialog} canSubmit={selected.size <= MOST_IN_SCOPE}
+  return <ActionFormDialog title={`${user.username} · 서버 할당`} label="범위 저장" {...dialog} canSubmit={selected.size <= MOST_IN_SCOPE}
     submit={save}>
     <div className="full scope-editor">
-      <p className="hint">요청 가능한 호스트를 지정합니다. 업무용 앱은 지정된 호스트에서 승인 요청할 수 있습니다.</p>
+      <p className="hint">담당자는 할당된 서버만 조회하고 SW 사용을 신청할 수 있습니다. 할당을 해제하면 해당 서버의 기존 신청 내역도 보이지 않습니다.</p>
       <input type="search" aria-label="호스트 범위 검색" placeholder="호스트명·호스트 ID·자산번호·IP 검색"
         value={search} onChange={(event) => setSearch(event.target.value)} />
       <p className="hint" role="status">선택 {number(selected.size)}대{selected.size > MOST_IN_SCOPE && ` · ${number(MOST_IN_SCOPE)}대까지 지정할 수 있습니다`}
         {found.length > SHOWN && ` · ${number(found.length)}대 중 ${SHOWN}대 표시. 검색어를 더 입력하세요.`}</p>
-      <div className="scope-list" role="group" aria-label="요청 가능 호스트">
+      <div className="scope-list" role="group" aria-label="할당할 서버">
         {!found.length && <div className="empty">조건에 맞는 호스트가 없습니다.</div>}
         {found.slice(0, SHOWN).map((host) => <label className="scope-row" key={host.host_id}>
           <input type="checkbox" aria-label={`${host.hostname} (${host.host_id})`} checked={selected.has(host.host_id)}

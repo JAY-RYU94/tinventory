@@ -5,7 +5,7 @@ import re
 from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
-from tests.ui.browser import expect, fresh_url, open_and_stop_timers, open_route, settle
+from tests.ui.browser import expect, fresh_url, open_and_stop_timers, open_route, press_menu, settle
 from tests.ui.site import ADM, RD, call, sign_in
 
 BROKEN = "화면을 표시하지 못했습니다. 다시 시도해도 같으면 관리자에게 알려 주세요."
@@ -51,6 +51,7 @@ def test_an_unexpected_answer_leaves_the_menu_and_a_way_to_retry(site, make_page
     page.goto(fresh_url(site.base, f"#/{screen}"))
     alert = page.locator("#app").get_by_role("alert")
     expect(alert).to_have_text(BROKEN)                # 자바스크립트 오류 문구는 보여 주지 않는다
+    expect(page.locator(".section-links")).to_be_visible()    # 같은 메뉴의 다른 화면으로 갈 수 있다
     page.unroute(path)
     page.get_by_role("button", name="다시 시도").click()
     settle(page)
@@ -69,18 +70,20 @@ def test_a_long_line_pasted_into_a_search_box_is_searched_for(site, make_page, a
     expect(page.get_by_role("alert")).to_have_count(0)
 
 
-FIXED = {"allowlist", "batches", "clusters", "edit", "expiring", "facts", "images", "list", "new", "ports", "refused", "unapproved"}
-REFUSED = re.compile("요청자 계정으로 볼 수 없는 화면입니다|^(관리자 권한으로 로그인해야 합니다|이 계정에는 승인 요청 권한이 없습니다.)$")
+FIXED = {"ai", "allowlist", "batches", "clusters", "edit", "expiring", "facts", "feeds", "images", "list", "new", "ports", "refused", "unapproved"}
+REFUSED = re.compile("^(관리자 권한으로 로그인해야 합니다|이 계정에는 승인 요청 권한이 없습니다.)$")
 
 
 def kind_of(address: str) -> str:
-    """이름과 번호를 뺀 주소. 같은 화면은 하나만 열어 본다."""
-    first, *rest = address.removeprefix("#/").split("?")[0].split("/")
-    return "/".join([first, *(part if part in FIXED else ":id" for part in rest)])
+    """이름과 번호를 뺀 주소. 같은 화면의 같은 탭은 하나만 열어 본다."""
+    path, _, query = address.removeprefix("#/").partition("?")
+    first, *rest = path.split("/")
+    tabs = [value for name in ("section", "tab") for value in parse_qs(query).get(name, [])]
+    return "?".join(["/".join([first, *(part if part in FIXED else ":id" for part in rest)]), *tabs])
 
 
-def requester(site) -> str:
-    """모든 서버를 지정받은 요청자."""
+def assigned(site) -> str:
+    """모든 서버를 할당받은 담당자."""
     kim, manager = sign_in(site.base, "links-kim", "request"), sign_in(site.base, "links-manager", "admin")
     hosts = [host["host_id"] for host in call(site.base, "/v1/hosts")]
     call(site.base, f"/v1/software-request-scopes/{call(site.base, '/v1/auth/me', kim)['user_id']}", manager, "PUT", {"host_ids": hosts})
@@ -88,9 +91,9 @@ def requester(site) -> str:
 
 
 @pytest.mark.parametrize("sign_in_as, opened", [
-    (requester, {"hosts/:id", "events", "cves", "sw-requests/new", "business-apps/expiring", "business-apps/allowlist", "accounts"}),
-    (lambda site: RD, {"hosts/:id", "assets/:id", "software/:id", "containers/clusters/:id", "network/ports/:id/:id", "reports/:id", "settings"}),
-], ids=["request", "read"])
+    (assigned, {"overview", "hosts/:id", "events", "cves", "sw-requests/new", "business-apps/expiring", "accounts"}),
+    (lambda site: RD, {"hosts/:id", "assets/:id", "software/:id", "containers/clusters/:id", "network/ports/:id/:id", "reports/:id", "settings", "settings/feeds"}),
+], ids=["assigned", "read"])
 def test_no_link_leads_to_a_screen_that_refuses_the_reader(site, make_page, sign_in_as, opened):
     page = make_page(sign_in_as(site))
     node = next(host["host_id"] for host in call(site.base, "/v1/hosts")
@@ -102,6 +105,7 @@ def test_no_link_leads_to_a_screen_that_refuses_the_reader(site, make_page, sign
             continue
         seen[kind_of(address)] = address
         open_route(page, site.base, address)
+        assert page.evaluate("location.hash").split("?")[0] == address.split("?")[0], f"{found_on} 에 닫힌 화면 {address} 로 가는 링크가 있다"
         expect(page.locator("#app").get_by_text(REFUSED), f"{found_on} 에 {address} 로 가는 링크가 있다").to_have_count(0)
         page.evaluate("() => document.querySelectorAll('#app details').forEach((section) => { section.open = true; })")
         waiting += [(address, href) for href in page.locator('a[href^="#/"]').evaluate_all("(links) => links.map((link) => link.getAttribute('href'))")]
@@ -115,7 +119,7 @@ def test_a_table_that_breaks_while_refreshing_does_not_blank_the_page(site, make
     page.route("**/v1/images*", lambda route: route.fulfill(json={}))
     page.get_by_role("searchbox", name="이미지 검색").fill("nginx")
     expect(page.locator("#app").get_by_role("alert")).to_have_text(BROKEN)
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="호스트", exact=True).click()
+    press_menu(page, "호스트·자산")
     expect(page.locator("#app h1")).to_contain_text("호스트")
     expect(page.locator("#app").get_by_role("alert")).to_have_count(0)
 
@@ -174,13 +178,13 @@ def test_a_screen_left_while_loading_does_not_change_the_address(site, make_page
     page.route(last_request, held.append)
     with page.expect_request(last_request):
         page.goto(fresh_url(site.base, address.format(asset=site.linked_asset)))
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="커널", exact=True).click()
+    press_menu(page, "컨테이너")
     settle(page)
     with page.expect_response(last_request) as late:
         held[0].continue_()
     late.value.finished()
     page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    assert page.evaluate("location.hash") == "#/kernels"
+    assert page.evaluate("location.hash") == "#/containers"
 
 
 SEARCHES = pytest.mark.parametrize("address, box", [("#/hosts", "호스트 검색"), ("#/business-apps", "업무용 앱 검색"), ("#/sw-requests", "승인 요청 검색")])
@@ -205,7 +209,7 @@ def test_a_search_typed_just_before_leaving_is_still_there_on_return(site, make_
     page = make_page()
     open_and_stop_timers(page, site.base, address)
     page.get_by_role("searchbox", name=box).fill("ssl")
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="커널", exact=True).click()
+    press_menu(page, "컨테이너")
     page.clock.resume()
     settle(page)
     page.go_back()

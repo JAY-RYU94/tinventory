@@ -576,6 +576,19 @@ def test_a_requester_sees_the_own_hosts_and_no_way_out(site, opened, product):
     expect(card(page, product.name).get_by_role("link")).to_have_count(0)    # 요청자가 열 수 없는 화면으로 잇지 않는다
 
 
+def test_the_assigned_learn_the_verdict_but_not_the_note_behind_it(site, opened, product):
+    """근거와 조건에는 다른 서버의 사정이 적히기도 한다. 대신 판정의 뜻을 보이고, 이름이 없다고 '알 수 없는 계정'의 판정으로 적지 않는다."""
+    site.judge(site.judge_token, product.cve, product.name, "affected_confirmed", evidence="secret-db01 에서 재현했습니다.", conditions="결제망 안쪽",
+               affected_versions=["1.0", "1.2"])
+    page = opened(site.requester(site.judge_token, f"note-{product.name}", f"{product.host}-1.0"))
+    judged = card(page, product.name)
+    for shown in ("관리자 판정", "관리자가 영향이 있다고 판정했습니다.", "영향 확인 버전: 1.0", "판정 관리자 · "):
+        expect(judged).to_contain_text(shown)
+    for hidden in ("secret-db01", "결제망", "judge", "알 수 없는 계정", "1.2"):
+        expect(page.locator("#app")).not_to_contain_text(hidden)
+    assert page.problems == []
+
+
 # --------------------------------------------------------------------------- 공지의 내용
 
 @pytest.mark.parametrize("fields, severity, origin", [

@@ -155,7 +155,7 @@ def test_a_failure_the_settings_can_mend_leads_to_them(site, make_page, scheme, 
     page = make_page(ADM, width=390, height=800, scheme=scheme)
     alert = generate(page, site, status=status, json={"detail": detail, "code": SETTINGS})
     expect(alert).to_have_text(f"{detail} AI 설정 열기")
-    expect(alert.get_by_role("link")).to_have_attribute("href", "#/settings")
+    expect(alert.get_by_role("link")).to_have_attribute("href", "#/settings/ai")
     page.problems.clear()                                                # 만들기가 거절됐다는 브라우저의 기록
     assert_usable(page)
 

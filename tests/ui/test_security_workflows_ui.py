@@ -188,7 +188,7 @@ def _seed_v4_workflows(app_site):
 def test_settings_feed_sync_is_available_to_personal_admins(app_site):
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
-        settings_url = f"{app_site['base']}/#/settings"
+        settings_url = f"{app_site['base']}/#/settings/feeds"
         for token in (READ_TOKEN, ADMIN_TOKEN, app_site["admin_token"]):
             context = browser.new_context()
             context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
@@ -350,26 +350,72 @@ def test_requester_sees_only_the_screens_limited_to_assigned_hosts(app_site):
         refused = []
         page.on("response", lambda response: refused.append(response.url) if response.status == 403 else None)
         page.goto(app_site["base"])
-        expect(page).to_have_url(re.compile(r"#/hosts$"))
+        expect(page.get_by_role("heading", name="내 현황", exact=True)).to_be_visible()
+        menu = page.get_by_role("navigation", name="주 메뉴")
+        assert menu.get_by_role("link").all_inner_texts() == ["내 현황", "내 서버", "취약점", "SW 사용 신청"]
+        for name, address in (("취약점", "#/cves"), ("SW 사용 신청", "#/sw-requests"), ("내 서버", "#/hosts")):
+            menu.get_by_role("link", name=name, exact=True).click()
+            expect(page).to_have_url(re.compile(re.escape(address)))
+            expect(page.locator("#app h1")).to_be_visible()
         expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
         expect(page.get_by_text("other.corp.example")).to_have_count(0)
-        menu = page.get_by_role("navigation", name="주 메뉴")
-        assert menu.get_by_role("link").all_inner_texts() == ["호스트", "SW 사용 승인", "취약점", "변경 이력"]
-        for name, heading in (("변경 이력", "변경 이력"), ("SW 사용 승인", "호스트별 승인 요청"), ("취약점", "취약점 영향 조회")):
-            menu.get_by_role("link", name=name, exact=True).click()
-            expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
         page.get_by_role("link", name="내 계정", exact=True).click()
         expect(page.get_by_role("heading", name="내 계정", exact=True)).to_be_visible()
         page.goto(f"{app_site['base']}/#/sw-requests/new")
         page.get_by_role("link", name="ui01.corp.example", exact=True).click()
         expect(page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
-        page.goto(f"{app_site['base']}/#/business-apps/allowlist")
-        expect(page.get_by_role("link", name="← SW 사용 승인")).to_be_visible()
         assert refused == [], "메뉴에 보이는 화면이 권한 없는 API 를 부르지 않는다"
-        for hidden in ("assets", "settings", "business-apps", "users"):
-            page.goto(f"{app_site['base']}/#/{hidden}")
-            expect(page.get_by_role("alert")).to_contain_text("요청자 계정으로 볼 수 없는 화면입니다")
         context.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_assigned_navigation_and_revocation(app_site, width):
+    """관리자가 화면에서 할당을 해제하면 담당자의 화면에서 그 서버가 사라지고, 무엇을 해야 하는지 알려 준다."""
+    base = app_site["base"]
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+
+        def signed_in(token):
+            context = browser.new_context(viewport={"width": width, "height": 768})
+            context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
+            return context.new_page()
+
+        page, errors = signed_in(app_site["request_token"]), []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(f"{base}/#/settings")
+        expect(page).to_have_url(re.compile(r"#/overview$"))
+        expect(page.get_by_role("heading", name="내 현황")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        expect(page.locator(".stat-strip .value")).to_have_text(["1", "1", "0", "0"])
+        if width < 900:
+            page.get_by_role("button", name="메뉴", exact=True).click()
+        nav = page.locator("#nav a")
+        expect(nav).to_have_text(["내 현황", "내 서버", "취약점", "SW 사용 신청"])
+        nav.nth(1).click()
+        expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
+        page.keyboard.press("Control+k")
+        page.locator("#picker-query").fill("사용자 관리")
+        expect(page.locator("#picker-results a")).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(page.locator("#screen-picker")).to_be_hidden()
+        admin = signed_in(app_site["admin_token"])
+        admin.goto(f"{base}/#/settings")
+        admin.get_by_role("link", name="사용자 관리", exact=True).click()
+        admin.get_by_role("button", name="서버 할당", exact=True).click()
+        dialog = admin.get_by_role("dialog", name="ui-requester · 서버 할당")
+        target = dialog.get_by_role("checkbox", name=re.compile("ui01.corp.example"))
+        expect(target).to_be_checked()
+        target.uncheck()
+        dialog.get_by_role("button", name="범위 저장").click()
+        expect(admin.get_by_text("ui-requester 서버 할당을 저장했습니다.")).to_be_visible()
+        page.reload()
+        expect(page.get_by_text("할당된 서버가 없습니다.", exact=False)).to_be_visible()
+        expect(page.get_by_text("ui01.corp.example")).to_have_count(0)
+        page.goto(f"{base}/#/overview")
+        expect(page.get_by_text("할당된 서버가 없습니다.", exact=False)).to_be_visible()
+        expect(page.locator(".stat-strip .value")).to_have_text(["0", "0", "0", "0"])
+        assert errors == []
         browser.close()
 
 
@@ -438,9 +484,9 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
 
         # 조회 전용 세션에서도 비활성화된 VM 상위 자산 값은 표시되어야 한다.
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}/edit")
-        parent_select = page.get_by_label("상위 호스트")
+        parent_select = page.get_by_role("combobox", name="상위 호스트", exact=True)
         expect(parent_select).to_be_disabled()
-        expect(parent_select).to_have_value(str(app_site["parent_asset_id"]))
+        expect(parent_select).to_contain_text("UI-PHYS-01 · physical-ui")
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}?tab=software")
         expect(page.locator(".software-table tbody tr")).to_have_count(1)
         freshness = page.locator(".asset-collection-details")

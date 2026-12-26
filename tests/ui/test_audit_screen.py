@@ -16,7 +16,7 @@ from swinventory.server.audit import SYSTEM, Actor, AuditedChange, AuditTrail
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.server.access import TEMPORARY
 from tests.ui.account_site import now
-from tests.ui.browser import choose_grid_option, csv_query, cut_lines, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, csv_query, cut_lines, expect, grid_trigger, hash_query, open_route, press_menu, settle, spilled_cells
 from tests.ui.checks import ROW_METRICS_JS, assert_usable, rows_over_two_lines
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
 
@@ -75,7 +75,7 @@ def test_each_row_says_who_did_what_where_and_when(server, make_page):
     page = make_page()
     open_route(page, server.base, f"#/audit?target_type=user&target_id={member}")
     row = rows(page).first
-    for words in ("park.audit", "로그인", "127.0.0.1", "사용자 변경", "lee.audit", "조회 → 요청자", "초기화"):
+    for words in ("park.audit", "로그인", "127.0.0.1", "사용자 변경", "lee.audit", "조회 → 담당자", "초기화"):
         expect(row).to_contain_text(words)
     assert abs(datetime.fromisoformat(row.locator("time").get_attribute("datetime")) - now()).total_seconds() < 120
     expect(rows(page).last).to_contain_text("사용자 추가")
@@ -453,7 +453,7 @@ def test_an_unreachable_server_can_be_asked_again(server, make_page):
 
 # --- 권한과 뜻밖의 값 ---
 
-@pytest.mark.parametrize("role, words", [("read", "관리자 권한으로 로그인해야 합니다"), ("request", "요청자 계정으로 볼 수 없는 화면입니다")])
+@pytest.mark.parametrize("role, words", [("read", "관리자 권한으로 로그인해야 합니다"), ("request", "내 현황")])
 def test_only_admins_see_the_history(server, make_page, role, words):
     page = make_page(token=sign_in(server.base, f"curious-{role}", role))
     asked = []
@@ -487,7 +487,7 @@ def test_hostile_and_long_values_stay_text_inside_the_table(server, make_page, w
 def test_the_menu_opens_the_history(server, make_page):
     page = make_page()
     open_route(page, server.base, "#/overview", expand_inventory=False)
-    page.locator("#nav").get_by_role("link", name="감사 기록", exact=True).click()
+    press_menu(page, "설정", "감사 기록")
     expect(page.get_by_role("heading", name="감사 기록", exact=True)).to_be_visible()
     assert page.title().startswith("감사 기록")
     assert page.request.get(f"{server.base}/icons.svg").text().count('id="audit"') == 1

@@ -31,7 +31,7 @@ export function hashOf(base, params, keepEmpty = []) {
 }
 export const setQuery = (base, params, keepEmpty) => { location.hash = hashOf(base, params, keepEmpty); };
 // 입력 중 주소만 갱신(hashchange 를 일으키지 않으므로 화면을 다시 그리지 않고 포커스·커서가 유지된다)
-export const replaceQuery = (base, params, keepEmpty) => history.replaceState(null, "", hashOf(base, params, keepEmpty));
+export const replaceQuery = (base, params = {}, keepEmpty) => history.replaceState(null, "", hashOf(base, params, keepEmpty));
 // 고르는 필터의 값. 주소에 선택지에 없는 값이 적혀 있으면 첫 선택지로 연다.
 export const optionFrom = (query, name, options) => options.some(([value]) => value === query.get(name)) ? query.get(name) : options[0][0];
 // API 에 보내는 조건. 빈 조건은 뺀다.

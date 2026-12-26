@@ -127,7 +127,7 @@ export function ReportsList({ initial, load, columns, create }) {
       보낸 내용은 리포트마다 남습니다. 조치할 항목이 없으면 AI 를 부르지 않습니다. 판정하지 못한 부분은 서버가 리포트 끝에 적습니다.</div>
     <AdminNote />
     {busy && <p className="muted" role="status">생성 중… 수십 초에서 몇 분까지 걸릴 수 있습니다.</p>}
-    {failure && <div className="error" role="alert">{errMsg(failure)}{failure.code === "ai_settings" && <> <a href="#/settings">AI 설정 열기</a></>}
+    {failure && <div className="error" role="alert">{errMsg(failure)}{failure.code === "ai_settings" && <> <a href="#/settings/ai">AI 설정 열기</a></>}
       {failure.unanswered && " 리포트는 아직 만드는 중이거나 이미 만들어졌을 수 있습니다."}
       {/* 429 의 '다른 리포트'는 바로 앞에서 답을 잃은 것일 수 있다 */}
       {(failure.unanswered || failure.status === 429) && <> 다시 만들기 전에 생성 이력을 확인하세요. <button

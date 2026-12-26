@@ -400,8 +400,7 @@ def test_an_installed_version_is_preapproved_from_its_own_row(host_batch_server,
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         if screen == "host":
-            page.goto(f"{host_batch_server['base']}/#/hosts/{HOST_ID}")
-            page.locator("#host-software > summary").click()
+            page.goto(f"{host_batch_server['base']}/#/hosts/{HOST_ID}?section=software")
         else:
             page.goto(f"{host_batch_server['base']}/#/assets/{host_batch_server['asset_id']}?tab=software")
 
@@ -583,11 +582,12 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             # 범위 밖 호스트는 존재 여부도 알리지 않는다. 자산 미등록이어도 허용 범위면 선택할 수 있다.
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['outside_host_id']}?section=software")
-            expect(page.get_by_role("alert")).to_contain_text("호스트를 찾을 수 없습니다")
+            expect(page.get_by_role("alert")).to_contain_text("할당된 서버를 찾을 수 없습니다")
             expect(page.get_by_text("batch-ui-02.corp.example")).to_have_count(0)
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}?section=software")
             expect(page.get_by_role("heading", name="batch-ui-unregistered.corp.example")).to_be_visible()
             expect(page.locator(".batch-selection-checkbox:enabled")).to_have_count(2)
+            page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}")
             expect(page.get_by_text("자산 대장에 없음", exact=True)).to_be_visible()
 
             # 별도 관리자 세션에서 큐→일괄 배정→SW별 승인/반려를 실제 화면과 HTTP로 검증한다.

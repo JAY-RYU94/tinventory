@@ -55,12 +55,12 @@ export function ExportButton({ label = "CSV 내보내기", run }) {
     try { await run(); }
     catch (failure) { alert(`내보내기 실패: ${failure.message}`); }
     finally { setBusy(false); }
-  }}>{label}</button>;
+  }}>{busy ? "CSV 준비 중…" : label}</button>;
 }
 
 export function CollectionGrid({
   frame, title, titleClass, tabs, summary, before, after, initial, initialResult, columns, groups, filters, notice,
-  load, replace, navigate, search, download, emptyMessage, pageSize, sortControl, sortLabel, options,
+  load, replace, navigate, search, download, downloadLabel, emptyMessage, pageSize, sortControl, sortLabel, options,
 }) {
   const [criteria, setCriteria] = useState(() => initialResult.page == null ? initial : { ...initial, page: initialResult.page });
   const [result, setResult] = useState(initialResult);
@@ -122,7 +122,7 @@ export function CollectionGrid({
   const heading = { waiting, count: status ? null : result.count ?? result.total ?? result.rows.length, ...frame,
     as: frame.as || (title ? "h2" : "h1"), actions: <>
       {actions}
-      {download && <ExportButton run={() => download(criteria)} />}
+      {download && <ExportButton label={downloadLabel} run={() => download(criteria)} />}
     </> };
   const resolvedColumns = typeof columns === "function" ? columns(refresh, notify) : columns;
   const nothing = typeof emptyMessage === "function" ? emptyMessage(criteria, result) : emptyMessage;
@@ -136,7 +136,7 @@ export function CollectionGrid({
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
       notice={notice?.(result.rows, criteria, apply)} status={status} emptyMessage={nothing} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
-        options={typeof options === "function" ? options(criteria) : options}
+        options={typeof options === "function" ? options(criteria, result) : options}
         beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, nothing)} footer={pager} pageKey={shown.q} status={status} />}

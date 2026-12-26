@@ -6,7 +6,7 @@ import { fmtTime } from "./time";
 import { closeDialog, showDialog } from "./workspace";
 
 export const SubmitAccessNote = () => canSubmitSoftware() ? null
-  : <p className="notice">SW 사용 승인을 신청하려면 요청자 또는 관리자 계정으로 접속하세요.</p>;
+  : <p className="notice">SW 사용 승인을 신청하려면 담당자 또는 관리자 계정으로 접속하세요.</p>;
 
 export const pendingRequest = (row) => ["submitted", "reviewing", "needs_changes"].includes(row.request_status);
 export const RENEWAL_DAYS = 30; // 만료 며칠 전부터 갱신을 신청할 수 있는가. 서버의 RENEWAL_WINDOW 와 같다

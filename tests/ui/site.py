@@ -93,9 +93,10 @@ SCREENS = (
     "#/containers", "#/containers/images", "#/containers/images/nginx", "#/containers/list", "#/network", "#/network/ports", "#/network/ports/tcp/22",
     "#/business-apps", "#/business-apps/unapproved", "#/business-apps/expiring", "#/business-apps/allowlist", "#/sw-requests", "#/cves",
     "#/events", "#/reports", "#/reports/facts", "#/enroll",
-    "#/settings", "#/accounts", "#/users", "#/tokens", "#/audit",
+    "#/settings", "#/settings/feeds", "#/settings/ai", "#/accounts", "#/users", "#/tokens", "#/audit",
 )
 ASSET_TABS = ("overview", "software", "cves", "network", "history")
+HOST_SECTIONS = ("software", "cves", "network", "kernel", "containers", "events")      # 첫 탭의 주소에는 section 이 없다
 
 
 @dataclass
@@ -111,13 +112,14 @@ class Site:
     def route(self, name: str) -> str:
         return {"host_detail": f"#/hosts/{self.unknown_kind_host}", "cluster": f"#/containers/clusters/{CLUSTER_A}",
                 "asset_edit": f"#/assets/{self.mismatch_asset}/edit", "report": f"#/reports/{self.report_id}",
-                "big_host": f"#/hosts/{BIG_HOST}"}[name]
+                "big_host": f"#/hosts/{BIG_HOST}?section=software"}[name]
 
     @property
     def routes(self) -> list[str]:
         """'모든 화면'을 말하는 시험이 도는 주소."""
         details = [self.route(name) for name in ("host_detail", "big_host", "asset_edit", "cluster", "report")]
-        return [*SCREENS, *details, *(f"#/assets/{self.linked_asset}?tab={tab}" for tab in ASSET_TABS)]
+        return [*SCREENS, *details, *(f"#/assets/{self.linked_asset}?tab={tab}" for tab in ASSET_TABS),
+                *(f"{self.route('host_detail')}?section={section}" for section in HOST_SECTIONS)]
 
 
 def _load_seed():

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.ui.browser import fresh_url, open_route, poll_once  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import fresh_url, open_route, poll_once, press_menu  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -50,7 +50,7 @@ def test_only_servers_reported_after_the_screen_opened_are_listed_without_loadin
     report(site, "enroll-before", "before01", minutes=1)        # 이미 등록된 서버의 다음 수집
     poll(page)
     found = page.get_by_role("region", name="방금 등록한 서버")
-    expect(found.get_by_role("link", name="new01")).to_have_attribute("href", "#/hosts/enroll-new")
+    expect(found.get_by_role("link", name="new01")).to_have_attribute("href", "#/hosts/enroll-new?return=%23%2Fenroll")
     expect(found.locator("tbody tr")).to_have_count(1)
     expect(found.locator("tbody tr")).to_contain_text("Ubuntu 22.04.4 LTS")
     expect(page.get_by_text("등록 대기 중")).to_have_count(0)
@@ -79,7 +79,7 @@ def test_hostile_server_names_stay_text_and_fit_a_phone(site, open_enroll):
     poll(page)
     name = page.get_by_role("region", name="방금 등록한 서버").get_by_role("link").first
     expect(name).to_have_text(HOSTILE)
-    expect(name).to_have_attribute("href", "#/hosts/enroll-%3F%23%252F%26")
+    expect(name).to_have_attribute("href", "#/hosts/enroll-%3F%23%252F%26?return=%23%2Fenroll")
     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("#app img").count() == 0 and page.title() != "1" and page.problems == []
 
@@ -132,8 +132,9 @@ def test_newcomers_are_still_there_after_looking_at_one_or_refreshing(site, open
     expect(found.locator("tbody tr")).to_have_count(2)
     page.get_by_role("link", name="설정", exact=True).click()
     expect(page.get_by_role("heading", name="설정", level=1)).to_be_visible()
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="서버 등록", exact=True).click()
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()    # 메뉴로 다시 열면 그때부터 센다
+    press_menu(page, "호스트·자산")
+    page.get_by_role("link", name="서버 등록", exact=True).click()
+    expect(page.get_by_text("등록 대기 중")).to_be_visible()    # 새로 열면 그때부터 센다
     assert page.problems == []
 
 

@@ -18,7 +18,7 @@ const catalogColumns = [
   { title: "호스트 수", align: "right", serverSort: "hosts", render: (row) => number(row.host_count) },
 ];
 const hostColumns = [
-  { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, "record-link") },
+  { title: "호스트", icon: "hosts", serverSort: "hostname", render: (row) => hostLink(row, { section: "software", cls: "record-link" }) },
   { title: "자산번호", icon: "assets", serverSort: "asset_no",
     render: (row) => row.asset_id ? <a className="record-link" href={`#/assets/${row.asset_id}`}>{row.asset_no}</a> : <span className="muted">미등록</span> },
   { title: "담당자(정/부)", icon: "accounts", serverSort: "owners", render: ownerLines },

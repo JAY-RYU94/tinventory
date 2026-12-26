@@ -209,7 +209,7 @@ export function BatchDetail({ initial, path, admins, back }) {
     <div className="page-heading"><div><h1 ref={heading} tabIndex={-1}>{batch.batch_no}</h1><p className="muted">
       {host.hostname || batch.host_id}{host.asset_no ? ` · 자산 ${host.asset_no}` : ""}</p></div></div>
     <div className="batch-detail-context">
-      <div><strong>{hostLink(host, undefined, { section: "software" })}</strong>
+      <div><strong>{hostLink(host, { section: "software" })}</strong>
         <span className="batch-detail-meta">{host.asset_no ? `자산 ${host.asset_no} · ` : ""}{batch.requester_name} · {timeEl(batch.created_at)}</span>
       </div>
       <div className="batch-detail-status"><strong>{batchStatusSummary(batch)}</strong>
@@ -282,7 +282,7 @@ export function RequestDetail({ initial, path, admins, back }) {
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
         <dt>제품</dt><dd>{softwareLink(item.product_name || item.name, item)} · {item.source}{item.arch && ` · ${item.arch}`}</dd>
         <dt>버전</dt><dd>{item.version}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>
-        <dt>대상 호스트</dt><dd>{hostLink(host)}</dd>
+        <dt>대상 호스트</dt><dd>{hostLink(host, { section: "software" })}</dd>
         {!host.deleted && <><dt>보안 영향</dt><dd><ProductImpact hostId={host.host_id} row={item} /> <CveLinks item={item} hostId={host.host_id} shown={3} />
           <div className="cell-note">{impactNote(item)}</div></dd></>}
         <dt>요청 사유</dt><dd>{item.purpose}</dd>

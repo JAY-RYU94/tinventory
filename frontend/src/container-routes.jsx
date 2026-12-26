@@ -101,7 +101,7 @@ async function clusterDetail(id) {
   const target = (namespace) => containerListHash({ cluster: id, namespace, active: "1" });
   const outside = d.container_count - d.namespaces.reduce((sum, n) => sum + n.container_count, 0);
   const nodeColumns = [
-    { ...hostColumn, title: "노드", icon: "hosts" }, ...assetCols,
+    { ...hostColumn("containers"), title: "노드", icon: "hosts" }, ...assetCols,
     { title: "버전", mono: true, sort: (n) => n.version, render: (n) => n.version || "-" },
     { title: "런타임", sort: (n) => n.runtime, render: (n) => n.runtime || "-" },
     { title: "파드", desc: true, sort: (n) => n.pod_count, render: (n) => number(n.pod_count) },
@@ -197,7 +197,7 @@ function TagDistribution({ tags, open }) {
 
 function containerColumns() {
   return [
-    hostColumn, ...assetCols,
+    hostColumn("containers"), ...assetCols,
     { title: "클러스터", sort: (r) => (r.cluster_id === null ? null : r.cluster_id || "미확인"), render: (r) => (r.cluster_id === null ? <span className="muted">-</span> : link((r.cluster_id || "미확인").slice(0, 8), `#/containers/clusters/${enc(r.cluster_id || "unknown")}`)) },
     { title: "파드", mono: true, sort: (r) => (r.pod ? `${r.namespace}/${r.pod}` : null), render: (r) => (r.pod ? `${r.namespace}/${r.pod}` : "-") },
     { title: "컨테이너", mono: true, sort: (r) => r.name, render: (r) => r.name }, { title: "이미지", mono: true, sort: (r) => r.image, render: (r) => r.image },

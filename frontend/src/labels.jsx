@@ -59,7 +59,7 @@ export const TOKEN_ALERT = { expiring: ["7일 안에 만료"], expired: ["만료
 export const AUDIT_ACTION = {
   "user.create": ["사용자 추가"], "user.update": ["사용자 변경"], "user.password_change": ["비밀번호 변경"], "user.sessions_end": ["로그인 끝내기"],
   "user.mfa_enable": ["다중 인증 켜기"], "user.mfa_disable": ["다중 인증 끄기"], "user.mfa_reset": ["다중 인증 초기화"], "user.mfa_recovery_code": ["복구 코드로 로그인"],
-  "request_scope.update": ["요청 호스트 범위 변경"],
+  "request_scope.update": ["서버 할당 변경"],
   "token.create": ["API 토큰 발급"], "token.revoke": ["API 토큰 회수"], "enrollment.token_view": ["설정의 등록 토큰 보기"],
   "host.tags": ["호스트 태그 변경"], "host.delete": ["호스트 삭제"],
   "asset.create": ["자산 등록"], "asset.update": ["자산 변경"], "asset.delete": ["자산 삭제"], "cluster.rename": ["클러스터 이름 변경"],
@@ -82,7 +82,7 @@ export const AUDIT_FIELD = {
   affected_versions: ["영향받는 버전"], unaffected_versions: ["영향받지 않는 버전"], conditions: ["조건"],
   category: ["분류"], product_name: ["제품명"], publisher: ["게시자"], evidence: ["근거"], match_source: ["판정한 쪽"], items: ["소프트웨어"], purpose: ["요청 사유"],
   asset_no: ["자산번호"], kind: ["구분"], serial: ["시리얼"], hostname: ["호스트명"], domain: ["도메인"], ip: ["IP"], os_name: ["OS"], parent_asset_id: ["상위 자산 ID"],
-  host_id: ["호스트 ID"], host_ids: ["호스트 ID"], primary_owner: ["담당자(정)"], secondary_owner: ["담당자(부)"], note: ["비고"], first_seen: ["첫 수집"], last_seen: ["마지막 수집"],
+  host_id: ["호스트 ID"], host_ids: ["호스트 ID"], primary_owner: ["담당자(정)"], secondary_owner: ["담당자(부)"], note: ["비고"], first_seen: ["첫 수집"], last_seen: ["마지막 통신"],
   expires_at: ["만료"], enrolled_with: ["등록에 쓴 토큰"], source: ["출처"], arch: ["아키텍처"],
   rules: ["규칙"], configured: ["연결 저장"], base_url: ["엔드포인트"], model: ["모델"], trust_zone: ["신뢰 영역"], verify_ssl: ["TLS 검증"], ca_file: ["사설 CA 파일"],
   timeout: ["타임아웃(초)"], max_tokens: ["최대 출력 토큰"], api_key: ["API 키"], has_api_key: ["API 키 저장"], api_key_source: ["API 키를 읽는 곳"],
@@ -101,9 +101,9 @@ export const kindBadge = (r) => {
   const source = r.kind_source === "asset" ? "자산 대장 값" : "에이전트 감지 값";
   return <span className={`badge ${k}`} title={`${r.virt ? r.virt + " · " : ""}${source}`}>{t}</span>;
 };
-// 배지마다 '불일치'를 붙이면 둘만 되어도 자산번호 칸의 한 줄을 넘어 호스트 표의 행이 세 줄이 된다. 앞의 공백은 자산번호·상태와 띄우고, 좁으면 거기서 줄을 바꾸게 한다.
-export const flagBadges = (flags) => flags?.length > 0 && <>{" "}<span className="flag-badges" title="자산 대장 값과 수집된 값이 다릅니다">
-  {flags.map((flag) => <span key={flag} className="badge warn">{FLAG_LABELS[flag] || flag}</span>)} 불일치</span></>;
+// 하나씩 '불일치'를 붙이면 둘만 되어도 칸의 한 줄을 넘어 행이 세 줄이 된다. 앞의 공백은 자산번호·상태와 띄우고, 좁으면 거기서 줄을 바꾸게 한다.
+export const flagBadges = (flags) => flags?.length > 0 && <>{" "}<span className="badge warn flag-badges" title="자산 대장 값과 수집된 값이 다릅니다">
+  {flags.map((flag) => FLAG_LABELS[flag] || flag).join(", ")} 불일치</span></>;
 export const statusBadge = (host) => badge(...entryOf(STATUS, host.status));
 export const collectorState = (state) => badge(...entryOf(COLLECTOR_STATE, state));
 export const eventLabel = (type) => entryOf(EVENT_LABELS, type)[0];
@@ -117,7 +117,7 @@ export const containerStateBadge = (state) => badge(...entryOf(CONTAINER_STATE, 
 const PROBLEM = { failed: ["실패"], interrupted: ["도중에 끊김"], overdue: ["밀림"], stale: ["오래됨"] };
 export const problemLabel = (problem) => entryOf(PROBLEM, problem)[0]; // 서버의 작업과 취약점 자료의 문제
 export const number = (value) => value.toLocaleString("ko-KR"); // 12,345
-const ROLE = { read: ["조회"], request: ["요청자"], admin: ["관리자"], ingest: ["수집 전용"] };
+const ROLE = { read: ["조회"], request: ["담당자"], admin: ["관리자"], ingest: ["수집 전용"] };
 export const roleLabel = (role) => entryOf(ROLE, role)[0];
 export const tokenStatusBadge = (status) => badge(...entryOf(TOKEN_STATUS, status));
 export const auditActionLabel = (action) => entryOf(AUDIT_ACTION, action)[0];

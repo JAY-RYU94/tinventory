@@ -2,7 +2,9 @@ import { assetCols, eventColumns } from "./cells";
 import { impactLabel, labelOptions, number, STATUS } from "./labels";
 import { enc } from "./navigation";
 import { Attention } from "./overview-attention";
+import { canOpenScreen, session } from "./session";
 import { SortableGrid } from "./ui-table";
+import { FeedNotice } from "./vulnerability-feeds";
 
 function CollectionHealth({ overview }) {
   const { host_count: total, healthy_count: healthy, error_count: errors, stale_count: stale } = overview;
@@ -95,12 +97,13 @@ function AssessmentGaps({ summary }) {
   return <div className="notice vulnerability-gaps">
     {unassessed > 0 && <p><strong>평가하지 못한 서버 {number(unassessed)}대</strong> {systemsText(summary)}.
       지원하지 않는 배포판이거나, 취약점 자료를 아직 받지 않았거나 받지 않도록 설정한 배포판입니다. 이 서버의 OS 패키지는 아래의 수에 없습니다.</p>}
-    {pending > 0 && <p><strong>재판정을 기다리는 서버 {number(pending)}대</strong> 새로 설치된 버전을 아직 판정하지 않았습니다. 취약점 자료를 동기화하고, 그래도 남으면 취약점 화면에서 직접 판정하세요.</p>}
-    <a href="#/settings">취약점 자료 상태</a>
+    {pending > 0 && <p><strong>재판정을 기다리는 서버 {number(pending)}대</strong> 새로 설치된 버전을 아직 판정하지 않았습니다.{" "}
+      {session.assigned ? "관리자에게 알려 주세요." : "취약점 자료를 동기화하고, 그래도 남으면 취약점 화면에서 직접 판정하세요."}</p>}
+    {canOpenScreen("settings/feeds") && <a href="#/settings/feeds">취약점 자료 상태</a>}
   </div>;
 }
 
-function VulnerabilityDistribution({ summary }) {
+function VulnerabilityDistribution({ summary, feeds }) {
   const counts = Object.fromEntries(summary.severity_distribution.map(({ severity, cve_count }) => [severity, cve_count]));
   const maximum = Math.max(1, ...Object.values(counts));
   const tiles = [
@@ -114,6 +117,7 @@ function VulnerabilityDistribution({ summary }) {
         <p>정확한 설치 버전과 현재 제품 영향 판정 기준</p></div>
       <a className="button-link" href="#/cves?impact=confirmed">영향 확인 {number(summary.confirmed_cve_count)}건</a>
     </div>
+    <FeedNotice feeds={feeds} />
     <AssessmentGaps summary={summary} />
     <div className="vulnerability-severity-chart" role="list" aria-label="영향 확인 CVE의 심각도별 분포">
       {vulnerabilitySeverities.map(([severity, label, tone]) => {
@@ -138,6 +142,37 @@ function VulnerabilityDistribution({ summary }) {
 // 이 표는 좁다. 자산 열을 두면 무엇이 바뀌었는지가 화면 밖으로 밀려난다. 자산은 전체 변경 이력에 있다.
 const changeColumns = eventColumns().filter((column) => !assetCols.includes(column));
 
+const RecentChanges = ({ events, label }) => <SortableGrid
+  frame={{ title: "최근 변경", icon: "events", actions: <a href="#/events" className="button-link">{label}</a> }}
+  columns={changeColumns} rows={events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />;
+
+const Cards = ({ cards }) => <div className="cards stat-strip">{cards.map(([label, value, sub, href]) => (
+  <a className="card" href={href} key={label}><div className="label">{label}</div><div className="value">{value === null ? "—" : number(value)}</div><div className="sub">{sub}</div></a>
+))}</div>;
+
+// 담당자의 첫 화면. pending 은 처리를 기다리는 본인의 신청 수다. 읽지 못했으면 null, 신청할 수 없는 로그인이면 undefined.
+export function AssignedOverview({ overview, pending }) {
+  const impact = overview.vulnerability_summary;
+  const submits = pending !== undefined;
+  return <div className="overview-page">
+    <div className="page-heading"><h1>내 현황</h1>
+      {submits && overview.host_count > 0 && <a className="button-link" href="#/sw-requests/new">SW 사용 신청</a>}
+    </div>
+    {!overview.host_count && <p className="notice">할당된 서버가 없습니다. 관리자에게 서버 할당을 요청하세요.</p>}
+    <Cards cards={[
+      ["할당 서버", overview.host_count, `정상 ${number(overview.healthy_count)}대`, "#/hosts"],
+      ["영향 확인 취약점", impact.confirmed_cve_count, `확인 필요 ${number(impact.needs_review_cve_count)}건`, "#/cves?impact=confirmed"],
+      ["재부팅 필요", overview.reboot_required_count, "커널 업데이트", "#/hosts?reboot=1"],
+      ...(submits ? [["승인 대기", pending, pending === null ? "신청 내역에서 확인" : "내 SW 사용 신청", "#/sw-requests?scope=pending"]] : []),
+    ]} />
+    <div className="assigned-health">
+      <CollectionHealth overview={overview} />
+      <VulnerabilityDistribution summary={impact} feeds={overview.feeds} />
+    </div>
+    <RecentChanges events={overview.recent_events} label="변경 이력" />
+  </div>;
+}
+
 export function Overview({ overview }) {
   const cards = [
     ["전체 서버", overview.host_count, "", "#/hosts"],
@@ -148,21 +183,16 @@ export function Overview({ overview }) {
   return <div className="overview-page">
     <div className="page-heading"><div><h1>개요</h1></div><a className="button-link" href="#/enroll">서버 등록</a></div>
     {!overview.host_count && <div className="notice">아직 등록된 서버가 없습니다. <a href="#/enroll">서버 등록</a>에서 설치 명령을 복사해 대상 서버에서 실행하세요.</div>}
-    <div className="cards stat-strip">{cards.map(([label, value, sub, href]) => (
-      <a className="card" href={href} key={label}><div className="label">{label}</div><div className="value">{number(value)}</div><div className="sub">{sub}</div></a>
-    ))}</div>
+    <Cards cards={cards} />
     <div className="overview-analysis">
       <section className="attention-panel"><Attention overview={overview} /></section>
       <div className="overview-status">
         <CollectionHealth overview={overview} />
         <AssetCoverage assets={overview.assets} />
       </div>
-      <section className="overview-events">
-        <SortableGrid frame={{ title: "최근 변경", icon: "events", actions: <a href="#/events" className="button-link">전체 변경 이력</a> }}
-          columns={changeColumns} rows={overview.recent_events.slice(0, 8)} emptyMessage="변경 이력이 없습니다." />
-      </section>
+      <section className="overview-events"><RecentChanges events={overview.recent_events} label="전체 변경 이력" /></section>
     </div>
-    <VulnerabilityDistribution summary={overview.vulnerability_summary} />
+    <VulnerabilityDistribution summary={overview.vulnerability_summary} feeds={overview.feeds} />
     <h2>실행 중 커널 분포</h2>
     <KernelDistribution entries={overview.kernel_distribution} change={(version) => { location.hash = `#/kernels?running=${enc(version)}`; }} />
   </div>;

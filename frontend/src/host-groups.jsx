@@ -42,9 +42,11 @@ export function HostGroups({ entries, label, previewTitle, renderGroup, showOwne
   const [limit, more] = useShowMore(entries.length, (shown) => list.current?.querySelectorAll(".server-group > summary")[shown]?.focus());
   return <div className="server-groups" ref={list}>
     <div className={`group-columns${preview ? " with-preview" : ""}${showOwners ? " with-owners" : ""}`} aria-hidden="true">
-      <span className="grid-cell grid-column group-host"><Icon name="hosts" />호스트</span>
+      <span className="grid-cell grid-column group-host"><Icon name="hosts" />호스트
+        {showOwners && preview && <span className="group-compact-preview"> · {previewTitle}</span>}
+      </span>
       {showOwners && <span className="grid-cell grid-column group-owners">담당자(정/부)</span>}
-      {preview && <span className="grid-cell grid-column">{previewTitle}</span>}
+      {preview && <span className="grid-cell grid-column group-preview">{previewTitle}</span>}
       <span className="grid-cell grid-column numeric">{label}</span>
     </div>
     {entries.slice(0, limit).map((entry) => <HostGroup key={entry.host.host_id} entry={entry}

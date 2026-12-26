@@ -83,7 +83,8 @@ export function RevokeEnrolledDialog({ enrolledWith, scopedRequired, submit, ...
 }
 
 const MEANING = {
-  read: "서버·소프트웨어·네트워크 정보를 조회합니다.",
+  read: "전체 서버·소프트웨어·네트워크 정보를 조회합니다.",
+  assigned: "이 담당자에게 할당된 서버만 조회할 수 있습니다.",
   admin: "설정 변경과 데이터 삭제를 포함한 관리 작업을 합니다. 계정을 바꾸는 일은 이 토큰으로 할 수 없습니다.",
   host: "이 호스트의 수집 정보만 보낼 수 있습니다.",
   enrollment: "여러 서버를 등록하는 데 쓰는 등록 토큰입니다. 설치하면서 서버마다 전용 수집 토큰으로 바뀝니다.",
@@ -103,13 +104,14 @@ const Issued = ({ token, role, hostId }) => <div className="full">
 export function IssueTokenDialog({ users, scopedRequired, initial, remember, submit, ...dialog }) {
   const [draft, change] = useDraft(initial, remember);
   const loginOnly = loginOnlyReason();
-  const owners = users.filter((user) => user.active && user.role !== "request"); // 요청자는 지정된 호스트만 보므로 조회 토큰을 가질 수 없다
+  const owners = users.filter((user) => user.active);
   const mayAdminister = (id) => owners.some((user) => user.id === id && user.role === "admin");
   const role = loginOnly ? "ingest" : draft.role;
   const ingest = role === "ingest";
   const hostId = ingest ? draft.hostId.trim() : "";
   const hours = draft.hours || (hostId ? "" : "24"); // 한 호스트에 고정된 토큰만 만료를 두지 않을 수 있다
   const duration = Number(hours === "custom" ? draft.custom : hours);
+  const assigned = owners.some((user) => user.id === draft.owner && user.role === "request");
   return <ActionFormDialog title="API 토큰 발급" label="토큰 발급" {...dialog} submit={async () => {
     const { access_token: token } = await submit({ name: draft.name.trim(), role, expires_hours: hours ? duration : null,
       ...(ingest ? hostId && { host_id: hostId } : { user_id: draft.owner }) });
@@ -128,7 +130,7 @@ export function IssueTokenDialog({ users, scopedRequired, initial, remember, sub
       <select required value={draft.owner} onChange={(event) => change({ owner: event.target.value, role: role === "admin" && !mayAdminister(event.target.value) ? "read" : role })}>
         <option value="">사용자 선택</option>{owners.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
       </select></FormField>}
-    <p className="hint full">{MEANING[ingest ? (hostId ? "host" : "enrollment") : role]}{ingest && !hostId && scopedRequired
+    <p className="hint full">{MEANING[ingest ? (hostId ? "host" : "enrollment") : assigned ? "assigned" : role]}{ingest && !hostId && scopedRequired
       && " 이 토큰으로는 수집 정보를 보낼 수 없습니다."}</p>
     <FormField label="만료 기간" hint={!hours ? "회수할 때까지 쓸 수 있습니다." : duration >= 1 && duration <= 720 ? `${fmtTime(Date.now() + duration * 3600000)} 에 만료됩니다.` : "유효 시간은 1~720시간입니다."}>
       <select value={hours} onChange={(event) => change({ hours: event.target.value })}>

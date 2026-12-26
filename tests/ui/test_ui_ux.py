@@ -22,9 +22,9 @@ import pytest
 from cryptography.fernet import Fernet
 from tests.ui.browser import (
     choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_and_stop_timers, open_route,
-    press_and_wait_for_rerender, settle,
+    pick, press_and_wait_for_rerender, press_menu, settle,
 )
-from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, rows_over_two_lines
+from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, assert_usable, rows_over_two_lines
 from tests.ui.site import ADM, BIG_HOST, CLUSTER_A, ING, RD, REPO_ROOT, Site, call, host_snapshot, host_tags, serving
 
 from swinventory.common.models import PackageRecord
@@ -196,7 +196,7 @@ def test_read_token_inputs_are_blocked_so_nobody_fills_a_form_for_a_403(site, ma
     open_route(page, site.base, site.route("host_detail"))
     expect(page.get_by_label("태그 (key=value, 한 줄에 하나)")).to_have_js_property("readOnly", True)
     open_route(page, site.base, "#/settings")
-    expect(page.get_by_text("AI 연결 설정을 보려면 " + ADMIN_ONLY)).to_be_visible()
+    expect(page.get_by_role("link", name="AI 연결", exact=True)).to_have_count(0)
     for sel in page.locator(".rule select, .rule input").all():
         expect(sel).to_be_disabled()
 
@@ -372,7 +372,7 @@ def test_filtered_grids_share_controls_with_their_headers(site, make_page, route
     ("#/containers/list", "호스트별 컨테이너", True),
     ("#/network", "호스트별 IP·MAC", True),
     ("#/network/ports", "호스트별 열린 포트", True),
-    ("#/business-apps", "제품 목록", False),
+    ("#/business-apps", "업무용 앱", False),
     ("#/business-apps/allowlist", "중앙 허용 목록", False),
 ])
 def test_inventory_lists_keep_heading_toolbar_and_rows_in_one_grid(site, make_page, route, heading, grouped):
@@ -546,7 +546,7 @@ def test_long_table_scrolls_with_the_page_on_phones_and_inside_its_box_on_deskto
 @pytest.mark.parametrize("tags", [None, {"env": "pre-prod", "team": "web-platform"}], ids=["seed", "hyphenated-tags"])
 def test_hosts_table_rows_never_need_more_than_two_text_lines(site, make_page, width, tags):
     """모든 행의 높이가 '두 줄'을 넘지 않는다 — 한도는 렌더된 줄 높이·칸 여백에서 계산한다(고정 픽셀 없음).
-    시드에는 대장과 수집값이 어긋나 배지가 둘 붙는 자산(P-1099)이 있고, 'hyphenated-tags' 는 그 호스트에 하이픈이 있는 긴 태그 값을 얹은 최악 조합이다."""
+    시드에는 대장과 수집값이 둘 어긋난 자산(P-1099)이 있고, 'hyphenated-tags' 는 그 호스트에 하이픈이 있는 긴 태그 값을 얹은 최악 조합이다."""
     mismatched_host = call(site.base, f"/v1/assets/{site.mismatch_asset}")["host_id"]
     with host_tags(site.base, mismatched_host, tags):
         page = make_page(width=width, height=900)
@@ -554,7 +554,7 @@ def test_hosts_table_rows_never_need_more_than_two_text_lines(site, make_page, w
         m = page.evaluate(ROW_METRICS_JS)
     rows = m["rows"]
     assert len(rows) >= 28, len(rows)
-    # 측정 대상에 원인 조건이 실제로 있었다: 배지가 둘 이상 붙은 자산번호 칸. 칸은 줄바꿈이 되고(normal) 링크만 끊기지 않는다(nowrap)
+    # 측정 대상에 원인 조건이 실제로 있었다: 불일치 배지가 붙은 자산번호 칸. 칸은 줄바꿈이 되고(normal) 링크만 끊기지 않는다(nowrap)
     assert m["flagged"] == {"cell": "normal", "link": "nowrap"}, m["flagged"]
     assert rows_over_two_lines(m) == [], width
     if width >= 1360:
@@ -575,8 +575,7 @@ def test_a_host_with_every_kind_of_mismatch_still_takes_two_lines(site, make_pag
     page.route("**/v1/hosts?*", mismatched)
     open_route(page, site.base, "#/hosts")
     cell = page.locator("td.asset").first
-    expect(cell.locator(".badge")).to_have_text(["구분", "시리얼", "호스트명", "IP"])
-    expect(cell).to_have_text("P-1099 구분시리얼호스트명IP 불일치")
+    expect(cell).to_have_text("P-1099 구분, 시리얼, 호스트명, IP 불일치")
     assert rows_over_two_lines(page.evaluate(ROW_METRICS_JS)) == []
 
 
@@ -832,14 +831,20 @@ def test_nav_marks_the_current_page_and_each_route_sets_title_and_moves_focus(si
     page = make_page()
     open_route(page, site.base, "#/settings")                  # 첫 링크(개요)가 '다른 화면으로의 이동'이 되도록
     expect(page.get_by_role("navigation", name="주 메뉴")).to_be_visible()
-    screens = [("개요", "overview"), ("커널", "kernels"), ("소프트웨어", "software"), ("호스트", "hosts"), ("자산", "assets"), ("컨테이너", "containers"),
-               ("네트워크", "network"), ("변경 이력", "events"), ("AI 리포트", "reports"), ("서버 등록", "enroll"), ("설정", "settings")]
-    for label, route in screens:
-        page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name=label, exact=True).click()
+    screens = [("개요", "overview", "overview"), ("변경 이력", "events", "overview"), ("AI 리포트", "reports", "overview"),
+               ("호스트", "hosts", "hosts"), ("자산", "assets", "hosts"), ("커널", "kernels", "hosts"),
+               ("소프트웨어", "software", "software"), ("업무용 앱", "business-apps", "software"),
+               ("컨테이너", "containers", "containers"), ("네트워크", "network", "network"),
+               ("호스트", "hosts", "hosts"), ("서버 등록", "enroll", "hosts"), ("설정", "settings", "settings")]
+    for label, route, parent in screens:
+        container = "#nav" if route == parent else "#app" if route == "enroll" else ".section-links"
+        page.locator(f'{container} a[href="#/{route}"]').first.click()
         expect(page).to_have_title(f"{label} · swinventory")
         current = page.locator("#nav a[aria-current]")
         expect(current).to_have_count(1)
-        expect(current).to_have_attribute("href", f"#/{route}")
+        expect(current).to_have_attribute("href", f"#/{parent}")
+        if container == ".section-links":
+            expect(page.locator(".section-links a[aria-current]")).to_have_attribute("href", f"#/{route}")
         expect(current).to_have_attribute("aria-current", "page")
         expect(page.locator("#app h1").first).to_be_focused()                       # 화면을 옮기면 초점이 제목으로
         assert page.evaluate("() => document.activeElement.getAttribute('tabindex')") == "-1"
@@ -891,10 +896,9 @@ def test_a_late_response_never_replaces_the_screen_opened_after_it(site, make_pa
     open_route(page, site.base, "#/kernels")
     held = []
     page.route("**/v1/assets*", held.append)
-    nav = page.get_by_role("navigation", name="주 메뉴")
     with page.expect_request("**/v1/assets*"):
-        nav.get_by_role("link", name="자산", exact=True).click()
-    nav.get_by_role("link", name="호스트", exact=True).click()
+        press_menu(page, "호스트·자산", "자산대장")
+    press_menu(page, "호스트·자산")
     title = page.locator("#app h1").first
     expect(title).to_have_text(re.compile(r"호스트 \("))
     with page.expect_response("**/v1/assets*") as late:
@@ -941,20 +945,20 @@ def test_removing_a_filter_chip_sends_focus_to_the_heading_instead_of_losing_it(
 
 
 def test_only_a_screen_change_moves_focus_to_the_heading(site, make_page):
-    """h1 로 초점을 보내는 것은 화면(경로)이 바뀔 때만이다. 같은 화면의 주소 query 만 바뀌면(메뉴의 '호스트'를 다시 누름) 누른 메뉴 링크에 초점이 남는다."""
+    """h1 로 초점을 보내는 것은 화면(경로)이 바뀔 때만이다. 같은 화면의 주소 query 만 바뀌면(메뉴의 '호스트·자산'을 다시 누름) 누른 메뉴 링크에 초점이 남는다."""
     page = make_page()
     open_route(page, site.base, "#/hosts")
     choose_grid_option(page, "상태 필터", "수집 오류")
     expect(page.locator("#app h1")).to_have_text("호스트 (2)")
     expect(grid_trigger(page, "상태 필터")).to_be_focused()
     nav = page.get_by_role("navigation", name="주 메뉴")
-    hosts_link = nav.get_by_role("link", name="호스트", exact=True)
+    hosts_link = nav.get_by_role("link", name="호스트·자산", exact=True)
     hosts_link.focus()
     page.keyboard.press("Enter")
     expect(page).to_have_url(re.compile(r"#/hosts$"))
     expect(page.locator("#app h1")).to_have_text(re.compile(r"호스트 \(\d{2,}\)"))      # 필터가 풀려 다시 그려졌다
     expect(hosts_link).to_be_focused()                                             # 같은 화면 — 제목으로도, 방금 만지던 select 로도 가져가지 않는다
-    nav.get_by_role("link", name="커널", exact=True).focus()
+    page.get_by_role("navigation", name="호스트·자산 하위 메뉴").get_by_role("link", name="커널", exact=True).focus()
     page.keyboard.press("Enter")                                                   # 다른 화면 — 제목으로
     expect(page.locator("#app h1").first).to_have_text("커널 버전")
     expect(page.locator("#app h1").first).to_be_focused()
@@ -971,11 +975,12 @@ def test_returning_from_an_error_screen_to_the_previous_screen_still_counts_as_a
     page = make_page()
     open_route(page, site.base, "#/hosts")
     page.route("**/v1/events*", lambda r: r.abort())
-    nav = page.get_by_role("navigation", name="주 메뉴")
-    nav.get_by_role("link", name="변경 이력", exact=True).click()
+    page.keyboard.press("Control+k")
+    page.locator("#picker-query").fill("변경 이력")
+    page.keyboard.press("Enter")
     expect(page.get_by_role("alert")).to_contain_text("불러오지 못했습니다")
     page.unroute("**/v1/events*")
-    nav.get_by_role("link", name="호스트", exact=True).click()
+    press_menu(page, "호스트·자산")
     expect(page.locator("#app h1").first).to_have_text(re.compile(r"호스트 \("))
     expect(page.locator("#app h1").first).to_be_focused()
 
@@ -1090,6 +1095,39 @@ def test_asset_form_compares_ledger_and_collected_values_and_applies_without_sav
     assert page.problems == []
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_the_choices_of_an_asset_are_made_with_the_keyboard_and_a_search(site, make_page, width):
+    """물리 장비와 서버는 수백 대일 수 있다. 이름의 일부만 쳐서 고른다."""
+    page = make_page(width=width, scheme="dark")
+    open_route(page, site.base, "#/assets/new")
+    kind, parent, host = (page.get_by_role("combobox", name=name, exact=True) for name in ("구분 *", "상위 호스트", "수집 호스트 지정"))
+    expect(parent).to_be_disabled()
+    kind.press("Enter")
+    expect(page.get_by_role("option", name="선택하세요")).to_be_disabled()
+    kind.press("ArrowDown")
+    kind.press("Enter")
+    expect(kind).to_contain_text("VM")
+    expect(parent).to_be_enabled()
+    parent.click()
+    search = page.get_by_role("combobox", name="상위 호스트 검색")
+    search.fill("p-1000")
+    search.press("Enter")
+    expect(parent).to_contain_text("P-1000")
+    pick(page, "구분 *", "물리")                                                       # 물리 장비에는 상위 장비가 없다
+    expect(parent).to_be_disabled()
+    expect(parent).to_contain_text("없음")
+    host.click()
+    search = page.get_by_role("combobox", name="수집 호스트 지정 검색")
+    search.fill("no-matching-inventory-host")
+    search.press("Enter")                                                             # 고를 것이 없어도 양식을 보내지 않는다
+    expect(page.get_by_text("검색 결과가 없습니다.", exact=True)).to_be_visible()
+    expect(page.get_by_text("자산번호를 입력하세요.")).to_have_count(0)
+    search.press("Escape")
+    expect(host).to_be_focused()
+    assert_usable(page)
+    assert page.problems == []
+
+
 def test_register_from_host_requires_an_explicit_kind_validates_inline_and_returns_to_the_host(site, make_page):
     page = make_page()
     host = site.unknown_kind_host
@@ -1101,7 +1139,9 @@ def test_register_from_host_requires_an_explicit_kind_validates_inline_and_retur
     expect(page.get_by_label("자산번호 *")).to_have_attribute("required", "")          # 필수 입력(보조기기에도 알린다)
     expect(page.get_by_label("자산번호 *")).to_have_attribute("aria-required", "true")
     assert hash_query(page)["return"] == [f"#/hosts/{host}"]                          # 돌아갈 곳이 주소에 실린다
-    expect(page.get_by_label("구분 *")).to_have_value("")                             # 구분을 모르면 '물리'를 미리 고르지 않는다
+    kind = page.get_by_role("combobox", name="구분 *", exact=True)
+    expect(kind).to_contain_text("선택하세요")                                        # 구분을 모르면 '물리'를 미리 고르지 않는다
+    expect(kind).to_have_attribute("aria-required", "true")
     expect(page.get_by_text("수집된 구분을 알 수 없어")).to_be_visible()
     expect(page.get_by_label("호스트명")).not_to_have_value("")                       # 나머지는 수집값으로 채운다
     # 비어 있는 채로 저장 → 요청 없이 그 자리에서 오류
@@ -1114,7 +1154,11 @@ def test_register_from_host_requires_an_explicit_kind_validates_inline_and_retur
     # 채우면 오류가 사라지고, 더블 클릭해도 한 번만 만든다
     page.get_by_label("자산번호 *").fill("UX-TEST-0001")
     expect(page.get_by_text("자산번호를 입력하세요.")).to_be_hidden()
-    page.get_by_label("구분 *").select_option("physical")
+    page.get_by_role("button", name="저장", exact=True).click()
+    expect(kind).to_be_focused()                                                      # 남은 오류로 초점이 간다
+    expect(kind).to_have_attribute("aria-invalid", "true")
+    pick(page, "구분 *", "물리")
+    expect(kind).not_to_have_attribute("aria-invalid", "true")
     try:
         page.get_by_role("button", name="저장", exact=True).dblclick()
         expect(page).to_have_url(re.compile(re.escape(f"#/hosts/{host}") + "$"))       # 저장 뒤 온 곳(호스트 상세)으로
@@ -1142,7 +1186,7 @@ def test_asset_owner_fields_flow_through_host_list_detail_search_and_delete(site
     expect(page.get_by_label("담당자(정)")).to_have_attribute("maxlength", "128")
     expect(page.get_by_label("담당자(부)")).to_have_attribute("maxlength", "128")
     page.get_by_label("자산번호 *").fill(asset_no)
-    page.get_by_label("구분 *").select_option("physical")
+    pick(page, "구분 *", "물리")
     page.get_by_label("담당자(정)").fill(primary)
     page.get_by_label("담당자(부)").fill(secondary)
     try:
@@ -1432,7 +1476,7 @@ def test_events_filter_by_hostname_not_by_raw_host_id(site, make_page):
     picker.press("Tab")
     expect(page.get_by_role("alert").filter(has_text="목록에 없는 호스트")).to_be_visible()
     # 호스트 상세 → 전체 이력
-    open_route(page, site.base, f"#/hosts/{host_id}")
+    open_route(page, site.base, f"#/hosts/{host_id}?section=events")
     page.get_by_role("link", name="이 호스트의 전체 이력 →").click()
     expect(page).to_have_url(re.compile(f"#/events\\?host={host_id}"))
     expect(page.get_by_label("호스트 (이름으로 선택)")).to_have_value("db10.corp.example")
@@ -1532,7 +1576,7 @@ def test_malicious_agent_strings_stay_text_on_every_screen_that_shows_them(site,
 def test_ai_actions_report_failures_in_an_alert_and_do_not_stay_disabled(site, make_page):
     """AI 가 설정되지 않은 서버(테스트 서버)에서 관리자가 누르면: 이유를 알리고 버튼은 다시 눌릴 수 있어야 한다."""
     page = make_page(token=ADM)
-    open_route(page, site.base, "#/settings")
+    open_route(page, site.base, "#/settings/ai")
     page.get_by_role("button", name="연결 테스트").click()
     expect(page.get_by_role("alert").filter(has_text="연결 실패")).to_be_visible()
     expect(page.get_by_role("button", name="연결 테스트")).to_be_enabled()
@@ -1546,7 +1590,7 @@ def test_ai_actions_report_failures_in_an_alert_and_do_not_stay_disabled(site, m
 
 def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_header_site, make_page):
     page = make_page(token=ADM, width=1440, height=1100)
-    open_route(page, ai_header_site.base, "#/settings")
+    open_route(page, ai_header_site.base, "#/settings/ai")
     ai_panel = page.locator("#app .panel").filter(has=page.locator(".ai-extra-headers"))
     section = ai_panel.locator(".ai-extra-headers")
     expect(ai_panel).to_have_count(1)
@@ -1579,7 +1623,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
     browser_storage = page.evaluate("() => JSON.stringify({local: localStorage, session: sessionStorage})")
     assert "saved-header-secret" not in browser_storage
 
-    open_route(page, ai_header_site.base, "#/settings")
+    open_route(page, ai_header_site.base, "#/settings/ai")
     ai_panel = page.locator("#app .panel").filter(has=page.locator(".ai-extra-headers"))
     section = ai_panel.locator(".ai-extra-headers")
     row = section.locator(".ai-header-row").nth(0)
@@ -1674,7 +1718,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
     storage = page.evaluate("() => JSON.stringify({local: localStorage, session: sessionStorage})")
     assert "navigation-only-secret" not in storage
     open_route(page, ai_header_site.base, "#/overview")
-    open_route(page, ai_header_site.base, "#/settings")
+    open_route(page, ai_header_site.base, "#/settings/ai")
     new_section = page.locator(".ai-extra-headers")
     expect(new_section.locator(".ai-header-row")).to_have_count(1)
     assert page.problems == [], page.problems
@@ -1684,14 +1728,15 @@ def test_ai_custom_headers_read_role_and_mobile_layout(ai_header_site, make_page
     read_page = make_page(token=RD, width=390, height=844)
     requested = []
     read_page.on("request", lambda request: requested.append(urlparse(request.url).path) if "/v1/settings/ai" in request.url else None)
-    open_route(read_page, ai_header_site.base, "#/settings")
-    expect(read_page.get_by_text(f"AI 연결 설정을 보려면 {ADMIN_ONLY}.")).to_be_visible()
+    open_route(read_page, ai_header_site.base, "#/settings/ai")
+    expect(read_page).to_have_url(re.compile(r"#/settings$"))
+    expect(read_page.get_by_role("link", name="AI 연결", exact=True)).to_have_count(0)
     assert "/v1/settings/ai" not in requested
     assert read_page.locator(".ai-extra-headers, .ai-header-row").count() == 0
     assert read_page.problems == [], read_page.problems
 
     admin_page = make_page(token=ADM, width=390, height=844)
-    open_route(admin_page, ai_header_site.base, "#/settings")
+    open_route(admin_page, ai_header_site.base, "#/settings/ai")
     section = admin_page.locator(".ai-extra-headers")
     section.get_by_role("button", name="+ 헤더 추가").click()
     row = section.locator(".ai-header-row").first
@@ -1711,7 +1756,7 @@ def test_ai_custom_headers_desktop_screenshot(ai_header_site, make_page, tmp_pat
                           {"name": "X-Request-Source", "value": "inventory-console"}],
     })
     page = make_page(token=ADM, width=1500, height=1200)
-    open_route(page, ai_header_site.base, "#/settings")
+    open_route(page, ai_header_site.base, "#/settings/ai")
     expect(page.locator(".ai-header-row")).to_have_count(2)
     expect(page.get_by_label("헤더 값").first).to_have_value("")
     screenshot_dir = Path(os.environ.get("SWINV_UI_SCREENSHOT_DIR", tmp_path))
@@ -1733,7 +1778,7 @@ def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(s
     expect(page.get_by_role("heading", name="개요", level=1)).to_be_visible()
     # 세션 중 토큰이 거부되면(회수·만료) 로그인 화면으로 돌아가 이유를 알린다
     page.route("**/v1/hosts*", lambda r: r.fulfill(status=401, json={"detail": "invalid token"}))
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="호스트", exact=True).click()
+    press_menu(page, "호스트·자산")
     expect(page.get_by_label("ID", exact=True)).to_be_visible()
     expect(page.locator(".login > .error")).to_contain_text("토큰이 올바르지 않거나 만료되었습니다")
     assert page.evaluate("() => sessionStorage.getItem('swinv.token')") is None         # 거부된 토큰은 지운다
@@ -1796,18 +1841,12 @@ def test_inventory_groups_belong_to_servers_start_closed_and_filter_by_id(site, 
     assert page.problems == []
 
 
-def test_host_inventory_sections_start_closed_and_keep_their_server_context(site, make_page):
+def test_the_software_of_a_server_links_to_its_own_vulnerabilities(site, make_page):
     page = make_page()
     host = next(row for row in call(site.base, '/v1/containers') if row['cluster_id'] is not None)
-    open_route(page, site.base, f"#/hosts/{host['host_id']}", expand_inventory=False)
-    sections = page.locator('details.inventory-section')
-    expect(sections).to_have_count(4)
-    assert page.locator('details.inventory-section[open]').count() == 0
-    for section in sections.all():
-        section.locator('summary').click()
-        expect(section.locator('.scroll').first).to_be_visible()
-    links = page.locator('details.inventory-section[data-kind="software"] a')
-    assert links.count() > 0
+    open_route(page, site.base, f"#/hosts/{host['host_id']}?section=software", expand_inventory=False)
+    links = page.locator('#host-software tbody a')
+    expect(links.first).to_be_visible()             # 이 탭의 목록은 펼친 채로 열린다
     assert all(f"host={host['host_id']}" in href for href in links.evaluate_all('(els) => els.map(e => e.getAttribute("href"))'))
 
 
@@ -1910,8 +1949,7 @@ def test_console_navigation_groups_and_mobile_menu(site,make_page):
     open_route(desktop,site.base,'#/overview',expand_inventory=False)
     nav=desktop.locator('#nav')
     assert nav.evaluate('el => el.scrollWidth <= el.clientWidth')
-    for name in ('사용자 관리','API 토큰','설정'):
-        expect(nav.get_by_role('link',name=name,exact=True)).to_be_visible()
+    assert nav.evaluate('el => el.scrollHeight <= el.clientHeight')
     phone=make_page(width=390)
     open_route(phone,site.base,'#/overview',expand_inventory=False)
     menu=phone.get_by_role('button',name='메뉴',exact=True)
@@ -1919,7 +1957,7 @@ def test_console_navigation_groups_and_mobile_menu(site,make_page):
     expect(phone.locator('#nav')).to_be_hidden()
     menu.click()
     expect(menu).to_have_attribute('aria-expanded','true')
-    phone.locator('#nav').get_by_role('link',name='API 토큰',exact=True).click()
+    press_menu(phone, '설정', 'API 토큰')
     expect(phone.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
     expect(phone.locator('#nav')).to_be_hidden()
     menu.click();phone.keyboard.press('Escape')
@@ -1988,7 +2026,7 @@ def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):
     page.locator("details.token-login > summary").click()
     page.get_by_label("토큰").fill(ADM)
     page.get_by_role("button", name="토큰으로 접속").click()
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="사용자 관리", exact=True).click()
+    press_menu(page, "설정", "사용자 관리")
     create.click()
     expect(page.get_by_role("dialog").get_by_label("새 사용자 ID", exact=True)).to_have_value("")
 

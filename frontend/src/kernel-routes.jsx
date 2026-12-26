@@ -52,7 +52,7 @@ export async function viewKernels(_, q) {
     return version && !name.toLocaleLowerCase().includes(version.toLocaleLowerCase()) ? `${name} · ${version}` : name;
   };
   const columns = [
-    hostColumn, ...assetCols,
+    hostColumn("kernel"), ...assetCols,
     { title: "OS 계열", sort: (r) => r.platform, render: platformCell },
     { title: "배포판 / 제품·버전", cls: "kernel-distribution long-name", sort: (r) => `${r.os_name || ""} ${r.os_version || ""}`, render: distributionCell },
     { title: "실행 중 커널", mono: true, sort: (r) => r.running, render: (r) => r.running },

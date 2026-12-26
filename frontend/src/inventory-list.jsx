@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ExportButton } from "./collection-grid";
 import { number } from "./labels";
 import { inventorySort } from "./screen-state";
 import { GridSearch, SortableGrid } from "./ui-table";
@@ -13,7 +14,6 @@ export function InventoryList({
   const [result, setResult] = useState({ rows: initialRows, term: initialQuery.trim(), attempt }); // 답과 그 답을 물은 검색어
   const queryRef = useRef(query);
   queryRef.current = query;
-  const [exporting, setExporting] = useState(false);
   const term = query.trim();
   const asking = result.term !== term || result.attempt !== attempt;
 
@@ -38,17 +38,11 @@ export function InventoryList({
   const status = asking ? !rows.length && <p className="muted" role="status">불러오는 중…</p>
     : error && <div className="error" role="alert">불러오지 못했습니다: {error}{" "}
       <button type="button" onClick={() => setAttempt((count) => count + 1)}>다시 시도</button></div>;
-  async function exportCsv() {
-    setExporting(true);
-    try { await download(queryRef.current); }
-    catch (error) { alert(`내보내기 실패: ${error.message}`); }
-    finally { setExporting(false); }
-  }
   const frame = { icon, waiting: asking, title: sectionTitle || <>{title}{!status && <> <span className="list-count">({number(rows.length)})</span></>}</>,
     as: sectionTitle ? "h2" : "h1", count: sectionTitle && !status ? rows.length : null,
-    actions: <><button type="button" disabled={exporting} onClick={exportCsv}>CSV 내보내기</button>{actions}</> };
+    actions: <><ExportButton run={() => download(queryRef.current)} />{actions}</> };
   const toolbar = <><GridSearch label={searchLabel} placeholder={placeholder} value={query} onChange={search} />
-    {controls}</>;
+    {controls}{asking && rows.length > 0 && <span role="status" className="muted">검색 중…</span>}</>;
   return <div className="list-workspace">
     {before}
     {sectionTitle && <div className="page-heading"><h1><Icon name={icon} />{title}</h1></div>}

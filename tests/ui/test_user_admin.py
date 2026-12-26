@@ -1,4 +1,4 @@
-"""사용자 관리: 임시 비밀번호 전달, 권한 변경과 요청 호스트 범위, 잠긴 계정, 로그인 끝내기와 다중 인증 초기화."""
+"""사용자 관리: 임시 비밀번호 전달, 권한 변경과 서버 할당, 잠긴 계정, 로그인 끝내기와 다중 인증 초기화."""
 from __future__ import annotations
 
 import re
@@ -189,7 +189,7 @@ def test_a_draft_does_not_undo_what_another_admin_changed_meanwhile(server, make
     expect(dialog(page).get_by_label("사용자 권한")).to_have_value("request")
     expect(dialog(page).get_by_label("계정 활성")).not_to_be_checked()
     dialog(page).get_by_role("button", name="변경 적용").click()
-    expect(dialog(page)).to_contain_text("아직 지정한 호스트가 없습니다.")
+    expect(dialog(page)).to_contain_text("아직 할당된 서버가 없습니다.")
     user = user_of(server.base, "shut-out")
     assert (user["role"], user["active"]) == ("request", False)
 
@@ -404,7 +404,7 @@ def test_my_own_locked_account_does_not_offer_a_reset_that_is_not_there(server, 
     expect(dialog(page)).not_to_contain_text("초기화")
 
 
-# --- 권한과 요청 호스트 범위 ---
+# --- 권한과 서버 할당 ---
 
 def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     admin = sign_in(site.base, "scope-admin", "admin")
@@ -412,13 +412,13 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     page = make_page(token=admin, width=390)
     open_route(page, site.base, "#/users?q=future-requester")
     edit(page, "future-requester")
-    expect(dialog(page)).not_to_contain_text("호스트 범위도 비워집니다.")
+    expect(dialog(page)).not_to_contain_text("할당한 서버도 비워집니다.")
     dialog(page).get_by_label("사용자 권한").select_option("request")
     dialog(page).get_by_role("button", name="변경 적용").click()
-    expect(dialog(page)).to_contain_text("요청자는 지정한 호스트만 볼 수 있습니다.")
+    expect(dialog(page)).to_contain_text("담당자는 할당된 서버만 볼 수 있습니다.")
     assert_usable(page)
-    dialog(page).get_by_role("button", name="요청 호스트 범위 지정").click()
-    expect(dialog(page).get_by_role("heading", name="future-requester · 요청 호스트 범위")).to_be_visible()
+    dialog(page).get_by_role("button", name="서버 할당").click()
+    expect(dialog(page).get_by_role("heading", name="future-requester · 서버 할당")).to_be_visible()
     host = call(site.base, "/v1/hosts")[0]
     first, second = (dialog(page).locator(".scope-row").nth(position).bounding_box() for position in (0, 1))
     assert round(second["y"] - first["y"] - first["height"]) == 1          # 구분선 한 줄
@@ -428,15 +428,15 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
     dialog(page).get_by_label("호스트 범위 검색").fill(host["host_id"])
     dialog(page).get_by_role("checkbox").check()
     dialog(page).get_by_role("button", name="범위 저장").click()
-    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
-    expect(row_of(page, "future-requester")).to_contain_text("요청자")
+    expect(page.locator(".feedback")).to_contain_text("서버 할당을 저장했습니다.")
+    expect(row_of(page, "future-requester")).to_contain_text("담당자")
     assert not works(site.base, reader)
     theirs = attempt(site.base, "future-requester", PASSWORD)["access_token"]
     assert [row["host_id"] for row in call(site.base, "/v1/hosts", theirs)] == [host["host_id"]]
 
     edit(page, "future-requester")
     dialog(page).get_by_label("사용자 권한").select_option("read")
-    expect(dialog(page)).to_contain_text("지정한 호스트 범위도 비워집니다.")
+    expect(dialog(page)).to_contain_text("할당한 서버도 비워집니다.")
     dialog(page).get_by_role("button", name="변경 적용").click()
     expect(dialog(page)).to_have_count(0)
     expect(row_of(page, "future-requester")).to_contain_text("조회")
@@ -444,9 +444,9 @@ def test_a_reader_becomes_a_requester_and_gets_a_host_scope(site, make_page):
 
 
 def open_scope(page, base: str, username: str):
-    """요청 호스트 범위 창을 열고 저장 단추를 돌려준다."""
+    """서버 할당 창을 열고 저장 단추를 돌려준다."""
     open_route(page, base, f"#/users?q={username}")
-    row_of(page, username).get_by_role("button", name="요청 호스트 범위").click()
+    row_of(page, username).get_by_role("button", name="서버 할당").click()
     return dialog(page).get_by_role("button", name="범위 저장")
 
 
@@ -481,7 +481,7 @@ def test_a_scope_window_left_open_does_not_undo_another_admins_change(site, make
     save.click()
     expect(scope_choice(page, removed)).to_be_checked()
     save.click()
-    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    expect(page.locator(".feedback")).to_contain_text("서버 할당을 저장했습니다.")
     assert call(site.base, path, other)["host_ids"] == sorted([removed, kept, wanted])
 
 
@@ -504,7 +504,7 @@ def test_a_scope_window_follows_hosts_that_came_and_went(server, make_page):
     for host_id in (picked_but_gone, picked):
         scope_choice(page, host_id).check()
     for host_id in (gone, picked_but_gone):
-        call(server.base, f"/v1/hosts/{host_id}", method="DELETE")
+        call(server.base, f"/v1/hosts/{host_id}?close_requests=true", method="DELETE")
     save.click()
     expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
     expect(dialog(page).get_by_role("checkbox")).to_have_count(2)
@@ -514,7 +514,7 @@ def test_a_scope_window_follows_hosts_that_came_and_went(server, make_page):
     save.click()
     expect(scope_choice(page, newer)).to_be_checked()
     save.click()
-    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    expect(page.locator(".feedback")).to_contain_text("서버 할당을 저장했습니다.")
     assert call(server.base, path, admin)["host_ids"] == sorted([kept, picked, newer])
 
 
@@ -530,7 +530,7 @@ def test_a_scope_whose_answer_was_lost_is_not_called_someone_elses_change(site, 
     save.click()
     expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
     save.click()
-    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    expect(page.locator(".feedback")).to_contain_text("서버 할당을 저장했습니다.")
     assert call(site.base, path, manager)["host_ids"] == [host_id]
     assert len(call(site.base, path + "/history", manager)) == 1
 
@@ -553,7 +553,7 @@ def test_a_host_taken_out_after_the_answer_was_lost_does_not_come_back(site, mak
     expect(dialog(page).get_by_role("alert")).to_have_text(MERGED)
     assert [scope_choice(page, host_id).is_checked() for host_id in (undone, wanted)] == [False, True]
     save.click()
-    expect(page.locator(".feedback")).to_contain_text("요청 가능 호스트 범위를 저장했습니다.")
+    expect(page.locator(".feedback")).to_contain_text("서버 할당을 저장했습니다.")
     assert call(site.base, path, manager)["host_ids"] == [wanted]
 
 
@@ -611,12 +611,12 @@ def test_a_shared_admin_token_is_told_who_can_set_the_scope(server, make_page):
     dialog(page).get_by_label("새 사용자 ID").fill("scopeless")
     dialog(page).get_by_label("초기 권한").select_option("request")
     dialog(page).get_by_role("button", name="사용자 생성").click()
-    expect(dialog(page)).to_contain_text("개인 관리자 계정으로 로그인하면 범위를 지정할 수 있습니다.")
-    expect(dialog(page).get_by_role("button", name="요청 호스트 범위 지정")).to_have_count(0)
+    expect(dialog(page)).to_contain_text("개인 관리자 계정으로 로그인하면 서버를 할당할 수 있습니다.")
+    expect(dialog(page).get_by_role("button", name="서버 할당")).to_have_count(0)
     assert handed_over(page)
     dialog(page).get_by_role("button", name="닫기").click()
-    expect(row_of(page, "scopeless")).to_contain_text("요청자")
-    expect(row_of(page, "scopeless").get_by_role("button", name="요청 호스트 범위")).to_have_count(0)
+    expect(row_of(page, "scopeless")).to_contain_text("담당자")
+    expect(row_of(page, "scopeless").get_by_role("button", name="서버 할당")).to_have_count(0)
 
 
 def test_a_scope_lists_the_chosen_hosts_first_and_stops_at_what_the_server_takes(server, make_page):
@@ -662,7 +662,7 @@ def test_a_window_that_opens_late_does_not_cover_the_next_screen(server, make_pa
     page.route("**/v1/software-request-scopes/*", held.append)
     open_route(page, server.base, "#/users?q=slow-scope")
     with page.expect_request("**/v1/software-request-scopes/*/history"):
-        row_of(page, "slow-scope").get_by_role("button", name="요청 호스트 범위").click()
+        row_of(page, "slow-scope").get_by_role("button", name="서버 할당").click()
     page.evaluate("() => { location.hash = '#/kernels'; }")
     expect(heading(page, "커널 버전")).to_be_visible()
     with page.expect_response("**/v1/software-request-scopes/*"):
@@ -692,15 +692,15 @@ def test_a_late_answer_opens_nothing_over_the_window_in_use(server, make_page):
 
     for username in ("scoped-one", "scoped-two"):
         with page.expect_request("**/v1/software-request-scopes/*/history"):
-            row_of(page, username).get_by_role("button", name="요청 호스트 범위").click()
+            row_of(page, username).get_by_role("button", name="서버 할당").click()
     answer()
     answer()
-    expect(dialog(page).get_by_role("heading").first).to_have_text("scoped-one · 요청 호스트 범위")
+    expect(dialog(page).get_by_role("heading").first).to_have_text("scoped-one · 서버 할당")
     expect(dialog(page).get_by_role("checkbox")).to_be_checked()
     page.keyboard.press("Escape")
 
     with page.expect_request("**/v1/software-request-scopes/*/history"):
-        row_of(page, "scoped-two").get_by_role("button", name="요청 호스트 범위").click()
+        row_of(page, "scoped-two").get_by_role("button", name="서버 할당").click()
     page.get_by_role("button", name="사용자 추가").click()
     dialog(page).get_by_label("새 사용자 ID").fill("typing")
     answer()
@@ -715,7 +715,7 @@ def test_a_scope_that_cannot_be_read_is_explained_in_the_window(server, make_pag
     dialog(page).get_by_label("초기 권한").select_option("request")
     dialog(page).get_by_role("button", name="사용자 생성").click()
     password = handed_over(page)
-    onward = dialog(page).get_by_role("button", name="요청 호스트 범위 지정")
+    onward = dialog(page).get_by_role("button", name="서버 할당")
     page.route("**/v1/software-request-scopes/*", lambda route: route.abort())
     onward.click()
     expect(dialog(page).get_by_role("alert")).to_have_text(NET_DOWN)
@@ -826,7 +826,7 @@ def test_an_api_token_sees_why_account_changes_are_off(server, make_page):
     assert page.problems == []
 
 
-@pytest.mark.parametrize("role, words", [("read", "관리자 권한으로 로그인해야 합니다"), ("request", "요청자 계정으로 볼 수 없는 화면입니다.")])
+@pytest.mark.parametrize("role, words", [("read", "관리자 권한으로 로그인해야 합니다"), ("request", "내 현황")])
 def test_others_are_told_that_it_is_for_admins(server, make_page, role, words):
     page = make_page(token=sign_in(server.base, f"curious-{role}", role))
     page.goto(server.base + "/#/users")

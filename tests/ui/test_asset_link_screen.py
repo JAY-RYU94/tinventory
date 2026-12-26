@@ -6,7 +6,7 @@ import re
 import pytest
 
 from tests.server.conftest import hw, iface
-from tests.ui.browser import expect, open_route, spilled_cells
+from tests.ui.browser import expect, open_route, pick, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import running_fleet
 from tests.ui.site import RD
@@ -62,6 +62,10 @@ def row_of(page, number: str):
     return page.locator("tbody tr", has=page.get_by_role("link", name=number, exact=True))
 
 
+def host_choice(page):
+    return page.get_by_role("combobox", name="수집 호스트 지정", exact=True)
+
+
 def field(page, title: str):
     """상세·편집의 이름표 옆 값"""
     return page.locator("dl.kv dt", has_text=re.compile(f"^{re.escape(title)}$")).locator("xpath=following-sibling::dd[1]").first
@@ -86,7 +90,7 @@ def test_a_server_that_only_shares_the_ip_is_named_but_not_linked(fleet, make_pa
     expect(shown).to_contain_text("연결된 수집 호스트가 없습니다")
     expect(shown).to_contain_text("IP 만 같은 서버: new01")
     expect(shown).to_contain_text("시리얼이나 호스트명이 다르거나 여러 곳에서 함께 쓰는 IP 라서 자동으로 연결하지 않았습니다")
-    expect(shown.get_by_role("link", name="new01")).to_have_attribute("href", "#/hosts/h-new")
+    expect(shown.get_by_role("link", name="new01")).to_have_attribute("href", re.compile(r"^#/hosts/h-new\?return="))
     assert linked(fleet, "P-old") == {"status": "uncollected", "host_id": None, "match_by": None}
 
 
@@ -101,7 +105,7 @@ def test_the_named_server_can_be_chosen_in_the_editor(fleet, make_page):
     page = make_page()
     open_route(page, fleet.base, edit(fleet, "P-nat"))
     expect(field(page, "수집 호스트")).to_contain_text("IP 만 같은 서버: ")
-    page.get_by_label("수집 호스트 지정").select_option("h-shared-1")
+    pick(page, "수집 호스트 지정", "vm01 (10.0.2.15)")
     page.get_by_role("button", name="저장", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="자산 정보를 저장했습니다.")).to_be_visible()
     assert linked(fleet, "P-nat") == {"status": "linked", "host_id": "h-shared-1", "match_by": "explicit"}
@@ -121,9 +125,7 @@ def test_an_asset_whose_server_was_deleted_can_be_changed_and_stays_assigned(fle
     expect(field(page, "수집 호스트")).to_contain_text("지정한 서버 gone01 이(가) 삭제됐습니다. 다시 수집되면 그대로 이어집니다")
 
     open_route(page, fleet.base, edit(fleet, "P-gone"))
-    chosen = page.get_by_label("수집 호스트 지정")
-    expect(chosen).to_have_value("gone")
-    expect(chosen.locator("option:checked")).to_have_text("gone01 (삭제된 서버)")
+    expect(host_choice(page)).to_contain_text("gone01 (삭제된 서버)")
     page.get_by_label("담당자(정)").fill("이서연")
     page.get_by_role("button", name="저장", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="자산 정보를 저장했습니다.")).to_be_visible()
@@ -139,11 +141,11 @@ def test_an_asset_whose_server_was_deleted_can_be_changed_and_stays_assigned(fle
 def test_the_deleted_server_can_be_replaced_or_chosen_again(fleet, make_page):
     page = make_page()
     open_route(page, fleet.base, edit(fleet, "P-gone-too"))
-    chosen = page.get_by_label("수집 호스트 지정")
-    chosen.select_option("h-v6")
-    chosen.select_option("gone-too")                                  # 다른 것을 골라 봤다가 되돌릴 수 있다
-    expect(chosen.locator("option:checked")).to_have_text("gone-too01 (삭제된 서버)")
-    chosen.select_option("")
+    host_choice(page).click()
+    page.get_by_role("option", name=re.compile("^six01 ")).click()
+    pick(page, "수집 호스트 지정", "gone-too01 (삭제된 서버)")            # 다른 것을 골라 봤다가 되돌릴 수 있다
+    expect(host_choice(page)).to_contain_text("gone-too01 (삭제된 서버)")
+    pick(page, "수집 호스트 지정", "자동 연결(시리얼·호스트명·IP)")
     page.get_by_role("button", name="저장", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="자산 정보를 저장했습니다.")).to_be_visible()
     assert fleet.call(f"/v1/assets/{fleet.ids['P-gone-too']}")["asset"]["host_id"] is None
@@ -238,7 +240,8 @@ def test_the_conflict_names_the_servers_and_assets_instead_of_their_keys(fleet, 
     page = make_page()
     asset_id = fleet.call("/v1/assets", "POST", {"asset_no": "V-conflict", "kind": "virtual", "note": NOTE})["id"]
     open_route(page, fleet.base, f"#/assets/{asset_id}/edit")
-    page.get_by_label("상위 호스트").select_option(str(fleet.ids["P-old"]))
+    page.get_by_role("combobox", name="상위 호스트", exact=True).click()
+    page.get_by_role("option", name=re.compile("^P-old · ")).click()
     fleet.call(f"/v1/assets/{asset_id}", "PUT", {"asset_no": "V-conflict", "kind": "virtual", "note": "부산 1층\n랙 B1", "host_id": "h-v6"})
     page.get_by_role("button", name="저장", exact=True).click()
     dialog = page.get_by_role("dialog", name="자산이 다른 사용자에 의해 변경됨")
@@ -288,10 +291,38 @@ def test_the_screens_stay_usable_with_hostile_names(fleet, make_page, width, tok
         assert page.locator("#app img").count() == 0
 
 
+def heights(page) -> list[tuple[str, int]]:
+    return [tuple(row) for row in page.evaluate("() => [...document.querySelectorAll('#app tbody tr')].map((row) => [row.innerText, row.offsetHeight])")]
+
+
+TWO_LINES = 62
+
+
 def test_the_list_keeps_two_lines_a_row(fleet, make_page):
     page = make_page()
     open_route(page, fleet.base, "#/assets")
-    rows = page.evaluate("() => [...document.querySelectorAll('tbody tr')].map((row) => [row.innerText, row.offsetHeight])")
-    ordinary = [[text, height] for text, height in rows if HOSTILE not in text and WIDEST["hostname"] not in text]
+    rows = heights(page)
+    ordinary = [(text, height) for text, height in rows if HOSTILE not in text and WIDEST["hostname"] not in text]
     assert len(rows) - len(ordinary) == 2           # 두 줄에 담을 수 없는 이름은 자르지 않고 줄을 바꾼다
-    assert [row for row in ordinary if row[1] > 62] == []
+    assert [row for row in ordinary if row[1] > TWO_LINES] == []
+
+
+def test_ordinary_values_fit_a_laptop(fleet, make_page):
+    """시리얼·도메인·담당자·상위 호스트가 모두 있고 대장과 수집값이 둘 어긋나도, 1360px 에서 표를 옆으로 밀지 않는다."""
+    def server(name, address, **hardware):
+        fleet.report(name, interfaces=[iface(addresses=(f"{address}/24",))], **hardware)
+    server("fit1005.corp.example", "10.20.0.200", hardware=hw("physical", "VMware-56 4d 01 7e 1a 2b 3c 4d-5e 6f"))
+    server("fit1099.corp.example", "10.20.0.10", hardware=hw("virtual"))
+    server("fit2005.corp.example", "10.20.0.120")
+    server("fit3005.corp.example", "10.20.0.130")
+    owners = {"domain": "corp.example", "primary_owner": "engineering", "secondary_owner": "database"}
+    parent = fleet.call("/v1/assets", "POST", {"asset_no": "P-1005", "kind": "physical", "hostname": "fit1005", **owners})["id"]
+    fleet.call("/v1/assets", "POST", {"asset_no": "V-2005", "kind": "virtual", "hostname": "fit2005", "parent_asset_id": parent, **owners})
+    fleet.call("/v1/assets", "POST", {"asset_no": "P-1099", "kind": "physical", "hostname": "fit1099", "ip": "10.99.99.99", **owners})
+    page = make_page()
+    open_route(page, fleet.base, "#/assets?q=corp.example")
+    expect(row_of(page, "P-1099").locator(".flag-badges")).to_have_text("구분, IP 불일치")
+    expect(row_of(page, "V-2005")).to_contain_text("P-1005 fit1005.corp.example")
+    rows = heights(page)
+    assert len(rows) == 4 and [row for row in rows if row[1] > TWO_LINES] == []
+    assert page.locator("#app .scroll").evaluate("(box) => box.scrollWidth - box.clientWidth") == 0

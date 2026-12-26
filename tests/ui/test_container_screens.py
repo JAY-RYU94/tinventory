@@ -31,7 +31,7 @@ def listed_images(page) -> set[str]:
 @pytest.mark.parametrize("image", ["alpine:3.18", "team/migrate:0.9"])
 def test_the_image_of_a_stopped_container_opens_from_its_host(site, make_page, stopped, image):
     page = make_page()
-    open_route(page, site.base, f"#/hosts/{stopped[image]['host_id']}")
+    open_route(page, site.base, f"#/hosts/{stopped[image]['host_id']}?section=containers")
     page.get_by_role("link", name=image, exact=True).click()
     settle(page)
     expect(page.get_by_role("heading", level=1)).to_have_text(image.split(":")[0])
@@ -94,7 +94,7 @@ def test_the_cluster_scope_and_the_stopped_scope_combine(site, make_page, stoppe
 def test_running_images_still_open_without_stopped_containers(site, make_page):
     page = make_page()
     host = next(row["host_id"] for row in call(site.base, "/v1/containers?active=true") if row["image"].startswith("nginx:"))
-    open_route(page, site.base, f"#/hosts/{host}")
+    open_route(page, site.base, f"#/hosts/{host}?section=containers")
     page.get_by_role("link", name=re.compile("^nginx:")).first.click()
     settle(page)
     assert hash_query(page) == {}

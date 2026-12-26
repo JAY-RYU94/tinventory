@@ -93,7 +93,8 @@ def test_a_reader_finds_every_host_that_uses_software_without_an_approval(office
     expect(unapproved(page).nth(1).locator("td")).to_have_text(["CorpDesk", "1.0", "dpkg · amd64", "Example", "업무용 앱", "1"])
     hosts = expand(page, "CorpDesk")
     expect(hosts.locator("td")).to_have_text(["app3.example", "IT-0003", "정홍길동부김부관"])
-    expect(hosts.get_by_role("link", name="app3.example")).to_have_attribute("href", "#/hosts/app3")
+    expect(hosts.get_by_role("link", name="app3.example")).to_have_attribute(
+        "href", "#/hosts/app3?section=software&return=%23%2Fbusiness-apps%2Funapproved%3Fcategory%3Dbusiness_app")
     expect(page.locator("#app").get_by_role("button", name=re.compile("사전 허용|분류 편집"))).to_have_count(0)  # 조회 역할이 할 수 없는 일은 보이지 않는다
     assert page.problems == []
 
@@ -399,18 +400,16 @@ def test_a_shared_administrator_token_is_told_why_it_cannot_preapprove(office, m
     expect(expand(page, "CorpDesk").get_by_role("link", name=re.compile("승인 신청$"))).to_have_count(1)          # 신청은 공용 토큰으로도 할 수 있다
 
 
-def test_a_requester_opens_only_the_two_lists_limited_to_assigned_hosts(office, make_page):
+def test_an_assignee_opens_only_the_ending_approvals_of_assigned_hosts(office, make_page):
     page = make_page(token(office, "kim"))
     open_route(page, office.base, "#/sw-requests")
     page.get_by_role("link", name="곧 끝나는 승인", exact=True).click()
     settle(page)
-    tabs = page.get_by_role("navigation", name="업무용 앱 보기")
-    expect(tabs.get_by_role("link")).to_have_text(["곧 끝나는 승인", "중앙 허용 목록"])
-    expect(tabs.locator("[aria-current=page]")).to_have_text("곧 끝나는 승인")
-    expect(page.get_by_label("현재 위치")).to_have_text("보안·승인/업무용 앱")             # 요청자의 메뉴에는 없는 화면이다
-    expect(page.get_by_role("link", name="← SW 사용 승인")).to_have_attribute("href", "#/sw-requests")
-    page.goto(fresh_url(office.base, UNAPPROVED))
-    expect(page.locator("#app").get_by_role("alert")).to_contain_text("요청자 계정으로 볼 수 없는 화면입니다")
+    expect(page.get_by_label("현재 위치")).to_have_text("SW 사용 신청/곧 끝나는 승인")
+    expect(page.get_by_role("link", name="← SW 사용 신청")).to_have_attribute("href", "#/sw-requests")
+    for closed in (UNAPPROVED, "#/business-apps", "#/business-apps/allowlist"):
+        page.goto(fresh_url(office.base, closed))
+        expect(page).to_have_url(re.compile("#/overview$"))
 
 
 def test_the_soonest_ending_approvals_come_first_and_show_what_to_do(office, make_page):

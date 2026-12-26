@@ -5,7 +5,7 @@ import { emptyPageMessage, Pagination } from "./collection-grid";
 import { IMPACT_STATUS, labelOptions, number, REQUEST_STATUS } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
-import { api, canSubmitSoftware, errMsg, isAdminSession } from "./session";
+import { api, canSubmitSoftware, errMsg, isAdminSession, session } from "./session";
 import { deadlineEl } from "./time";
 import { GridBody, GridFrame, GridSearch, GridSelect, GridToggle, orderedRows, SortSelect } from "./ui-table";
 import { Icon } from "./workspace";
@@ -116,7 +116,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
   const assetNo = hostInfo?.asset?.asset_no || hostInfo?.asset_no;
   const actions = <>
     <a className="button-link" href="#/business-apps/expiring">곧 끝나는 승인</a>
-    <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>
+    {!session.assigned && <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>}
     {canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
   </>;
   return <div className="workflow-page batch-queue-page list-workspace">

@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
 from tests.ui.account_site import heading, keep_recovery_codes, phone, register_app, running_accounts, turn_on_mfa
-from tests.ui.browser import expect, open_route, settle, wait_until
+from tests.ui.browser import expect, open_route, pick, settle, wait_until
 from tests.ui.browser import log_in as fill_and_send
 from tests.ui.checks import assert_usable
 from tests.ui.qr import read_qr
@@ -358,7 +358,7 @@ def test_what_was_being_typed_survives_a_step_that_interrupts_it(relaxed, make_p
     page = make_page(token=sign_in(relaxed.base, "interrupted", "admin"))
     page.goto(relaxed.base + "/#/assets/new")
     page.get_by_label("자산번호 *").fill("P-2024")
-    page.get_by_label("구분 *").select_option("physical")
+    pick(page, "구분 *", "물리")
     page.route("**/v1/assets", lambda route: route.fulfill(status=403, json={
         "detail": "이 서버에서는 다중 인증을 켜야 합니다. 인증 앱을 등록한 뒤 계속하세요.", "code": "mfa_setup_required"}))
     page.get_by_role("button", name="저장", exact=True).click()

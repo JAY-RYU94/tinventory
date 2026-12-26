@@ -37,7 +37,7 @@ export function ScopeChips({ scope, hostLabel, impact, clear }) {
       onRemove={() => clear(Object.fromEntries(keys.map((key) => [key, null])))} />);
 }
 
-const severityCell = (row) => <>
+export const severityCell = (row) => <>
   {row.malicious && <span className="is-urgent nobreak">악성 패키지</span>}
   {(!row.malicious || row.cvss_score || row.cvss_severity) && <> {severityBadge(row)}</>}
 </>;
@@ -94,10 +94,10 @@ const hostCountColumn = { title: "호스트 수", align: "right", sort: (row) =>
 
 function VulnerabilityHosts({ name, rows }) {
   const columns = [
-    hostColumn,
+    hostColumn("cves"),
     { title: "자산번호", icon: "assets", sort: (row) => row.asset_no, render: installationAsset },
     { title: "담당자(정/부)", icon: "accounts", sort: (row) => `${row.primary_owner || ""} ${row.secondary_owner || ""}`, render: assetOwnerCell },
-    { title: "마지막 수집", sort: (row) => row.last_seen, render: (row) => timeEl(row.last_seen) },
+    { title: "마지막 수집", sort: (row) => row.last_snapshot_at, render: (row) => timeEl(row.last_snapshot_at) },
   ];
   return <SortableGrid frame={{ title: `${name} 설치 호스트`, icon: "hosts", countUnit: "대" }} columns={columns} rows={rows}
     options={{ fixed: true, tableClass: "vulnerability-host-grid", rowKey: (row) => row.host_id }} />;

@@ -1,13 +1,15 @@
 import { ApiError, createApiClient, send } from "./api-client";
+import { locate, menuFor } from "./menu";
 import { reloadScreen } from "./navigation";
 
 const TOKEN_KEY = "swinv.token";
 // pending 은 로그인했지만 먼저 끝내야 하는 일의 이름이다. 끝낼 때까지 서버는 그 일의 요청만 받는다.
 const PENDING = ["password_change_required", "mfa_setup_required"];
 // leaving 은 로그아웃을 누르고 답을 기다리는 동안 참이다.
-const signedOut = { token: "", role: "", authKind: "", userId: null, username: "", pending: null, leaving: false };
+const signedOut = { token: "", role: "", authKind: "", userId: null, username: "", assigned: false, pending: null, leaving: false };
 
 // role(admin·request·read)·authKind·userId·username 은 서버에 물어 채우기 전까지 비어 있다.
+// assigned 는 할당된 서버만 볼 수 있는 로그인이다(담당자 본인, 담당자에게 발급한 조회 토큰).
 export const session = { ...signedOut, token: sessionStorage.getItem(TOKEN_KEY) || "" };
 
 // 권한 부족(403)과 '관리자 전용 컨트롤을 끈 이유'는 이 문구 하나로 통일한다. code 가 붙은 403 은 권한이 아닌 다른 이유라 서버의 문구를 보인다.
@@ -21,9 +23,9 @@ export const isAdminSession = () => isAdmin() && session.authKind === "session";
 // 발급한 API 토큰으로는 계정을 바꾸거나 새 권한을 만들지 못한다. 꺼진 컨트롤에 이 이유를 적는다.
 export const loginOnlyReason = () => session.authKind === "api" ? "API 토큰으로는 할 수 없습니다. ID·비밀번호로 로그인하세요." : undefined;
 export const canSubmitSoftware = () => isAdmin() || (session.role === "request" && session.authKind === "session");
-// 요청자에게는 서버가 지정된 호스트로 거르는 화면만 연다. 화면을 여는 곳과 링크를 그리는 곳이 함께 묻는다.
-const REQUESTER_SCREENS = new Set(["hosts", "events", "cves", "sw-requests", "accounts", "business-apps/allowlist", "business-apps/expiring"]);
-export const canOpenScreen = (path) => session.role !== "request" || REQUESTER_SCREENS.has(path) || REQUESTER_SCREENS.has(path.split("/")[0]);
+// 담당자에게는 메뉴에 있는 화면만 연다. 서버가 할당된 서버로 거르는 화면이다. 화면을 여는 곳과 링크를 그리는 곳이 함께 묻는다.
+export const canOpenScreen = (path) => !session.assigned || path.split("/")[0] === "accounts"
+  || Boolean(locate(menuFor({ ...session, submits: canSubmitSoftware() }), path).section);
 
 let showLogin = () => {};
 export const onSessionEnd = (handler) => { showLogin = handler; };
@@ -58,7 +60,7 @@ const renewed = async (token) => token === renewal.token && !session.leaving && 
 
 export const { api, download } = createApiClient({ getToken: () => session.token, renewed, onRefused });
 
-const identityOf = (me) => ({ authKind: me.kind, userId: me.user_id, username: me.username, pending: me.pending });
+const identityOf = (me) => ({ authKind: me.kind, userId: me.user_id, username: me.username, assigned: me.assigned_only, pending: me.pending });
 
 // 지금 토큰의 주인과 먼저 끝낼 일을 읽는다. 쓸 수 없는 토큰이면 로그인 화면으로 보내고 false 를 돌려준다.
 export async function loadIdentity() {

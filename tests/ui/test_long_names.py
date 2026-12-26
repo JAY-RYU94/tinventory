@@ -11,6 +11,7 @@ from tests.server.conftest import ctr, dpkg, hw, iface, k8s, port
 from tests.ui.browser import expect, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import running_fleet
+from tests.ui.site import HOST_SECTIONS
 
 CLUSTER = "b2" * 32
 NAME = "w" * 255        # 띄어쓰기도 붙임표도 없어 줄을 바꿀 자리가 없다
@@ -40,7 +41,7 @@ PUSHING_JS = """() => [...document.querySelectorAll('#app .table-wrap > .scroll'
 
 
 @pytest.mark.parametrize("route", [
-    "#/overview", "#/hosts", "#/hosts/wide", "#/kernels", "#/events", "#/network", "#/network/ports", "#/containers", f"#/containers/clusters/{CLUSTER}",
+    "#/overview", "#/hosts", *(f"#/hosts/wide?section={section}" for section in ("", *HOST_SECTIONS)), "#/kernels", "#/events", "#/network", "#/network/ports", "#/containers", f"#/containers/clusters/{CLUSTER}",
     "#/containers/images", "#/containers/list", "#/assets", "#/assets/{asset}/edit", "#/software/openssl"])
 def test_one_server_with_long_names_does_not_push_the_other_columns_away(fleet, make_page, route):
     page = make_page()

@@ -114,7 +114,7 @@ def healthy(tmp_path):
     """서버 한 대가 잘 보고하고, 취약점 자료를 다 받았고, 손볼 것이 없다."""
     site = past_office(tmp_path, days_ago=0)
     for host_id in ("app1", "app2"):
-        assert site.client.delete(f"/v1/hosts/{host_id}", headers=bearer(ADMIN)).status_code == 200
+        assert site.client.delete(f"/v1/hosts/{host_id}", headers=bearer(ADMIN), params={"close_requests": True}).status_code == 200
     assert report(site, "web-1") == 200
     assert site.post("admin", "/v1/assets", {"asset_no": "IT-0001", "kind": "virtual", "host_id": "web-1"}).status_code == 201
     site.repo.replace_assessments("osv", [Assessment([("Ubuntu:22.04", "dpkg", "bash", "5.1")], {}, "no_observed_match")], normalize_ts(site.clock.now))
@@ -150,29 +150,44 @@ def test_everything_to_fix_is_listed_most_urgent_first(trouble, make_page):
     page = make_page(ADMIN)
     open_route(page, trouble.base, "#/overview")
     assert listed(page) == [
+        ("IP 충돌", "1개", "#/network?conflicts=1"),
         ("수집 끊김", "1대", "#/hosts?status=stale"),
         ("수집 거절", "4건", REFUSED),
         ("식별자 중복 의심", "1대", "#/hosts?has=identity_conflict"),
         ("보존 기간 정리", "실패", None),
-        ("취약점 자료 동기화", "실패", "#/settings"),
+        ("취약점 자료 동기화", "실패", "#/settings/feeds"),
         ("키가 바뀌어 무효가 된 토큰", "1개", "#/tokens?alert=key_changed"),
         ("악성 패키지", "1건", "#/cves"),
-        ("IP 충돌", "1개", "#/network?conflicts=1"),
         ("수집 오류", "1대", "#/hosts?status=error"),
-        ("시계 어긋남", "1대", "#/hosts?has=clock_skew_seconds"),
-        ("곧 만료되는 토큰", "1개", "#/tokens?alert=expiring"),
-        ("만료된 토큰", "1개", "#/tokens?alert=expired"),
         ("주의 포트", "1대", "#/network/ports?notable=1"),
         ("커널 하한선 미달", "1대", "#/kernels?compliant=false"),
         ("재부팅 필요", "1대", "#/kernels?reboot=1"),
+        ("시계 어긋남", "1대", "#/hosts?has=clock_skew_seconds"),
+        ("곧 만료되는 토큰", "1개", "#/tokens?alert=expiring"),
+        ("만료된 토큰", "1개", "#/tokens?alert=expired"),
         ("승인 없는 소프트웨어", "2개", "#/business-apps/unapproved?category=business_app"),
         ("곧 끝나는 승인", "1건", "#/business-apps/expiring"),
+        ("자산 미등록", "5대", "#/assets?status=unregistered"),
+        ("자산 미수집", "1대", "#/assets?status=uncollected"),
         ("커널 하한선을 판정하지 못함", "4대", "#/kernels?compliant=unknown"),
         ("재부팅 여부를 확인하지 못함", "1대", "#/kernels?reboot=unknown"),
         ("분류하지 않은 소프트웨어", "1개", "#/business-apps/unapproved?category=needs_review"),
-        ("자산 미등록", "5대", "#/assets?status=unregistered"),
-        ("자산 미수집", "1대", "#/assets?status=uncollected"),
     ]
+    assert page.problems == []
+
+
+def test_the_list_can_be_sorted_by_how_many_there_are(trouble, make_page):
+    """수가 없는 줄(실패한 작업)은 어느 쪽으로 정렬해도 뒤에 온다."""
+    page = make_page(ADMIN)
+    open_route(page, trouble.base, "#/overview")
+    header = page.get_by_role("region", name="우선 확인", exact=True).get_by_role("columnheader", name="건수")
+    counts = lambda: [int(mark[:-1]) if mark[:-1].isdigit() else None for _, mark, _ in listed(page)]  # noqa: E731
+    for order, down in (("descending", True), ("ascending", False)):
+        header.get_by_role("button").click()
+        expect(header).to_have_attribute("aria-sort", order)
+        found = counts()
+        numbers = [count for count in found if count is not None]
+        assert numbers == sorted(numbers, reverse=down) and found[len(numbers):] == [None, None]
     assert page.problems == []
 
 
@@ -258,7 +273,7 @@ def test_an_unexpected_server_error_shows_the_number_to_report(healthy, make_pag
 
 @pytest.mark.parametrize("state, mark, reason", [
     ("failed", "실패", "DB 가 응답하지 않습니다."), ("interrupted", "도중에 끊김", "예약한 작업이면 저절로 다시 합니다"), ("overdue", "밀림", "관리 서버의 로그를 확인하세요")])
-@pytest.mark.parametrize("name, label, href", [("prune", "보존 기간 정리", None), ("vulnerability_feeds", "취약점 자료 동기화", "#/settings")])
+@pytest.mark.parametrize("name, label, href", [("prune", "보존 기간 정리", None), ("vulnerability_feeds", "취약점 자료 동기화", "#/settings/feeds")])
 def test_a_job_that_stopped_working_says_why_and_when_it_last_worked(healthy, make_page, name, label, href, state, mark, reason):
     ran(healthy, name, "ok")
     worked = healthy.clock.now
@@ -295,7 +310,7 @@ def test_vulnerability_data_that_stopped_arriving_is_named(healthy, make_page):
     received(healthy, "nvd_cpe", "disabled", days_ago=30)
     page = make_page(READER)
     open_route(page, healthy.base, "#/overview")
-    assert listed(page) == [("취약점 자료 NVD", "실패", "#/settings"), ("취약점 자료 OSV", "오래됨", "#/settings")]
+    assert listed(page) == [("취약점 자료 NVD", "실패", "#/settings/feeds"), ("취약점 자료 OSV", "오래됨", "#/settings/feeds")]
     expect(row(page, "취약점 자료 NVD")).to_contain_text("NVD 의 응답이 오류입니다.")
     expect(row(page, "취약점 자료 OSV")).to_contain_text("알려진 취약점이 판정에 빠져 있을 수 있습니다")
 
@@ -312,7 +327,7 @@ def test_vulnerability_data_that_never_arrived_is_named(healthy, make_page):
     healthy.repo.record_vulnerability_feed("brand_new", "partial", normalize_ts(healthy.clock.now))
     page = make_page(READER)
     open_route(page, healthy.base, "#/overview")
-    assert listed(page) == [("취약점 자료 brand_new", "오래됨", "#/settings")]
+    assert listed(page) == [("취약점 자료 brand_new", "오래됨", "#/settings/feeds")]
     expect(row(page, "취약점 자료 brand_new")).to_contain_text("성공한 적이 없습니다")
 
 
@@ -341,7 +356,7 @@ def test_the_refused_list_says_who_was_refused_why_and_what_to_do(trouble, make_
     open_route(page, trouble.base, REFUSED)
     assert page.title() == "거절한 수집 · 개요 · swinventory"
     known = refused(page, "192.0.2.21")
-    expect(known.get_by_role("link", name="rocky-old", exact=True)).to_have_attribute("href", "#/hosts/rocky-old")
+    expect(known.get_by_role("link", name="rocky-old", exact=True)).to_have_attribute("href", "#/hosts/rocky-old?return=%23%2Foverview%2Frefused")
     expect(known).to_contain_text("만료된 토큰")
     opened = known.get_by_role("link", name="rocky-old 토큰", exact=True).get_attribute("href")
     assert opened.startswith("#/tokens?") and parse_qs(opened.partition("?")[2]) == {"q": ["rocky-old 토큰"]}
@@ -450,8 +465,46 @@ def test_servers_that_could_not_be_assessed_are_not_counted_as_safe(site, make_p
     expect(gaps).to_contain_text(f"평가하지 못한 서버 {summary['unassessed_host_count']}대")
     for system in summary["unassessed_systems"]:
         expect(gaps).to_contain_text(f"{system['os_name']} {system['host_count']}대")
-    expect(gaps.get_by_role("link", name="취약점 자료 상태", exact=True)).to_have_attribute("href", "#/settings")
+    expect(gaps.get_by_role("link", name="취약점 자료 상태", exact=True)).to_have_attribute("href", "#/settings/feeds")
     expect(vulnerabilities(page)).to_contain_text(f"소프트웨어 {summary['unassessed_software_count']}개")
+
+
+def test_data_that_is_missing_or_old_is_named_next_to_the_numbers(healthy, make_page):
+    """취약점 자료가 멈추면 수가 줄어 안전해진 것처럼 보인다. 운영자가 끈 피드는 알리지 않는다."""
+    page = make_page(READER)
+    open_route(page, healthy.base, "#/overview")
+    caution = vulnerabilities(page).locator(".feed-caution")
+    expect(caution).to_have_count(0)
+    received(healthy, "nvd", "failed", error="NVD 의 응답이 오류입니다.", days_ago=1)
+    received(healthy, "osv", "partial")
+    received(healthy, "cisa_kev", days_ago=9)
+    received(healthy, "nvd_cpe", "disabled", days_ago=30)
+    open_route(page, healthy.base, "#/overview")
+    expect(caution).to_have_attribute("role", "status")
+    expect(caution).to_have_text(re.compile(
+        r"^판정 자료 확인 필요 CISA KEV 오래됨 \(마지막 성공 [^)]+\) · NVD 실패 \(마지막 성공 [^)]+\) · OSV[^·]* 일부 완료 \(마지막 성공 [^)]+\)$"))
+    assert_usable(page)
+
+
+def test_before_the_first_sync_the_numbers_say_what_they_are(site, make_page):
+    assert call(site.base, "/v1/overview")["feeds"] == []
+    page = make_page()
+    open_route(page, site.base, "#/overview")
+    expect(vulnerabilities(page).locator(".feed-caution")).to_have_text(
+        "판정 자료 확인 필요 피드 동기화 전입니다. 표시된 건수는 저장된 판정만 반영합니다.")
+
+
+def test_a_source_that_was_never_received_is_named(healthy, make_page):
+    page = make_page(READER)
+
+    def without_osv(route):
+        answer = route.fetch().json()
+        answer["feeds"] = [feed for feed in answer["feeds"] if feed["source"] != "osv"]
+        route.fulfill(json=answer)
+
+    page.route("**/v1/overview", without_osv)
+    open_route(page, healthy.base, "#/overview")
+    expect(vulnerabilities(page).locator(".feed-caution")).to_have_text(re.compile(r"^판정 자료 확인 필요 OSV[^·]* 미동기화$"))
 
 
 def test_servers_waiting_for_a_new_verdict_are_named(healthy, make_page):
