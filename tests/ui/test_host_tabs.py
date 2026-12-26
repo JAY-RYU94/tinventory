@@ -52,7 +52,7 @@ def fleet(tmp_path_factory):
             fleet.clock.now = now
             fleet.call("/v1/ingest", "POST", make_snapshot(host_id="stuck", hostname="stuck", at=old).to_dict(), token=ING)
         fleet.asset = fleet.call("/v1/assets", "POST", {"asset_no": ASSET_NO, "kind": "physical", "host_id": "busy", "primary_owner": "김담당"})["id"]
-        fleet.call("/v1/hosts/busy/tags", "PUT", {"team": "infra"})
+        fleet.call("/v1/hosts/busy/tags", "PUT", {"team": "infra", "memo": "내년 3월까지 쓰고 반납할 서버라 새 프로그램은 설치하지 않습니다. 문의는 기반팀으로 하세요."})
 
         known = [f"CVE-2026-{number}" for number in range(1000, 1000 + FOUND)]
         fleet.repo.fill_vulnerabilities([{"cve_id": cve, "description": LONG, "references": []} for cve in known])
@@ -408,6 +408,16 @@ def test_the_assigned_see_their_server_without_the_controls_of_an_administrator(
         dead = [href for href in page.locator("#app a").evaluate_all("(links) => links.map((link) => link.getAttribute('href'))")
                 if not href.startswith(("#/hosts", "#/cves", "#/events", "#/software/", "#/sw-requests"))]
         assert dead == [], section
+
+
+def test_the_long_values_of_a_server_stay_inside_the_phone_of_the_assigned(fleet, make_page):
+    """담당자에게는 태그가 입력칸이 아니라 꼬리표로, 자산번호가 링크가 아니라 글자로 보인다. 둘 다 줄을 바꿔야 화면이 옆으로 밀리지 않는다."""
+    page = make_page(fleet.requester("busy"), width=390)
+    for route in ("#/hosts/busy", "#/cves/CVE-2026-1000"):
+        open_route(page, fleet.base, route)
+        expect(page.locator("#app").get_by_text(ASSET_NO, exact=True).first).to_be_visible()
+        assert spilled_cells(page) == [], route
+        assert_usable(page)
 
 
 def test_the_assigned_go_back_only_to_a_screen_they_have(fleet, make_page):
