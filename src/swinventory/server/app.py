@@ -49,9 +49,10 @@ from swinventory.server.audit import AuditTrail
 from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.enrollment import HostEnrollment
 from swinventory.server.errors import CodedError, coded_error_handler
+from swinventory.server.feeds.schedule import DailySync
 from swinventory.server.feeds.sync import FeedSyncJob
 from swinventory.server.inventory import Inventory
-from swinventory.server.jobs import Job, JobRunner
+from swinventory.server.jobs import JobRunner
 from swinventory.server.logs import AccessLog
 from swinventory.server.mcp import install_mcp
 from swinventory.server.metrics import FleetMetrics, RequestMetrics
@@ -66,7 +67,7 @@ from swinventory.server.overview import InventorySection, Overview, Vulnerabilit
 from swinventory.server.policy import KernelPolicyStore
 from swinventory.server.refusals import RefusedReports
 from swinventory.server.repo.base import ConflictError, InvalidDataError, InventoryRepository, RepositoryError
-from swinventory.server.scheduler import Schedule, Scheduler
+from swinventory.server.scheduler import Planned, Scheduler
 from swinventory.server.secrets import SecretBox, SecretError
 from swinventory.server.sender_limits import SenderLimits
 from swinventory.server.services.approval_overview import ApprovalSection
@@ -134,8 +135,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
                secret_box: SecretBox | None = None, llm_factory: LlmFactory = default_llm_factory,
                env: Mapping[str, str] | None = None, agent_dir: Path | str | None = None,
-               api_docs_enabled: bool = True, jobs: JobRunner | None = None, feed_sync: Job | None = None,
-               schedules: Sequence[Schedule] = ()) -> FastAPI:
+               api_docs_enabled: bool = True, jobs: JobRunner | None = None, feed_sync: FeedSyncJob | None = None,
+               schedules: Sequence[Planned] = ()) -> FastAPI:
     """모든 의존성(저장소·설정·시계·비밀 키·LLM·백그라운드 작업)을 주입받는 앱 팩토리."""
     env = os.environ if env is None else env
     jobs = jobs or JobRunner(repo, clock)
@@ -231,7 +232,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, overview))
     include_router(software_approvals_api.build_router(access, clock))
     include_router(audit_api.build_router(repo, access))
-    include_router(vulnerabilities_api.build_router(repo, accounts, jobs, feed_sync or FeedSyncJob(repo, clock, settings), schedules, access, clock))
+    daily_sync = DailySync(repo, clock, feed_sync or FeedSyncJob(repo, clock, settings))
+    include_router(vulnerabilities_api.build_router(repo, accounts, jobs, daily_sync, settings.feed_sync_hours, access, clock))
     install_mcp(app, auth, settings.public_url)
     # 화면(정적 파일). API 라우트 뒤에 마운트해야 /v1·/healthz 와 선택적 문서 경로가 가려지지 않는다.
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

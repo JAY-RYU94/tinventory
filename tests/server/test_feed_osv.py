@@ -517,8 +517,8 @@ def test_a_signed_kernel_image_is_asked_as_the_original_source(repo, osv, instal
 def test_a_binary_from_several_ubuntu_sources_is_confirmed_only_when_all_are_affected(repo, osv, install, sync):
     install("h1", "Ubuntu:22.04:LTS", PackageRecord("dpkg", "linux-image-generic", "5.15.0-100.110", "amd64"))
     osv.sources["linux-image-generic"] = ["linux-meta", "linux-meta-hwe"]
-    osv.put("USN-1", ("Ubuntu:22.04:LTS", "linux-meta", "5.15.0-100.110"), upstream=["CVE-2024-1000", "CVE-2024-2000"])
-    osv.put("USN-2", ("Ubuntu:22.04:LTS", "linux-meta-hwe", "5.15.0-100.110"), upstream=["CVE-2024-2000"])
+    osv.put("UBUNTU-CVE-2024-1000", ("Ubuntu:22.04:LTS", "linux-meta", "5.15.0-100.110"), upstream=["CVE-2024-1000"])
+    osv.put("UBUNTU-CVE-2024-2000", *(("Ubuntu:22.04:LTS", name, "5.15.0-100.110") for name in ("linux-meta", "linux-meta-hwe")), upstream=["CVE-2024-2000"])
     sync()
     assert judged(repo, "linux-image-generic") == {"CVE-2024-1000": ([], ["5.15.0-100.110"]), "CVE-2024-2000": (["5.15.0-100.110"], [])}
 
@@ -833,7 +833,7 @@ def test_a_version_that_was_not_asked_about_waits_for_the_next_run(repo, osv, in
     install("h1", "Debian:12", npm("left-pad", "1.0.2"))
     assert on_tab(repo, "h1") == {"left-pad": ("pending", 1)} and on_hosts(repo, "CVE-2024-1000") == {"h1": "pending"}
     [row] = repo.list_vulnerabilities(impact_status="affected")[1]
-    assert (row["impact_status"], row["host_count"], row["pending_host_count"]) == ("pending", 1, 1)
+    assert (row["impact_status"], row["host_count"], row["pending_host_count"]) == ("pending", 0, 1)
     assert repo.vulnerability_overview()["pending_host_count"] == 1
     sync()
     assert on_tab(repo, "h1") == {"left-pad": ("confirmed", 1)}
@@ -911,8 +911,8 @@ def test_versions_follow_what_is_installed_now(repo, osv, install, sync):
 def test_ubuntu_source_names_are_looked_up_when_the_agent_did_not_send_them(repo, osv, install, sync):
     install("h1", "Ubuntu:22.04:LTS", PackageRecord("dpkg", "libssl3", "3.0.2-0", "amd64"), PackageRecord("dpkg", "curl", "7.81-1", "amd64"))
     osv.sources["libssl3"] = ["openssl"]
-    osv.put("USN-1", ("Ubuntu:22.04:LTS", "openssl", "3.0.2-0"), upstream=["CVE-2024-1000"])
-    osv.put("USN-2", ("Ubuntu:22.04:LTS", "curl", "7.81-1"), upstream=["CVE-2024-2000"])
+    osv.put("UBUNTU-CVE-2024-1000", ("Ubuntu:22.04:LTS", "openssl", "3.0.2-0"), upstream=["CVE-2024-1000"])
+    osv.put("UBUNTU-CVE-2024-2000", ("Ubuntu:22.04:LTS", "curl", "7.81-1"), upstream=["CVE-2024-2000"])
     assert sync().records == 2
     assert osv.bodies[0] == {"ecosystem": "Ubuntu:22.04:LTS", "binary_names": ["curl", "libssl3"]}
     assert judged(repo, "libssl3") == {"CVE-2024-1000": (["3.0.2-0"], [])} and set(judged(repo, "curl")) == {"CVE-2024-2000"}

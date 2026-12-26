@@ -129,7 +129,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         """호스트의 현재 설치를 정확한 제품·버전 단위 승인/영향 상태로 투영한다."""
         p = S.installed_packages
         category = effective_category(p)
-        values = [p.c.source, p.c.name, p.c.arch, p.c.version, p.c.package_type.label("package_type"),
+        values = [p.c.source, p.c.name, p.c.arch, p.c.version, p.c.source_name, p.c.source_version, p.c.package_type.label("package_type"),
                   p.c.dependency_scope.label("dependency_scope"), category.label("category"),
                   func.coalesce(S.software_classifications.c.product_name, "").label("product_name"),
                   func.coalesce(S.software_classifications.c.publisher, "").label("publisher"),

@@ -19,6 +19,8 @@ _WITHOUT_A_FLAW = ("ALBA-", "ALEA-", "RLBA-", "RLEA-")  # 버그 수정과 기�
 _LABELS = {"MODERATE": "MEDIUM", "IMPORTANT": "HIGH", "NEGLIGIBLE": "LOW"}
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _RPM = ("AlmaLinux:", "Rocky Linux:")
+# 여러 취약점을 묶은 우분투 공지. 다른 릴리스에만 있던 취약점까지 적혀 있어, 취약점마다 낸 기록(UBUNTU-CVE)이 함께 걸려야 확정한다.
+_BUNDLES = ("USN-",)
 _MODULE_BUILD = ".module"  # nodejs-20.20.2-1.module_el8.10.0+4165+3f200bda
 _STREAM = re.compile(r"(?:^| )([\w.+-]+:[\w.+-]+)(?= |$)")  # "Moderate: virt:rhel and virt-devel:rhel security update"
 _DEFAULT = frozenset({""})  # 모듈이 아닌 기본 저장소의 스트림
@@ -99,7 +101,8 @@ def assess(questions: Mapping[Product, Question], listed: Mapping[Query, tuple[s
         if whole := {advisory_id for query in asked.queries for advisory_id in issued.get(everything(query), ())}:
             evidence = _by_stream(asked, hits, {advisory_id: advisories[advisory_id] for advisory_id in whole if advisory_id in advisories})
         else:
-            evidence = _Evidence(tuple(sorted(found)) if asked.every else (tuple(sorted(hits)),))
+            answers = sorted(found) if asked.every else [tuple(sorted(hits))]
+            evidence = _Evidence(tuple(dict.fromkeys([*answers, *(tuple(i for i in answer if not i.startswith(_BUNDLES)) for answer in answers)])))
         groups[evidence, IMPACTS[_otherwise(asked, listed, advisories)]].append(product)
     for (evidence, otherwise), products in groups.items():
         yield Assessment(products, _findings(evidence, advisories), otherwise)

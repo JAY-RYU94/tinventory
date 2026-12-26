@@ -5,7 +5,7 @@ import { CollectionGrid } from "./collection-grid";
 import { CollectionNotices, CollectorTable, hostNotes, OldValues } from "./host-collection";
 import { HostSoftware } from "./host-software";
 import {
-  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, IMPACT_STATUS, kindLabel, labelOptions, number, statusBadge,
+  assetStatusBadge, assetStatusLabel, exposureBadge, flagBadges, impactOptions, kindLabel, number, statusBadge,
 } from "./labels";
 import { Unread } from "./lazy";
 import { enc, hashOf, pageNumber, reloadScreen, replaceQuery, returnHash, setQuery } from "./navigation";
@@ -19,7 +19,6 @@ import { ImpactLegend, UnjudgedNotes } from "./vulnerability-status";
 const tabs = [["overview", "기본 정보"], ["software", "설치 소프트웨어"], ["cves", "취약점"],
   ["network", "네트워크"], ["history", "변경 이력"]];
 const historyColumns = eventColumns(false);
-const cveColumns = (detailHref) => vulnerabilityColumns(detailHref, { oneHost: true });
 
 // 탭을 오가도 각 탭의 검색 조건과 쪽이 남도록 모든 탭의 조건을 주소에 함께 싣는다.
 const tabParams = (tab, { back, software, cves, history }) => ({
@@ -44,7 +43,7 @@ export async function viewAssetDetail(id, q) {
       approval: q.get("software_approval") || "", impact: q.get("software_impact") || "",
     },
     cves: {
-      q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", ...tabSort(q, "asset_cve", cveColumns()), page: pageNumber(q, "asset_cve_page"),
+      q: q.get("asset_cve_q") || "", impact: q.get("asset_cve_impact") || "", ...tabSort(q, "asset_cve", vulnerabilityColumns()), page: pageNumber(q, "asset_cve_page"),
     },
     history: { ...tabSort(q, "history", historyColumns), page: pageNumber(q, "history_page") },
   };
@@ -165,7 +164,7 @@ async function cvesTab(hostId, base, state) {
   let initialResult;
   try { initialResult = await load(state.cves); }
   catch (err) { return failed("취약점을", err); }
-  const columns = cveColumns((row, status) => hashOf(`#/cves/${enc(row.cve_id)}`, { return: location.hash, host: hostId, impact: status || "" }));
+  const columns = vulnerabilityColumns((row, status) => hashOf(`#/cves/${enc(row.cve_id)}`, { return: location.hash, host: hostId, impact: status || "" }));
   return <CollectionGrid frame={{ title: "호스트 취약점", icon: "cves", as: "h2", count: null }}
     initial={state.cves} initialResult={initialResult} load={load} pageSize={50} options={vulnerabilityOptions}
     columns={columns} sortControl={serverSortControl(columns)}
@@ -174,7 +173,7 @@ async function cvesTab(hostId, base, state) {
     navigate={(criteria) => setQuery(base, tabParams("cves", { ...state, cves: criteria }))} emptyMessage="조건에 맞는 CVE가 없습니다."
     filters={(criteria, _go, apply, result, resetSearch) => <>
       <GridSelect label="영향 판정" ariaLabel="자산 CVE 영향 판정 필터" value={criteria.impact}
-        options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]}
+        options={[["", "모든 영향 판정"], ...impactOptions]}
         onChange={(impact) => apply({ impact, page: 1 })} />
       <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
       {result.total !== null && <span className="table-toolbar-result" role="status">전체 {number(result.total)}건</span>}

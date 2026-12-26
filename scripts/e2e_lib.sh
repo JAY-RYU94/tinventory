@@ -23,7 +23,7 @@ ADMIN_TOKEN=$(openssl rand -hex 16)
 
 export WITH_WINDOWS=${E2E_WINDOWS:-0}   # 1 이면 서버 이미지에 Windows 에이전트도 빌드해 넣는다(느리다)
 export POSTGRES_PASSWORD=$RUN SWINV_INGEST_TOKENS=$ENROLL_TOKEN SWINV_READ_TOKENS=$READ_TOKEN SWINV_ADMIN_TOKENS=$ADMIN_TOKEN
-export SWINV_PUBLIC_URL=$URL SWINV_TRUSTED_PROXIES=127.0.0.1
+export SWINV_PUBLIC_URL=$URL SWINV_TRUSTED_PROXIES=127.0.0.1 SWINV_FEED_SYNC_HOURS=0   # 검증이 새벽 3시에 걸쳐도 밖으로 묻지 않는다
 
 # --- 검사 ---
 pass() { passed=$((passed + 1)); echo "PASS $1"; }

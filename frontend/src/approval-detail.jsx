@@ -157,7 +157,8 @@ function BatchImpacts({ batch, items, title }) {
 const currentApproval = (row) => {
   if (row.centrally_allowed) return "중앙 사전 허용";
   if (row.approval_status !== "active") return approvalLabel(row.approval_status);
-  return <>{approvalLabel(row.approval_status)} · {row.current_approval_until ? timeEl(row.current_approval_until) : "무기한"}</>;
+  const until = row.current_approval_until;
+  return <>{approvalLabel(row.approval_status)}{until ? <span className="batch-item-sub nobreak">{timeEl(until)}까지</span> : " · 무기한"}</>;
 };
 
 export function BatchDetail({ initial, path, admins, back }) {
@@ -296,7 +297,7 @@ export function RequestDetail({ initial, path, admins, back }) {
       {blockedReasons(item)}
       {!closed(item) && <PersonalLoginNote work="승인 처리는" />}
     </div>
-    <div className="request-grid">
+    <div className="request-grid with-approvals">
       <section className="panel"><h2>요청 내용</h2><dl className="detail-list">
         <dt>제품</dt><dd>{softwareLink(item.product_name || item.name, item)} · {item.source}{item.arch && ` · ${item.arch}`}</dd>
         <dt>신청 시 버전</dt><dd>{item.version || "제품 단위"}</dd><dt>요청자</dt><dd>{item.requester_name}</dd>

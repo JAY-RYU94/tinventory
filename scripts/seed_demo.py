@@ -5,7 +5,7 @@
 
 호스트 28대(장비 정보·자산 대장·쿠버네티스 노드 2개 클러스터·도커 서버 포함): 커널 분포, 재부팅 필요, 수집 오류, 수집 끊김, IP·MAC·열린 포트(IP 충돌·노출 포트 포함), 두 회차의 변경 이력, 태그, 그리고
 화면이 에이전트 입력을 안전하게 그리는지 보기 위한 XSS 호스트명 1대를 만든다.
---approval-demo를 지정하면 빈 SQLite DB에 승인 테스트용 Windows 호스트 2대와 개인 계정을 추가한다.
+--approval-demo를 지정하면 빈 SQLite DB에 Windows 호스트 2대, 개인 계정, 가상 취약점과 설치 버전 판정을 추가한다.
 """
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ from typing import Mapping
 from sqlalchemy.engine import make_url
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
+from swinventory.server.feeds.osv_question import installed_products
+from swinventory.server.impact import Assessment
+from swinventory.server.repo.schema import vulnerability_cves
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
@@ -200,6 +203,50 @@ def seed_assets(repo, hosts, now: datetime) -> None:
                        "domain": "", "ip": "", "parent_asset_id": None, "host_id": None, "note": "<img src=x onerror=alert(1)>"}, at)
 
 
+def seed_vulnerability_demo(repo: SqlInventoryRepository, now: datetime, actor_id: str) -> None:
+    """외부 피드와 분리된 가상 판정. 영향 호스트는 실제 데모 인벤토리의 설치 버전으로 집계한다."""
+    at = normalize_ts(now)
+    # 설치 버전을 지정하지 않은 제품은 확인 필요로 남긴다.
+    cases = [
+        ("CVE-0000-0001", "9.8", "CRITICAL", "두 Windows 앱에서 사용하는 가상 공통 모듈의 영향 범위입니다.", [
+            ("win_registry", "DBeaver Community", "x64", "24.3.0"),
+            ("win_registry", "draw.io Desktop", "x64", "24.7.8"),
+        ]),
+        ("CVE-0000-0002", "8.1", "HIGH", "Ubuntu와 Rocky Linux의 OpenSSL 설치 버전을 비교합니다.", [
+            ("dpkg", "openssl", "amd64", "3.0.2"),
+            ("rpm", "openssl", "x86_64", "3.0.2"),
+        ]),
+        ("CVE-0000-0003", "7.8", "HIGH", "kernel-core 설치 호스트에서 해당 커널의 실행 여부를 구분합니다.", [
+            ("rpm", "kernel-core", "x86_64", RPM_KERNELS[0].rsplit(".", 1)[0]),
+        ]),
+        ("CVE-0000-0004", "6.5", "MEDIUM", "nginx의 배포판별 판정입니다. RPM 패키지는 패치 적용 여부를 확인해야 합니다.", [
+            ("dpkg", "nginx", "amd64", "1.18.0"),
+            ("rpm", "nginx", "x86_64", None),
+        ]),
+        ("CVE-0000-0005", "5.3", "MEDIUM", "사용이 승인된 7-Zip도 설치 버전에 따라 영향을 받을 수 있습니다.", [
+            ("win_registry", "7-Zip", "x64", "24.09"),
+        ]),
+        ("CVE-0000-0006", "3.1", "LOW", "승인 대기 중인 Notepad++의 플러그인 사용 여부를 확인해야 합니다.", [
+            ("win_registry", "Notepad++", "x64", None),
+        ]),
+    ]
+    # 실제 NVD 수집 시각과 동기화 상태를 기록하지 않고, 기존 CVE가 있으면 덮어쓰지 않는다.
+    with repo.transaction(), repo._conn(write=True) as conn:
+        for cve_id, score, severity, description, products in cases:
+            conn.execute(vulnerability_cves.insert().values(
+                cve_id=cve_id, description=f"[가상 데모] {description}", modified_at=at,
+                cvss_score=score, cvss_severity=severity, nvd_status="DEMO"))
+            for source, name, arch, version in products:
+                repo.update_vulnerability_match(cve_id, source, name, arch, {
+                    "status": "affected_confirmed" if version else "needs_review",
+                    "affected_versions": [version] if version else [],
+                    "evidence": f"[가상 데모] {description}",
+                    "conditions": f"{name} {version} 설치" if version else "추가 확인 전까지 영향 미확정",
+                }, actor_id, at, expected_revision=None)
+    # 조회하지 않은 버전은 재판정 대기로 보인다. 시연에서는 배포판 패키지를 모두 조회해 다른 취약점이 없던 것으로 둔다.
+    repo.replace_assessments("osv", [Assessment(list(installed_products(repo.vulnerability_mapping_inputs())), {}, "no_observed_match")], at)
+
+
 def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: Mapping[str, str]) -> int:
     from fastapi.testclient import TestClient
     from swinventory.server.app import ApiSettings, create_app
@@ -241,7 +288,7 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
             session = send("POST", "auth/password", {"current_password": first["password"], "new_password": passwords[username]}, login["access_token"])
             return account["id"], session["access_token"]
 
-        _, admin = create_account("demo-policy", "admin")
+        admin_id, admin = create_account("demo-policy", "admin")
         requester_id, requester = create_account("demo-request", "request")
         try:
             for item, (_, _, publisher) in zip(items, app_specs):
@@ -255,13 +302,14 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
         finally:
             send("POST", "auth/logout", token=requester)
             send("POST", "auth/logout", token=admin)
+    seed_vulnerability_demo(repo, now, admin_id)
     return len(hosts)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", default="sqlite:///demo.db")
-    parser.add_argument("--approval-demo", action="store_true", help="호스트별 승인 시나리오와 개인 계정 추가")
+    parser.add_argument("--approval-demo", action="store_true", help="승인 시나리오, 개인 계정, 가상 취약점과 설치 버전 판정 추가")
     args = parser.parse_args()
     passwords = {name: secrets.token_urlsafe(18) for name in APPROVAL_ACCOUNTS} if args.approval_demo else None
     try:
@@ -270,6 +318,7 @@ def main() -> None:
         parser.error(str(error))
     print(f"데모 호스트 {count}대를 생성했습니다. {args.db}")
     if passwords is not None:
+        print("취약점 메뉴에서 CVE-0000- 검색 → 가상 취약점과 영향 소프트웨어·호스트 확인")
         for username, password in passwords.items():
             print(f"데모 로그인 {username} / {password}")
 

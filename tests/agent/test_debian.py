@@ -14,8 +14,8 @@ GENERIC = "5.15.0-91-generic"
 
 def test_dpkg_reports_names_versions_and_sources():
     out = (
-        "bash\t5.1-6ubuntu1\tamd64\tii \tbash\t5.1-6ubuntu1\n"
-        "libc6\t2.35-0ubuntu3.6\tamd64\tii \tglibc\t2.35-0ubuntu3.6\n"
+        "bash\t5.1-6ubuntu1\tamd64\tii \tbash\t5.1-6ubuntu1\t\n"
+        "libc6\t2.35-0ubuntu3.6\tamd64\tii \tglibc\t2.35-0ubuntu3.6\t\n"
     )
     collector = DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: CommandResult(0, out)}))
     result = collector.collect()
@@ -33,7 +33,7 @@ NOT_INSTALLED = ["rc ", "pc ", "un ", "pn ", "iH ", "ic ", "", "i"]
 
 @pytest.mark.parametrize("status, installed", [*((s, True) for s in INSTALLED), *((s, False) for s in NOT_INSTALLED)])
 def test_dpkg_state_decides_what_is_installed(status, installed):
-    packages = CommandResult(0, f"tool\t1.0\tall\t{status}\ttool\t1.0\n")
+    packages = CommandResult(0, f"tool\t1.0\tall\t{status}\ttool\t1.0\t\n")
     assert bool(DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: packages})).collect().value) is installed
     kernels = CommandResult(0, f"linux-image-{GENERIC}\t5.15.0-91.101\t{status}\n")
     assert (kernel_result(GENERIC, kernels).value.reboot_required is False) is installed
@@ -133,3 +133,17 @@ def test_other_dpkg_failure_is_a_real_failure():
 
 def test_empty_uname_is_a_failure():
     assert not kernel_result("", CommandResult(1)).ok
+
+
+def test_the_kernel_source_behind_a_signed_image_is_reported():
+    """서명한 이미지의 소스는 서명용이고 버전도 다르다. 커널 소스가 하나로 적혀 있을 때만 그것을 쓴다."""
+    raw = ("linux-image-6.1.0-21-amd64\t6.1.90-1\tamd64\tii \tlinux-signed-amd64\t6.1.90+1\tlinux (= 6.1.90-1)\n"
+           "linux-image-6.8.0-1014-aws\t6.8.0-1014.15\tamd64\tii \tlinux-signed-aws\t6.8.0-1014.15\tgcc-13 (= 13.2.0-23ubuntu4),\n linux-aws (= 6.8.0-1014.15)\n"
+           "linux-image-6.2.0-other\t6.2+1\tamd64\tii \tlinux-signed\t6.2+1\tlinux (= 6.2), linux-oem (= 6.3)\n"
+           "linux-image-generic\t7\tamd64\tii \tlinux-signed\t7\tlinux (= 7.0)\n"
+           "docker.io\t20.10.24\tamd64\tii \tdocker.io\t20.10.24\tgolang-1.19 (= 1.19.8-2),\n linux (= 1.0)\n")
+    result = DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: CommandResult(0, raw)})).collect()
+    assert result.ok, result.error
+    assert [(p.source_name, p.source_version) for p in result.value] == [
+        ("linux", "6.1.90-1"), ("linux-aws", "6.8.0-1014.15"), ("linux-signed", "6.2+1"), ("linux-signed", "7"), ("docker.io", "20.10.24")]
+    assert "${Built-Using}" in DPKG_LIST_CMD[-1]

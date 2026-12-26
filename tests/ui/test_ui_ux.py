@@ -1082,7 +1082,7 @@ def test_asset_form_compares_ledger_and_collected_values_and_applies_without_sav
     expect(kind_row.locator("td").nth(1)).to_contain_text("VM")
     expect(kind_row.locator("td").nth(2)).to_contain_text("다름")
     kind_row.get_by_role("button", name=re.compile("수집값 적용")).click()
-    expect(page.get_by_label("구분 *")).to_have_value("virtual")
+    expect(page.get_by_role("combobox", name="구분 *", exact=True)).to_contain_text("VM")
     expect(kind_row.locator("td").nth(2)).to_contain_text("일치")
     expect(kind_row.locator("td").nth(0)).to_contain_text("(저장 전)")                  # 저장 전이라는 표시
     ip_row = table.locator("tbody tr", has=page.locator("th", has_text="IP"))
@@ -1857,7 +1857,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     page.on("request", lambda request: requests.append(urlparse(request.url).path))
     open_route(page, site.base, "#/software?q=open", expand_inventory=False)
     catalog = page.get_by_role("region", name="소프트웨어", exact=True)
-    product = catalog.get_by_role("row", name=re.compile("^openssl dpkg ")).get_by_role("button", name="openssl", exact=True)
+    product = catalog.get_by_role("button", name="openssl · dpkg", exact=True)                # 이름이 같은 제품이 있으면 출처를 붙여 구별한다
     expect(product).to_have_attribute("aria-expanded", "false")
     assert "/v1/software-versions" not in requests and "/v1/software-installations" not in requests
 

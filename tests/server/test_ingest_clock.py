@@ -125,6 +125,9 @@ def test_contact_without_newer_data_is_still_an_interruption(client, clock, repo
     host = host_of(client)
     assert (host["last_seen"], host["last_snapshot_at"]) == (normalize_ts(clock()), normalize_ts(clock() - 4 * HOUR))
     assert report("2") == "applied" and shown() == fine
+    assert report(age=3 * DAY, host_id="late") == "baseline"                  # 방금 등록됐지만 밀린 스풀의 첫 항목이라 사흘 전의 상태다
+    late = host_of(client, "late")
+    assert (late["status"], late["silent"], late["last_seen"]) == ("stale", False, normalize_ts(clock()))
 
 
 # --- 보낸 시각을 알리지 않는 에이전트 ---

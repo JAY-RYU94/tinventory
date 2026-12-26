@@ -11,6 +11,7 @@ from tests.ui.browser import expect, held_answer, open_route, settle, spilled_ce
 from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.site import ADM, RD
+from swinventory.common.models import PackageRecord
 from tests.server.feed_fakes import kev_row
 from tests.server.test_v4_read_projections import _nvd
 
@@ -93,13 +94,13 @@ def installed_on(page, host_id: str):
 def test_a_note_alone_keeps_the_judgement_automatic(site, opened, product):
     """문구만 고쳤는데 자동 갱신이 꺼지면, 뒤에 들어온 취약한 서버가 보이지 않는다."""
     page = opened()
-    expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
+    expect(card(page, product.name)).to_contain_text("OSV 자동 매핑")
     dialog = edit(page, product.name)
     expect(notice(dialog, "판정은 계속 자동으로 갱신됩니다")).to_be_visible()
     expect(dialog.get_by_label("근거")).to_have_value("")                    # 피드의 문구를 사람이 쓴 근거로 저장하지 않는다
     save(dialog)
     expect(dialog).to_have_count(0)
-    for text in ("자동 판정 · OSV", NOTE, "judge", product.advisory):        # 자동 판정의 근거도 계속 볼 수 있다
+    for text in ("OSV 자동 매핑", NOTE, "judge", product.advisory):        # 자동 판정의 근거도 계속 볼 수 있다
         expect(card(page, product.name)).to_contain_text(text)
     match = site.matches(product.cve)[product.name, "amd64"]
     assert (match["match_source"], match["evidence"], match["affected_versions"]) == ("osv", NOTE, ["1.0"])
@@ -113,7 +114,7 @@ def test_a_judgement_that_stops_following_the_feed_says_so_and_can_be_undone(sit
     expect(notice(dialog, "자동 판정이 바뀌어도 그대로입니다")).to_be_visible()
     save(dialog)
     shown = card(page, product.name)
-    for text in ("관리자 판정", label, "judge", "자동 판정과 다릅니다"):
+    for text in ("수동 판정", label, "judge", "자동 판정과 다릅니다"):
         expect(shown).to_contain_text(text)
     shown.get_by_role("button", name="자동 판정으로 되돌리기").click()
     confirm = page.get_by_role("dialog", name="자동 판정으로 되돌리기")
@@ -121,7 +122,7 @@ def test_a_judgement_that_stops_following_the_feed_says_so_and_can_be_undone(sit
         expect(confirm).to_contain_text(text)
     confirm.get_by_role("button", name="자동 판정으로 되돌리기").click()
     expect(confirm).to_have_count(0)
-    expect(shown).to_contain_text("자동 판정 · OSV")
+    expect(shown).to_contain_text("OSV 자동 매핑")
     expect(shown).not_to_contain_text(NOTE)
     expect(page.get_by_role("heading", name="제품 영향 판정", exact=True)).to_be_focused()    # 누른 단추가 사라졌다
     assert not site.matches(product.cve)[product.name, "amd64"]["edited"]
@@ -176,7 +177,7 @@ def test_each_installed_version_is_judged_on_its_own(site, opened, product):
     expect(notice(dialog, "새로 설치되는 버전은 자동 판정을 따릅니다")).to_be_visible()
     save(dialog)
     expect(dialog).to_have_count(0)
-    expect(card(page, product.name)).to_contain_text("영향 없음으로 정한 버전: 1.0")
+    expect(card(page, product.name)).to_contain_text("영향 없음 판정 버전: 1.0")
 
     dialog = edit(page, product.name)                                        # 근거만 고쳐도 정해 둔 버전이 남는다
     assert [version_of(dialog, version).locator("option:checked").inner_text() for version in ("1.0", "1.1", "1.2")] == [
@@ -184,13 +185,13 @@ def test_each_installed_version_is_judged_on_its_own(site, opened, product):
     save(dialog, "공급자의 답을 받아 다시 적었습니다.")
     expect(dialog).to_have_count(0)
     match = site.matches(product.cve)[product.name, "amd64"]
-    assert (match["evidence"], match["affected_versions"], match["unaffected_versions"]) == ("공급자의 답을 받아 다시 적었습니다.", ["1.1"], ["1.0"])
+    assert (match["evidence"], match["affected_versions"], match["not_affected_versions"]) == ("공급자의 답을 받아 다시 적었습니다.", ["1.1"], ["1.0"])
 
     dialog = edit(page, product.name)                                        # 공지에 걸리지 않은 버전도 영향 없음으로 정할 수 있다
     version_of(dialog, "1.2").select_option(label="영향 없음")
     save(dialog)
     expect(dialog).to_have_count(0)
-    assert site.matches(product.cve)[product.name, "amd64"]["unaffected_versions"] == ["1.0", "1.2"]
+    assert site.matches(product.cve)[product.name, "amd64"]["not_affected_versions"] == ["1.0", "1.2"]
 
 
 def test_a_personal_judgement_the_feed_caught_up_with_is_not_called_automatic(site, opened, product):
@@ -322,7 +323,7 @@ def test_a_change_made_meanwhile_is_shown_and_the_input_is_kept(site, opened, pr
     save(dialog)
     expect(dialog.get_by_role("alert").filter(has_text="그사이 이 제품의 판정이 바뀌어 저장하지 않았습니다.")).to_be_visible()
     now = dialog.get_by_role("group", name="지금 판정")
-    for text in ("관리자 판정", "rival", "공급자의 답을 기다립니다."):
+    for text in ("수동 판정", "rival", "공급자의 답을 기다립니다."):
         expect(now).to_contain_text(text)
     expect(dialog.get_by_label("근거")).to_have_value(NOTE)
     expect(dialog.get_by_label("판정", exact=True).locator("option:checked")).to_have_text("영향 없음 판정")
@@ -350,7 +351,7 @@ def test_a_lost_answer_is_settled_by_the_page_once_the_window_is_closed(site, op
     card(page, product.name).get_by_role("button", name="자동 판정으로 되돌리기").click()
     page.get_by_role("dialog").get_by_role("button", name="자동 판정으로 되돌리기").click()
     closed_after_failure()
-    expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
+    expect(card(page, product.name)).to_contain_text("OSV 자동 매핑")
     expect(page.get_by_role("heading", name="제품 영향 판정", exact=True)).to_be_focused()    # 누른 단추가 사라졌다
 
     dialog = edit(page, product.name)
@@ -445,7 +446,7 @@ def test_undoing_what_somebody_else_already_undid_shows_the_result(site, opened,
     expect(dialog.get_by_role("alert").filter(has_text="이미 자동 판정을 따르고 있습니다")).to_be_visible()
     expect(dialog.get_by_role("button", name="자동 판정으로 되돌리기")).to_be_disabled()
     dialog.get_by_role("button", name="취소").click()
-    expect(card(page, product.name)).to_contain_text("자동 판정 · OSV")
+    expect(card(page, product.name)).to_contain_text("OSV 자동 매핑")
     expect(page.get_by_role("heading", name="제품 영향 판정", exact=True)).to_be_focused()
 
 
@@ -523,7 +524,7 @@ def test_every_installation_explains_its_verdict(site, opened, product):
     """'일치 없음'이나 '미평가'만 적어 두면 안전하다고 읽거나, 무엇을 해야 하는지 모른다."""
     site.install(f"{product.host}-later", "Debian:12", deb(product.name, "9"))
     site.judge(site.judge_token, product.cve, product.name, "affected_confirmed", evidence="1.2 는 직접 시험해 보았습니다.",
-               affected_versions=["1.0"], unaffected_versions=["1.2"])
+               affected_versions=["1.0"], not_affected_versions=["1.2"])
     page = opened()
     for suffix, label, summary, text in [
         ("1.0", "영향 확인", "근거 보기", "1.2 는 직접 시험해 보았습니다."), ("1.2", "영향 없음 판정", "근거 보기", "1.2 는 직접 시험해 보았습니다."),
@@ -557,6 +558,36 @@ def test_a_version_left_to_the_feed_shows_the_evidence_of_the_feed(site, opened,
     expect(row).not_to_contain_text("직접 확인했습니다")
 
 
+def test_each_installation_shows_the_advisory_of_its_own_system(site, opened, product):
+    """제품의 근거에는 모든 배포판의 공지가 있다. 그대로 보이면 이 서버와 관계없는 공지를 읽게 된다."""
+    site.install(f"{product.host}-ubuntu", "Ubuntu:22.04:LTS", deb(product.name, "1.0"))
+    site.web.osv.put(f"USN-{product.name}", ("Ubuntu:22.04:LTS", product.name, "1.0"), upstream=[product.cve])
+    site.sync()
+    page = opened()
+    for suffix, own, other in (("1.0", product.advisory, f"USN-{product.name}"), ("ubuntu", f"USN-{product.name}", product.advisory)):
+        row = installed_on(page, f"{product.host}-{suffix}")
+        row.get_by_text("근거 보기", exact=True).click()
+        expect(row).to_contain_text(own)
+        expect(row).not_to_contain_text(other)
+
+
+@pytest.mark.parametrize("width", [1360, 390])
+def test_the_assigned_see_whether_the_affected_kernel_is_running(site, opened, product, width):
+    """고친 커널을 설치하고 다시 시작하지 않은 서버를 가려낸다."""
+    host = f"{product.host}-kernel"
+    site.install(host, "Debian:12", *(PackageRecord("dpkg", f"linux-image-{release}", version, "amd64", "linux", version)
+                                      for release, version in (("6.1.0-10-amd64", "6.1.10-1"), ("6.1.0-11-amd64", "6.1.11-1"))),
+                 kernels=("6.1.0-10-amd64", "6.1.0-11-amd64"))
+    for version in ("6.1.10-1", "6.1.11-1"):
+        site.web.osv.put(f"DSA-{product.name}-{version}", ("Debian:12", "linux", version), upstream=[product.cve])
+    site.sync()
+    page = opened(site.requester(site.judge_token, f"kernel-{width}-{product.name}", host), width=width, height=800)
+    expect(page.get_by_text("실행 커널과 릴리스 일치 · 6.1.0-10-amd64", exact=True)).to_be_visible()
+    expect(page.get_by_text("다른 커널 실행 중 · 6.1.0-11-amd64", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="판정 근거 편집")).to_have_count(0)
+    assert page.problems == []
+
+
 # --------------------------------------------------------------------------- 역할
 
 def test_only_a_signed_in_administrator_is_offered_the_editor(site, opened, product):
@@ -564,7 +595,7 @@ def test_only_a_signed_in_administrator_is_offered_the_editor(site, opened, prod
     site.judge(site.judge_token, product.cve, product.name, "needs_review")
     for token, hint in ((RD, False), (ADM, True), (asker, False)):
         page = opened(token)
-        expect(card(page, product.name)).to_contain_text("관리자 판정")
+        expect(card(page, product.name)).to_contain_text("수동 판정")
         expect(page.get_by_role("button", name=re.compile("판정 근거 편집|판정 추가|되돌리기"))).to_have_count(0)
         expect(page.get_by_text("제품 영향 판정은 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")).to_have_count(int(hint))
         assert page.problems == []
@@ -585,7 +616,7 @@ def test_the_assigned_learn_the_verdict_but_not_the_note_behind_it(site, opened,
                affected_versions=["1.0", "1.2"])
     page = opened(site.requester(site.judge_token, f"note-{product.name}", f"{product.host}-1.0"))
     judged = card(page, product.name)
-    for shown in ("관리자 판정", "관리자가 영향이 있다고 판정했습니다.", "영향 확인 버전: 1.0", "판정 관리자 · "):
+    for shown in ("수동 판정", "관리자가 영향이 있다고 판정했습니다.", "영향 확정 버전: 1.0", "근거 갱신 수동 판정 · "):
         expect(judged).to_contain_text(shown)
     for hidden in ("secret-db01", "결제망", "judge", "알 수 없는 계정", "1.2"):
         expect(page.locator("#app")).not_to_contain_text(hidden)
@@ -595,17 +626,15 @@ def test_the_assigned_learn_the_verdict_but_not_the_note_behind_it(site, opened,
 # --------------------------------------------------------------------------- 공지의 내용
 
 @pytest.mark.parametrize("fields, severity, origin", [
-    ({"cvss_score": "9.8", "cvss_severity": "CRITICAL", "cvss_source": "nvd"}, "치명 9.8", "NVD"),
-    ({"cvss_severity": "HIGH", "cvss_source": "GHSA-35jh-r3h4-6jhm"}, "높음", "공지 GHSA-35jh-r3h4-6jhm"),
-    ({}, "심각도 없음", None)], ids=["nvd", "advisory", "nothing"])
+    ({"cvss_score": "9.8", "cvss_severity": "CRITICAL", "cvss_source": "nvd"}, "9.8 · CRITICAL", None),
+    ({"cvss_severity": "HIGH", "cvss_source": "GHSA-35jh-r3h4-6jhm"}, "HIGH", "공지 GHSA-35jh-r3h4-6jhm"),
+    ({}, "점수 없음", None)], ids=["nvd", "advisory", "nothing"])
 def test_the_severity_names_where_it_came_from(site, make_page, fields, severity, origin):
     cve_id = f"CVE-2026-{next(numbers)}"
     site.published(cve_id, **fields)
     page = make_page()
     open_route(page, site.base, f"#/cves/{cve_id}")
-    fact = page.locator(".detail-list dd").first
-    expect(fact.locator(".badge")).to_have_text(severity)
-    expect(fact).to_have_text(f"{severity} · {origin}" if origin else severity)
+    expect(page.locator(".detail-list dd").first).to_have_text(f"{severity} · {origin}" if origin else severity)
 
 
 def test_what_nvd_did_not_give_is_not_shown_as_missing_values(site, make_page):
@@ -646,8 +675,9 @@ def test_the_state_of_the_feeds_is_explained_in_korean(site, opened, product):
     at = site.clock().isoformat()
     site.repo.record_vulnerability_feed("nvd", "partial", at, None, "NVD 가 응답하지 않습니다.")
     page = opened()
-    page.locator(".feed-details summary").click()
-    expect(page.locator(".feed-details")).to_contain_text("일부 완료")
+    expect(page.get_by_role("status").filter(has_text="판정 자료 확인 필요")).to_contain_text("NVD 일부 완료")
+    table = page.locator("section").filter(has=page.get_by_role("heading", name="피드 상태")).get_by_role("table")
+    expect(table.get_by_role("row").filter(has_text="NVD")).to_contain_text("일부 완료")
     expect(page.locator("#app")).not_to_contain_text("partial")
 
 
@@ -683,7 +713,7 @@ def crowded(site):
     site.sync()
     for name in (HTML, long):
         site.judge(site.judge_token, cve_id, name, "not_affected", source="npm", arch="", evidence=f"{HTML} {long}", conditions=f"{HTML}\n{long}")
-    site.judge(site.judge_token, cve_id, "kernel", "affected_confirmed", affected_versions=[f"6.1.{n}-1" for n in range(12)], unaffected_versions=["6.1.20-1"])
+    site.judge(site.judge_token, cve_id, "kernel", "affected_confirmed", affected_versions=[f"6.1.{n}-1" for n in range(12)], not_affected_versions=["6.1.20-1"])
     return cve_id
 
 
@@ -720,7 +750,7 @@ def test_a_judgement_is_made_with_the_keyboard_alone(site, opened, product):
             page.keyboard.type(NOTE)
         if visited[-1] != "판정 저장":
             page.keyboard.press("Tab")
-    assert visited == ["판정", "모두 영향 확인으로", "1.2 판정", "1.1 판정", "1.0 판정", "근거", "적용 조건", "취소", "판정 저장"]
+    assert visited == ["판정", "근거", "적용 조건", "모두 영향 확인으로", "1.2 판정", "1.1 판정", "1.0 판정", "취소", "판정 저장"]
     page.keyboard.press("Enter")
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(button).to_be_focused()

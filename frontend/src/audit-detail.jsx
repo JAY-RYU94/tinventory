@@ -68,7 +68,7 @@ function overflows(line, room, size = 13) {
 }
 
 const FIXED = {
-  setting: { kernel_policy: "커널 하한선", ai: "AI 연결", ip_ranges: "IP 대역", encryption_key: "암호화 키" }, vulnerability_feed: { all: "모든 자료" },
+  setting: { kernel_policy: "커널 하한선", vulnerability_sync: "취약점 동기화 일정", ai: "AI 연결", ip_ranges: "IP 대역", encryption_key: "암호화 키" }, vulnerability_feed: { all: "모든 자료" },
 };
 export function targetName({ target_type: type, target_id: id, target_name: name }) {
   const known = name || FIXED[type]?.[id];

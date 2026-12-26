@@ -96,7 +96,7 @@ def trouble(tmp_path_factory):
 
     at = normalize_ts(site.clock.now)
     site.repo.fill_vulnerabilities([{"cve_id": "MAL-2026-1", "description": "", "references": [], "malicious": True}])
-    site.repo.replace_assessments("osv", [Assessment([("npm", "npm", "evil-lib", "1.0.0")], {"MAL-2026-1": Finding("confirmed", ("MAL-2026-1",))}, "no_observed_match")], at)
+    site.repo.replace_assessments("osv", [Assessment([("npm", "npm", "evil-lib", "1.0.0", "")], {"MAL-2026-1": Finding("confirmed", ("MAL-2026-1",))}, "no_observed_match")], at)
     ran(site, "prune", "failed", "DB 가 응답하지 않습니다.")
     ran(site, "vulnerability_feeds", "failed", "끝까지 마치지 못한 항목이 있습니다: CISA KEV, NVD, OSV")
     received(site, "nvd", "failed", error="NVD 의 응답이 오류입니다.", days_ago=9)
@@ -117,7 +117,7 @@ def healthy(tmp_path):
         assert site.client.delete(f"/v1/hosts/{host_id}", headers=bearer(ADMIN), params={"close_requests": True}).status_code == 200
     assert report(site, "web-1") == 200
     assert site.post("admin", "/v1/assets", {"asset_no": "IT-0001", "kind": "virtual", "host_id": "web-1"}).status_code == 201
-    site.repo.replace_assessments("osv", [Assessment([("Ubuntu:22.04", "dpkg", "bash", "5.1")], {}, "no_observed_match")], normalize_ts(site.clock.now))
+    site.repo.replace_assessments("osv", [Assessment([("Ubuntu:22.04:LTS", "dpkg", "bash", "5.1", "")], {}, "no_observed_match")], normalize_ts(site.clock.now))
     for source in FEEDS:
         received(site, source)
     ran(site, "prune", "ok")
@@ -310,9 +310,9 @@ def test_vulnerability_data_that_stopped_arriving_is_named(healthy, make_page):
     received(healthy, "nvd_cpe", "disabled", days_ago=30)
     page = make_page(READER)
     open_route(page, healthy.base, "#/overview")
-    assert listed(page) == [("취약점 자료 NVD", "실패", "#/settings/feeds"), ("취약점 자료 OSV", "오래됨", "#/settings/feeds")]
+    assert listed(page) == [("취약점 자료 NVD", "실패", "#/settings/feeds"), ("취약점 자료 OSV 자동 매핑", "오래됨", "#/settings/feeds")]
     expect(row(page, "취약점 자료 NVD")).to_contain_text("NVD 의 응답이 오류입니다.")
-    expect(row(page, "취약점 자료 OSV")).to_contain_text("알려진 취약점이 판정에 빠져 있을 수 있습니다")
+    expect(row(page, "취약점 자료 OSV 자동 매핑")).to_contain_text("알려진 취약점이 판정에 빠져 있을 수 있습니다")
 
 
 def test_a_failed_cleanup_does_not_hide_missing_vulnerability_data(healthy, make_page):

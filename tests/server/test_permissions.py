@@ -40,7 +40,7 @@ ASSIGNED = {
 APPROVAL = {r for r in ASSIGNED if "software-request" in r[1]}
 # 서버로 좁힐 수 없어 전체를 보는 사람에게만 여는 조회
 READ = {
-    ("GET", "/v1/settings/kernel-policy"), ("GET", "/v1/network/ip-ranges"),
+    ("GET", "/v1/settings/kernel-policy"), ("GET", "/v1/settings/vulnerability-sync"), ("GET", "/v1/network/ip-ranges"),
     ("GET", "/v1/software-products/classification"), ("GET", "/v1/software-classification-history"),
     ("GET", "/v1/reports"), ("GET", "/v1/reports/facts"), ("GET", "/v1/reports/{report_id}"),
     ("GET", "/v1/software-preapprovals"), ("GET", "/v1/enrollment"), ("GET", "/v1/enrollment/hosts"), ("GET", "/metrics"),
@@ -50,7 +50,7 @@ ADMIN = {
     ("POST", "/v1/tokens/revoke"), ("GET", "/v1/ingest/refused"),
     ("DELETE", "/v1/users/{user_id}/sessions"), ("DELETE", "/v1/users/{user_id}/mfa"),
     ("DELETE", "/v1/tokens/{token_id}"), ("GET", "/v1/audit"), ("GET", "/v1/hosts/{host_id}/snapshots"), ("PUT", "/v1/hosts/{host_id}/tags"), ("DELETE", "/v1/hosts/{host_id}"),
-    ("PUT", "/v1/settings/kernel-policy"), ("GET", "/v1/settings/ai"), ("PUT", "/v1/settings/ai"), ("POST", "/v1/settings/ai/test"),
+    ("PUT", "/v1/settings/kernel-policy"), ("PUT", "/v1/settings/vulnerability-sync"), ("GET", "/v1/settings/ai"), ("PUT", "/v1/settings/ai"), ("POST", "/v1/settings/ai/test"),
     ("PUT", "/v1/network/ip-ranges"), ("PUT", "/v1/k8s/clusters/{cluster_id}/name"), ("POST", "/v1/assets"), ("POST", "/v1/assets/import"),
     ("PUT", "/v1/assets/{asset_id}"), ("DELETE", "/v1/assets/{asset_id}"), ("POST", "/v1/reports"), ("DELETE", "/v1/reports/{report_id}"),
     ("POST", "/v1/software-preapprovals"), ("DELETE", "/v1/software-preapprovals/{rule_id}"), ("PUT", "/v1/software-products/classification"),

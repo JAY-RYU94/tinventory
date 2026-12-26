@@ -18,7 +18,7 @@ from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.retention import Retention
 from swinventory.server.scheduler import Schedule, Scheduler
 from swinventory.server.services.ingest import IngestService
-from tests.server.conftest import DATA_KEY, TEST_DB_URL, make_snapshot
+from tests.server.conftest import DATA_BOX, DATA_KEY, TEST_DB_URL, make_snapshot
 
 DAY, HOUR, MINUTE = timedelta(days=1), timedelta(hours=1), timedelta(minutes=1)
 THREAD = "swinventory-scheduler"
@@ -201,15 +201,20 @@ def test_schedule_runs_only_while_the_server_is_up(shared, clock):
 
 # --- 설정 ---------------------------------------------------------------------
 
-def planned(repo, clock, **env) -> list[tuple[str, timedelta]]:
-    return [(s.job.name, s.every) for s in schedules(ServerConfig.from_env(env), repo, clock, _Job(clock))]
+def planned(repo, clock, **env) -> list[tuple[str, timedelta | None]]:
+    """도는 작업과 그 간격. 화면에서 정한 시각에 도는 것은 간격이 없다."""
+    return [(s.job.name, s.every if isinstance(s, Schedule) else None) for s in schedules(ServerConfig.from_env(env), repo, clock, _Job(clock))]
 
 
-def test_nothing_is_removed_or_downloaded_unless_the_operator_asks(repo, clock):
-    assert planned(repo, clock) == planned(repo, clock, SWINV_FEED_SYNC_HOURS="0") == []
-    assert planned(repo, clock, SWINV_FEED_SYNC_HOURS="6") == [("sample", 6 * HOUR)]
+def test_nothing_is_removed_unless_the_operator_asks(repo, clock):
+    assert planned(repo, clock, SWINV_FEED_SYNC_HOURS="0") == []
     for name in ("SNAPSHOT", "EVENT", "HOST", "TOKEN"):
-        assert planned(repo, clock, **{f"SWINV_PRUNE_{name}_DAYS": "90"}) == [("prune", DAY)]
+        assert planned(repo, clock, SWINV_FEED_SYNC_HOURS="0", **{f"SWINV_PRUNE_{name}_DAYS": "90"}) == [("prune", DAY)]
+
+
+def test_the_feeds_follow_the_screen_unless_the_server_sets_an_interval(repo, clock):
+    assert planned(repo, clock) == planned(repo, clock, SWINV_FEED_SYNC_HOURS="") == [("sample", None)]
+    assert planned(repo, clock, SWINV_FEED_SYNC_HOURS="6") == [("sample", 6 * HOUR)]
 
 
 def test_each_period_applies_to_its_own_history():
@@ -219,11 +224,11 @@ def test_each_period_applies_to_its_own_history():
 
 def test_configured_cleanup_removes_only_what_was_named(tmp_path, repo, clock):
     url = TEST_DB_URL or f"sqlite:///{tmp_path / 'app.db'}"
-    stored = repo if TEST_DB_URL else SqlInventoryRepository.from_url(url)
+    stored = repo if TEST_DB_URL else SqlInventoryRepository.from_url(url, box=DATA_BOX)
     clock.now = datetime.now(timezone.utc) - timedelta(days=10)  # 서버는 실제 시각을 쓴다
     IngestService(stored, clock).ingest(make_snapshot(host_id="gone", at=clock.now))
     app = create_app_from_env({"SWINV_DB_URL": url, "SWINV_SECRET_KEY": DATA_KEY, "SWINV_READ_TOKENS": "r" * 32,
-                               "SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_PRUNE_EVENT_DAYS": "365"})
+                               "SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_PRUNE_EVENT_DAYS": "365", "SWINV_FEED_SYNC_HOURS": "0"})
     with TestClient(app):
         for _ in range(500):
             if (runs := JobRunner(stored, lambda: datetime.now(timezone.utc)).status()) and runs[0]["state"] != "running":

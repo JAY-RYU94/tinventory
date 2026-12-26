@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Set
 from dataclasses import dataclass
 from typing import Any
 
-from swinventory.server.impact import LIBRARY_ECOSYSTEMS, Product, ecosystem
+from swinventory.server.impact import LIBRARY_ECOSYSTEMS, Product, ecosystem, origin
 
 type Query = tuple[str, str, str]  # (생태계, 공지에 적힌 패키지 이름, 버전)
 type Package = tuple[str, str]     # 소스 패키지의 (이름, 버전)
@@ -33,14 +34,19 @@ class Question:
 
 
 def installed_products(rows: Iterable[Mapping[str, Any]]) -> dict[Product, set[Package]]:
-    """판정할 수 있는 제품 버전과, 에이전트가 알려 준 그 소스 패키지. 배포판을 지원하지 않는 설치는 빠진다."""
+    """판정할 수 있는 제품 버전과, 에이전트가 알려 준 그 소스 패키지. 배포판을 지원하지 않는 설치는 빠진다.
+
+    소스를 보내지 않은 옛 에이전트의 설치에는 같은 배포판의 같은 버전에서 알게 된 소스를 모두 붙인다."""
     products: dict[Product, set[Package]] = {}
+    known: dict[tuple[str, str, str, str], set[Package]] = defaultdict(set)
     for row in rows:
         if found := ecosystem(row["source"], row["os_name"], row["os_version"]):
-            packages = products.setdefault((found, row["source"], row["name"], row["version"]), set())
+            key = found, row["source"], row["name"], row["version"]
+            packages = products.setdefault((*key, origin(row["source"], row["arch"], row["source_name"], row["source_version"])), set())
             if row["source_name"]:
                 packages.add((row["source_name"], row["source_version"] or row["version"]))
-    return products
+                known[key] |= packages
+    return {product: packages or known[product[:4]] for product, packages in products.items()}
 
 
 def lacks_source(product: Product, packages: Collection[Package]) -> bool:
@@ -50,7 +56,7 @@ def lacks_source(product: Product, packages: Collection[Package]) -> bool:
 
 def question(product: Product, packages: Collection[Package], today: str) -> Question:
     """OSV 에 물을 이름과 버전. 배포판마다 공지에 적는 이름이 다르다."""
-    release, source, name, version = product
+    release, source, name, version, _ = product
     if not version:  # 버전 없이 물으면 OSV 는 그 패키지의 공지를 모두 돌려준다
         return Question()
     itself = frozenset({(release, name, version)})

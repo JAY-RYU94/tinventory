@@ -150,7 +150,7 @@ SPILLED_CELLS_JS = """() => {
   for (const cell of document.querySelectorAll('#app table th, #app table td')) {
     const box = cell.getBoundingClientRect(), texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
     for (let text; (text = texts.nextNode());) {
-      if (!text.data.trim() || text.parentElement.closest('.sr-only')) continue;
+      if (!text.data.trim() || text.parentElement.closest('.sr-only, details:not([open]) > :not(summary)')) continue;   // 접힌 글자는 그려지지 않고, 펼치면 열이 넓어진다
       const range = document.createRange();
       range.selectNodeContents(text);
       if (!range.getClientRects().length) continue;                       // 접힌 메뉴처럼 그려지지 않은 글자

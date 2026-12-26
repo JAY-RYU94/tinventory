@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from copy import copy
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +17,7 @@ from swinventory.server.jobs import Job, JobResult, Progress
 from swinventory.server.repo.base import InventoryRepository
 
 CHOICES = ("kev", "nvd", "osv")
+SOURCES = {KevFeed.source: "kev", NvdFeed.source: "nvd", OsvFeed.source: "osv", WindowsFeed.source: "nvd"}  # Windows 판정은 NVD 자료를 받은 뒤에 한다
 
 
 class FeedSyncJob(Job):
@@ -27,6 +29,12 @@ class FeedSyncJob(Job):
                  connect: Callable[[], JsonFetcher] = HttpxJsonFetcher, timer: Timer = Timer(), only: Collection[str] = CHOICES):
         self._repo, self._clock, self._settings = repo, clock, settings
         self._connect, self._timer, self._only = connect, timer, only
+
+    def limited_to(self, sources: Collection[str]) -> FeedSyncJob:
+        """같은 방법으로 이 자료만 다시 받는 작업."""
+        job = copy(self)
+        job._only = tuple(dict.fromkeys(SOURCES[source] for source in sources))
+        return job
 
     def run(self, progress: Progress) -> JobResult:
         with self._connect() as web:

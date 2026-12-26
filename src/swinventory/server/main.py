@@ -19,12 +19,12 @@ from swinventory.server.accounts.keys import SigningKeys
 from swinventory.server.accounts.tokens import TokenRegistry, TokenStatus
 from swinventory.server.app import create_app
 from swinventory.server.config import ServerConfig
+from swinventory.server.feeds.schedule import DailySync
 from swinventory.server.feeds.sync import FeedSyncJob
-from swinventory.server.jobs import Job
 from swinventory.server.repo.base import InventoryRepository
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.retention import PruneJob
-from swinventory.server.scheduler import Schedule
+from swinventory.server.scheduler import Planned, Schedule
 from swinventory.server.secrets import SecretBox, SecretError, has_key, key_file, unlisted_key_file
 
 log = logging.getLogger("swinventory.server")
@@ -44,12 +44,14 @@ def repo_from_env(env: Mapping[str, str] = os.environ, *, statement_timeout_ms: 
     return open_with(box=SecretBox.from_env(env, create=serving))
 
 
-def schedules(config: ServerConfig, repo: InventoryRepository, clock: Callable[[], datetime], feed_sync: Job) -> list[Schedule]:
-    """운영자가 켠 예약 실행. 아무것도 적지 않으면 지우지도 내려받지도 않는다."""
-    planned = []
+def schedules(config: ServerConfig, repo: InventoryRepository, clock: Callable[[], datetime], feed_sync: FeedSyncJob) -> list[Planned]:
+    """지우는 일은 운영자가 기간을 적어야만 한다. 취약점 자료는 화면에서 정한 시각에 받고, 환경변수에 간격을 적으면 그 간격으로 받는다."""
+    planned: list[Planned] = []
     if keep := config.retention():
         planned.append(Schedule(PruneJob(repo, clock, keep, unattended=True), timedelta(days=1)))
-    if config.feed_sync_hours:
+    if config.feed_sync_hours is None:
+        planned.append(DailySync(repo, clock, feed_sync))
+    elif config.feed_sync_hours:
         planned.append(Schedule(feed_sync, timedelta(hours=config.feed_sync_hours)))
     return planned
 

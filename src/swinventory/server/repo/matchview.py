@@ -6,11 +6,14 @@ import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
-from swinventory.server.impact import CONFIRMED, IMPACTS, LIBRARY_ECOSYSTEMS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, PENDING, WINDOWS_SOURCE
+from swinventory.server.impact import (CONFIRMED, IMPACTS, LIBRARY_ECOSYSTEMS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, PENDING, PROGRAM_SOURCE,
+                                       WINDOWS_SOURCE)
 
 _SHOWN_GROUNDS = 8
 _ANSWERS = (CONFIRMED, NEEDS_REVIEW, NO_MATCH)  # 피드가 답을 준 판정
-_HOST = ("host_id", "hostname", "last_snapshot_at", "source", "name", "arch", "version", "ecosystem", "unassessed_reason")
+_HOST = ("host_id", "hostname", "last_snapshot_at", "source", "name", "arch", "version", "source_name", "source_version", "os_name", "os_version",
+         "os_build", "ecosystem", "unassessed_reason", "match_source", "advisories", "assessed_at")
+_KERNEL = ("kernel_release", "is_running_kernel")  # 커널 패키지에만 있다
 
 
 def match_view(cve_id: str, product: tuple[str, str, str], rows: Sequence[Mapping[str, Any]], person: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -24,14 +27,14 @@ def match_view(cve_id: str, product: tuple[str, str, str], rows: Sequence[Mappin
         "cve_id": cve_id, "source": source, "name": name, "arch": arch, "status": judged["status"],
         "impact_status": IMPACTS[min((row["rank"] for row in rows), default=NOT_ASSESSED)],
         "evidence": text["evidence"], "conditions": text["conditions"],
-        "affected_versions": judged["affected_versions"], "unaffected_versions": person["unaffected_versions"] if manual else [],
+        "affected_versions": judged["affected_versions"], "not_affected_versions": person["not_affected_versions"] if manual else [],
         "needs_review_versions": _versions(rows, "rank", NEEDS_REVIEW), "pending_versions": _versions(rows, "rank", PENDING),
         "match_source": "manual" if manual else feed["match_source"], "edited": person is not None,
         "updated_by": person["updated_by"] if person else None, "updated_by_name": person["updated_by_name"] if person else None,
-        "updated_at": person["updated_at"] if person else feed["checked_at"],
+        "updated_at": person["updated_at"] if person else feed["checked_at"], "edit_count": person["revision"] if person else None,
         "revision": _revision(cve_id, product, feed, person), "feed": feed,
         "feed_differs": manual and any(row["feed_rank"] in _ANSWERS and _affected(row["feed_rank"]) != _affected(row["rank"]) for row in rows),
-        "observed_installations": [{**{key: row[key] for key in _HOST}, "impact_status": IMPACTS[row["rank"]]} for row in rows],
+        "observed_installations": [{**{key: row[key] for key in (*_HOST, *_KERNEL) if key in row}, "impact_status": IMPACTS[row["rank"]]} for row in rows],
     }
 
 
@@ -48,12 +51,13 @@ def _feed_view(source: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]
     evidence, conditions = _grounds(source, grounds, sorted({ecosystem for ecosystem, _ in found})) if found else ("", "")
     return {"status": "affected_confirmed" if certain else "needs_review" if uncertain else None,
             "affected_versions": certain, "needs_review_versions": uncertain, "evidence": evidence, "conditions": conditions,
-            "match_source": "nvd_cpe" if source == WINDOWS_SOURCE else "osv", "checked_at": max((row["checked_at"] or "" for row in rows), default="") or None}
+            "match_source": "nvd_cpe" if source in (WINDOWS_SOURCE, PROGRAM_SOURCE) else "osv", "checked_at": max((row["checked_at"] or "" for row in rows), default="") or None}
 
 
 def _grounds(source: str, grounds: Sequence[str], ecosystems: Collection[str]) -> tuple[str, str]:
-    if source == WINDOWS_SOURCE:
-        return "NVD CPE의 Microsoft Windows 제품·빌드 조건 일치", f"CPE 제품: {', '.join(grounds)}; OS 빌드 번호 기준"
+    if source in (WINDOWS_SOURCE, PROGRAM_SOURCE):
+        subject = "Windows 제품·빌드 대조" if source == WINDOWS_SOURCE else "Windows 설치 프로그램 이름·버전·아키텍처 대조"
+        return f"NVD CPE와 {subject}", " · ".join(grounds)[:1000]
     subject, scope = (("라이브러리 패키지", "생태계") if source in LIBRARY_ECOSYSTEMS else ("배포판 보안 공지의 설치 패키지", "영향 배포판"))
     rest = f" 외 {len(grounds) - _SHOWN_GROUNDS}건" if len(grounds) > _SHOWN_GROUNDS else ""
     return (f"OSV {subject}·정확한 버전 조회: {', '.join(grounds[:_SHOWN_GROUNDS])}{rest}",

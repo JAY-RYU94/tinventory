@@ -54,7 +54,7 @@ def listed(repo, status):
 def test_without_windows_servers_the_nvd_data_is_not_read(repo, service, clock, store, sync, monkeypatch):
     service.ingest(make_snapshot(host_id="linux-1"))
     store("CVE-2026-0001", cpe_match(versionEndExcluding="10.0.20348.2500"))
-    monkeypatch.setattr(repo, "windows_vulnerability_cves", lambda: pytest.fail("Windows 서버가 없는데 NVD 자료를 읽었다"))
+    monkeypatch.setattr(repo, "vulnerability_conditions", lambda *_: pytest.fail("Windows 서버가 없는데 NVD 자료를 읽었다"))
     result = sync(nvd="partial")
     assert (result.state, result.records, result.error) == ("ok", 0, "")
 
@@ -77,7 +77,7 @@ def test_only_cves_about_windows_are_read(repo, store):
     store("CVE-2026-0002", cpe_match("cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*"))
     store("CVE-2026-0003", [])
     store("CVE-2026-0004", cpe_match())
-    assert list(repo.windows_vulnerability_cves()) == [{"cve_id": "CVE-2026-0004", "configurations": cpe_match()}]
+    assert [(cve_id, json.loads(text)) for cve_id, text in repo.vulnerability_conditions("cpe:2.3:o:microsoft:windows")] == [("CVE-2026-0004", cpe_match())]
 
 
 def test_every_windows_cve_is_read_a_few_at_a_time(repo, clock, windows, sync):

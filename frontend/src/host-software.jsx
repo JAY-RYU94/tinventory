@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { openHostRequest, pendingRequest, registerPreapproval, RENEWAL_DAYS, requestableSoftware } from "./approval-actions";
 import { softwareLink } from "./cells";
 import {
-  APPROVAL_STATUS, approvalLabel, IMPACT_STATUS, impactOrder, labelOptions, number, PRODUCT_CATEGORIES, productLabel, requestLabel,
+  APPROVAL_STATUS, approvalLabel, impactOptions, impactOrder, labelOptions, number, PRODUCT_CATEGORIES, productLabel, requestLabel,
 } from "./labels";
 import { useLatest } from "./latest";
 import { enc } from "./navigation";
@@ -201,7 +201,7 @@ export function HostSoftware({
     <GridSelect label="사용 승인" ariaLabel="사용 승인 필터" value={facets.approval}
       options={[["", "모든 승인 상태"], ...labelOptions(APPROVAL_STATUS)]} onChange={(value) => change(query, filter, { ...facets, approval: value })} />
     <GridSelect label="취약점 영향" ariaLabel="취약점 영향 필터" value={facets.impact}
-      options={[["", "모든 영향 판정"], ...labelOptions(IMPACT_STATUS)]} onChange={(value) => change(query, filter, { ...facets, impact: value })} />
+      options={[["", "모든 영향 판정"], ...impactOptions]} onChange={(value) => change(query, filter, { ...facets, impact: value })} />
     <button type="button" className="link table-filter-reset" onClick={() => {
       change("", "", { category: "", approval: "", impact: "" });
       searchRef.current.focus();

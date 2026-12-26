@@ -1,4 +1,4 @@
-"""담당자(request)의 조회 범위. main 의 tests/server/test_assigned_inventory.py 를 우리 자료와 도구로 옮기고, 우리 쪽에서 더 지켜야 할 것을 더했다."""
+"""담당자(request)에게 맡긴 서버만 보이는지 화면마다 본다. 모든 조회를 한꺼번에 견주는 것은 test_assigned_scope.py 다."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -26,11 +26,11 @@ class Company(ApprovalSite):
     def __init__(self, repo, clock):
         super().__init__(repo, clock)
         repo.upsert_nvd_vulnerabilities([_nvd(CVE), _nvd(OTHER)], AT)
-        ubuntu = "Ubuntu:22.04"  # make_snapshot 이 보내는 OS 의 생태계 이름. 틀리면 모두 pending 이 되어 시험이 비어 버린다
+        ubuntu = "Ubuntu:22.04:LTS"  # make_snapshot 이 보내는 OS 의 생태계 이름. 틀리면 모두 pending 이 되어 시험이 비어 버린다
         repo.replace_assessments("osv", [
-            Assessment([(ubuntu, "dpkg", "sample", "1")], {CVE: Finding("confirmed", ("USN-1",))}, "no_observed_match"),
-            Assessment([(ubuntu, "dpkg", "sample", "2")], {CVE: Finding("confirmed", ("USN-1",))}, "no_observed_match"),
-            Assessment([(ubuntu, "dpkg", "secret-app", "2")], {CVE: Finding("confirmed", ("USN-1",)), OTHER: Finding("confirmed", ("USN-2",))}, "no_observed_match")], AT)
+            Assessment([(ubuntu, "dpkg", "sample", "1", "")], {CVE: Finding("confirmed", ("USN-1",))}, "no_observed_match"),
+            Assessment([(ubuntu, "dpkg", "sample", "2", "")], {CVE: Finding("confirmed", ("USN-1",))}, "no_observed_match"),
+            Assessment([(ubuntu, "dpkg", "secret-app", "2", "")], {CVE: Finding("confirmed", ("USN-1",)), OTHER: Finding("confirmed", ("USN-2",))}, "no_observed_match")], AT)
         for host, version, address, extra in (("mine", "1", "10.0.0.1/24", ()), ("private-host", "2", "10.9.9.9/24", (dpkg("secret-app", "2"),))):
             clock.advance(minutes=1)
             snapshot = make_snapshot(host_id=host, hostname=host, at=clock.now, packages=[dpkg("sample", version), *extra], interfaces=[iface(addresses=(address,))],
@@ -204,7 +204,7 @@ def test_an_ambiguous_asset_is_linked_for_nobody(company):
 def test_what_an_administrator_wrote_stays_with_administrators(company):
     shown = next(match for match in company.raw("alice", "vulnerabilities/" + CVE).json()["matches"] if match["name"] == "sample")
     saved = company.client.put("/v1/vulnerabilities/matches", headers=company.headers("alice"), json={
-        "cve_id": CVE, "source": "dpkg", "name": "sample", "arch": "amd64", "status": "affected_confirmed", "affected_versions": ["1", "2"], "unaffected_versions": [],
+        "cve_id": CVE, "source": "dpkg", "name": "sample", "arch": "amd64", "status": "affected_confirmed", "affected_versions": ["1", "2"], "not_affected_versions": [],
         "evidence": "private-host 에서 재현", "conditions": "결제망 안쪽", "expected_revision": shown["revision"]})
     assert saved.status_code == 200, saved.text
     company.classify("sample")

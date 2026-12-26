@@ -81,6 +81,40 @@ def _read(repo) -> dict:
             "audit": repo.list_audit(), "hosts": repo.list_hosts(), "ports by": repo.port_summary(exposure="specific"), "overview": repo.overview("2026-01-01")}
 
 
+PRIVATE = """\
+access_tokens: name address
+assets: asset_no serial hostname domain ip note primary_owner secondary_owner
+audit_log: address detail
+change_events: subject_key old_value new_value detail
+host_addresses: address ip
+host_hardware: virt vendor model serial fqdn domain
+host_interfaces: mac
+host_k8s: cluster_id api_server
+host_ports: bind
+host_source_freshness: last_error
+hosts: last_errors last_warnings
+job_runs: detail error
+reports: markdown facts
+snapshots: errors address
+software_approvals: reason end_reason
+software_classification_events: evidence
+software_classifications: evidence
+software_request_batches: purpose
+software_request_events: reason detail
+software_request_scope_events: old_host_ids new_host_ids
+software_requests: purpose decision_reason
+vulnerability_feed_status: last_error
+vulnerability_match_events: evidence
+vulnerability_product_matches: evidence conditions"""
+
+
+def test_the_columns_with_private_text_stay_encrypted():
+    """열의 형식이 String 으로 돌아가도 오류는 나지 않는다. 새 값이 평문으로 남고, 이미 암호화된 값은 암호문 그대로 화면에 나온다."""
+    encrypted = {table.name: {c.name for c in columns} for table, columns in ENCRYPTED}
+    listed = {table: set(columns.split()) for table, columns in (line.split(":") for line in PRIVATE.splitlines())}
+    assert {table: columns - encrypted.get(table, set()) for table, columns in listed.items() if not columns <= encrypted.get(table, set())} == {}
+
+
 def test_sensitive_values_are_not_readable_in_the_database(repo):
     seen = _fill(repo)
     assert "Secret-A-1" in json.dumps(seen, default=str) and "10.77.0.6" in json.dumps(seen, default=str), "이 서버로는 그대로 읽는다"
@@ -128,7 +162,7 @@ def test_a_text_that_only_looks_encrypted_does_not_stop_the_upgrade(empty_engine
 
 
 def test_columns_added_to_the_list_later_are_encrypted_at_the_next_start(empty_engines, start):
-    """main 의 서버(c9cdf51)는 열의 목록을 남기지 않고 우리보다 일곱 열을 덜 암호화했다. 그 DB 를 열어도 값이 그대로이고 나머지까지 암호화한다."""
+    """c9cdf51 의 서버는 열의 목록을 남기지 않았고 지금보다 일곱 열을 덜 암호화했다. 그 DB 를 열어도 값이 그대로이고 나머지까지 암호화한다."""
     engine, _ = empty_engines
     before = _fill(start(DATA_BOX))
     keys = DataKeys(DATA_BOX)

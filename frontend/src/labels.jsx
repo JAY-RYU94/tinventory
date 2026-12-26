@@ -44,11 +44,7 @@ export const IMPACT_STATUS = {
   confirmed: ["영향 확인", "err"], needs_review: ["확인 필요", "warn"], pending: ["재판정 대기", "warn"],
   no_observed_match: ["확정 일치 없음", "neutral"], not_affected: ["영향 없음 판정", "ok"], not_assessed: ["미평가", ""],
 };
-const SEVERITY = {
-  CRITICAL: ["치명", "err"], HIGH: ["높음", "warn"], MEDIUM: ["보통", "neutral"], LOW: ["낮음", "neutral"], NONE: ["없음", ""],
-  UNSCORED: ["심각도 없음", ""],
-};
-const JUDGED_BY = { osv: ["자동 판정 · OSV", ""], nvd_cpe: ["자동 판정 · NVD CPE", ""], manual: ["관리자 판정", "neutral"] };
+const JUDGED_BY = { osv: ["OSV 자동 매핑", "neutral"], nvd_cpe: ["Windows NVD CPE 자동 판정", "neutral"], manual: ["수동 판정", "neutral"] };
 // 서버가 이 글자 그대로 준다(accounts/tokens.py:TokenStatus).
 export const TOKEN_STATUS = {
   "유효": ["유효", "ok"], "회수됨": ["회수됨", ""], "만료": ["만료", "warn"], "계정 변경으로 무효": ["계정 변경으로 무효", "warn"], "키 변경으로 무효": ["키 변경으로 무효", "err"],
@@ -63,7 +59,7 @@ export const AUDIT_ACTION = {
   "token.create": ["API 토큰 발급"], "token.revoke": ["API 토큰 회수"], "enrollment.token_view": ["설정의 등록 토큰 보기"],
   "host.tags": ["호스트 태그 변경"], "host.delete": ["호스트 삭제"],
   "asset.create": ["자산 등록"], "asset.update": ["자산 변경"], "asset.delete": ["자산 삭제"], "cluster.rename": ["클러스터 이름 변경"],
-  "settings.kernel_policy": ["커널 하한선 변경"], "settings.ai": ["AI 연결 변경"], "settings.ip_ranges": ["IP 대역 변경"], "secrets.rotate": ["암호화 키 교체"],
+  "settings.kernel_policy": ["커널 하한선 변경"], "settings.vulnerability_sync": ["취약점 동기화 일정 변경"], "settings.ai": ["AI 연결 변경"], "settings.ip_ranges": ["IP 대역 변경"], "secrets.rotate": ["암호화 키 교체"],
   "report.create": ["AI 리포트 생성"], "report.delete": ["AI 리포트 삭제"],
   "software.classify": ["소프트웨어 분류 변경"], "software.version_policy": ["버전 정책 변경"], "preapproval.create": ["중앙 허용 등록"], "preapproval.revoke": ["중앙 허용 해제"],
   "request.create": ["사용 승인 신청"], "request.assign": ["승인 담당 배정"], "request.request_changes": ["보완 요청"], "request.resubmit": ["보완 후 재제출"],
@@ -79,13 +75,13 @@ export const AUDIT_TARGET = {
 export const AUDIT_FIELD = {
   name: ["이름"], version: ["버전"], username: ["사용자 ID"], role: ["권한"], active: ["계정 활성"], password: ["비밀번호"], ended: ["끝낸 로그인"], recovery_codes_left: ["남은 복구 코드"],
   status: ["상태"], reason: ["처리 사유"], assignee: ["담당자"], due_at: ["처리 기한"], approval_from: ["승인 시작"], approval_until: ["승인 끝"], indefinite: ["무기한"], self_approved: ["본인 신청을 승인"],
-  affected_versions: ["영향받는 버전"], unaffected_versions: ["영향받지 않는 버전"], conditions: ["조건"],
+  affected_versions: ["영향받는 버전"], not_affected_versions: ["영향받지 않는 버전"], conditions: ["조건"],
   category: ["분류"], minimum_versions: ["최소 버전"], blocked_versions: ["제한 버전"], product_name: ["제품명"], publisher: ["게시자"], evidence: ["근거"], match_source: ["판정한 쪽"], items: ["소프트웨어"], purpose: ["요청 사유"],
   asset_no: ["자산번호"], kind: ["구분"], serial: ["시리얼"], hostname: ["호스트명"], domain: ["도메인"], ip: ["IP"], os_name: ["OS"], parent_asset_id: ["상위 자산 ID"],
   host_id: ["호스트 ID"], host_ids: ["호스트 ID"], primary_owner: ["담당자(정)"], secondary_owner: ["담당자(부)"], note: ["비고"], first_seen: ["첫 수집"], last_seen: ["마지막 통신"],
   expires_at: ["만료"], enrolled_with: ["등록에 쓴 토큰"], source: ["출처"], arch: ["아키텍처"],
   rules: ["규칙"], configured: ["연결 저장"], base_url: ["엔드포인트"], model: ["모델"], trust_zone: ["신뢰 영역"], verify_ssl: ["TLS 검증"], ca_file: ["사설 CA 파일"],
-  timeout: ["타임아웃(초)"], max_tokens: ["최대 출력 토큰"], api_key: ["API 키"], has_api_key: ["API 키 저장"], api_key_source: ["API 키를 읽는 곳"],
+  enabled: ["매일 자동 동기화"], time: ["실행 시각"], timezone: ["시간대"], retries: ["실패 시 재시도"], timeout: ["타임아웃(초)"], max_tokens: ["최대 출력 토큰"], api_key: ["API 키"], has_api_key: ["API 키 저장"], api_key_source: ["API 키를 읽는 곳"],
   auth_header: ["사용자 인증 헤더"], extra_headers: ["추가 HTTP 헤더"], header_values: ["값을 새로 넣은 헤더"],
   reencrypted: ["다시 암호화한 값"], unreadable: ["읽지 못한 값"], created_at: ["생성"],
 };
@@ -138,16 +134,14 @@ export const requestActionLabel = (action) => entryOf(REQUEST_ACTION, action)[0]
 export const approvalLabel = (value) => entryOf(APPROVAL_STATUS, value)[0];
 export const approvalPeriodBadge = (state) => badge(...entryOf(APPROVAL_PERIOD, state));
 export const impactOrder = (status) => Object.keys(IMPACT_STATUS).indexOf(status);
+// 고르는 칸의 차례. 위의 IMPACT_STATUS 는 앞의 것이 이기는 차례라 따로 둔다
+export const impactOptions = ["confirmed", "needs_review", "pending", "no_observed_match", "not_assessed", "not_affected"]
+  .map((status) => [status, IMPACT_STATUS[status][0]]);
 // link 를 주면 배지가 링크가 된다: { href, title, … }
 export const impactBadge = (status, link) => {
   const [label, tone] = entryOf(IMPACT_STATUS, status);
   return link ? <a className={`badge ${tone}`} {...link}>{label}</a> : badge(label, tone);
 };
 export const judgedByBadge = (source) => badge(...entryOf(JUDGED_BY, source));
-// 공지에는 점수 없이 등급만, NVD 의 오래된 자료에는 등급 없이 점수만 있기도 하다.
-export const severityBadge = ({ cvss_score: score, cvss_severity: severity }) => {
-  const [label, tone] = score && !severity ? ["CVSS", "neutral"] : entryOf(SEVERITY, severity || "UNSCORED");
-  return badge([label, score].filter(Boolean).join(" "), tone);
-};
-export const impactLabel = (value) => value === "affected" ? "영향 확인·확인 필요·재판정 대기"
+export const impactLabel = (value) => value === "affected" ? "영향 확인·확인 필요"
   : value ? entryOf(IMPACT_STATUS, value)[0] : "판정 정보 없음";

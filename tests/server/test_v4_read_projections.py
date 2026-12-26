@@ -81,7 +81,7 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     whole_inventory = client.get("/v1/vulnerabilities", headers=RD).json()
     cve_row = next(row for row in whole_inventory["items"] if row["cve_id"] == "CVE-2026-7001")
     assert cve_row["host_count"] == cve_row["confirmed_host_count"] == 2
-    assert cve_row["pending_host_count"] == 0, "두 버전이 함께 있는 서버는 앞선 판정으로 한 번만 센다"
+    assert cve_row["pending_host_count"] == 1, "두 버전이 함께 있는 서버는 판정마다 한 번씩 센다"
 
     exact_rpm = client.get("/v1/vulnerabilities", headers=RD, params={"host": "host-a",
         "product_source": "rpm", "product_name": "CorpDesk", "product_arch": "x86_64",

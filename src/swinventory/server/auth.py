@@ -51,6 +51,7 @@ class ApiSettings:
     nvd_api_key: str | None = field(default=None, repr=False)  # 없으면 NVD 를 천천히 받는다
     osv_enabled: bool = True               # 끄면 설치된 패키지 이름·버전을 외부(api.osv.dev)로 보내지 않는다
     osv_exclude: tuple[str, ...] = ()      # 외부 조회에서 뺄 패키지 이름 패턴(fnmatch)
+    feed_sync_hours: int | None = None     # 적으면 화면에서 정한 일정 대신 이 간격으로 동기화한다. 0 이면 자동으로 하지 않는다
     allow_self_approval: bool = True       # 끄면 자기 신청을 스스로 승인할 수 없다
     require_mfa: str = "off"               # 다중 인증을 켜야 하는 사용자. accounts.MFA_REQUIRED_FOR 의 키
 

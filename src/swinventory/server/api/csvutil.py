@@ -4,6 +4,7 @@ import asyncio
 import csv
 import io
 import re
+import zlib
 from collections import deque
 from typing import Any, AsyncIterator, Iterable, Iterator, Sequence
 
@@ -52,16 +53,30 @@ def encode_csv(rows: Iterable[dict[str, Any]], columns: Sequence[str]) -> Iterat
     yield text.getvalue().encode()
 
 
-async def _sent(parts: deque[bytes]) -> AsyncIterator[bytes]:
-    while parts:
-        yield parts.popleft()
-        await asyncio.sleep(0)  # 차례를 넘겨야 받는 쪽이 끊은 것을 안다. 모르고 계속 보내면 남은 조각마다 asyncio 의 경고가 로그에 남는다
+def _packed(parts: Iterable[bytes]) -> tuple[deque[bytes], int]:
+    """다 만들 때까지 쥐고 있을 파일을 줄인 것과 원래의 크기. 행마다 같은 설명이 되풀이되는 큰 목록은 수십 분의 일이 된다."""
+    packer, held, size = zlib.compressobj(1), deque(), 0
+    for part in parts:
+        size += len(part)
+        held.append(packer.compress(part))
+    held.append(packer.flush())
+    return deque(filter(None, held)), size
+
+
+async def _sent(held: deque[bytes]) -> AsyncIterator[bytes]:
+    unpacker = zlib.decompressobj()
+    while held:
+        packed = held.popleft()
+        while part := unpacker.decompress(packed, _PART):
+            yield part
+            packed = unpacker.unconsumed_tail
+            await asyncio.sleep(0)  # 차례를 넘겨야 받는 쪽이 끊은 것을 안다. 모르고 계속 보내면 남은 조각마다 asyncio 의 경고가 로그에 남는다
 
 
 def csv_response(rows: Iterable[dict[str, Any]], columns: Sequence[str], filename: str) -> Response:
     """다 만든 뒤에 보낸다. 만들다 난 오류가 반쪽 파일이 되지 않고, 받는 쪽이 느려도 DB 연결을 쥐고 있지 않는다.
 
     rows 가 DB 를 조금씩 읽는 것이면 부른 쪽이 closing 으로 닫는다. 만들다 난 예외가 읽던 곳을 붙들어, 그냥 두면 DB 연결이 바로 풀로 돌아가지 않는다."""
-    parts = deque(encode_csv(rows, columns))
-    return StreamingResponse(_sent(parts), media_type="text/csv; charset=utf-8", headers={
-        "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(sum(map(len, parts)))})
+    held, size = _packed(encode_csv(rows, columns))
+    return StreamingResponse(_sent(held), media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(size)})

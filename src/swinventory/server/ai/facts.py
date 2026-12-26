@@ -154,7 +154,7 @@ class ReportFacts:
 
     def _vulnerabilities(self, status: str) -> dict[str, Any]:
         total, rows = self._repo.list_vulnerabilities(impact_status=status, limit=SHOWN_CVES)
-        places = self._repo.vulnerable_places([row["cve_id"] for row in rows], SHOWN_INSIDE)
+        places = self._repo.vulnerable_places([row["cve_id"] for row in rows], status, SHOWN_INSIDE)
 
         def describe(row: _Row) -> dict[str, Any]:
             place = places[row["cve_id"]]

@@ -42,11 +42,11 @@ def known(repo):
 
 @pytest.fixture
 def answers(repo):
-    """피드가 준 답. {(생태계, source, 이름, 버전): ({취약점: 판정}, 나머지)}"""
+    """피드가 준 답. {(생태계, source, 이름, 버전[, 원본]): ({취약점: 판정}, 나머지)}"""
     def run(lookups):
         groups = defaultdict(list)
         for product, (findings, otherwise) in lookups.items():
-            groups[tuple(sorted(findings.items())), otherwise].append(product)
+            groups[tuple(sorted(findings.items())), otherwise].append((*product, "")[:5])
         repo.replace_assessments("osv", [Assessment(products, {cve_id: Finding(status, ("DSA-1",)) for cve_id, status in findings}, otherwise)
                                          for (findings, otherwise), products in groups.items()], AT)
     return run
@@ -58,7 +58,14 @@ def answers(repo):
     ("dpkg", "Debian GNU/Linux 12 (bookworm)", "12", "Debian:12"),
     ("dpkg", "Debian GNU/Linux 12 (bookworm)", "12.5", "Debian:12"),
     ("dpkg", "Ubuntu 22.04.5 LTS", "22.04", "Ubuntu:22.04:LTS"),
+    ("dpkg", "Ubuntu 22.04", "22.04", "Ubuntu:22.04:LTS"),  # 이름에 LTS 를 적지 않은 서버도 같은 배포판이다
+    ("dpkg", "Ubuntu 22.04.5 LTS", "22.04.5", "Ubuntu:22.04:LTS"),
+    ("dpkg", "Ubuntu 6.06 LTS", "6.06", None),
+    ("dpkg", "Ubuntu 06.06 LTS", "06.06", "Ubuntu:06.06:LTS"),
     ("dpkg", "Ubuntu 23.10", "23.10", "Ubuntu:23.10"),
+    ("dpkg", "Ubuntu 22.10", "22.10", "Ubuntu:22.10"),
+    ("dpkg", "Ubuntu 23.04", "23.04", "Ubuntu:23.04"),
+    ("dpkg", "Ubuntu Core", "rolling", None),
     ("rpm", "Rocky Linux 9.4 (Blue Onyx)", "9.4", "Rocky Linux:9"),
     ("rpm", "Rocky Linux 8.10 (Green Obsidian)", "8.10", "Rocky Linux:8"),
     ("rpm", "AlmaLinux 9.4 (Seafoam Ocelot)", "9.4", "AlmaLinux:9"),
@@ -83,8 +90,8 @@ def test_the_ecosystem_comes_from_the_system_of_the_server(source, name, version
 class Rules:
     """판정 규칙을 반복문으로 그대로 옮긴 계산."""
 
-    installed: list[tuple[str, str, str, str, str, str]]                    # (서버, 생태계, source, 이름, arch, 버전)
-    lookups: dict[tuple[str, str, str, str], tuple[dict[str, str], str]]    # answers 와 같다
+    installed: list[tuple[str, tuple[str, str], str, str, str, str]]        # (서버, (생태계, 원본), source, 이름, arch, 버전)
+    lookups: dict[tuple[str, str, str, str, str], tuple[dict[str, str], str]]  # answers 와 같다
     people: dict[tuple[str, str, str, str], tuple[str, dict[str, str]]]     # (취약점, source, 이름, arch) → (판정, 버전별 판정). edited 는 문구만 고친 것
 
     def linked(self, source, name, arch):
@@ -94,23 +101,27 @@ class Rules:
     def unasked(self, place, source, name):
         """조회하지 않은 버전의 답. 피드가 답한 적이 있는 제품이라야 다음 조회를 기다린다."""
         answered = any(product[1:3] == (source, name) and (findings or otherwise != "not_assessed") for product, (findings, otherwise) in self.lookups.items())
-        return "pending" if place and answered else "not_assessed"
+        return "pending" if place[0] and answered else "not_assessed"
+
+    def asked(self, place, source, name, version):
+        """그 원본으로 물은 답. 원본을 모르는 채로 물은 답은 어느 원본에나 쓰고, 원본을 모르는 설치에는 모든 원본의 답이 같을 때 쓴다."""
+        found = {key[4]: answer for key, answer in self.lookups.items() if key[:4] == (place[0], source, name, version)}
+        same = list(found.values()) if not place[1] and all(answer == next(iter(found.values())) for answer in found.values()) else []
+        return found.get(place[1]) or found.get("") or next(iter(same), None)
 
     def one(self, cve_id, place, source, name, arch, version):
         """제품 버전 하나와 취약점 하나."""
-        findings, otherwise = self.lookups.get((place, source, name, version), ({}, self.unasked(place, source, name)))
+        findings, otherwise = self.asked(place, source, name, version) or ({}, self.unasked(place, source, name))
         feed = findings.get(cve_id, otherwise)
         status, versions = self.people.get((cve_id, source, name, arch), (None, {}))
-        if status in ("not_affected", "needs_review"):
-            return status
         if version in versions:
-            return "confirmed" if versions[version] == "affected_confirmed" else "not_affected"
-        return "pending" if status == "affected_confirmed" and feed == "not_assessed" else feed
+            return "confirmed" if versions[version] == "affected_confirmed" else versions[version]
+        return "pending" if status not in (None, "edited") and feed == "not_assessed" else feed
 
     def product(self, place, source, name, arch, version):
         """제품 버전 하나의 판정과, 그 판정을 받은 취약점 수."""
         found = Counter(self.one(cve_id, place, source, name, arch, version) for cve_id in self.linked(source, name, arch))
-        asked = self.lookups.get((place, source, name, version))
+        asked = self.asked(place, source, name, version)
         candidates = set(found)
         if asked and (asked[1] == "pending" or not found):
             candidates.add(asked[1])
@@ -119,26 +130,26 @@ class Rules:
         status = first(candidates)
         return status, 0 if status in ("no_observed_match", "not_assessed") else found[status]
 
-    def request(self, place, source, name, arch, versions):
-        """신청 하나의 판정, 그 판정을 받은 취약점 수, 걸린 취약점. 서버에 있는 모든 버전을 합치고 취약점마다 앞선 판정을 쓴다."""
-        found = {cve_id: first({self.one(cve_id, place, source, name, arch, version) for version in versions}) for cve_id in self.linked(source, name, arch)}
-        status = first({self.product(place, source, name, arch, version)[0] for version in versions})
+    def request(self, source, name, arch, versions):
+        """신청 하나의 판정, 그 판정을 받은 취약점 수, 걸린 취약점. 서버에 있는 모든 버전(과 그 원본)을 합치고 취약점마다 앞선 판정을 쓴다."""
+        found = {cve_id: first({self.one(cve_id, place, source, name, arch, version) for place, version in versions}) for cve_id in self.linked(source, name, arch)}
+        status = first({self.product(place, source, name, arch, version)[0] for place, version in versions})
         count = 0 if status in ("no_observed_match", "not_assessed") else sum(judged == status for judged in found.values())
         return status, count, {cve_id: judged for cve_id, judged in found.items() if judged not in ("no_observed_match", "not_assessed")}
 
     def hosts(self, cve_id, **only):
-        """취약점 하나에 연결된 서버마다 가장 앞선 판정."""
+        """취약점 하나에 연결된 서버마다 거기 있는 판정들."""
         found = defaultdict(set)
         for host_id, place, *product in self.installed:
             given = dict(zip(("host", "source", "name", "arch", "version"), (host_id, *product)))
             if cve_id in self.linked(*product[:3]) and only.items() <= given.items():
                 found[host_id].add(self.one(cve_id, place, *product))
-        return {host_id: first(statuses) for host_id, statuses in found.items()}
+        return dict(found)
 
     def waiting(self):
         return {host_id for host_id, place, *product in self.installed
-                if self.product(place, *product)[0] == "pending" or self.lookups.get((place, *product[:2], product[3]), ("", ""))[1] == "pending"
-                or ((place, *product[:2], product[3]) not in self.lookups and self.unasked(place, *product[:2]) == "pending" and self.linked(*product[:3]))
+                if self.product(place, *product)[0] == "pending" or (self.asked(place, *product[:2], product[3]) or ("", ""))[1] == "pending"
+                or (not self.asked(place, *product[:2], product[3]) and self.unasked(place, *product[:2]) == "pending" and self.linked(*product[:3]))
                 or any(self.one(cve_id, place, *product) == "pending" for cve_id in self.linked(*product[:3]))}
 
 
@@ -173,19 +184,23 @@ def random_site(seed):
     """작은 자료를 무작위로 만든다. 지금 설치되지 않은 버전의 답과, 사람의 판정이 섞여 있다."""
     rng = random.Random(seed)
     names, versions, cves = ("openssl", "curl", "perl"), ("1", "2", "3"), [f"CVE-2026-{1000 + n}" for n in range(6)]
+    origins = ("", "src 1", "src 2")  # 이름과 버전이 같아도 다른 원본에서 빌드한 패키지가 있다. 옛 에이전트는 원본을 보내지 않는다
     density, asked = (0.02, 0.05, 0.15)[seed % 3], (0.6, 0.6, 0.1)[seed // 3 % 3]  # 취약점이 걸리는 비율과, 조회한 버전의 비율
     hosts = {}
     for n in range(6):
         system = rng.choice(("Debian:12", "Debian:11", "Rocky Linux:9", "RHEL", "Amazon", "Unknown"))
         source = "rpm" if SYSTEMS[system].family == "rhel" else "dpkg"
         packages = {(source, rng.choice(names), arch, rng.choice(versions)) for arch in ("amd64", "amd64", "i386") for _ in range(2)}
-        hosts[f"h{n}"] = system, sorted(packages | {("npm", rng.choice(names), "", rng.choice(versions)) for _ in range(rng.randrange(2))})
+        packages = sorted(packages | {("npm", rng.choice(names), "", rng.choice(versions)) for _ in range(rng.randrange(2))})
+        hosts[f"h{n}"] = system, {package: "" if package[0] == "npm" else rng.choice(origins) for package in packages}
     places = [("Debian:12", "dpkg"), ("Debian:11", "dpkg"), ("Rocky Linux:9", "rpm"), ("npm", "npm")]
-    lookups = {(place, source, name, version): (
+    lookups = {(place, source, name, version, built): (
                    {cve_id: rng.choice(("confirmed", "needs_review")) for cve_id in cves if rng.random() < density},
                    rng.choice(("no_observed_match", "no_observed_match", "no_observed_match", "pending", "not_assessed")))
-               for place, source in places for name in names for version in versions if rng.random() < asked}
-    people = {(cve_id, source, name, arch): rng.choice((("not_affected", {}), ("needs_review", {}), ("edited", {}), ("affected_confirmed", {"1": "affected_confirmed", "2": "not_affected"})))
+               for place, source in places for name in names for version in versions if rng.random() < asked
+               for built in (("",) if source == "npm" or rng.random() < 0.4 else origins[1:])}
+    people = {(cve_id, source, name, arch): rng.choice((("not_affected", {"1": "not_affected", "3": "not_affected"}), ("needs_review", {"2": "needs_review"}), ("edited", {}),
+                                                        ("affected_confirmed", {"1": "affected_confirmed", "2": "not_affected"})))
               for cve_id in cves for source, name, arch in sorted({package[:3] for _, packages in hosts.values() for package in packages}) if rng.random() < 0.08}
     return cves, hosts, lookups, people
 
@@ -194,7 +209,8 @@ def random_site(seed):
 def test_every_screen_gives_the_same_answer(client, admin, repo, install, known, answers, seed):
     cves, hosts, lookups, people = random_site(seed)
     for host_id, (system, packages) in hosts.items():
-        install(host_id, system, *(PackageRecord(source, name, version, arch) for source, name, arch, version in packages))
+        install(host_id, system, *(PackageRecord(source, name, version, arch, source_name=built.partition(" ")[0], source_version=built.partition(" ")[2])
+                                   for (source, name, arch, version), built in packages.items()))
     known(*cves)
     answers(lookups)
     with repo.transaction(), repo._conn(write=True) as conn:
@@ -206,33 +222,43 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
                 conn.execute(insert(S.vulnerability_match_versions).values(**key, version=version, status=judged))
     place_of = {(host_id, source): ecosystem(source, SYSTEMS[system].name, SYSTEMS[system].version) or ""
                 for host_id, (system, _) in hosts.items() for source in ("dpkg", "rpm", "npm")}
-    rules = Rules([(host_id, place_of[host_id, source], source, name, arch, version) for host_id, (_, packages) in hosts.items()
-                   for source, name, arch, version in packages], lookups, people)
+    where = {(host_id, *package): (place_of[host_id, package[0]], built) for host_id, (_, packages) in hosts.items() for package, built in packages.items()}
+    rules = Rules([(host_id, place, *package) for (host_id, *package), place in where.items()], lookups, people)
     expected = {cve_id: rules.hosts(cve_id) for cve_id in cves}
-    status_of = {cve_id: first(statuses.values()) for cve_id, statuses in expected.items()}
+    status_of = {cve_id: first(set().union(*statuses.values())) for cve_id, statuses in expected.items()}
 
     # 목록과 필터
     everything = listed(client, impact="all")
     assert everything.keys() == set(cves)
     for cve_id, row in everything.items():
-        counts = Counter(expected[cve_id].values())
+        counts = Counter(status for statuses in expected[cve_id].values() for status in statuses)
         assert row["impact_status"] == status_of[cve_id]
         assert {status: row[f"{status}_host_count"] for status in IMPACTS} == {status: counts[status] for status in IMPACTS}
-        assert row["host_count"] == sum(counts[status] for status in ("confirmed", "needs_review", "pending"))
+        assert row["host_count"] == counts["confirmed"]
+    held = {cve_id: set().union(*statuses.values()) or {"not_assessed"} for cve_id, statuses in expected.items()}
     for status in IMPACTS:
-        assert listed(client, impact=status).keys() == {cve_id for cve_id in cves if status_of[cve_id] == status}
-    assert listed(client).keys() == {cve_id for cve_id in cves if status_of[cve_id] in ("confirmed", "needs_review", "pending")}
-    for sort, value in (("host_count", lambda row: row["host_count"]), ("impact_status", lambda row: -IMPACTS.index(row["impact_status"]))):
+        assert listed(client, impact=status).keys() == {cve_id for cve_id in cves if status in held[cve_id]}
+    assert listed(client).keys() == {cve_id for cve_id in cves if held[cve_id] & {"confirmed", "needs_review", "pending"}}
+    for status in IMPACTS:
         for direction in ("asc", "desc"):
-            values = [value(row) for row in listed(client, impact="all", sort=sort, direction=direction).values()]
-            assert values == sorted(values, reverse=direction == "desc"), (sort, direction)
+            values = [row[f"{status}_host_count"] for row in listed(client, impact="all", sort=status, direction=direction).values()]
+            assert values == sorted(values, reverse=direction == "desc"), (status, direction)
+
+    # 설치마다 한 줄. 목록과 같은 조건, 같은 순서다
+    for status in (None, "affected", *IMPACTS):
+        wanted = {None: IMPACTS, "affected": ("confirmed", "needs_review", "pending")}.get(status, (status,))
+        rows = [(row["cve_id"], row["host_id"], row["source"], row["name"], row["arch"], row["version"], row["impact_status"])
+                for row in repo.iter_vulnerability_installations(impact_status=status, sort="cve", direction="asc")]
+        assert rows == sorted(((cve_id, host_id, *product, one) for cve_id in cves for host_id, place, *product in rules.installed
+                               if cve_id in rules.linked(*product[:3]) and (one := rules.one(cve_id, place, *product)) in wanted),
+                              key=lambda row: (row[0], row[1], row[3], row[2], *row[4:])), status
     for host_id in hosts:
         on_host = {cve_id: found for cve_id in cves if (found := rules.hosts(cve_id, host=host_id))}
         assert {cve_id: row["impact_status"] for cve_id, row in listed(client, impact="all", host=host_id).items()} == {
-            cve_id: found[host_id] for cve_id, found in on_host.items()}
+            cve_id: first(found[host_id]) for cve_id, found in on_host.items()}
 
     # 개요
-    numbers = Counter(status_of.values())
+    numbers = Counter(status for cve_id in cves for status in held[cve_id])
     totals = overview(client)
     assert [totals[f"{status}_cve_count"] for status in ("confirmed", "needs_review", "pending")] == [numbers[status] for status in ("confirmed", "needs_review", "pending")]
     assert totals["pending_host_count"] == len(rules.waiting())
@@ -243,16 +269,17 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     assert {row["source"]: row["software_count"] for row in totals["unassessed_sources"]} == Counter(source for source, *_ in unassessed)
 
     # 취약점마다 서버와 제품
-    places = repo.vulnerable_places(cves, 100)
-    assert places.keys() == {cve_id for cve_id in cves if expected[cve_id]}
-    for cve_id, found in places.items():
-        urgent = {(host_id, source, name, version) for host_id, place, source, name, arch, version in rules.installed
-                  if cve_id in rules.linked(source, name, arch) and rules.one(cve_id, place, source, name, arch, version) == status_of[cve_id]}
-        assert found["hosts"] == sorted({host_id for host_id, *_ in urgent})
-        assert found["host_count"] == len(found["hosts"]) == everything[cve_id][f"{status_of[cve_id]}_host_count"]
-        products = Counter(tuple(product) for _, *product in urgent)
-        assert {(row["source"], row["name"], row["version"]): row["host_count"] for row in found["products"]} == products
-        assert found["product_count"] == len(products)
+    for status in ("confirmed", "needs_review"):
+        places = repo.vulnerable_places(cves, status, 100)
+        assert places.keys() == {cve_id for cve_id in cves if expected[cve_id] and status in held[cve_id]}
+        for cve_id, found in places.items():
+            urgent = {(host_id, source, name, version) for host_id, place, source, name, arch, version in rules.installed
+                      if cve_id in rules.linked(source, name, arch) and rules.one(cve_id, place, source, name, arch, version) == status}
+            assert found["hosts"] == sorted({host_id for host_id, *_ in urgent})
+            assert found["host_count"] == len(found["hosts"]) == everything[cve_id][f"{status}_host_count"]
+            products = Counter(tuple(product) for _, *product in urgent)
+            assert {(row["source"], row["name"], row["version"]): row["host_count"] for row in found["products"]} == products
+            assert found["product_count"] == len(products)
 
     # 상세
     for cve_id in cves:
@@ -266,7 +293,7 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
 
     # 서버의 소프트웨어 탭. 취약점 수는 같은 조건의 목록과 맞는다.
     for host_id, (_, packages) in hosts.items():
-        expected_products = {package: rules.product(place_of[host_id, package[0]], *package) for package in packages}
+        expected_products = {package: rules.product(where[host_id, *package], *package) for package in packages}
         assert summary(client, host_id) == expected_products
         for (source, name, arch, version), (status, count) in expected_products.items():
             if count:
@@ -284,11 +311,14 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
         assert created.status_code == 201, created.text
         requested[created.json()["id"]] = {row["id"]: (host_id, row["source"], row["name"], row["arch"], row["version"]) for row in created.json()["items"]}
     install("h0", hosts["h0"][0], dpkg("other", "9"))
-    now = {host_id: packages if host_id != "h0" else [] for host_id, (_, packages) in hosts.items()}
+    now = defaultdict(list)  # (서버, 제품) → 지금 설치된 (생태계와 원본, 버전)
+    for (host_id, *package), place in where.items():
+        if host_id != "h0":
+            now[host_id, *package[:3]].append((place, package[3]))
     queue = {row["id"]: row for row in client.get("/v1/software-request-batches", headers=admin, params={"page_size": 200}).json()["items"]}
     single = {row["id"]: row for row in client.get("/v1/software-requests", headers=admin, params={"page_size": 200}).json()["items"]}
     for batch_id, items in requested.items():
-        judged = {item_id: rules.request(place_of[host_id, product[0]], *product, [package[3] for package in now[host_id] if list(package[:3]) == product] or [version])
+        judged = {item_id: rules.request(*product, now[host_id, *product] or [((place_of[host_id, product[0]], ""), version)])  # 지운 제품의 원본은 알 수 없다
                   for item_id, (host_id, *product, version) in items.items()}
         counts = Counter(status for status, *_ in judged.values())
         assert queue[batch_id]["security_impact_counts"] == {status: counts[status] for status in IMPACTS}
@@ -314,16 +344,17 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
 
 # ---- 세는 방법과 목록
 
-def test_one_server_is_counted_once_for_each_vulnerability(client, install, known, answers):
-    """한 소스에서 나온 패키지 셋이 한 서버에서 서로 다른 판정을 받는다."""
+def test_one_server_is_counted_once_for_each_judgement(client, install, known, answers):
+    """한 소스에서 나온 패키지 셋이 한 서버에서 서로 다른 판정을 받는다. 같은 판정은 한 번만 세고, 다른 판정은 그 판정에서도 찾을 수 있다."""
     install("h1", "Debian:12", dpkg("openssl", "3"), dpkg("libssl3", "3"), dpkg("libssl-dev", "3"))
     known("CVE-2026-1000")
     answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "needs_review"}, "no_observed_match"),
              ("Debian:12", "dpkg", "libssl3", "3"): ({"CVE-2026-1000": "needs_review"}, "no_observed_match"),
              ("Debian:12", "dpkg", "libssl-dev", "3"): ({}, "no_observed_match"), ("Debian:12", "dpkg", "libssl-dev", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
     row = listed(client)["CVE-2026-1000"]
-    assert (row["impact_status"], row["host_count"]) == ("needs_review", 1)
-    assert {status: row[f"{status}_host_count"] for status in IMPACTS} == {**dict.fromkeys(IMPACTS, 0), "needs_review": 1}
+    assert (row["impact_status"], row["host_count"]) == ("needs_review", 0)
+    assert {status: row[f"{status}_host_count"] for status in IMPACTS} == {**dict.fromkeys(IMPACTS, 0), "needs_review": 1, "no_observed_match": 1}
+    assert listed(client, impact="no_observed_match").keys() == listed(client, impact="needs_review").keys() == {"CVE-2026-1000"}
 
 
 @pytest.mark.parametrize("answered, shown", [
@@ -346,7 +377,7 @@ def test_a_judged_product_waits_only_when_an_answer_will_come(client, admin, ins
 def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
     """OSV 만 다시 받아도 NVD 로 한 판정은 그대로다."""
     def judge(feed, name, cve_id):
-        repo.replace_assessments(feed, [Assessment([("npm", "npm", name, "1")], {cve_id: Finding("confirmed")}, "no_observed_match")], AT)
+        repo.replace_assessments(feed, [Assessment([("npm", "npm", name, "1", "")], {cve_id: Finding("confirmed")}, "no_observed_match")], AT)
 
     install("h1", "Debian:12", *(PackageRecord("npm", name, "1") for name in ("left-pad", "lodash")))
     known("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000")
@@ -493,11 +524,11 @@ def test_places_are_counted_before_they_are_cut(service, repo, known, answers):
     known("CVE-2026-1000", "CVE-2026-2000")
     answers({("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "needs_review"}, "no_observed_match"),
              **{("Debian:12", "dpkg", "curl", str(n)): ({"CVE-2026-1000": "needs_review"}, "no_observed_match") for n in range(12)}})
-    assert repo.vulnerable_places(["CVE-2026-1000", "CVE-2026-2000"], 3) == {"CVE-2026-1000": {
+    assert repo.vulnerable_places(["CVE-2026-1000", "CVE-2026-2000"], "needs_review", 3) == {"CVE-2026-1000": {
         "host_count": 12, "hosts": ["web0", "web0", "web1"], "product_count": 13,
         "products": [{"source": "dpkg", "name": "openssl", "version": "2", "host_count": 12}, {"source": "dpkg", "name": "curl", "version": "0", "host_count": 1},
                      {"source": "dpkg", "name": "curl", "version": "1", "host_count": 1}]}}
-    assert repo.vulnerable_places([], 3) == {}
+    assert repo.vulnerable_places([], "confirmed", 3) == {}
 
 
 def test_the_overview_counts_severity_and_kev_of_confirmed_ones_only(client, repo, install, known, answers):
@@ -584,13 +615,13 @@ def test_a_requester_cannot_tell_which_products_and_versions_others_have(client,
     known("CVE-2026-1000")
     answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
     for judged in ({"name": "curl", "status": "needs_review"},
-                   {"name": "openssl", "status": "affected_confirmed", "affected_versions": ["2"], "unaffected_versions": ["1", "3"]}):
+                   {"name": "openssl", "status": "affected_confirmed", "affected_versions": ["2"], "not_affected_versions": ["1", "3"]}):
         matches = {match["name"]: match["revision"] for match in client.get("/v1/vulnerabilities/CVE-2026-1000", headers=admin).json()["matches"]}
         response = client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-1000", "source": "dpkg", "arch": "amd64", **judged,
             "evidence": "버전마다 직접 확인했습니다.", "expected_revision": matches.get(judged["name"])})
         assert response.status_code == 200, response.text
     [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
-    assert (match["name"], match["impact_status"], match["affected_versions"], match["unaffected_versions"]) == ("openssl", "not_affected", [], ["3"])
+    assert (match["name"], match["impact_status"], match["affected_versions"], match["not_affected_versions"]) == ("openssl", "not_affected", [], ["3"])
 
     def found(headers, **params):
         return client.get("/v1/vulnerabilities", headers=headers, params={"impact": "all", **params}).json()["total"]
@@ -605,7 +636,7 @@ def test_a_server_is_judged_the_same_whoever_looks(client, asker, install, known
     answers({("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
     for headers in (asker, READ):
         [row] = client.get("/v1/vulnerabilities", headers=headers, params={"host": "mine"}).json()["items"]
-        assert (row["cve_id"], row["impact_status"], row["host_count"]) == ("CVE-2026-1000", "pending", 1)
+        assert (row["cve_id"], row["impact_status"], row["pending_host_count"]) == ("CVE-2026-1000", "pending", 1)
     assert client.get("/v1/vulnerabilities", headers=asker).json()["items"] == [row], "다른 서버의 판정과 수는 섞이지 않는다"
 
 
@@ -644,7 +675,7 @@ def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, 
             created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": f"{size}-{n}", "purpose": "업무에 필요합니다.",
                 "items": [{"source": "dpkg", "name": f"app-{m}", "arch": "amd64", "version": "1"} for m in range(size)]})
             assert created.status_code == 201, created.text
-        return [queries(*call) for call in (("/v1/vulnerabilities",), ("/v1/vulnerabilities?sort=host_count",), ("/v1/vulnerabilities/CVE-2026-1001",), ("/v1/overview",),
+        return [queries(*call) for call in (("/v1/vulnerabilities",), ("/v1/vulnerabilities?sort=confirmed",), ("/v1/vulnerabilities/CVE-2026-1001",), ("/v1/overview",),
             (f"/v1/hosts/{size}-0/software-summary",), ("/v1/software-requests", admin), ("/v1/software-request-batches", admin))]
 
     assert grow(2) == grow(9)
@@ -673,7 +704,7 @@ def test_the_work_grows_no_faster_than_the_installations(client, admin, repo, in
         created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": f"{size}-0", "purpose": "업무에 필요합니다.",
             "items": [{"source": "dpkg", "name": f"app-{size}-{m}", "arch": "amd64", "version": "1"} for m in range(size // 2)]})
         assert created.status_code == 201, created.text
-        return [work(*call) for call in (("/v1/vulnerabilities?page_size=200",), ("/v1/vulnerabilities?sort=host_count",), ("/v1/vulnerabilities?impact=all",),
+        return [work(*call) for call in (("/v1/vulnerabilities?page_size=200",), ("/v1/vulnerabilities?sort=confirmed",), ("/v1/vulnerabilities?impact=all",),
             (f"/v1/vulnerabilities?host={size}-0",), ("/v1/overview",), (f"/v1/hosts/{size}-0/software-summary",),
             ("/v1/software-requests?sort=security", admin), ("/v1/software-request-batches?security_impact=confirmed", admin))]
 

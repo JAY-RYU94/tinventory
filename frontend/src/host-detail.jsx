@@ -150,7 +150,7 @@ function VulnerabilityTab({ detail: { host }, loaded: { found, error } }) {
   const list = hashOf("#/cves", { host: host.host_id, impact: "affected" });
   // 여기서 연 CVE 에서 돌아오면 이 탭이고, 한 번 더 돌아가면 이 서버를 연 목록이다. 그래서 돌아올 주소에 return 까지 싣는다.
   const columns = [
-    { title: "CVE", render: (row) => link(row.cve_id, hashOf(`#/cves/${enc(row.cve_id)}`, { host: host.host_id, return: location.hash }), "record-link") },
+    { title: "CVE", render: (row) => link(row.cve_id, hashOf(`#/cves/${enc(row.cve_id)}`, { host: host.host_id, return: location.hash }), "record-link nobreak") },
     { title: "판정", render: (row) => impactBadge(row.impact_status) },
     { title: "심각도", render: severityCell },
     { title: "설명", render: (row) => (row.description ? <span className="two-lines" title={row.description}>{row.description}</span> : "—") },

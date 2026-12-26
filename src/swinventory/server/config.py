@@ -272,7 +272,7 @@ class ServerConfig:
     nvd_api_key: str | None = _env(Secret("SWINV_NVD_API_KEY", None))
     osv_enabled: bool = _env(Flag("SWINV_OSV_ENABLED", True))
     osv_exclude: tuple[str, ...] = _env(Patterns("SWINV_OSV_EXCLUDE"))
-    feed_sync_hours: int = _env(Number("SWINV_FEED_SYNC_HOURS", 0, low=0, high=720))
+    feed_sync_hours: int | None = _env(Number("SWINV_FEED_SYNC_HOURS", None, low=0, high=720))
     prune_snapshot_days: int | None = _env(Days("SWINV_PRUNE_SNAPSHOT_DAYS", low=2))
     prune_event_days: int | None = _env(Days("SWINV_PRUNE_EVENT_DAYS"))
     prune_host_days: int | None = _env(Days("SWINV_PRUNE_HOST_DAYS"))

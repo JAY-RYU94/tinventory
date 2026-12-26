@@ -1,9 +1,10 @@
 """취약점 판정에서 피드·저장소·API 가 함께 지키는 규칙. 통신과 저장소를 모른다.
 
-판정의 단위는 (생태계, source, name, arch, version)이다. 버전이 같아도 배포판이 다르면 고친 내용이 다르다.
+판정의 단위는 (생태계, source, name, arch, version, origin)이다. 버전이 같아도 배포판이나 원본 패키지가 다르면 고친 내용이 다르다.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -17,7 +18,8 @@ AFFECTED = IMPACTS[:NO_MATCH]  # 사람이 할 일이 남은 판정
 WITHOUT_FINDING = (NO_MATCH, NOT_ASSESSED)  # 걸린 것도 사람이 판정한 것도 아니다. 같은 제품의 다른 버전에 걸린 취약점이라 연결됐을 뿐이다
 
 # not_assessed 인 까닭. 지원하지 않는 배포판이나 출처, 끈 조회, 끝까지 돈 적이 없는 동기화, 마지막 동기화 뒤에 설치된 버전, 답을 얻지 못한 조회.
-Unassessed = Literal["unsupported", "feed_off", "not_synced", "not_asked", "no_answer"]
+# unmatched 는 NVD 에 같은 이름의 제품이 없는 Windows 프로그램이고, no_version 은 버전을 적지 않은 Windows 프로그램이다.
+Unassessed = Literal["unsupported", "feed_off", "not_synced", "not_asked", "no_answer", "unmatched", "no_version"]
 
 MAX_ID_LENGTH = 32
 VULNERABILITY_ID = re.compile(r"[A-Za-z0-9]+(?:[-:._][A-Za-z0-9]+)+")  # CVE 가 없는 공지는 자기 번호(GHSA-, MAL-, RLSA-2024:1610)로 저장한다
@@ -27,10 +29,15 @@ LIBRARY_ECOSYSTEMS = {
     "composer": "Packagist", "nuget": "NuGet", "rubygems": "RubyGems",
 }
 WINDOWS_SOURCE = "windows_os"  # OS 자체를 제품 하나로 다룬다. 이름은 OS 이름, 버전은 실행 중인 빌드다
-OS_SOURCES = ("dpkg", "rpm", WINDOWS_SOURCE)
+PROGRAM_SOURCE = "win_registry"  # Windows 에 설치된 프로그램
+DISTRIBUTION_SOURCES = ("dpkg", "rpm")
+OS_SOURCES = (*DISTRIBUTION_SOURCES, WINDOWS_SOURCE)
+ANY_WINDOWS = "Windows"  # 어느 Windows 인지와 관계없는 답의 생태계
 WINDOWS_NAME = re.compile(r"windows\s+(?:server\s+(?P<server>\d{4})(?P<r2>\s*r2)?|(?P<client>10|11|8\.1|8|7)\b)")
 
-type Product = tuple[str, str, str, str]  # (생태계, source, name, version)
+_UBUNTU = re.compile(r"([0-9]{2})\.([0-9]{2})(?:\.[0-9]+)?")
+
+type Product = tuple[str, str, str, str, str]  # (생태계, source, name, version, origin)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,18 +57,34 @@ class Assessment:
     otherwise: str
 
 
-def ecosystem(source: str, os_name: str, os_version: str) -> str | None:
-    """설치가 속한 생태계. 판정할 수 없으면 None. RHEL 공지는 저장소 스트림까지 알아야 맞출 수 있는데 그 정보는 수집하지 않는다."""
+def origin(source: str, arch: str, source_name: str, source_version: str) -> str:
+    """이름과 버전이 같아도 판정이 갈리는 점. 배포판 패키지는 어느 원본에서 빌드했는지, Windows 프로그램은 어느 CPU 구조인지다. 모르면 비어 있다."""
+    if source == PROGRAM_SOURCE:
+        return arch
+    return _short(f"{source_name} {source_version}".strip()) if source in DISTRIBUTION_SOURCES and source_name else ""
+
+
+def _short(text: str) -> str:
+    """색인에 들어가는 값이라 길면 줄인다."""
+    return text if len(text) <= 96 else hashlib.sha256(text.encode()).hexdigest()
+
+
+def ecosystem(source: str, os_name: str, os_version: str, os_build: str = "") -> str | None:
+    """설치가 속한 생태계. 판정할 수 없으면 None. RHEL 공지는 저장소 스트림까지 알아야 맞출 수 있는데 그 정보는 수집하지 않는다.
+
+    os_build 는 Windows 프로그램에만 쓴다. 어느 Windows 에서 도는지에 따라 답이 다른 프로그램이 있다."""
     if source in LIBRARY_ECOSYSTEMS:
         return LIBRARY_ECOSYSTEMS[source]
     name, version = os_name.casefold(), os_version.strip()
     if source == WINDOWS_SOURCE:
         return f"Windows:{version}" if WINDOWS_NAME.search(name) else None
+    if source == PROGRAM_SOURCE:
+        return _short(f"{ANY_WINDOWS}:{os_name}:{version}:{os_build}")
     major = version.partition(".")[0]
     if not major:
         return None
     if source == "dpkg" and "ubuntu" in name:
-        return f"Ubuntu:{version}:LTS" if " lts" in name else f"Ubuntu:{version}"
+        return _ubuntu(version)
     if source == "dpkg" and "debian" in name:
         return f"Debian:{major}"
     if source == "rpm" and "rocky" in name:
@@ -69,3 +92,13 @@ def ecosystem(source: str, os_name: str, os_version: str) -> str | None:
     if source == "rpm" and "alma" in name:
         return f"AlmaLinux:{major}"
     return None
+
+
+def _ubuntu(version: str) -> str | None:
+    """장기 지원판인지는 이름이 아니라 릴리스 번호로 안다. 이름에 LTS 를 적지 않은 서버도 있다."""
+    found = _UBUNTU.fullmatch(version)
+    if not found:
+        return None
+    year, month = found.groups()
+    lts = (year, month) == ("06", "06") or month == "04" and int(year) >= 8 and int(year) % 2 == 0
+    return f"Ubuntu:{year}.{month}{':LTS' if lts else ''}"

@@ -47,6 +47,7 @@ def main(argv: Sequence[str] | None = None, *, serve: Callable[..., int] = serve
         env = demo_environment(Path(directory), read_token)
         count = seed(env["SWINV_DB_URL"], datetime.now(timezone.utc), approval_passwords=passwords)
         print(f"가상 서버 {count}대를 만들었습니다. http://127.0.0.1:{args.port} 에서 로그인하세요.")
+        print("  취약점 메뉴에서 CVE-0000- 검색 → 가상 취약점과 영향 소프트웨어·호스트 확인")
         for username, password in passwords.items():
             print(f"  {APPROVAL_ACCOUNTS[username]}: {username} / {password}")
         print(f"  조회 토큰: {read_token}", flush=True)

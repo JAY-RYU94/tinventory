@@ -16,7 +16,7 @@ from tests.ui.site import ING, RD
 
 LONG = " ".join(["취약점 설명이 아주 깁니다."] * 40)
 FOUND = 52              # 탭이 한 번에 보여 주는 50건보다 많다
-AFFECTED = f"영향 확인·확인 필요·재판정 대기 ({FOUND})"
+AFFECTED = f"영향 확인·확인 필요 ({FOUND})"
 
 # 주소의 section → (탭 이름, 탭의 제목들, 그 탭에서만 받는 자료)
 TABS = {
@@ -57,8 +57,8 @@ def fleet(tmp_path_factory):
         fleet.repo.fill_vulnerabilities([{"cve_id": cve, "description": LONG, "references": []} for cve in known])
         at, place = normalize_ts(datetime.now(timezone.utc)), ecosystem("dpkg", UBUNTU.name, UBUNTU.version)
         fleet.repo.replace_assessments("osv", [
-            Assessment([(place, "dpkg", "openssl", "1.0")], {cve: Finding("confirmed", (cve,)) for cve in known[:-1]}, "no_observed_match"),
-            Assessment([(place, "dpkg", "bash", "5.1")], {known[-1]: Finding("needs_review", (known[-1],))}, "no_observed_match")], at)
+            Assessment([(place, "dpkg", "openssl", "1.0", "")], {cve: Finding("confirmed", (cve,)) for cve in known[:-1]}, "no_observed_match"),
+            Assessment([(place, "dpkg", "bash", "5.1", "")], {known[-1]: Finding("needs_review", (known[-1],))}, "no_observed_match")], at)
         for source in ("cisa_kev", "nvd", "osv", "nvd_cpe"):
             fleet.repo.record_vulnerability_feed(source, "ok", at, at, "")
         yield fleet

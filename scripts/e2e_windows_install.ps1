@@ -491,6 +491,7 @@ try {
             $snapshot = Get-LastSnapshot
             Check-Exit '토큰을 회수한 뒤에는 명령 한 줄로 내려받아 설치한다' (Invoke-Native $WindowsPowerShell $paste) 0
             Check '시스템이 신뢰하는 인증서의 https 서버에 전달한다' ((Get-LastSnapshot) -ne $snapshot)
+            Check '내려받은 설치 스크립트를 관리자 폴더에 남기지 않는다' (-not (Test-Path -Path "$env:ProgramFiles\swinv-*.ps1"))
             $env:SWINV_CA_FILE = "$Certs\other-ca.pem"
             try { $doctor = Invoke-Native $Exe @('doctor', '--config', $ConfigPath) } finally { Remove-Item Env:SWINV_CA_FILE }
             Check 'ca_file 을 주면 Windows 가 신뢰하는 CA 라도 그 파일에 없으면 거부한다' ($doctor.Code -eq 1 -and $doctor.Text -match '(?m)^FAIL 서버 연결.*ca_file') $doctor.Text

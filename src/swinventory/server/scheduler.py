@@ -1,12 +1,13 @@
-"""서버가 떠 있는 동안 정해진 간격으로 작업을 시작한다.
+"""서버가 떠 있는 동안 때가 된 작업을 시작한다.
 
-다음 때는 마지막 실행의 기록(job_runs)에서 구한다. 그래서 서버를 다시 띄워도 간격이 이어지고, 사람이 시작한 실행도 간격에 든다.
+Schedule 의 다음 때는 마지막 실행의 기록(job_runs)에서 구한다. 그래서 서버를 다시 띄워도 간격이 이어지고, 사람이 시작한 실행도 간격에 든다.
 서버를 여러 대 띄우면 저마다 때를 보지만 JobRunner 가 하나만 돌게 한다.
 """
 from __future__ import annotations
 
 import logging
 import threading
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping, Sequence
@@ -20,10 +21,29 @@ RETRY = timedelta(minutes=5)  # 실패가 이어질 때마다 두 배로 늘린�
 log = logging.getLogger("swinventory.jobs")
 
 
+class Planned(ABC):
+    """때가 되면 도는 작업 하나. last 는 그 작업의 마지막 실행(JobRunner.status 의 행)이고, 돈 적이 없으면 None 이다."""
+
+    job: Job
+
+    @abstractmethod
+    def start_if_due(self, runner: JobRunner, last: Mapping[str, Any] | None, now: datetime) -> None: ...
+
+    @abstractmethod
+    def is_overdue(self, last: Mapping[str, Any], now: datetime) -> bool:
+        """때가 지나도록 성공하지 못하고 있는가."""
+
+
 @dataclass(frozen=True)
-class Schedule:
+class Schedule(Planned):
+    """정해진 간격으로 돈다."""
+
     job: Job
     every: timedelta
+
+    def start_if_due(self, runner: JobRunner, last: Mapping[str, Any] | None, now: datetime) -> None:
+        if self.is_due(last, now):
+            runner.start(self.job, ACTOR)
 
     def is_due(self, last: Mapping[str, Any] | None, now: datetime) -> bool:
         """마지막 실행(JobRunner.status 의 행)이 이럴 때 지금 시작해야 하는가."""
@@ -46,7 +66,7 @@ class Schedule:
 
 
 class Scheduler:
-    def __init__(self, runner: JobRunner, schedules: Sequence[Schedule], clock: Callable[[], datetime], *, poll: timedelta = timedelta(minutes=1)):
+    def __init__(self, runner: JobRunner, schedules: Sequence[Planned], clock: Callable[[], datetime], *, poll: timedelta = timedelta(minutes=1)):
         self._runner, self._schedules, self._clock, self._poll = runner, schedules, clock, poll
         self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
@@ -55,8 +75,7 @@ class Scheduler:
         """때가 된 작업을 시작한다."""
         last = {row["name"]: row for row in self._runner.status()}
         for schedule in self._schedules:
-            if schedule.is_due(last.get(schedule.job.name), self._clock()):
-                self._runner.start(schedule.job, ACTOR)
+            schedule.start_if_due(self._runner, last.get(schedule.job.name), self._clock())
 
     def start(self) -> None:
         self._stopping.clear()

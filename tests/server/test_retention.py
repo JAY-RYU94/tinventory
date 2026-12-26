@@ -78,7 +78,8 @@ def test_impossible_periods_are_refused_before_anything_is_removed(repo, clock, 
 
 def test_scheduled_cleanup_waits_until_silent_hosts_had_time_to_come_back(repo, service, clock):
     """이 서버가 꺼져 있었거나 닿지 않았으면 모든 호스트가 함께 조용하다. 다시 켜자마자 지우면 태그와 승인까지 모두 잃는다."""
-    (cleanup,) = schedules(ServerConfig.from_env({"SWINV_PRUNE_HOST_DAYS": "30", "SWINV_PRUNE_SNAPSHOT_DAYS": "2"}), repo, clock, None)
+    periods = {"SWINV_PRUNE_HOST_DAYS": "30", "SWINV_PRUNE_SNAPSHOT_DAYS": "2", "SWINV_FEED_SYNC_HOURS": "0"}
+    (cleanup,) = schedules(ServerConfig.from_env(periods), repo, clock, None)
 
     def day(*reporting) -> list[str]:
         """정리하고, 하루 동안 보고를 받는다. 정리한 뒤에 남은 호스트를 준다."""

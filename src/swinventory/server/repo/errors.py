@@ -31,6 +31,14 @@ class DeadlockError(RepositoryBusyError):
     """서로 기다리던 트랜잭션 가운데 하나로 뽑혀 DB 가 취소했다. 되돌려진 상태이므로 처음부터 다시 하면 된다."""
 
 
+class TooManyRowsError(RepositoryError):
+    """조건에 맞는 행이 한 파일에 담을 수 있는 것보다 많다. count 가 그 수다."""
+
+    def __init__(self, count: int):
+        super().__init__("too many rows")
+        self.count = count
+
+
 def retry_once_on(*errors: type[RepositoryError]) -> Callable[[Callable], Callable]:
     """트랜잭션을 여는 함수에 붙인다. errors 로 되돌려졌으면 처음부터 한 번만 다시 한다."""
     def decorate(operation: Callable) -> Callable:

@@ -18,7 +18,7 @@ from tests.ui.site import ADM, RD, call, serving, sign_in
 
 FEEDS = "**/v1/vulnerability-feeds"
 SYNC = "**/v1/vulnerabilities/sync"
-TITLES = {"cisa_kev": "CISA KEV", "nvd": "NVD", "osv": "OSV", "nvd_cpe": "Windows 판정"}
+TITLES = {"cisa_kev": "CISA KEV", "nvd": "NVD", "osv": "OSV 자동 매핑", "nvd_cpe": "Windows NVD CPE 자동 판정"}
 
 
 def steps(**changed) -> dict:
@@ -142,7 +142,7 @@ def test_a_started_sync_shows_which_feed_is_running_how_far_it_got_and_its_resul
     expect(card(page, "NVD")).to_contain_text("120,000 / 250,000건")
     progress = panel(page).get_by_role("progressbar", name="NVD 진행률")
     assert progress.evaluate("(bar) => bar.position") == pytest.approx(0.48)
-    expect(card(page, "OSV")).to_contain_text("대기")
+    expect(card(page, TITLES["osv"])).to_contain_text("대기")
     expect(panel(page)).not_to_contain_text("지난번에 받지 못한 이유")
     server.feed("nvd", "ok", records=250_000)
     server.advance(JobResult("ok", steps(**{source: {"state": "ok"} for source in TITLES})), minutes=2, seconds=30)
@@ -251,16 +251,6 @@ def test_an_interrupted_sync_says_so_and_can_be_continued(launch, make_page):
     expect(button(panel(page))).to_be_enabled()
 
 
-@pytest.mark.parametrize("options, told, silent", [
-    ({}, ["자동 동기화가 꺼져 있습니다", "SWINV_FEED_SYNC_HOURS"], "마다 자동으로"), ({"every": 36}, ["36시간마다 자동으로 동기화합니다"], "SWINV_FEED_SYNC_HOURS")])
-def test_the_screen_tells_whether_the_sync_runs_by_itself(launch, make_page, options, told, silent):
-    page = make_page(token=RD)
-    open_stopped(page, launch(**options).base, "#/settings/feeds")
-    for text in told:
-        expect(panel(page)).to_contain_text(text)
-    expect(panel(page)).not_to_contain_text(silent)
-
-
 def test_states_this_screen_does_not_know_are_never_shown_as_fine(launch, make_page):
     server = launch()
     row = {"source": "nvd", "state": "paused", "last_success_at": None, "last_attempt_at": None, "last_error": "", "data_version": "", "records": None}
@@ -273,7 +263,7 @@ def test_states_this_screen_does_not_know_are_never_shown_as_fine(launch, make_p
     expect(panel(page)).to_contain_text("상태를 알 수 없습니다")
     expect(card(page, "NVD").locator(".badge")).to_have_text("알 수 없음")
     expect(card(page, "NVD").locator(".badge")).not_to_have_class("badge ok")
-    expect(card(page, "OSV").locator(".badge")).to_have_text("꺼짐")
+    expect(card(page, TITLES["osv"]).locator(".badge")).to_have_text("꺼짐")
     expect(card(page, "ghsa")).to_have_count(1)
     expect(panel(page)).not_to_contain_text("null")
 
@@ -340,7 +330,7 @@ def test_the_vulnerability_list_follows_the_sync_and_refreshes_when_it_ends(laun
     open_stopped(page, server.base, "#/cves")
     page.clock.run_for(100)
     expect(button(page)).to_be_enabled()
-    expect(page.locator(".feed-details summary")).to_have_text("취약점 자료 상태")
+    expect(page.locator(".feed-details summary")).to_have_text("KEV·NVD·OSV·Windows 판정 상태")
     button(page).click()
     expect(button(page)).to_be_disabled()
     server.advance(steps(nvd={"state": "running", "done": 1_200, "total": 4_000}))
@@ -354,7 +344,7 @@ def test_the_vulnerability_list_follows_the_sync_and_refreshes_when_it_ends(laun
     page.clock.run_for(100)
     expect(page.get_by_role("alert").filter(has_text="끝까지 마치지 못한 항목이 있습니다: NVD")).to_be_visible()
     expect(button(page)).to_be_enabled()
-    expect(page.locator(".feed-details summary")).to_have_text("취약점 자료 상태 — 확인 필요: NVD")
+    expect(page.locator(".feed-caution")).to_contain_text("NVD 실패 (마지막 성공 ")
     assert len(listed) == 1, listed
 
 
@@ -380,7 +370,7 @@ def test_the_vulnerability_list_locks_the_button_while_another_run_is_going(laun
     open_stopped(page, server.base, "#/cves")
     page.clock.run_for(100)
     expect(button(page)).to_be_disabled()
-    expect(page.get_by_text("OSV 3 / 9건")).to_be_visible()
+    expect(page.get_by_text("OSV 자동 매핑 3 / 9건")).to_be_visible()
     server.advance(JobResult("ok", steps()))
 
 

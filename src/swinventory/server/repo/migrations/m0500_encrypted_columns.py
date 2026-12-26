@@ -13,7 +13,7 @@ class PlainFlags(Migration):
     version, name = 500, "암호화하는 열을 대신할 평문 표시를 채움"
 
     def apply(self, conn: Connection) -> None:
-        # main 이 먼저 암호화한 DB 에는 이 표시가 이미 맞게 들어 있다
+        # c9cdf51 이 먼저 암호화한 DB 에는 이 표시가 이미 맞게 들어 있다
         conn.execute(text("UPDATE hosts SET has_errors = (last_errors <> '{}') WHERE last_errors NOT LIKE :encrypted"), {"encrypted": f"{DATA_PREFIX}%"})
         p, stored = S.host_ports, type_coerce(S.host_ports.c.bind, Text)
         rows = conn.execute(select(p.c.host_id, p.c.proto, p.c.port, stored.label("stored"), p.c.bind)).all()

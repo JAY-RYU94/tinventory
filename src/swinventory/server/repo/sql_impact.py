@@ -5,41 +5,49 @@
 """
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache, cached_property, reduce
 from operator import or_
 from typing import Any, NamedTuple, get_args
 
 from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select, true,
-                        union, union_all)
+                        union)
 
+from swinventory.common.kernel import kernel_release
 from swinventory.common.versioning import version_key
-from swinventory.server.impact import (CONFIRMED, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, WINDOWS_SOURCE,
-                                       WITHOUT_FINDING, Unassessed, ecosystem)
+from swinventory.server.impact import (ANY_WINDOWS, CONFIRMED, DISTRIBUTION_SOURCES, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, PROGRAM_SOURCE,
+                                       WINDOWS_SOURCE, WITHOUT_FINDING, Unassessed, ecosystem, origin)
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.sql_query import one_of, table_of
 
 _LOOKUP, _FINDING = S.vulnerability_lookups, S.vulnerability_findings
 _PERSON, _DECIDED = S.vulnerability_product_matches, S.vulnerability_match_versions  # 사람의 판정과 그 판정이 정한 버전
 _RANKS = {status: rank for rank, status in enumerate(IMPACTS)}
+_JUDGED = {"affected_confirmed": CONFIRMED, "needs_review": NEEDS_REVIEW, "not_affected": NOT_AFFECTED}
 _SHOWN_CVES = 100
 _WHY = (None, *get_args(Unassessed))
 
 type _Name = tuple[str, str]                    # (source, name)
 type _Product = tuple[str, str, str]            # (source, name, arch)
-type _Variant = tuple[str, str, str, str, str]  # (source, name, arch, version, 생태계). 지원하지 않는 배포판이면 생태계가 빈 문자열이다
+type _Variant = tuple[str, str, str, str, str, str]  # (source, name, arch, version, 생태계, origin). 지원하지 않는 배포판이면 생태계가 빈 문자열이다
 
-_KEY = ("source", "name", "arch", "version", "os_name", "os_version")
+_BUILT = ("source", "name", "arch", "version", "source_name", "source_version")
+_KEY = (*_BUILT, "os_name", "os_version", "os_build")
 
 
 def _installations() -> tuple[Subquery, Subquery]:
     """현재 설치. 패키지와, 제품 하나로 다루는 Windows 자체다."""
     p, h, k = S.installed_packages, S.hosts, S.host_kernel_state
     server = h.c.host_id, h.c.hostname, h.c.last_snapshot_at, h.c.os_name, h.c.os_version
-    packages = select(*server, p.c.source, p.c.name, p.c.arch, p.c.version).join_from(p, h, h.c.host_id == p.c.host_id)
-    windows = (select(*server, literal(WINDOWS_SOURCE).label("source"), h.c.os_name.label("name"), literal("").label("arch"), k.c.running.label("version"))
+    # 어느 Windows 인지에 따라 답이 다른 것은 Windows 의 프로그램뿐이다. 나머지의 빌드를 읽으면 같은 제품이 커널 버전마다 나뉜다.
+    build = case((p.c.source == PROGRAM_SOURCE, func.coalesce(k.c.running, "")), else_="").label("os_build")
+    packages = (select(*server, p.c.source, p.c.name, p.c.arch, p.c.version, p.c.source_name, p.c.source_version, build)
+                .select_from(p.join(h, h.c.host_id == p.c.host_id).outerjoin(k, and_(k.c.host_id == p.c.host_id, p.c.source == PROGRAM_SOURCE))))
+    empty = (literal("").label(name) for name in ("source_name", "source_version", "os_build"))
+    windows = (select(*server, literal(WINDOWS_SOURCE).label("source"), h.c.os_name.label("name"), literal("").label("arch"), k.c.running.label("version"), *empty)
                .join_from(h, k, k.c.host_id == h.c.host_id).where(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != ""))
     return packages.subquery("packages"), windows.subquery("windows")
 
@@ -81,11 +89,11 @@ class _Answers:
     """제품 이름마다 물어본 모든 버전의 답."""
 
     def __init__(self, rows: Iterable[tuple[Any, ...]]):
-        self._answers: dict[_Name, dict[tuple[str, str], _Answer]] = defaultdict(dict)
+        self._answers: dict[_Name, dict[tuple[str, str], dict[str, _Answer]]] = defaultdict(lambda: defaultdict(dict))
         self._answered: set[_Name] = set()
         self.names: dict[int, set[_Name]] = defaultdict(set)  # finding_set 마다 그 취약점들에 연결된 제품
-        for source, name, version, place, finding_set, otherwise, checked_at in rows:
-            self._answers[source, name][version, place] = _Answer(finding_set, _RANKS[otherwise], checked_at)
+        for source, name, version, place, built, finding_set, otherwise, checked_at in rows:
+            self._answers[source, name][version, place][built] = _Answer(finding_set, _RANKS[otherwise], checked_at)
             if finding_set is not None:
                 self.names[finding_set].add((source, name))
             if finding_set is not None or _RANKS[otherwise] != NOT_ASSESSED:
@@ -93,17 +101,23 @@ class _Answers:
 
     def of(self, variant: _Variant) -> _Answer:
         """묻지 않은 버전은, 피드가 답한 적이 있는 제품이면 다음 조회를 기다린다. 조회를 끄거나 제외한 제품은 기다려도 답이 오지 않는다."""
-        source, name, _, version, place = variant
-        answer = self._answers.get((source, name), {}).get((version, place))
-        return answer or (_WAITING if place and (source, name) in self._answered else _UNASSESSED)
+        source, name, _, version, place, built = variant
+        for where in (place, ANY_WINDOWS) if source == PROGRAM_SOURCE else (place,):
+            if answers := self._answers.get((source, name), {}).get((version, where)):
+                # 원본을 모르는 채로 물은 답은 그 버전의 어느 빌드에나 쓰고, 원본을 모르는 설치에는 모든 빌드의 답이 같을 때 그것을 쓴다.
+                if answer := answers.get(built) or answers.get(""):
+                    return answer
+                if not built and len(set(answers.values())) == 1:
+                    return next(iter(answers.values()))
+        return _WAITING if place and (source, name) in self._answered else _UNASSESSED
 
     def sets(self, name: _Name) -> set[int]:
-        return {answer.finding_set for answer in self._answers.get(name, {}).values() if answer.finding_set is not None}
+        return {answer.finding_set for answers in self._answers.get(name, {}).values() for answer in answers.values() if answer.finding_set is not None}
 
 
 @dataclass
 class _Person:
-    """제품 하나에 대한 사람의 판정. versions 는 영향이 있는지(affected_confirmed) 없는지(not_affected) 정해 둔 버전이다."""
+    """제품 하나에 대한 사람의 판정. versions 는 정해 둔 버전과 그 판정이다. 그 뒤에 설치된 버전은 이전 판정을 물려받지 않는다."""
 
     status: str | None  # 문구만 고치고 판정은 피드에 맡겼으면 None 이다
     versions: dict[str, str]
@@ -112,10 +126,8 @@ class _Person:
         """사람이 정하지 않은 버전은 피드를 따른다."""
         if self.status is None:
             return feed
-        if self.status != "affected_confirmed":
-            return NOT_AFFECTED if self.status == "not_affected" else NEEDS_REVIEW
         if version in self.versions:
-            return CONFIRMED if self.versions[version] == "affected_confirmed" else NOT_AFFECTED
+            return _JUDGED[self.versions[version]]
         return PENDING if feed == NOT_ASSESSED else feed  # 피드가 답할 수 없는 새 버전은 사람이 다시 보아야 한다
 
 
@@ -172,8 +184,9 @@ class Impacts:
     @cached_property
     def _hosts(self) -> list[Row]:
         """이름 순서의 서버. 여기서의 자리가 서버 집합의 비트 번호다."""
-        h = S.hosts
-        rows = self._conn.execute(select(h.c.host_id, h.c.hostname, h.c.os_name, h.c.os_version).where(self._scope.shows(h.c.host_id)))
+        h, k = S.hosts, S.host_kernel_state
+        rows = self._conn.execute(select(h.c.host_id, h.c.hostname, h.c.os_name, h.c.os_version, func.coalesce(k.c.running, "").label("os_build"))
+                                  .join_from(h, k, k.c.host_id == h.c.host_id, isouter=True).where(self._scope.shows(h.c.host_id)))
         return sorted(rows, key=lambda row: (row.hostname, row.host_id))
 
     def names(self) -> set[_Name]:
@@ -200,24 +213,24 @@ class Impacts:
             """생태계마다 거기 속한 서버."""
             members: dict[str, int] = defaultdict(int)
             for bit, row in enumerate(hosts):
-                members[ecosystem(source, row.os_name, row.os_version) or ""] |= 1 << bit
+                members[ecosystem(source, row.os_name, row.os_version, row.os_build) or ""] |= 1 << bit
             return members
 
-        servers = {}
-        for stmt in self._installed("host_id", *_KEY[:4], names=names):
+        servers: dict[_Variant, int] = defaultdict(int)
+        for stmt in self._installed("host_id", *_BUILT, names=names):
             found = stmt.subquery("found")
-            key = [found.c[column] for column in _KEY[:4]]
+            key = [found.c[column] for column in _BUILT]
             grouped = select(*key, func.aggregate_strings(number.c.number, ",")).join_from(found, number, number.c.host_id == found.c.host_id).group_by(*key)
-            for source, name, arch, version, numbers in self._conn.execute(grouped):
+            for source, name, arch, version, source_name, source_version, numbers in self._conn.execute(grouped):
                 installed = sum(1 << int(bit) for bit in numbers.split(","))
                 for place, members in places(source).items():
                     if here := installed & members:
-                        servers[source, name, arch, version, place] = here
-        return servers
+                        servers[source, name, arch, version, place, origin(source, arch, source_name, source_version)] |= here
+        return dict(servers)
 
     def _answers(self, names: Iterable[_Name] | None = None) -> _Answers:
         l = _LOOKUP
-        stmt = select(l.c.source, l.c.name, l.c.version, l.c.ecosystem, l.c.finding_set, l.c.otherwise, l.c.checked_at)
+        stmt = select(l.c.source, l.c.name, l.c.version, l.c.ecosystem, l.c.origin, l.c.finding_set, l.c.otherwise, l.c.checked_at)
         if names is not None:
             wanted = table_of(self._conn, "names", {"source": String, "name": String}, names)
             stmt = stmt.join(wanted, and_(wanted.c.source == l.c.source, wanted.c.name == l.c.name))
@@ -261,11 +274,11 @@ class Impacts:
         """평가하지 못한 까닭."""
         if rank != NOT_ASSESSED:
             return None
-        if not variant[-1]:
+        if not variant[4]:
             return "unsupported"
         if answer.checked_at:
-            return "no_answer"
-        state, succeeded = self._feeds.get("nvd_cpe" if variant[0] == WINDOWS_SOURCE else "osv", ("", None))
+            return "no_answer" if variant[0] != PROGRAM_SOURCE else "unmatched" if variant[3] else "no_version"
+        state, succeeded = self._feeds.get("nvd_cpe" if variant[0] in (WINDOWS_SOURCE, PROGRAM_SOURCE) else "osv", ("", None))
         if state == "disabled":
             return "feed_off"
         return "not_asked" if succeeded or state == "partial" else "not_synced"
@@ -306,26 +319,6 @@ class Impacts:
                 waiting.add(variant)
         return ranks, waiting
 
-    def cve_ranks(self) -> Subquery:
-        """범위 안의 설치에 연결된 취약점마다 가장 앞선 판정(rank). 연결된 설치가 없는 취약점은 나오지 않는다."""
-        installed: set[int] = set()
-        lowest: dict[_Name, int] = {}
-        for variant in self._variants:
-            answer, name = self._known.of(variant), variant[:2]
-            lowest[name] = min(answer.otherwise, lowest.get(name, answer.otherwise))
-            if answer.finding_set is not None:
-                installed.add(answer.finding_set)
-        # 설치된 답에 든 취약점은 걸린 대로, 그 제품의 다른 버전에만 걸린 취약점은 설치된 버전들이 그것을 어떻게 보는지에 따라 정한다.
-        others = {(finding_set, otherwise) for name, otherwise in lowest.items() for finding_set in self._known.sets(name) - installed}
-        listed = table_of(self._conn, "answers", {"finding_set": Integer, "otherwise": Integer}, [*((finding_set, None) for finding_set in installed), *others])
-        # 번호마다 한 행인 것을 플래너가 알아야 답 전체를 디스크에서 정렬하지 않는다.
-        answer = select(listed.c.finding_set, func.min(listed.c.otherwise).label("otherwise")).group_by(listed.c.finding_set).subquery()
-        decided = table_of(self._conn, "decided", {"cve_id": String, "rank": Integer}, self._decided[0].items())
-        rank = func.coalesce(answer.c.otherwise, case((_FINDING.c.status == IMPACTS[CONFIRMED], CONFIRMED), else_=NEEDS_REVIEW))
-        by_feed = (select(_FINDING.c.cve_id, func.min(rank).label("rank")).join_from(_FINDING, answer, answer.c.finding_set == _FINDING.c.finding_set)
-                   .where(_FINDING.c.cve_id.not_in(select(decided.c.cve_id))).group_by(_FINDING.c.cve_id))
-        return union_all(by_feed, select(decided.c.cve_id, decided.c.rank)).subquery("ranks")
-
     def _placed(self, cve_ids: Collection[str]) -> Iterator[tuple[str, _Variant, int, int]]:
         """취약점과 거기 연결된 제품 버전마다 판정과, 그 버전이 설치된 서버의 집합."""
         names = self._linked_names(cve_ids)
@@ -333,27 +326,74 @@ class Impacts:
         for cve_id, variant, rank, _ in self._judged(cve_ids, servers, self._answers(names)):
             yield cve_id, variant, rank, servers[variant]
 
-    def host_counts(self, cve_ids: Collection[str]) -> dict[str, list[int]]:
-        """취약점마다 판정별 서버 수(IMPACTS 순서). 한 서버는 가장 앞선 판정 하나로만 센다."""
-        found: dict[str, list[int]] = defaultdict(lambda: [0] * len(IMPACTS))
-        for cve_id, _, rank, hosts in self._placed(cve_ids):
-            found[cve_id][rank] |= hosts
-        counts = {}
-        for cve_id, by_rank in found.items():
-            counted, counts[cve_id] = 0, []
-            for hosts in by_rank:
-                counts[cve_id].append((hosts & ~counted).bit_count())
-                counted |= hosts
+    def host_counts(self) -> dict[str, tuple[int, ...]]:
+        """범위 안의 설치에 연결된 취약점마다 판정별 서버 수(IMPACTS 순서). 한 서버는 한 판정에 한 번만 세고, 판정이 다른 설치가 함께 있으면 그 판정마다 센다."""
+        servers = self._placements
+        installed: dict[_Name, list[tuple[_Answer, int]]] = defaultdict(list)
+        for variant, hosts in servers.items():
+            installed[variant[:2]].append((self._known.of(variant), hosts))
+
+        @cache
+        def counted(listed: str) -> tuple[int, ...]:
+            """걸린 답(finding_set)의 목록이 같은 취약점은 서버도 같다. 커널에는 그런 취약점이 수천 건이다."""
+            ranks = {int(finding_set): CONFIRMED if status == IMPACTS[CONFIRMED] else NEEDS_REVIEW
+                     for finding_set, _, status in (item.partition(":") for item in listed.split(","))}
+            found = [0] * len(IMPACTS)
+            for name in set().union(*(self._known.names.get(finding_set, ()) for finding_set in ranks)):
+                for answer, hosts in installed.get(name, ()):
+                    found[ranks.get(answer.finding_set, answer.otherwise)] |= hosts
+            return tuple(hosts.bit_count() for hosts in found)
+
+        by_person: dict[str, list[int]] = defaultdict(lambda: [0] * len(IMPACTS))
+        for cve_id, variant, rank, _ in self._judged(None, servers, self._known):
+            by_person[cve_id][rank] |= servers[variant]
+        counts = {cve_id: tuple(hosts.bit_count() for hosts in found) for cve_id, found in by_person.items()}
+        answers = select(_FINDING.c.cve_id, func.aggregate_strings(cast(_FINDING.c.finding_set, String) + ":" + _FINDING.c.status, ",")).group_by(_FINDING.c.cve_id)
+        for cve_id, listed in self._conn.execute(answers):
+            if cve_id not in counts and any(found := counted(listed)):
+                counts[cve_id] = found
         return counts
 
-    def places(self, cve_ids: Collection[str], limit: int) -> dict[str, dict[str, Any]]:
-        """취약점마다 가장 앞선 판정을 받은 서버와 제품 버전의 수와 앞의 limit 개. 아키텍처나 배포판만 다른 설치는 한 제품으로 묶는다."""
-        found: dict[str, dict[int, dict[tuple[str, str, str], int]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
-        for cve_id, (source, name, _, version, _), rank, hosts in self._placed(cve_ids):
-            found[cve_id][rank][source, name, version] |= hosts
+    @cached_property
+    def _placements(self) -> dict[_Variant, int]:
+        return self._servers()
+
+    def installation_count(self, cve_ids: Collection[str], ranks: Collection[int]) -> int:
+        """installations 가 낼 행의 수."""
+        return sum(self._placements[variant].bit_count() for _, variant, rank, _ in self._judged(cve_ids, self._placements, self._known) if rank in ranks)
+
+    def installations(self, cve_ids: Sequence[str], ranks: Collection[int]) -> Iterator[dict[str, Any]]:
+        """취약점마다(cve_ids 의 순서) 판정이 ranks 인 설치와 그 근거. 서버 이름과 번호, 제품, 버전 순서다."""
+        found: dict[str, list[tuple[int, _Variant, int]]] = defaultdict(list)
+        for cve_id, variant, rank, _ in self._judged(cve_ids, self._placements, self._known):
+            if rank in ranks:
+                found[cve_id].append((self._placements[variant], variant, rank))
+        people = self._person_times(cve_ids)
+        grounds = {(cve_id, finding_set): listed for cve_id, finding_set, listed in self._conn.execute(
+            select(_FINDING.c.cve_id, _FINDING.c.finding_set, _FINDING.c.grounds).where(_FINDING.c.cve_id.in_(cve_ids)))}
+        for cve_id in cve_ids:
+            rows = sorted((bit, variant[1], variant[0], variant[2], variant[3], variant, rank) for hosts, variant, rank in found.get(cve_id, ()) for bit in _bits(hosts))
+            for bit, name, source, arch, version, variant, rank in rows:
+                answer = self._known.of(variant)
+                yield {"cve_id": cve_id, "host_id": self._hosts[bit].host_id, "hostname": self._hosts[bit].hostname, "source": source, "name": name, "arch": arch,
+                       "version": version, "impact_status": IMPACTS[rank],
+                       **_ground(variant, answer, grounds.get((cve_id, answer.finding_set)), people.get((cve_id, *variant[:4])))}
+
+    def _person_times(self, cve_ids: Collection[str]) -> dict[tuple[str, ...], str]:
+        """사람이 정한 (취약점, 제품, 버전)마다 그 시각."""
+        same = and_(*(_DECIDED.c[name] == _PERSON.c[name] for name in ("cve_id", "source", "name", "arch")))
+        rows = self._conn.execute(select(_DECIDED.c.cve_id, _DECIDED.c.source, _DECIDED.c.name, _DECIDED.c.arch, _DECIDED.c.version, _PERSON.c.updated_at)
+                                  .join_from(_DECIDED, _PERSON, same).where(_PERSON.c.match_source == "manual", _DECIDED.c.cve_id.in_(cve_ids)))
+        return {tuple(key): at for *key, at in rows}
+
+    def places(self, cve_ids: Collection[str], wanted: int, limit: int) -> dict[str, dict[str, Any]]:
+        """취약점마다 판정이 wanted 인 서버와 제품 버전의 수와 앞의 limit 개. 아키텍처나 배포판만 다른 설치는 한 제품으로 묶는다."""
+        found: dict[str, dict[tuple[str, str, str], int]] = defaultdict(lambda: defaultdict(int))
+        for cve_id, (source, name, _, version, *_), rank, hosts in self._placed(cve_ids):
+            if rank == wanted:
+                found[cve_id][source, name, version] |= hosts
         places = {}
-        for cve_id, by_rank in found.items():
-            products = by_rank[min(by_rank)]
+        for cve_id, products in found.items():
             hosts = reduce(or_, products.values())
             widest = sorted(products.items(), key=lambda item: (-item[1].bit_count(), item[0]))[:limit]
             places[cve_id] = {"host_count": hosts.bit_count(), "hosts": self._names(hosts, limit), "product_count": len(products),
@@ -370,42 +410,39 @@ class Impacts:
             hosts ^= first
         return names
 
-    def affected_host_counts(self) -> dict[str, int]:
-        """할 일이 남은 취약점마다 그 서버 수. 전체를 서버 수로 정렬할 때 쓴다."""
-        servers, decided = self._servers(), self._decided[0]
-        by_set: dict[str, int] = defaultdict(int)
-        for variant, hosts in servers.items():
-            answer = self._known.of(variant)
-            waiting = self._known.sets(variant[:2]) if answer.otherwise == PENDING else set()
-            for finding_set in waiting | {answer.finding_set}:
-                by_set[str(finding_set)] |= hosts
-        found: dict[str, int] = defaultdict(int)
-        for cve_id, variant, rank, _ in self._judged(None, servers, self._known):
-            if rank <= PENDING:
-                found[cve_id] |= servers[variant]
-        sets = select(_FINDING.c.cve_id, func.aggregate_strings(cast(_FINDING.c.finding_set, String), ",")).group_by(_FINDING.c.cve_id)
-        for cve_id, listed in self._conn.execute(sets):
-            if cve_id not in decided:
-                found[cve_id] = reduce(or_, (by_set.get(finding_set, 0) for finding_set in listed.split(",")))
-        return {cve_id: hosts.bit_count() for cve_id, hosts in found.items() if hosts}
-
     def judgements(self, cve_id: str) -> list[dict[str, Any]]:
         """취약점 하나에 연결된 현재 설치와 그 판정. 서버 이름, 버전 순서다."""
         names = self._linked_names([cve_id])
         answers, installed = self._answers(names), []
         for stmt in self._installed("host_id", "hostname", "last_snapshot_at", *_KEY, names=names):
             for host_id, hostname, last_snapshot_at, *key in self._conn.execute(stmt):
-                installed.append((hostname, host_id, key[3], last_snapshot_at, _variant(*key)))
+                installed.append((hostname, host_id, key[3], last_snapshot_at, tuple(key[4:]), _variant(*key)))
         judged = {variant: ranks for _, variant, *ranks in self._judged([cve_id], {row[-1] for row in installed}, answers)}
         grounds = dict(self._conn.execute(select(_FINDING.c.finding_set, _FINDING.c.grounds).where(_FINDING.c.cve_id == cve_id)).all())
+        people, running = self._person_times([cve_id]), self._running_kernels() if any(name[0] in DISTRIBUTION_SOURCES for name in names) else {}
         rows = []
-        for hostname, host_id, version, last_snapshot_at, variant in sorted(installed):
+        for hostname, host_id, version, last_snapshot_at, built, variant in sorted(installed):
             if variant in judged:
-                (rank, feed_rank), answer, (source, name, arch, _, place) = judged[variant], answers.of(variant), variant
-                rows.append({"host_id": host_id, "hostname": hostname, "last_snapshot_at": last_snapshot_at,
-                             "source": source, "name": name, "arch": arch, "version": version, "ecosystem": place, "rank": rank, "feed_rank": feed_rank,
-                             "grounds": grounds.get(answer.finding_set), "checked_at": answer.checked_at, "unassessed_reason": self._unassessed(rank, variant, answer)})
+                (rank, feed_rank), answer, (source, name, arch, _, place, _) = judged[variant], answers.of(variant), variant
+                rows.append({"host_id": host_id, "hostname": hostname, "last_snapshot_at": last_snapshot_at, "source": source, "name": name, "arch": arch, "version": version,
+                             "ecosystem": place, "rank": rank, "feed_rank": feed_rank, "grounds": grounds.get(answer.finding_set), "checked_at": answer.checked_at,
+                             "unassessed_reason": self._unassessed(rank, variant, answer),
+                             **dict(zip(("source_name", "source_version", "os_name", "os_version", "os_build"), built)),
+                             **_ground(variant, answer, grounds.get(answer.finding_set), people.get((cve_id, *variant[:4])))})
+                if release := kernel_release(source, name, version, arch):
+                    now = running.get((host_id, source))
+                    rows[-1].update(kernel_release=release, is_running_kernel=release == now if now else None)
         return rows
+
+    def _running_kernels(self) -> dict[tuple[str, str], str]:
+        """(서버, 패키지 출처)마다 실행 중인 커널. 커널과 패키지를 마지막 스냅샷에서 함께 받은 서버만 있다. 받은 때가 다르면 견줄 수 없다."""
+        h, k, kernel = S.hosts, S.host_kernel_state, S.host_source_freshness.alias("kernel")
+        packages = S.host_source_freshness.alias("packages")
+        stmt = (select(h.c.host_id, packages.c.source, k.c.running)
+                .select_from(h.join(k, k.c.host_id == h.c.host_id).join(kernel, and_(kernel.c.host_id == h.c.host_id, kernel.c.source == "kernel"))
+                             .join(packages, and_(packages.c.host_id == h.c.host_id, packages.c.source.in_([f"software.{name}" for name in DISTRIBUTION_SOURCES]))))
+                .where(kernel.c.last_success_at == h.c.last_snapshot_at, packages.c.last_success_at == h.c.last_snapshot_at, k.c.running != ""))
+        return {(host_id, source.removeprefix("software.")): running for host_id, source, running in self._conn.execute(stmt)}
 
     # ---- 서버 단위
 
@@ -464,23 +501,25 @@ class Impacts:
 
     def installed_on(self, host_id: str, products: Iterable[Mapping[str, Any]]) -> list[ProductImpact]:
         """서버 하나에 설치된 제품 버전마다 판정. products 의 순서대로다."""
-        h = S.hosts
-        system = self._conn.execute(select(h.c.os_name, h.c.os_version).where(h.c.host_id == host_id)).first() or ("", "")
-        variants = [_variant(row["source"], row["name"], row["arch"], row["version"], *system) for row in products]
+        h, k = S.hosts, S.host_kernel_state
+        system = self._conn.execute(select(h.c.os_name, h.c.os_version, func.coalesce(k.c.running, "")).join_from(h, k, k.c.host_id == h.c.host_id, isouter=True)
+                                    .where(h.c.host_id == host_id)).first() or ("", "", "")
+        variants = [_variant(*(row[name] for name in _BUILT), *system) for row in products]
         impacts = self._product_impacts(set(variants))
         return [impacts[variant] for variant in variants]
 
     def requests(self, request_ids: Collection[int] | Select | None = None) -> dict[int, ProductImpact]:
         """승인 신청마다 판정. 그 서버에 지금 설치된 모든 버전을 함께 본다. 설치되어 있지 않으면 신청할 때의 버전이다."""
-        r, target, h, p = S.software_requests, S.software_request_hosts, S.hosts, S.installed_packages
-        installed = and_(p.c.host_id == target.c.host_id, p.c.source == r.c.source, p.c.name == r.c.name, p.c.arch == r.c.arch)
-        stmt = (select(r.c.id, r.c.source, r.c.name, r.c.arch, func.coalesce(p.c.version, r.c.version), h.c.os_name, h.c.os_version)
+        r, target, h, k, p = S.software_requests, S.software_request_hosts, S.hosts, S.host_kernel_state, S.installed_packages
+        installed = and_(p.c.host_id == target.c.host_id, *(p.c[name] == r.c[name] for name in ("source", "name", "arch")))
+        stmt = (select(r.c.id, r.c.source, r.c.name, r.c.arch, func.coalesce(p.c.version, r.c.version), p.c.source_name, p.c.source_version,
+                       h.c.os_name, h.c.os_version, k.c.running)
                 .select_from(r.outerjoin(target, target.c.request_id == r.c.id).outerjoin(h, h.c.host_id == target.c.host_id)
-                             .outerjoin(p, installed)))
+                             .outerjoin(k, k.c.host_id == h.c.host_id).outerjoin(p, installed)))
         if request_ids is not None:
             stmt = stmt.where(r.c.id.in_(request_ids))
-        requested = [(request_id, _variant(source, name, arch, version, os_name or "", os_version or ""))
-                     for request_id, source, name, arch, version, os_name, os_version in self._conn.execute(stmt)]
+        requested = [(request_id, _variant(*product, *(value or "" for value in system))) for request_id, *product, source_name, source_version, os_name, os_version, build
+                     in self._conn.execute(stmt) for system in [(source_name, source_version, os_name, os_version, build)]]
         impacts, found = self._product_impacts({variant for _, variant in requested}), {}
         for request_id, variant in requested:
             found[request_id] = _together(found[request_id], impacts[variant]) if request_id in found else impacts[variant]
@@ -568,8 +607,25 @@ def batch_impact(statuses: Iterable[str]) -> dict[str, Any]:
     return {"security_impact": next(iter(counts)) if len(counts) == 1 else "mixed", "security_impact_counts": {status: counts[status] for status in IMPACTS}}
 
 
-def _variant(source: str, name: str, arch: str, version: str, os_name: str, os_version: str) -> _Variant:
-    return source, name, arch, version, ecosystem(source, os_name, os_version) or ""
+def _bits(hosts: int) -> Iterator[int]:
+    while hosts:
+        first = hosts & -hosts
+        yield first.bit_length() - 1
+        hosts ^= first
+
+
+def _ground(variant: _Variant, answer: _Answer, grounds: str | None, judged_at: str | None) -> dict[str, Any]:
+    """설치 하나의 판정이 어디서 왔는지. 사람이 정한 버전이면 사람의 것이다."""
+    if judged_at:
+        return {"match_source": "manual", "advisories": "", "assessed_at": judged_at}
+    source = "nvd_cpe" if variant[0] in (WINDOWS_SOURCE, PROGRAM_SOURCE) else "osv"
+    listed = json.loads(grounds) if grounds else []
+    return {"match_source": source if answer.checked_at else None, "advisories": (" · " if source == "nvd_cpe" else ", ").join(listed)[:2000],
+            "assessed_at": answer.checked_at}
+
+
+def _variant(source: str, name: str, arch: str, version: str, source_name: str, source_version: str, os_name: str, os_version: str, os_build: str) -> _Variant:
+    return source, name, arch, version, ecosystem(source, os_name, os_version, os_build) or "", origin(source, arch, source_name, source_version)
 
 
 def _first(answer: _Answer, ranks: Mapping[str, int]) -> int:

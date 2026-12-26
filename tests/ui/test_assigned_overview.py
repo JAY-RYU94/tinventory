@@ -30,7 +30,7 @@ def office(tmp_path_factory):
         assert site.client.post("/v1/ingest", headers=site.headers("ingest"), json=report.to_dict()).status_code == 200
     at = normalize_ts(site.clock.now)
     site.repo.fill_vulnerabilities([{"cve_id": cve, "description": "", "references": []} for cve in ("CVE-2026-1", "CVE-2026-2")])
-    found = {name: Assessment([("Ubuntu:22.04", "dpkg", name, version)], {cve: Finding("confirmed", (cve,))}, "no_observed_match")
+    found = {name: Assessment([("Ubuntu:22.04:LTS", "dpkg", name, version, "")], {cve: Finding("confirmed", (cve,))}, "no_observed_match")
              for name, version, cve in (("openssl", "1.0", "CVE-2026-1"), ("curl", "7.0", "CVE-2026-2"))}
     site.repo.replace_assessments("osv", list(found.values()), at)
     for source in ("cisa_kev", "osv", "nvd_cpe"):

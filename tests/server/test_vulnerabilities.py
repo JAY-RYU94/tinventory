@@ -113,12 +113,11 @@ def listing(repo, clock, install):
 
 @pytest.mark.parametrize("sort, descending, ascending", [
     ("priority", "D C B A E", "A E B C D"),
-    ("cve_id", "D C B A E", "E A B C D"),
-    ("cvss_score", "B C A E D", "A C B E D"),
-    ("date_added", "C B E A D", "B C E A D"),
-    ("modified_at", "A C B D E", "D B C A E"),
-    ("host_count", "A E B D C", "C E B D A"),
-    ("impact_status", "A B D E C", "C E A B D"),
+    ("cve", "D C B A E", "E A B C D"),
+    ("score", "B C A E D", "A C B E D"),
+    ("kev", "B C E A D", "E A D B C"),
+    ("modified", "A C B D E", "D B C A E"),
+    ("confirmed", "A B D E C", "E C B D A"),
 ])
 def test_the_whole_list_is_sorted_before_it_is_cut_into_pages(listing, sort, descending, ascending):
     """값이 없는 줄은 어느 방향이든 뒤에 놓인다."""
@@ -133,7 +132,7 @@ def test_the_whole_list_is_sorted_before_it_is_cut_into_pages(listing, sort, des
 def test_the_default_list_is_the_work_that_is_left_with_the_urgent_first(listing):
     rows = listing.get("/v1/vulnerabilities", headers=RD).json()["items"]
     assert [(row["cve_id"], row["impact_status"], row["host_count"]) for row in rows] == [
-        ("MAL-2024-7", "confirmed", 1), ("CVE-2024-1000", "confirmed", 1), ("CVE-2024-999", "confirmed", 2), ("CVE-2023-5000", "pending", 1)]
+        ("MAL-2024-7", "confirmed", 1), ("CVE-2024-1000", "confirmed", 1), ("CVE-2024-999", "confirmed", 2), ("CVE-2023-5000", "pending", 0)]
 
 
 @pytest.mark.parametrize("params", [{"sort": "severity"}, {"sort": ""}, {"direction": "down"}, {"impact": "unknown"}, {"page": 0}, {"page_size": 201}])

@@ -1,0 +1,294 @@
+"""실제 수집기의 출력 → 공지 조회 → 서버별 판정. 설치한 패키지를 어느 이름과 버전으로 공지와 견주는지 처음부터 끝까지 본다."""
+from dataclasses import replace
+
+import pytest
+
+from swinventory.agent.collectors.debian import DPKG_LIST_CMD, DpkgSoftware
+from swinventory.agent.collectors.rhel import RPM_LIST_CMD, RpmSoftware
+from swinventory.agent.runtime.command import CommandResult
+from swinventory.common.models import OsInfo, PackageRecord
+from swinventory.server.feeds.osv import OsvFeed
+from swinventory.server.feeds.windows import WindowsFeed
+from swinventory.server.timeutil import normalize_ts
+from tests.fakes import FakeCommandRunner
+from tests.server.conftest import make_snapshot
+from tests.server.feed_fakes import FakeTimer, FakeWeb
+
+CVE, OTHER = "CVE-2999-7001", "CVE-2999-7002"
+UBUNTU = OsInfo("debian", "Ubuntu 24.04", "24.04")  # 이름에 LTS 가 없다
+DEBIAN = OsInfo("debian", "Debian GNU/Linux 12", "12")
+WINDOWS = OsInfo("windows", "Microsoft Windows 11 Pro", "23H2")
+APP = "cpe:2.3:a:example:corpdesk:*:*:*:*:*:windows:x64:*"
+OS = "cpe:2.3:o:microsoft:windows_11_23h2:*:*:*:*:*:*:*:*"
+
+
+@pytest.fixture
+def osv(clock):
+    web = FakeWeb(clock)
+    web.osv.web = web
+    return web.osv
+
+
+@pytest.fixture
+def sync(repo, clock, osv):
+    return lambda: OsvFeed(repo, clock, osv.web, FakeTimer(clock)).sync(lambda done, total: None)
+
+
+@pytest.fixture
+def place(service, clock):
+    def run(system, *packages, host="one", running="6.1.0-test", installed=None):
+        clock.advance(minutes=1)
+        snap = make_snapshot(host_id=host, hostname=host, at=clock(), kernel=running, installed=installed, sources=sorted({p.source for p in packages}), packages=packages)
+        service.ingest(replace(snap, os=system))
+    return run
+
+
+def rows(repo, cve_id=CVE):
+    return [row for match in repo.vulnerability_detail(cve_id)["matches"] for row in match["observed_installations"]]
+
+
+def total(repo, **criteria):
+    return repo.list_vulnerabilities(**criteria)[0]
+
+
+def test_ubuntu_lts_source_and_upstream_map_exact_kernel_only(repo, clock, osv, sync, place):
+    image = "linux-image-6.8.0-10-generic"
+    raw = f"{image}\t6.8.0-10.12\tamd64\tii \tlinux\t6.8.0-10.12\t\nlinux-image-6.8.0-20-generic\t6.8.0-20.22\tamd64\tii \tlinux\t6.8.0-20.22\t\n"
+    packages = DpkgSoftware(FakeCommandRunner({DPKG_LIST_CMD: CommandResult(0, raw)})).collect().value
+    releases = ("6.8.0-10-generic", "6.8.0-20-generic")
+    place(UBUNTU, *packages, running=releases[0], installed=releases)
+    osv.put("UBUNTU-" + CVE, ("Ubuntu:24.04:LTS", "linux", "6.8.0-10.12"), upstream=[CVE], related=[OTHER])
+    assert sync().records == 1
+    [hit] = rows(repo)  # 다른 버전은 이름이 다른 제품이라 이 취약점에 연결되지 않는다
+    assert (hit["name"], hit["impact_status"], hit["advisories"], hit["match_source"]) == (image, "confirmed", "UBUNTU-" + CVE, "osv")
+    assert (hit["kernel_release"], hit["is_running_kernel"]) == (releases[0], True)
+    assert (hit["source_name"], hit["source_version"], hit["os_name"]) == ("linux", "6.8.0-10.12", "Ubuntu 24.04") and hit["assessed_at"]
+    assert repo.vulnerability_detail(OTHER) is None
+    place(UBUNTU, *packages, running=releases[1], installed=releases)
+    assert rows(repo)[0]["is_running_kernel"] is False
+
+
+@pytest.mark.parametrize("distro, name", [("Rocky Linux", "kernel"), ("AlmaLinux", "kernel-core")])
+def test_rpm_kernel_core_does_not_collapse_versions(repo, osv, sync, place, distro, name):
+    """AlmaLinux 는 바이너리 이름으로 묻는다. 실제 공지가 그렇게 적혀 있다."""
+    versions = ["5.14.0-10.el9", "5.14.0-20.el9"]
+    raw = "".join(f"kernel-core\t0:{v}\tx86_64\tkernel-{v}.src.rpm\n" for v in versions)
+    result = RpmSoftware(FakeCommandRunner({RPM_LIST_CMD: CommandResult(0, raw)})).collect()
+    assert [p.source_name for p in result.value] == ["kernel", "kernel"]
+    releases = tuple(v + ".x86_64" for v in versions)
+    place(OsInfo("rhel", distro + " 9.4", "9.4"), *result.value, running=releases[1], installed=releases)
+    osv.put("CVE-2999-7001", (distro + ":9", name, versions[0]))
+    assert sync().records == 1
+    assert {row["version"]: (row["impact_status"], row["is_running_kernel"]) for row in rows(repo)} == {
+        versions[0]: ("confirmed", False), versions[1]: ("no_observed_match", True)}
+    assert total(repo, product_version=versions[1], impact_status="affected") == 0 and total(repo, product_version=versions[0], impact_status="confirmed") == 1
+
+
+def test_same_binary_different_source_does_not_share_advisories(repo, osv, sync, place):
+    for host in ("left", "right"):
+        place(DEBIAN, PackageRecord("dpkg", "libsample", "1", "amd64", host, "1"), host=host)
+    osv.put(CVE, ("Debian:12", "left", "1"))
+    assert sync().records == 1
+    found = {row["host_id"]: (row["impact_status"], row["advisories"]) for row in rows(repo)}
+    assert found == {"left": ("confirmed", CVE), "right": ("no_observed_match", "")}
+    assert total(repo, host_id="right", impact_status="affected") == 0
+
+
+def test_a_source_that_is_not_known_yet_uses_every_known_one(repo, osv, sync, place):
+    """옛 에이전트는 원본을 보내지 않는다. 다른 서버에서 알게 된 원본이 모두 걸려야 확정한다."""
+    for host, source in (("left", "left"), ("right", "right"), ("old", "")):
+        place(DEBIAN, PackageRecord("dpkg", "libsample", "1", "amd64", source, "1" if source else ""), host=host)
+    osv.put(CVE, ("Debian:12", "left", "1")), osv.put(OTHER, ("Debian:12", "left", "1"), ("Debian:12", "right", "1"))
+    sync()
+    assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"left": "confirmed", "right": "no_observed_match", "old": "needs_review"}
+    assert {row["host_id"]: row["impact_status"] for row in rows(repo, OTHER)} == dict.fromkeys(("left", "right", "old"), "confirmed")
+
+
+def test_debian_source_and_upstream_record_ignore_related_and_withdrawn(repo, osv, sync, place):
+    place(DEBIAN, PackageRecord("dpkg", "libsample", "1.5+b2", "amd64", "sample", "1.5"))
+    osv.put("DEBIAN-" + CVE, ("Debian:12", "sample", "1.5"), upstream=[CVE], related=[OTHER])
+    osv.put("DSA-9", ("Debian:12", "sample", "1.5"), aliases=[OTHER], withdrawn="2026-01-01T00:00:00Z")
+    assert sync().records == 1 and repo.vulnerability_detail(OTHER) is None
+    [row] = rows(repo)
+    assert (row["version"], row["impact_status"]) == ("1.5+b2", "confirmed")
+
+
+@pytest.mark.parametrize("extra, status", [((), "needs_review"), (("UBUNTU-" + CVE,), "confirmed")])
+def test_a_notice_about_several_cves_is_not_enough_on_ubuntu(repo, osv, sync, place, extra, status):
+    """우분투의 묶음 공지에는 이 릴리스와 관계없는 취약점도 적힌다. 취약점마다 낸 기록이 함께 걸려야 확정한다."""
+    place(UBUNTU, PackageRecord("dpkg", "sample", "1", "amd64", "sample", "1"))
+    osv.put("USN-99999-1", ("Ubuntu:24.04:LTS", "sample", "1"), upstream=["UBUNTU-" + CVE, "UBUNTU-" + OTHER])
+    for advisory_id in extra:
+        osv.put(advisory_id, ("Ubuntu:24.04:LTS", "sample", "1"), upstream=[CVE])
+    assert sync().records == 2
+    assert {cve_id: rows(repo, cve_id)[0]["impact_status"] for cve_id in (CVE, OTHER)} == {CVE: status, OTHER: "needs_review"}
+    assert rows(repo)[0]["advisories"] == ", ".join(sorted(("USN-99999-1", *extra)))
+
+
+@pytest.mark.parametrize("system, advisory_id", [(DEBIAN, "DSA-1"), (OsInfo("rhel", "Rocky Linux 9.4", "9.4"), "RLSA-1"), (OsInfo("rhel", "AlmaLinux 9.4", "9.4"), "ALSA-1")])
+def test_other_distributions_confirm_from_their_only_notices(repo, osv, sync, place, system, advisory_id):
+    """Rocky 와 AlmaLinux 에는 취약점마다 낸 기록이 없다. 묶음 공지를 믿지 않으면 확정할 수 있는 것이 없다."""
+    rpm = system.family == "rhel"
+    place(system, PackageRecord("rpm", "sample", "1-1.el9", "x86_64", "sample", "1-1.el9") if rpm else PackageRecord("dpkg", "sample", "1", "amd64", "sample", "1"))
+    osv.put(advisory_id, ({"DSA-1": "Debian:12", "RLSA-1": "Rocky Linux:9", "ALSA-1": "AlmaLinux:9"}[advisory_id], "sample", "1-1.el9" if rpm else "1"), upstream=[CVE, OTHER])
+    sync()
+    assert [rows(repo, cve_id)[0]["impact_status"] for cve_id in (CVE, OTHER)] == ["confirmed", "confirmed"]
+
+
+def test_only_kernel_release_or_unidentified_rhel_stream_is_not_a_package_match(repo, clock, osv, sync, place):
+    place(DEBIAN, host="kernel-only")
+    place(OsInfo("rhel", "Red Hat Enterprise Linux", "9.4"), PackageRecord("rpm", "kernel-core", "5.14.0-1.el9", "x86_64"), host="unknown-stream")
+    assert sync().records == 0 and osv.bodies == []
+    assert repo.host_software_summary("unknown-stream", normalize_ts(clock()))[0]["impact_status"] == "not_assessed"
+
+
+@pytest.mark.parametrize("source, ecosystem", [("npm", "npm"), ("pypi", "PyPI"), ("cargo", "crates.io"), ("maven", "Maven"), ("composer", "Packagist"), ("nuget", "NuGet"), ("rubygems", "RubyGems")])
+def test_library_lookup_keeps_exact_version_and_ecosystem(repo, osv, sync, place, source, ecosystem):
+    place(DEBIAN, PackageRecord(source, "test", "1.2"), PackageRecord(source, "test", "1.20"))
+    osv.put("GHSA-test", (ecosystem, "test", "1.2"), aliases=[CVE], related=[OTHER])
+    assert sync().records == 1
+    assert {row["version"]: row["impact_status"] for row in rows(repo)} == {"1.2": "confirmed", "1.20": "no_observed_match"} and repo.vulnerability_detail(OTHER) is None
+
+
+def test_cross_distribution_does_not_downgrade_confirmed_host(repo, clock, osv, sync, place):
+    package = PackageRecord("dpkg", "sample", "1", "amd64", "sample", "1")
+    place(UBUNTU, package, host="one"), place(DEBIAN, package, host="two")
+    osv.put(CVE, ("Ubuntu:24.04:LTS", "sample", "1"))
+    assert sync().records == 1
+    expected = {"one": "confirmed", "two": "no_observed_match"}
+    assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == expected
+    assert {host: repo.host_software_summary(host, normalize_ts(clock()))[0]["impact_status"] for host in expected} == expected
+
+
+def test_stale_kernel_sample_cannot_claim_running_kernel(repo, clock, osv, service, sync, place):
+    package = PackageRecord("dpkg", "linux-image-unsigned-6.1.0-test", "1", "amd64", "linux", "1")
+    place(DEBIAN, package)
+    osv.put(CVE, ("Debian:12", "linux", "1"))
+    sync()
+    assert rows(repo)[0]["is_running_kernel"] is True
+    clock.advance(minutes=15)
+    service.ingest(make_snapshot(host_id="one", at=clock(), packages=[package], collected=["software.dpkg"], errors={"kernel": "no sample"}, kernel=None))
+    assert rows(repo)[0]["is_running_kernel"] is None
+
+
+# ---- Windows 설치 프로그램
+
+def cpe(criterion, vulnerable=True, **fields):
+    return {"criteria": criterion, "vulnerable": vulnerable, **fields}
+
+
+@pytest.fixture
+def judge(repo, clock):
+    def run(configurations, *, state="Analyzed", nvd="ok"):
+        at = normalize_ts(clock())
+        repo.upsert_nvd_vulnerabilities([{"cve_id": CVE, "description": "", "published_at": None, "modified_at": None, "cvss_score": None, "cvss_severity": None,
+                                          "cvss_metrics": {}, "nvd_status": state, "references": [], "configurations": configurations}], at)
+        repo.record_vulnerability_feed("nvd", nvd, at, at if nvd == "ok" else None)
+        return WindowsFeed(repo, clock).sync(lambda done, total: None).records
+    return run
+
+
+def registry(name, version, arch="x64"):
+    return PackageRecord("win_registry", name, version, arch, package_type="application")
+
+
+def states(repo):
+    return {(row["name"], row["arch"], row["version"]): row["impact_status"] for row in rows(repo)}
+
+
+def test_windows_registry_exact_vendor_name_range_and_platform(repo, place, judge):
+    packages = [registry("Example CorpDesk", version, arch) for arch in ("x86", "x64") for version in ("1.1", "1.2", "1.20")]
+    place(WINDOWS, *packages, registry("Example CorpDesk Pro", "1.2"), registry("Other CorpDesk", "1.2"), running="10.0.22631.1")
+    config = [{"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP, versionStartIncluding="1.2", versionEndExcluding="1.20")]}, {"cpeMatch": [cpe(OS, False)]}]}]
+    assert judge(config) == 1
+    [hit] = [row for row in rows(repo) if row["impact_status"] == "confirmed"]
+    assert (hit["source"], hit["name"], hit["arch"], hit["version"], hit["match_source"]) == ("win_registry", "Example CorpDesk", "x64", "1.2", "nvd_cpe")
+    assert "versionEndExcluding=1.20" in hit["advisories"] and hit["os_build"] == "10.0.22631.1"
+    assert set(states(repo).values()) == {"confirmed", "no_observed_match"}
+    summary = {row["name"]: row for row in repo.host_software_summary("one", "2026-11-05T00:00:00.000000Z")}
+    assert (summary["Other CorpDesk"]["impact_status"], summary["Other CorpDesk"]["unassessed_reason"]) == ("not_assessed", "unmatched")
+    assert repo.vulnerability_overview()["confirmed_cve_count"] == 1
+    assert judge(config, state="Rejected") == 0 and repo.vulnerability_overview()["confirmed_cve_count"] == 0
+
+
+def test_windows_registry_does_not_confirm_ambiguous_product_or_other_or_branch(repo, place, judge):
+    place(WINDOWS, registry("CorpDesk", "1.2"), running="10.0.22631.1")
+    assert judge([{"nodes": [{"cpeMatch": [cpe(APP), cpe(OS, False)]}]}]) == 1 and rows(repo)[0]["impact_status"] == "needs_review"
+    assert judge([{"nodes": [{"cpeMatch": [cpe(APP.replace(":windows:", ":linux:"))]}]}]) == 0
+    assert judge([{"nodes": [{"negate": True, "cpeMatch": [cpe(APP)]}]}]) == 0
+
+
+def test_windows_build_comparison_is_independent_of_application_versions(repo, place, judge):
+    place(WINDOWS, registry("Example CorpDesk", "1.2"), running="10.0.22631.2")
+    config = [{"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP)]}, {"cpeMatch": [cpe(OS, False, versionEndExcluding="10.0.22631.5")]}]}]
+    assert judge(config) == 1 and rows(repo)[0]["impact_status"] == "confirmed"
+    place(WINDOWS, registry("Example CorpDesk", "1.2"), running="10.0.22631.5")
+    assert rows(repo)[0]["impact_status"] == "needs_review", "빌드가 바뀌면 Windows 를 모르는 채로 한 판정을 쓴다"
+    assert judge(config) == 0 or states(repo) == {("Example CorpDesk", "x64", "1.2"): "no_observed_match"}
+    assert judge([{"nodes": [{"cpeMatch": [cpe(OS, versionEndIncluding="10.0.22631.5")]}]}]) == 1
+    assert [(row["source"], row["impact_status"]) for row in rows(repo)] == [("windows_os", "confirmed")]
+
+
+@pytest.mark.parametrize("name, version, arch, criterion, bounds, status", [
+    ("Google Chrome", "120.0.6099.1", "x86", "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*", {"versionEndExcluding": "120.0.6099.199"}, "confirmed"),
+    ("Google Chrome", "120.0.6099.199", "x86", "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*", {"versionEndExcluding": "120.0.6099.199"}, None),
+    ("Mozilla Firefox (x64 ko)", "120.0", "x64", "cpe:2.3:a:mozilla:firefox:*:*:*:*:*:*:*:*", {"versionEndExcluding": "121.0"}, "confirmed"),
+    ("Mozilla Firefox (x64 ko)", "115.6.0", "x64", "cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*", {"versionEndExcluding": "115.7"}, "needs_review"),
+    ("7-Zip 24.06 (x64 edition)", "24.06.00.0", "x64", "cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*", {"versionEndExcluding": "24.07"}, "needs_review"),
+    ("Notepad++ (64-bit x64)", "8.5.6", "x64", r"cpe:2.3:a:notepad-plus-plus:notepad\+\+:*:*:*:*:*:*:*:*", {"versionEndExcluding": "8.5.7"}, "needs_review"),
+    ("Git", "2.43.0", "x64", "cpe:2.3:a:jenkins:git:*:*:*:*:*:jenkins:*:*", {"versionEndExcluding": "99"}, "needs_review"),
+    ("Git", "2.43.0", "x64", "cpe:2.3:a:git-scm:git:*:*:*:*:*:linux:*:*", {}, None),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:1.2:*:*:*:*:*:*:*", {}, "confirmed"),
+    ("Example CorpDesk", "1.2.0", "x64", "cpe:2.3:a:example:corpdesk:1.2:*:*:*:*:*:*:*", {}, "confirmed"),
+    ("Example CorpDesk", "1.20", "x64", "cpe:2.3:a:example:corpdesk:1.2:*:*:*:*:*:*:*", {}, None),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:-:*:*:*:*:*:*:*", {}, "needs_review"),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:1.2:rc1:*:*:*:*:*:*", {}, "needs_review"),
+    ("Example CorpDesk", "1.2-beta", "x64", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:*:*", {"versionEndExcluding": "1.3"}, "needs_review"),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corp_desk:*:*:*:*:*:*:*:*", {}, None),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:x86:*", {}, None),
+    ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:*:corpdesk:*:*:*:*:*:*:*:*", {}, None),
+])
+def test_programs_are_matched_by_name_version_and_architecture(repo, place, judge, name, version, arch, criterion, bounds, status):
+    place(WINDOWS, registry(name, version, arch), running="10.0.22631.1")
+    judge([{"nodes": [{"operator": "OR", "cpeMatch": [cpe(criterion, **bounds)]}]}])
+    assert (rows(repo)[0]["impact_status"] if repo.vulnerability_detail(CVE)["matches"] else None) == status
+
+
+@pytest.mark.parametrize("environment, status", [
+    ("cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*", "confirmed"), ("cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*", "confirmed"),
+    ("cpe:2.3:o:linux:linux_kernel:-:*:*:*:*:*:*:*", None), ("cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*", None),
+    ("cpe:2.3:o:microsoft:windows_11_23h2:-:*:*:*:*:*:*:*", "confirmed"), ("cpe:2.3:o:microsoft:windows_server_2022:-:*:*:*:*:*:*:*", "no_observed_match"),
+    ("cpe:2.3:h:example:board:-:*:*:*:*:*:*:*", "needs_review"),
+])
+def test_the_environment_of_a_program_is_checked(repo, place, judge, environment, status):
+    """실제 NVD 의 앱 조건은 대부분 '앱 그리고 microsoft:windows:-' 모양이다."""
+    place(WINDOWS, registry("Example CorpDesk", "1.2"), running="10.0.22631.1")
+    judge([{"operator": "AND", "nodes": [{"operator": "OR", "cpeMatch": [cpe(APP, versionEndExcluding="1.3")]}, {"operator": "OR", "cpeMatch": [cpe(environment, False)]}]}])
+    assert (rows(repo)[0]["impact_status"] if repo.vulnerability_detail(CVE)["matches"] else None) == status
+
+
+def test_a_program_that_runs_on_two_systems_is_judged_on_each(repo, place, judge):
+    for host, system, build in (("desk", WINDOWS, "10.0.22631.1"), ("server", OsInfo("windows", "Windows Server 2022 Standard", "21H2"), "10.0.20348.1")):
+        place(system, registry("Example CorpDesk", "1.2"), host=host, running=build)
+    assert judge([{"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP)]}, {"cpeMatch": [cpe(OS, False)]}]}]) == 1
+    assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"desk": "confirmed", "server": "no_observed_match"}
+
+
+def test_a_program_unknown_to_nvd_is_not_safe(repo, place, judge):
+    """NVD 에 없는 이름은 걸린 것이 없는 것이 아니라 찾지 못한 것이다. NVD 를 끝까지 받기 전에는 없는지도 알 수 없다."""
+    place(WINDOWS, registry("Example CorpDesk", "9"), registry("사내 업무 도구", "1"), running="10.0.22631.1")
+    config = [{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2")]}]}]
+    shown = lambda: {row["name"]: (row["impact_status"], row["unassessed_reason"]) for row in repo.host_software_summary("one", "2026-11-05T00:00:00.000000Z")}  # noqa: E731
+    judge(config, nvd="partial")
+    assert set(shown().values()) == {("pending", None)}
+    judge(config)
+    assert shown() == {"Example CorpDesk": ("no_observed_match", None), "사내 업무 도구": ("not_assessed", "unmatched")}
+
+
+def test_a_program_without_a_version_is_not_judged(repo, place, judge):
+    """버전을 적지 않은 프로그램에 모든 CVE 를 거는 것도, 걸린 것이 없다고 하는 것도 틀리다."""
+    place(WINDOWS, registry("Example CorpDesk", "", "x86"), registry("Example CorpDesk", "1.2"), running="10.0.22631.1")
+    judge([{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2"), cpe(APP.replace(":x64:", ":*:"), versionEndExcluding="2")]}]}])
+    assert states(repo) == {("Example CorpDesk", "x64", "1.2"): "confirmed", ("Example CorpDesk", "x86", ""): "not_assessed"}
+    summary = {row["version"]: (row["impact_status"], row["unassessed_reason"], row["impact_cve_count"]) for row in repo.host_software_summary("one", "2026-11-05T00:00:00.000000Z")}
+    assert summary == {"1.2": ("confirmed", None, 1), "": ("not_assessed", "no_version", 0)}

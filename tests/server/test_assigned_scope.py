@@ -37,10 +37,10 @@ URLS = {
     "/v1/events": [f"/v1/events{query}" for query in ("", "?page=1", "?page=1&sort=hostname", "?type=added", "?format=csv", *(f"?host={host}" for host in BOTH))],
     "/v1/software": [f"/v1/software{query}" for query in ("", "?q=o", "?source=dpkg", *(f"?host={host}" for host in BOTH))],
     "/v1/software-hosts": [f"/v1/software-hosts{query}" for query in ("", "?q=curl", *(f"?host={host}" for host in BOTH))],
-    "/v1/software-catalog": [f"/v1/software-catalog{query}" for query in ("", "?sort=hosts&direction=desc", "?q=node", *(f"?host={host}" for host in BOTH))],
-    "/v1/software-versions": [f"/v1/software-versions?name={name}" for name in _NAMES],
+    "/v1/software-catalog": [f"/v1/software-catalog{query}" for query in ("", "?sort=hosts&direction=desc", "?q=node", "?package_type=os", *(f"?host={host}" for host in BOTH))],
+    "/v1/software-versions": [f"/v1/software-versions?name={name}{more}" for name in _NAMES for more in ("", "&package_type=os")],
     "/v1/software-installations": [f"/v1/software-installations?name={name}&version={version}{more}" for name, version in (("openssl", "3"), ("openssl", "2"), ("nodejs", "20"))
-                                   for more in ("", "&q=web", "&q=A-", f"&host={OTHER}")],
+                                   for more in ("", "&q=web", "&q=A-", "&package_type=os", f"&host={OTHER}")],
     "/v1/software/{name}": [f"/v1/software/{name}{query}" for name in _NAMES for query in ("", "?below=9", f"?host={OTHER}", "?format=csv")],
     "/v1/network/ips": [f"/v1/network/ips{query}" for query in ("", "?q=10.0.0", "?conflicts=true", "?tag=env:prod", "?format=csv", *(f"?host={host}" for host in BOTH))],
     "/v1/network/ip-conflicts": ["/v1/network/ip-conflicts"],
@@ -58,7 +58,7 @@ URLS = {
     "/v1/assets/summary": ["/v1/assets/summary"],
     "/v1/assets/{asset_id}": [f"/v1/assets/{number}" for number in (1, 2, 3)],
     "/v1/vulnerabilities": [f"/v1/vulnerabilities{query}" for query in ("", "?impact=all", "?impact=no_observed_match", "?impact=not_assessed", "?impact=pending", "?q=nodejs",
-                                                                        "?q=openssl&impact=all", "?kev=true", "?sort=host_count", "?sort=impact_status&impact=all",
+                                                                        "?q=openssl&impact=all", "?kev=true", "?sort=confirmed", "?sort=pending&impact=all",
                                                                         "?product_name=openssl", "?product_name=nodejs&impact=all",
                                                                         *(f"?impact=all&host={host}" for host in BOTH))],
     "/v1/vulnerabilities/{cve_id}": [f"/v1/vulnerabilities/{cve_id}" for cve_id in ("CVE-2026-1000", "CVE-2026-2000", "CVE-2026-3000", "MAL-2026-1", "MAL-2026-2")],
@@ -127,7 +127,7 @@ class Company(ApprovalSite):
         self.approved("lee", OTHER, product("CorpDesk"), days=5)
 
     def _judge(self, found: dict) -> None:
-        self._answers |= {("Ubuntu:22.04", "dpkg", *key): findings for key, findings in found.items()}
+        self._answers |= {("Ubuntu:22.04:LTS", "dpkg", *key, ""): findings for key, findings in found.items()}
         self.repo.replace_assessments("osv", [Assessment([key], {cve_id: Finding(status, ("USN-1",)) for cve_id, status in findings.items()}, "no_observed_match")
                                               for key, findings in self._answers.items()], AT)
 

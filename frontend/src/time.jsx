@@ -6,6 +6,13 @@ export function fmtTime(iso) {
   if (isNaN(d)) return String(iso);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+// 정한 시간대의 시각. 이 브라우저가 모르는 시간대면 UTC 로 적는다.
+export function fmtInZone(iso, timeZone) {
+  try {
+    return new Intl.DateTimeFormat("ko-KR", { timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+  } catch { return `${new Date(iso).toISOString().slice(0, 16).replace("T", " ")} UTC`; }
+}
 export const fmtClock = (value) => fmtTime(value).slice(-5); // 곧 지나갈 시각은 날짜 없이 'HH:mm' 만 적는다
 export function fmtFull(iso) {
   const d = new Date(iso);

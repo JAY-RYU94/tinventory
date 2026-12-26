@@ -41,11 +41,12 @@ class SecuritySite:
                               env={"SWINV_JWT_SECRET": "ui-security-secret-" + "x" * 48}, agent_dir=root)
         self._ingest = IngestService(self.repo, clock=self.clock)
 
-    def install(self, host_id: str, system: str, *packages: PackageRecord) -> None:
-        """SYSTEMS 의 OS 로 서버 한 대를 만들고 패키지를 설치한다. 같은 서버로 다시 부르면 목록을 바꾼다."""
+    def install(self, host_id: str, system: str, *packages: PackageRecord, kernels: tuple[str, ...] = ("5.15-91",)) -> None:
+        """SYSTEMS 의 OS 로 서버 한 대를 만들고 패키지를 설치한다. 같은 서버로 다시 부르면 목록을 바꾼다. kernels 는 설치된 커널이고 첫 번째가 돌고 있다."""
         self.clock.advance(minutes=1)
         sources = sorted({package.source for package in packages} | {"dpkg", "rpm", "npm"})
-        snapshot = make_snapshot(host_id=host_id, hostname=f"{host_id}.example", at=self.clock(), packages=packages, sources=sources)
+        snapshot = make_snapshot(host_id=host_id, hostname=f"{host_id}.example", at=self.clock(), packages=packages, sources=sources,
+                                 kernel=kernels[0], installed=kernels)
         self._ingest.ingest(replace(snapshot, os=SYSTEMS[system]))
 
     def windows(self, host_id: str, name: str, build: str) -> None:
@@ -56,12 +57,12 @@ class SecuritySite:
         result = OsvFeed(self.repo, self.clock, self.web, FakeTimer(self.clock), exclude).sync(lambda done, total: None)
         assert result.state == "ok", result
 
-    def answered(self, answers: dict[tuple[str, str, str, str], dict[str, str] | None]) -> None:
-        """피드의 답을 그대로 정한다: (생태계, 출처, 이름, 버전) → {취약점: 판정}. 비어 있으면 일치하는 공지가 없는 것이고, None 이면 답을 얻지 못한 것이다."""
+    def answered(self, answers: dict[tuple[str, ...], dict[str, str] | None]) -> None:
+        """피드의 답을 그대로 정한다: (생태계, 출처, 이름, 버전[, 원본]) → {취약점: 판정}. 비어 있으면 일치하는 공지가 없는 것이고, None 이면 답을 얻지 못한 것이다."""
         at = normalize_ts(self.clock())
         self.repo.record_vulnerability_feed("osv", "ok", at, at)
         self.repo.replace_assessments("osv", [
-            Assessment([product], {cve_id: Finding(status, (f"DSA-{cve_id}",)) for cve_id, status in (found or {}).items()},
+            Assessment([(*product, "")[:5]], {cve_id: Finding(status, (f"DSA-{cve_id}",)) for cve_id, status in (found or {}).items()},
                        "not_assessed" if found is None else "no_observed_match") for product, found in answers.items()], at)
 
     def published(self, cve_id: str, **fields) -> None:

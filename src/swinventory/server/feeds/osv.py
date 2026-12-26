@@ -69,7 +69,7 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         for release, group in groupby(unknown, key=itemgetter(0)):
             asked = list(group)
             with self._tolerating(release):
-                sources = self._client.ubuntu_sources(release, sorted({name for _, _, name, _ in asked}))
+                sources = self._client.ubuntu_sources(release, sorted({name for _, _, name, *_ in asked}))
                 products.update({product: {(source, product[3]) for source in sources.get(product[2], ())} for product in asked})
         return {product: Question() if hidden(product) else question(product, packages, self._started[:10]) for product, packages in products.items()}
 

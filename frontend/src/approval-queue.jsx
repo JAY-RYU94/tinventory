@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { RequestStartLinks, SubmitAccessNote } from "./approval-actions";
 import { batchStatusSummary, ImpactCounts } from "./approval-detail";
 import { emptyPageMessage, Pagination } from "./collection-grid";
-import { IMPACT_STATUS, labelOptions, number, REQUEST_STATUS } from "./labels";
+import { impactOptions, labelOptions, number, REQUEST_STATUS } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
 import { api, canSubmitSoftware, errMsg, session } from "./session";
@@ -15,7 +15,7 @@ const base = "#/sw-requests";
 const pageSize = 50;
 const scopeLabels = { pending: "검토 대기", all: "전체", assigned: "내 검토", overdue: "기한 초과" };
 export const requestStatuses = [["", "모든 상태"], ...labelOptions(REQUEST_STATUS)];
-export const securityImpacts = [["", "모든 보안 영향"], ...labelOptions(IMPACT_STATUS)];
+export const securityImpacts = [["", "모든 보안 영향"], ...impactOptions];
 
 export const queueTitle = () => (session.assigned ? "SW 사용 신청" : "호스트별 승인 요청");
 

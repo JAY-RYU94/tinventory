@@ -464,11 +464,12 @@ vulnerability_feed_status = Table("vulnerability_feed_status", metadata,
 vulnerability_lookups = Table("vulnerability_lookups", metadata,
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("version", String(256), nullable=False), Column("ecosystem", String(96), nullable=False),
+    Column("origin", String(96), nullable=False, default=""),  # 같은 버전이라도 판정이 갈리는 점(impact.origin)
     Column("match_source", String(16), nullable=False),
     Column("finding_set", Integer, nullable=True),
     Column("otherwise", String(24), nullable=False),  # 걸리지 않은 취약점의 판정. 답을 다 받지 못했으면 '일치 없음'이 아니다
     Column("checked_at", _TS, nullable=False),
-    PrimaryKeyConstraint("source", "name", "version", "ecosystem"),
+    PrimaryKeyConstraint("source", "name", "version", "ecosystem", "origin"),
 )
 Index("ix_vulnerability_lookups_set", vulnerability_lookups.c.finding_set)
 vulnerability_findings = Table("vulnerability_findings", metadata,

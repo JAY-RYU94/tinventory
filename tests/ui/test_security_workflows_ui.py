@@ -294,7 +294,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         expect(page.locator(".table-toolbar-result")).to_have_text("전체 1건")
         expect(page.get_by_role("button", name=CVE_ID, exact=True)).to_be_visible()
         capture_widths("cve-list")
-        page.locator(".vulnerability-table").get_by_role("link", name="영향 확인", exact=True).click()
+        page.locator(".vulnerability-confirmed").get_by_role("link", name="1대", exact=True).click()
         expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
         install_section = page.locator("section.panel").filter(has_text="설치 호스트 영향 판정 (1)")
         expect(install_section.locator("tbody tr")).to_have_count(1)
@@ -325,11 +325,10 @@ def test_each_impact_count_opens_only_the_hosts_with_that_judgment(app_site):
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
         context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
         page = context.new_page()
-        for column, judgment, hostname in (("vulnerability-confirmed", "영향 확인", "ui01.corp.example"),
-                                           ("vulnerability-pending", "재판정 대기", "patched.corp.example")):
+        for count, judgment, hostname in (("1대", "영향 확인", "ui01.corp.example"), ("재판정 대기 1대", "재판정 대기", "patched.corp.example")):
             page.goto(f"{app_site['base']}/#/cves")
             row = page.locator(".vulnerability-table tbody tr").filter(has_text=CVE_ID)
-            row.locator(f".{column}").get_by_role("link", name="1대", exact=True).click()
+            row.get_by_role("link", name=count, exact=True).click()
             installed = page.get_by_role("region", name="표 데이터").filter(has_text="소프트웨어 · 설치 버전").locator("tbody tr")
             expect(installed).to_have_count(1)
             expect(installed).to_contain_text(judgment)

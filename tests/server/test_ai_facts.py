@@ -77,7 +77,7 @@ def linked(known, answers):  # noqa: F811
     """{판정: (취약점, 제품)}. 제품은 make_snapshot 의 기본 OS 에 설치된 dpkg 패키지의 (이름, 버전)이다."""
     def run(**found):
         known(*(cve_id for cves, _ in found.values() for cve_id in cves))
-        answers({("Ubuntu:22.04", "dpkg", *name): (dict.fromkeys(cves, status), "no_observed_match")
+        answers({("Ubuntu:22.04:LTS", "dpkg", *name): (dict.fromkeys(cves, status), "no_observed_match")
                  for status, (cves, products) in found.items() for name in products})
     return run
 

@@ -71,7 +71,7 @@ def paste(text: str, tmp_path) -> str:
     shell.chmod(0o755)
     after = '; "EXIT=$LASTEXITCODE"; Get-ChildItem /tmp/swinv-* | ForEach-Object { "LEFT=$_" }'
     r = subprocess.run(["docker", "run", "--rm", "--add-host", f"{HOST}:host-gateway", "-v", f"{tmp_path}:/in:ro", "-e", "SSL_CERT_FILE=/in/cert.pem",
-                        "-e", "SystemRoot=/in/win", "-e", "TEMP=/tmp", IMAGE, "pwsh", "-NoProfile", "-Command", text + after],
+                        "-e", "SystemRoot=/in/win", "-e", "ProgramFiles=/tmp", IMAGE, "pwsh", "-NoProfile", "-Command", text + after],
                        capture_output=True, text=True, timeout=180)
     return r.stdout + r.stderr
 

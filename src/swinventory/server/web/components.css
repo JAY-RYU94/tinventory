@@ -251,8 +251,9 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .check-filter { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; white-space: nowrap; }
 .action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 16px; padding: 8px 10px; border-block: 1px solid var(--line); background: var(--toolbar-bg); }
 .action-bar > .badge { margin-right: 8px; }
-.request-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: 12px; margin: 14px 0; }
+.request-grid { display: grid; grid-template-columns: var(--columns, repeat(2, minmax(0, 1fr))); align-items: start; gap: 12px; margin: 14px 0; }
 .request-grid > .panel { min-width: 0; }
+.request-grid.with-approvals { --columns: minmax(0, 5fr) minmax(0, 7fr); }
 .detail-list { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 2fr); gap: 10px 14px; margin: 0; }
 .detail-list dt { color: var(--muted); }
 .detail-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
@@ -323,6 +324,8 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .asset-context-strip b { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .asset-collection-details { margin: 0 0 12px; border-bottom: 1px solid var(--line); }
 .asset-collection-details > summary { padding: 7px 0; }
+.table-filter-context { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0; overflow-wrap: anywhere; }
+.table-filter-context > button { flex: none; }
 .table-note { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
 .approval-table { min-width: 1080px; }
 .approval-table .approval-product { width: 18%; }
@@ -388,9 +391,9 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-item-table .batch-item-version { width: 9%; }
 .batch-item-table .batch-item-installed { width: 9%; }
 .batch-item-table .batch-item-status { width: 9%; }
-.batch-item-table .batch-item-approval { width: 11%; }
+.batch-item-table .batch-item-approval { width: 15%; }
 .batch-item-table .batch-item-assignment { width: 10%; }
-.batch-item-table .batch-item-actions { width: 27%; }
+.batch-item-table .batch-item-actions { width: 24%; }
 .batch-item-selection { width: 17px; height: 17px; margin: 0; }
 .batch-status { color: var(--text); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .batch-installation-missing { color: var(--err); font-weight: 600; }
@@ -425,22 +428,20 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 .batch-action-form input[type=datetime-local] { max-width: 100%; }
 .batch-action-targets { grid-column: 1 / -1; margin: 0; padding: 8px 10px; border-block: 1px solid var(--line); background: var(--toolbar-bg); }
 .batch-action-dialog { width: min(620px, calc(100vw - 28px)); }
-.vulnerability-table { min-width: 980px; }
-.vulnerability-table:has(.vulnerability-verdict) { min-width: 640px; } /* 호스트 한 대의 목록은 열이 적다 */
-.vulnerability-table .vulnerability-id { width: 15%; }
-.vulnerability-table .vulnerability-severity { width: 9%; }
-.vulnerability-table .vulnerability-kev { width: 10%; }
-.vulnerability-table .vulnerability-hosts { width: 8%; }
-.vulnerability-table .vulnerability-confirmed { width: 8%; }
-.vulnerability-table .vulnerability-needs_review { width: 8%; }
-.vulnerability-table .vulnerability-pending { width: 9%; }
-.vulnerability-table .vulnerability-settled { width: 21%; }
-.vulnerability-table .vulnerability-verdict { width: 14%; }
-.vulnerability-table .vulnerability-sync { width: 12%; }
-.vulnerability-counts { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.vulnerability-table { min-width: 920px; }
+.vulnerability-table .vulnerability-id { width: 16%; }
+.vulnerability-table .vulnerability-severity { width: 11%; }
+.vulnerability-table .vulnerability-kev { width: 9%; }
+.vulnerability-table .vulnerability-confirmed { width: 10%; }
+.vulnerability-table .vulnerability-review { width: 13%; }
+.vulnerability-table .vulnerability-not-affected { width: 12%; }
+.vulnerability-table .vulnerability-unmatched { width: 13%; }
+.vulnerability-table .vulnerability-sync { width: 16%; }
+.vulnerability-counts { display: grid; justify-items: end; }
 .vulnerability-drilldown { display: grid; min-width: 0; gap: 7px; }
 .vulnerability-drilldown-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 16px; }
-.vulnerability-drilldown-heading p { display: -webkit-box; flex: 1 1 320px; min-width: 0; max-width: 90ch; margin: 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.vulnerability-drilldown-heading p { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; }
+.vulnerability-drilldown-heading strong { color: var(--err); }
 .vulnerability-drilldown > .hint { margin: 0; }
 .vulnerability-drilldown > .list-dataset { min-width: 0; margin: 0; }
 .vulnerability-drilldown .vulnerability-host-grid { min-width: 720px; }
@@ -536,7 +537,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
   :is(.vulnerability-table, .installation-impact-table) > thead {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
-  :is(.vulnerability-table, .installation-impact-table) > thead button { display: none; }
+  :is(.vulnerability-table, .installation-impact-table) > thead button.sort { display: none; } /* table.css 의 display 를 이겨야 한다. 보이지 않는 단추에 초점이 가면 안 된다 */
   :is(.vulnerability-table, .installation-impact-table) > tbody > tr:not(.expanded-detail-row) {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 5px 12px; padding: 12px; border-bottom: 1px solid var(--line);
@@ -549,19 +550,13 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
   .vulnerability-table > tbody > tr:hover > .grid-value { background: transparent; }
   .vulnerability-table .vulnerability-id .row-expand-toggle { white-space: normal; text-align: left; overflow-wrap: anywhere; }
   .vulnerability-table > tbody > tr > .vulnerability-severity { justify-content: flex-end; }
-  .vulnerability-table > tbody > tr > .vulnerability-kev { grid-row: 5; }
-  .vulnerability-table > tbody > tr > .vulnerability-sync { grid-row: 5; justify-content: flex-end; color: var(--muted); font-size: 12px; }
-  .vulnerability-table > tbody > tr > .vulnerability-settled { grid-column: 1 / -1; }
-  .vulnerability-table .vulnerability-hosts::before { content: "조치 대상"; }
+  .vulnerability-table > tbody > tr > .vulnerability-kev { grid-row: 4; }
+  .vulnerability-table > tbody > tr > .vulnerability-sync { grid-row: 4; justify-content: flex-end; color: var(--muted); font-size: 12px; }
   .vulnerability-table .vulnerability-confirmed::before { content: "영향 확인"; }
-  .vulnerability-table .vulnerability-needs_review::before { content: "확인 필요"; }
-  .vulnerability-table .vulnerability-pending::before { content: "재판정 대기"; }
-  .vulnerability-table .vulnerability-settled::before { content: "그 밖의 판정"; flex: none; }
-  .vulnerability-table :is(.numeric, .vulnerability-settled)::before { color: var(--muted); font-size: 12px; }
-  .vulnerability-table .vulnerability-counts { justify-content: flex-end; }
-  .vulnerability-table > tbody > tr > .vulnerability-verdict { justify-content: flex-end; } /* 호스트 한 대의 목록: CVE·판정 / 심각도 / KEV·갱신 */
-  .vulnerability-table:has(.vulnerability-verdict) > tbody > tr > .vulnerability-severity { grid-column: 1 / -1; justify-content: flex-start; }
-  .vulnerability-table:has(.vulnerability-verdict) > tbody > tr > :is(.vulnerability-kev, .vulnerability-sync) { grid-row: 3; }
+  .vulnerability-table .vulnerability-review::before { content: "확인 필요"; }
+  .vulnerability-table .vulnerability-not-affected::before { content: "영향 없음 판정"; }
+  .vulnerability-table .vulnerability-unmatched::before { content: "확정 일치 없음"; }
+  .vulnerability-table .numeric::before { color: var(--muted); font-size: 12px; }
   .vulnerability-table .workflow-impact-link { padding: 5px 0 5px 5px; }
   .vulnerability-table .expanded-detail-row, .vulnerability-table .expanded-detail-cell { display: block; }
   .vulnerability-table .expanded-detail-content { padding: 10px; }
