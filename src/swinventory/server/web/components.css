@@ -345,6 +345,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
 /* 이름 열은 너비를 정하지 않아 남는 폭을 쓴다. 너비의 합이 100% 가 되면 너비를 빠뜨린 열은 0 이 된다. */
 .software-table .software-select-column { width: 4%; }
 .software-table .software-version { width: 11%; }
+.software-table .software-version .badge { white-space: normal; text-align: start; } /* '버전 위반 · 미허용 계열' 이 옆 칸의 출처를 덮지 않게 한다 */
 .software-table .software-source { width: 12%; }
 .software-table .software-scope { width: 8%; }
 .software-table .software-category { width: 11%; }

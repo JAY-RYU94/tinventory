@@ -7,7 +7,7 @@ import pytest
 from swinventory.common.models import PackageRecord
 from tests.server.approvals import product
 from tests.ui.approval_site import catch_up, past_office, token, unclassified
-from tests.ui.browser import choose_grid_option, expect, hash_query, open_route, settle
+from tests.ui.browser import choose_grid_option, expect, hash_query, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
@@ -102,12 +102,24 @@ def test_sorting_leaves_no_extra_row_of_a_product_reported_with_two_types(office
         expect(shown).to_have_text(expected)
 
 
+def set_policy(office, *, minimum=(), blocked=()) -> None:
+    policy = {"source": "win_registry", "name": "Runtime", "arch": "x64", "minimum_versions": list(minimum), "blocked_versions": list(blocked), "expected_revision": None}
+    assert office.client.put("/v1/software-products/version-policy", json=policy, headers=office.headers("alice")).status_code == 200
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1360])
+def test_the_mark_of_a_broken_policy_stays_in_its_column(office, make_page, width):
+    """서버의 소프트웨어 탭은 열이 여덟이라 버전 칸이 좁다. 줄을 바꾸지 않으면 배지가 옆 칸의 출처를 덮었다."""
+    set_policy(office, minimum=["3.14.0"], blocked=["3.15.1"])
+    page = make_page(token=token(office, "alice"), width=width)
+    open_route(page, office.base, "#/hosts/win1?section=software&software_filter=violation")
+    expect(page.locator(".software-table td.software-version .badge")).to_have_text(["버전 위반 · 미허용 계열", "버전 위반 · 제한 버전"])
+    assert spilled_cells(page) == []
+    assert_usable(page)
+
+
 def test_a_long_policy_leaves_the_row_two_lines_high(office, make_page):
-    policy = {**product("Runtime", source="win_registry", arch="x64"), "minimum_versions": [], "blocked_versions": [f"3.14.{number}" for number in range(300)],
-              "expected_revision": None}
-    policy.pop("version", None)
-    headers = office.headers("alice")
-    assert office.client.put("/v1/software-products/version-policy", json=policy, headers=headers).status_code == 200
+    set_policy(office, blocked=[f"3.14.{number}" for number in range(300)])
     page = make_page(token=token(office, "bob"))
     open_route(page, office.base, f"{APPS}?q=Runtime")
     summary = product_row(page, "Runtime").locator(".batch-item-sub")
