@@ -702,6 +702,17 @@ def test_a_reviewer_has_a_list_of_their_own_work(office, make_page):
     expect(queue(page)).to_have_count(2)                                        # 초기화는 고른 목록을 바꾸지 않는다
 
 
+def test_a_request_is_not_given_to_an_administrator_who_left(desk, make_page):
+    """맡고 있던 관리자가 그만두면 새로 골라야 한다. 이름이 남아 있으면 그대로 저장해 거절되고, 말없이 다른 사람이 골라져 있으면 엉뚱한 사람에게 간다."""
+    desk.assign(desk.single, "bob")
+    assert desk.client.patch(f"/v1/users/{desk.ids['bob']}", headers=desk.headers("alice"), json={"active": False}).status_code == 200
+    page = opened(desk, make_page, "alice", f"#/sw-requests/{desk.single}")
+    page.get_by_role("button", name="담당 배정", exact=True).click()
+    reviewer = dialog_of(page).get_by_label("담당 관리자", exact=True)
+    expect(reviewer).to_have_value("")
+    expect(reviewer.locator("option")).to_have_text(["담당 관리자 선택", "alice"])
+
+
 def test_the_requests_of_one_host_are_the_only_ones_listed(office, make_page):
     """서버 화면에서 넘어온 주소다. 조건 표시만 있고 거르지 않으면 다른 서버의 신청을 이 서버의 것으로 읽는다."""
     page = opened(office, make_page, "alice", "#/sw-requests?scope=all&host=app2")
