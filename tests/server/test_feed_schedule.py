@@ -132,6 +132,17 @@ def test_a_new_day_replaces_an_old_retry_with_a_full_run(server, world, clock):
     assert world.runs[-1][1] == ("kev", "nvd", "osv") and one.view()["retries_used"] == 0
 
 
+def test_a_failed_run_keeps_the_time_of_the_last_success(server, world, clock):
+    """실패한 날에도 관리자는 지금 보이는 판정이 언제 받은 자료인지 알아야 한다."""
+    one = server()
+    one.tick(), clock.advance(hours=18), one.tick()
+    succeeded = one.view()["last_success_at"]
+    world.failing = ("osv",)
+    clock.advance(days=1)
+    one.tick()
+    assert succeeded and (one.view()["state"], one.view()["last_success_at"]) == ("retry_wait", succeeded)
+
+
 def test_what_an_administrator_changes_during_a_run_is_kept(server, world, clock):
     one = server()
     one.tick(), clock.advance(hours=18)
