@@ -167,9 +167,11 @@ def test_stale_kernel_sample_cannot_claim_running_kernel(repo, clock, osv, servi
     osv.put(CVE, ("Debian:12", "linux", "1"))
     sync()
     assert rows(repo)[0]["is_running_kernel"] is True
-    clock.advance(minutes=15)
-    service.ingest(make_snapshot(host_id="one", at=clock(), packages=[package], collected=["software.dpkg"], errors={"kernel": "no sample"}, kernel=None))
-    assert rows(repo)[0]["is_running_kernel"] is None
+    for collected, failed in (("software.dpkg", "kernel"), ("kernel", "software.dpkg")):  # 둘 중 하나라도 지난 회차의 것이면 견줄 수 없다
+        clock.advance(minutes=15)
+        service.ingest(make_snapshot(host_id="one", at=clock(), packages=[package] if collected != "kernel" else [], collected=[collected],
+                                     errors={failed: "no sample"}, kernel="6.1.0-test" if collected == "kernel" else None))
+        assert rows(repo)[0]["is_running_kernel"] is None
 
 
 @pytest.mark.parametrize("name, version, release", [
