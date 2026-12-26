@@ -249,7 +249,7 @@ def body_rules(ingest_limit: int) -> dict[str, BodyRule]:
         "/v1/auth/login": PUBLIC_BODY,
         "/v1/ingest": BodyRule(ingest_limit, roles=("ingest",), from_agent=True),
         "/v1/assets/import": BodyRule(8 * MIB, roles=("admin",)),
-        "/v1/software-request-batches/bulk": BodyRule(4 * MIB),  # 한 번에 5,000건이고 이름은 512자까지다
+        "/v1/software-request-batches/bulk": BodyRule(4 * MIB, roles=("request", "admin")),  # 한 번에 5,000건이고 이름은 512자까지다
         "/mcp": mcp, "/mcp/": mcp,
     }
 

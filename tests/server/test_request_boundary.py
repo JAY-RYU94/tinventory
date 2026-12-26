@@ -139,7 +139,7 @@ def test_body_is_not_read_without_a_valid_token(app, method, path):
         assert reply.headers["www-authenticate"] == "Bearer"
 
 
-@pytest.mark.parametrize("path, other_roles", [("/v1/ingest", (RD, AD)), ("/v1/assets/import", (RD, ING))])
+@pytest.mark.parametrize("path, other_roles", [("/v1/ingest", (RD, AD)), ("/v1/assets/import", (RD, ING)), ("/v1/software-request-batches/bulk", (RD, ING))])
 def test_large_limits_are_only_for_the_role_that_needs_them(app, path, other_roles):
     """413 이면 에이전트가 스냅샷을 영구 거절로 버린다. 토큰을 잘못 넣은 것이므로 403 이어야 한다."""
     for headers in other_roles:
