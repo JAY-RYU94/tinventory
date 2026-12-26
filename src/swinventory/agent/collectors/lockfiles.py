@@ -81,9 +81,10 @@ def _valid(name: Any, version: Any) -> bool:
 
 
 def _normalize(source: str, name: str) -> str:
+    """이름을 가리지 않고 쓰는 저장소의 이름만 한 가지로 맞춘다. 젬은 RedCloth 처럼 대소문자가 이름의 일부다."""
     if source == "pypi":
         return re.sub(r"[-_.]+", "-", name).lower()  # PEP 503
-    return name.lower() if source in {"composer", "nuget", "rubygems"} else name
+    return name.lower() if source in {"composer", "nuget"} else name
 
 
 # --- JSON 잠금 파일 ---

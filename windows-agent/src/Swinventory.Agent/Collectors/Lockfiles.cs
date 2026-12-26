@@ -88,10 +88,11 @@ internal static partial class Lockfiles
         _ => Encoding.UTF8.GetString(data),
     };
 
+    /// <summary>이름을 가리지 않고 쓰는 저장소의 이름만 한 가지로 맞춘다. 젬은 RedCloth 처럼 대소문자가 이름의 일부다.</summary>
     private static string Normalize(string source, string name) => source switch
     {
         "pypi" => Separators().Replace(name, "-").ToLowerInvariant(),   // PEP 503
-        "composer" or "nuget" or "rubygems" => name.ToLowerInvariant(),
+        "composer" or "nuget" => name.ToLowerInvariant(),
         _ => name,
     };
 
