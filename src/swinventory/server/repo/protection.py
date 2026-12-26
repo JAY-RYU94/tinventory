@@ -7,6 +7,7 @@ data_protection_state 에 남으므로, 나중에 암호화하는 열을 더해�
 from __future__ import annotations
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from swinventory.server.repo import schema as S
 from swinventory.server.repo.crypto import DataKeys, EncryptedText, keys_of
 from swinventory.server.secrets import SecretError
 
+log = logging.getLogger("swinventory.server")
 PAGE = 1_000
 ENCRYPTED: tuple[tuple[Table, tuple[Column, ...]], ...] = tuple(
     (table, found) for table in S.metadata.sorted_tables if (found := tuple(c for c in table.columns if isinstance(c.type, EncryptedText))))
@@ -66,6 +68,8 @@ def settle(conn: Connection, *, convert: bool = True) -> None:
         after: Row | None = None
         while rows := read_page(conn, table, columns, after):
             count, complete = write_page(conn, table, columns, rows, lambda _, value: _protected(keys, value))
+            if count and not changed:
+                log.info("DB 의 민감한 값을 암호화하는 중입니다. 변경 이력이 많으면 몇 분 걸리고, 끝날 때까지 서버가 응답하지 않습니다. 멈추면 다음 시작 때 처음부터 다시 합니다.")
             changed += count
             after = rows[-1] if complete else after
     if name_of(S.assets.c.asset_no) not in done:

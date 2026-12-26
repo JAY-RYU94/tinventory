@@ -131,7 +131,8 @@ def test_sensitive_values_are_not_readable_in_the_database(repo):
     assert not [word for word in ("secret", "SECRET", "Secret", "10.77.0", "7e:57", "7e57") if word in everything], "암호화하지 않는 열로도 새지 않는다"
 
 
-def test_an_old_database_is_encrypted_once_and_keeps_its_values(empty_engines, start):
+def test_an_old_database_is_encrypted_once_and_keeps_its_values(empty_engines, start, caplog):
+    caplog.set_level("INFO", "swinventory.server")
     engine, _ = empty_engines
     old = start()
     before = _fill(old)
@@ -142,6 +143,7 @@ def test_an_old_database_is_encrypted_once_and_keeps_its_values(empty_engines, s
         assert _read(opened) == before
         stored = _stored(engine)
         assert all(v.startswith(DATA_PREFIX) for values in stored.values() for v in values)
+    assert caplog.text.count("암호화하는 중") == 1, "이력이 많으면 몇 분 동안 응답하지 않는다. 까닭을 모르면 멈춘 줄 알고 다시 띄워 처음부터 다시 하게 된다"
     start(DATA_BOX)
     assert _stored(engine) == stored, "다시 시작해도 다시 쓰지 않는다"
     with pytest.raises(ConflictError):
