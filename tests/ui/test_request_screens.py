@@ -702,6 +702,21 @@ def test_a_reviewer_has_a_list_of_their_own_work(office, make_page):
     expect(queue(page)).to_have_count(2)                                        # 초기화는 고른 목록을 바꾸지 않는다
 
 
+def test_the_order_is_of_all_results_except_for_what_only_this_page_knows(office, make_page):
+    """화살표가 가리키는 차례가 서버가 준 차례와 다르면, 여러 쪽일 때 처음 것이 아니라 끝의 것부터 보인다."""
+    page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
+    numbers, order = queue(page).locator("td:last-child"), page.get_by_text("현재 페이지", exact=False)
+    waiting, rest = ["SWB-000005", "SWB-000006"], ["SWB-000001", "SWB-000002", "SWB-000003", "SWB-000004"]   # 검토할 것이 남은 신청이 언제나 먼저다
+    choose_grid_option(page, "표 정렬 기준", "요청 번호 ↓")
+    expect(numbers).to_have_text(waiting[::-1] + rest[::-1])
+    choose_grid_option(page, "표 정렬 기준", "요청 번호 ↑")
+    expect(numbers).to_have_text(waiting + rest)
+    expect(order).to_contain_text("전체 결과 기준 정렬")
+    choose_grid_option(page, "표 정렬 기준", "소프트웨어 수 ↓")                    # 서버가 차례를 정하지 않는 열이다
+    expect(queue(page).first).to_contain_text("win1.example")
+    expect(order).to_contain_text("현재 페이지 안에서 정렬")
+
+
 def test_a_finished_status_is_looked_for_among_all_requests(office, make_page):
     """'검토 대기'에는 끝난 요청이 없다. 거기서만 찾으면 '승인'을 골라도 늘 0건이라, 승인한 적이 없는 것으로 읽힌다."""
     page = opened(office, make_page, "alice", "#/sw-requests")
