@@ -259,6 +259,53 @@ def test_tags_saved_by_another_admin_are_shown_before_they_are_replaced(tmp_path
         assert stored() == {"env": "dev"}
 
 
+@pytest.mark.parametrize("width", [390, 1360])
+def test_tags_being_written_are_kept_while_another_tab_is_read(tmp_path, make_page, width):
+    """적다가 네트워크나 소프트웨어를 보고 오기도 한다. 묻지 않고 버리면 다시 적어야 한다."""
+    with running_fleet(tmp_path) as fleet:
+        for name in ("app1", "app2"):
+            fleet.report(name)
+        page = make_page(width=width)
+        open_route(page, fleet.base, "#/hosts/app1")
+        tags = page.get_by_label("태그 (key=value, 한 줄에 하나)")
+        form = page.locator("form", has=tags)
+        tabs = page.get_by_role("navigation", name="서버 상세")
+
+        def visit(tab):
+            tabs.get_by_role("link", name=tab).click()
+            expect(tabs.get_by_role("link", name=tab)).to_have_attribute("aria-current", "page")
+
+        def move(host):
+            page.evaluate("(hash) => { location.hash = hash; }", f"#/hosts/{host}")         # 새로 고치지 않고 옮긴다
+            expect(page.locator("#app h1")).to_contain_text(host)
+
+        tags.fill("team=infra\nenv=")
+        fleet.call("/v1/hosts/app1/tags", "PUT", {"memo": "x"})
+        visit("네트워크")
+        expect(tags).to_have_count(0)
+        visit("기본 정보")
+        expect(tags).to_have_value("team=infra\nenv=")
+        expect(form.get_by_role("status")).to_have_text("저장하지 않은 내용을 이어서 편집합니다.")
+        assert_usable(page)
+        form.get_by_role("button", name="저장").click()         # 적기 시작할 때 본 것과 견준다. 그사이 저장된 것을 모르고 덮지 않는다
+        expect(form.get_by_role("alert")).to_contain_text("지금 저장된 태그: memo=x.")
+        move("app2")
+        expect(tags).to_have_value("")                          # 다른 서버에는 보이지 않는다
+        move("app1")
+        form.get_by_role("button", name="저장").click()
+        expect(form.get_by_role("status")).to_have_text("저장했습니다.")
+        visit("네트워크")
+        visit("기본 정보")
+        expect(tags).to_have_value("env=\nteam=infra")           # 저장한 뒤에는 저장된 것을 보인다
+        expect(form.get_by_role("status")).to_have_count(0)
+        tags.fill("env=x")
+        tags.fill("env=\nteam=infra")
+        visit("네트워크")
+        visit("기본 정보")
+        expect(tags).to_have_value("env=\nteam=infra")
+        expect(form.get_by_role("status")).to_have_count(0)     # 되돌려 놓았으면 이어서 쓸 것이 없다
+
+
 def test_installed_software_can_be_searched_and_asked_again_when_the_states_cannot_be_read(tmp_path, make_page):
     with running_fleet(tmp_path) as fleet:
         fleet.report("app1", packages=[dpkg("bash", "5.1"), dpkg("nginx", "1.24.0")])
