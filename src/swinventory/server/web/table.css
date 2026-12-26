@@ -282,13 +282,13 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 .sw-picker-table .grid-cell:first-child { width: 34%; }
 .sw-picker-table .grid-cell:nth-child(4) { min-width: 10.5em; }
 .sw-picker-table .grid-cell:last-child { width: 110px; }
-.sw-picker-hosts { list-style: none; padding: 0; margin: 0; }
+.sw-picker-hosts { list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
 .sw-picker-hosts li, .sw-picker-hosts label, .sw-picker-actions {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .sw-picker-hosts li { justify-content: space-between; padding: 7px 12px; }
 .sw-picker-hosts li + li { border-top: 1px solid var(--line); }
-.sw-picker-hosts label { margin: 0; overflow-wrap: anywhere; }
+.sw-picker-hosts label { margin: 0; }
 .sw-picker-hosts input { accent-color: var(--accent); width: 16px; height: 16px; }
 .sw-picker-actions { background: var(--toolbar-bg); border-top: 1px solid var(--line); padding: 10px 14px; }
 .sw-picker-actions strong { margin-right: auto; font-variant-numeric: tabular-nums; }

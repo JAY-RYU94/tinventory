@@ -7,7 +7,7 @@ import pytest
 from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
-from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle
+from tests.ui.browser import expect, fresh_url, hash_query, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.site import serving
 
@@ -353,6 +353,7 @@ def test_the_screen_is_readable_with_hostile_names(tmp_path, make_page, width, s
         expect(product_row(page, "Portable")).to_contain_text("버전 미기록")
         for name in (LONG, "Many"):
             page.get_by_role("button", name=name, exact=True).click()
+        assert spilled_cells(page) == []
         assert_usable(page)
         page.get_by_role("button", name="전체 추가", exact=True).click()
         page.get_by_role("button", name="선택 항목 일괄 신청").click()
