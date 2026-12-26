@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 from dataclasses import replace
 
 import jwt
@@ -186,6 +187,25 @@ def test_unassigning_hides_old_requests_but_deleting_the_server_does_not(company
     assert company.client.delete("/v1/hosts/gone?close_requests=true", headers=company.headers("admin")).status_code == 200
     kept = company.raw("kim", f"software-request-batches/{gone['id']}")
     assert kept.status_code == 200 and kept.json()["items"][0]["status"] == "withdrawn"
+
+
+def test_a_server_assigned_while_the_submission_waits(company, monkeypatch):
+    """접수는 잠금 안의 지금 범위로 받는다. 받아 놓고 요청이 시작할 때의 범위로 답을 읽으면 500 이 되고, 다시 신청하면 이미 진행 중이라고 한다."""
+    company.classify("sample")
+    kim, lock = company.ids["kim"], company.repo.auth_lock
+
+    @contextmanager
+    def assigned_while_waiting():
+        with lock():
+            company.repo.replace_software_request_scope(kim, ["mine", "private-host"], company.ids["alice"], AT)
+            yield
+
+    body = {"host_id": "private-host", "items": [product("sample", "2")], "purpose": "업무에 필요합니다."}
+    kim_headers = company.headers("kim")
+    monkeypatch.setattr(company.repo, "auth_lock", assigned_while_waiting)
+    made = company.client.post("/v1/software-request-batches", headers=kim_headers, json=body)
+    assert made.status_code == 201 and made.json()["host"]["host_id"] == "private-host"
+    assert made.json()["items"] == company.raw(kim_headers, f"software-request-batches/{made.json()['id']}").json()["items"]
 
 
 def test_mcp_gives_what_rest_gives(company):
