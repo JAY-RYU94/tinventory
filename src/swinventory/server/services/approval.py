@@ -126,7 +126,8 @@ class SoftwareApprovalService:
             if refusal is None and (host_id, *(product[key] for key in _PRODUCT)) in opened:
                 refusal = DecisionConflict("이미 진행 중인 신청이 있습니다. 결과를 기다리거나 그 신청을 철회한 뒤 다시 신청하세요.")
             if refusal:
-                raise type(refusal)(f"{product['name']} ({host_id}): {refusal}")
+                hostname = self._repo.hostnames([host_id]).get(host_id, host_id)
+                raise type(refusal)(f"{product['name']} ({hostname}): {refusal}")
             # 버전은 신청할 때 무엇이 설치되어 있었는지 알려 주는 참고 값이다. 여러 버전이 함께 있으면 비운다.
             stored.append({**{key: product[key] for key in _PRODUCT}, "version": target.versions[0] if len(target.versions) == 1 else ""})
         products = iter(stored)
