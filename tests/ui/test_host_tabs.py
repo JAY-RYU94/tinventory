@@ -151,6 +151,21 @@ def test_the_link_back_names_the_screen_that_was_left(fleet, make_page, left, te
     expect(back_link(page)).to_have_attribute("href", left)
 
 
+@pytest.mark.parametrize("screen, tab", [
+    ("#/kernels?q=busy", "커널"), ("#/network?q=busy", "네트워크"), ("#/network/ports/tcp/22", "네트워크"), ("#/containers/list?q=busy", "컨테이너"),
+    ("#/software/openssl?source=dpkg&version=1.0", "소프트웨어"), ("#/cves/CVE-2026-1000", "취약점"), ("#/events?host=busy", "변경 이력")])
+def test_a_server_opens_on_the_tab_of_the_list_it_was_found_in(fleet, make_page, screen, tab):
+    page = make_page()
+    open_route(page, fleet.base, screen)
+    left = page.url
+    page.get_by_role("link", name="busy.example", exact=True).first.click()
+    settle(page)
+    assert current(page) == tab
+    back_link(page).click()
+    settle(page)
+    assert page.url == left and page.problems == []
+
+
 def test_saving_the_asset_does_not_lose_the_way_back(fleet, make_page):
     """저장했다는 안내는 한 번만 보이고, 그 뒤에 새로 고쳐도 보던 목록으로 돌아간다."""
     page = make_page()
