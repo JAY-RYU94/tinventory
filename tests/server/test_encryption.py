@@ -162,9 +162,9 @@ def test_a_converted_file_keeps_no_plaintext(tmp_path):
 def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_start(tmp_path, caplog):
     """파일을 다시 쓰려면 DB 만큼의 자리가 더 있어야 한다. 자리가 없다고 멈추면 이미 암호화한 서버가 뜨지 않는다. 그 사이에 죽은 것과도 같다."""
     path = tmp_path / "old.db"
-    old = SqlInventoryRepository.from_url(f"sqlite:///{path}")
-    before = _fill(old)
-    old.close()
+
+    def leaves_what_it_deletes(connection, _):
+        connection.execute("PRAGMA secure_delete = OFF")    # 우분투의 SQLite 처럼 지운 값을 스스로 덮어쓰는 판도 있다
 
     def full(conn, cursor, statement, *_):
         if statement == "VACUUM":
@@ -176,14 +176,19 @@ def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_st
         repo.close()
         return seen, b"secret-path" in path.read_bytes(), "DB 파일을 다시 쓰지 못했습니다" in caplog.text
 
+    event.listen(Engine, "connect", leaves_what_it_deletes)
     event.listen(Engine, "before_cursor_execute", full)
     try:
+        old = SqlInventoryRepository.from_url(f"sqlite:///{path}")
+        before = _fill(old)
+        old.close()
         assert opened() == (before, True, True)
         caplog.clear()
         assert opened(convert=False) == (before, True, False), "관리 명령은 서버가 쓰는 파일을 다시 쓰지 않는다"
         assert opened() == (before, True, True), "그대로면 띄울 때마다 알린다"
     finally:
         event.remove(Engine, "before_cursor_execute", full)
+        event.remove(Engine, "connect", leaves_what_it_deletes)
     caplog.clear()
     assert opened() == (before, False, False)
     written = path.stat().st_mtime_ns
