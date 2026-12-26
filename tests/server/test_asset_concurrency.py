@@ -12,7 +12,7 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 from tests.server.access import STATIC, bearer
-from tests.server.conftest import TEST_DB_URL, make_snapshot
+from tests.server.conftest import DATA_BOX, TEST_DB_URL, make_snapshot
 
 ADMIN = bearer(STATIC["admin"])
 AT = "2026-11-05T00:00:00.000000Z"
@@ -21,7 +21,7 @@ AT = "2026-11-05T00:00:00.000000Z"
 @pytest.fixture
 def repos(repo, tmp_path):
     """같은 DB 를 쓰는 서버 프로세스 둘의 저장소. repo 는 PostgreSQL 의 표를 비우려고 받는다."""
-    pair = [SqlInventoryRepository.from_url(TEST_DB_URL or f"sqlite:///{tmp_path / 'inventory.db'}") for _ in range(2)]
+    pair = [SqlInventoryRepository.from_url(TEST_DB_URL or f"sqlite:///{tmp_path / 'inventory.db'}", box=DATA_BOX) for _ in range(2)]
     yield pair
     for each in pair:
         each._engine.dispose()

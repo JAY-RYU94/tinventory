@@ -18,7 +18,7 @@ from swinventory.server.jobs import JobResult, JobRunner
 from swinventory.server.main import create_app_from_env, schedules
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.scheduler import Schedule
-from tests.server.conftest import TEST_DB_URL
+from tests.server.conftest import DATA_BOX, DATA_KEY, TEST_DB_URL
 from tests.server.access import bearer, create_user, session
 
 ALL = ["cisa_kev", "nvd", "osv", "nvd_cpe"]
@@ -271,7 +271,7 @@ def test_dst():
 def test_servers_that_look_at_the_same_moment_start_one_run(tmp_path, clock, world, repo):
     """진짜 연결 여러 개로 같은 순간에 본다."""
     url = TEST_DB_URL or f"sqlite:///{tmp_path / 'many.db'}"
-    repos = [SqlInventoryRepository.from_url(url) for _ in range(4)]
+    repos = [SqlInventoryRepository.from_url(url, box=DATA_BOX) for _ in range(4)]
     schedules = [(DailySync(r, clock, Sync(r, clock, world)), JobRunner(r, clock, spawn=lambda work: work())) for r in repos]
     status = lambda runner: next(iter(runner.status()), None)  # noqa: E731
     for schedule, runner in schedules:
@@ -422,8 +422,8 @@ def test_a_new_server_does_not_ask_outside_before_the_first_time_comes(tmp_path,
     """처음 띄우거나 올린 뒤 첫 시각까지는, 밖으로 보내면 안 되는 곳에서 끌 시간이다."""
     ran = threading.Event()
     monkeypatch.setattr(FeedSyncJob, "run", lambda self, progress: ran.set() or JobResult("ok", {"feeds": []}))
-    env = {"SWINV_DB_URL": TEST_DB_URL or f"sqlite:///{tmp_path / 'app.db'}", "SWINV_READ_TOKENS": "r" * 32}
-    stored = SqlInventoryRepository.from_url(env["SWINV_DB_URL"])
+    env = {"SWINV_DB_URL": TEST_DB_URL or f"sqlite:///{tmp_path / 'app.db'}", "SWINV_SECRET_KEY": DATA_KEY, "SWINV_READ_TOKENS": "r" * 32}
+    stored = SqlInventoryRepository.from_url(env["SWINV_DB_URL"], box=DATA_BOX)
     with TestClient(create_app_from_env(env), headers=bearer("r" * 32)) as client:
         for _ in range(500):
             if stored.get_setting(DailySync.KEY):

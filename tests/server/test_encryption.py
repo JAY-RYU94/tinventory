@@ -4,12 +4,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import sqlite3
 from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import case, create_engine, exists, func, literal, select, text, tuple_, update
+from sqlalchemy import Engine, case, create_engine, event, exists, func, literal, select, text, tuple_, update
+from sqlalchemy.exc import OperationalError
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.cli import main
@@ -153,6 +155,25 @@ def test_a_converted_file_keeps_no_plaintext(tmp_path):
     assert b"SN-SECRET-1" in path.read_bytes()
     SqlInventoryRepository.from_url(f"sqlite:///{path}", box=DATA_BOX).close()
     assert not [word for word in (b"SN-SECRET-1", b"Secret-A-1", b"secret-owner", b"10.77.0.5") if word in path.read_bytes()]
+
+
+def test_a_file_that_could_not_be_rewritten_is_told_and_the_server_starts(tmp_path, caplog):
+    """파일을 다시 쓰려면 DB 만큼의 자리가 더 있어야 한다. 자리가 없다고 멈추면 이미 암호화한 서버가 뜨지 않는다."""
+    url = f"sqlite:///{tmp_path / 'old.db'}"
+    old = SqlInventoryRepository.from_url(url)
+    before = _fill(old)
+    old.close()
+
+    def full(conn, cursor, statement, *_):
+        if statement == "VACUUM":
+            raise OperationalError(statement, None, sqlite3.OperationalError("database or disk is full"))
+    event.listen(Engine, "before_cursor_execute", full)
+    try:
+        opened = SqlInventoryRepository.from_url(url, box=DATA_BOX)
+    finally:
+        event.remove(Engine, "before_cursor_execute", full)
+    assert "VACUUM 을 실행하세요" in caplog.text and _read(opened) == before
+    opened.close()
 
 
 def test_a_text_that_only_looks_encrypted_does_not_stop_the_upgrade(empty_engines, start):

@@ -114,10 +114,10 @@ def test_uncaught_repository_errors_become_client_readable_statuses(repo, clock,
 def test_postgresql_sessions_have_a_statement_timeout_that_maintenance_can_turn_off(repo):
     if repo._engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL 세션 설정")
-    from tests.server.conftest import TEST_DB_URL
+    from tests.server.conftest import DATA_BOX, TEST_DB_URL
 
     for limit, expected in ((30_000, "30s"), (0, "0")):
-        own = SqlInventoryRepository.from_url(TEST_DB_URL, statement_timeout_ms=limit)
+        own = SqlInventoryRepository.from_url(TEST_DB_URL, box=DATA_BOX, statement_timeout_ms=limit)
         with own._conn() as c:
             assert c.execute(text("SHOW statement_timeout")).scalar_one() == expected
             assert c.execute(text("SHOW jit")).scalar_one() == "off"
