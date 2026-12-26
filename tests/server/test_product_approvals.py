@@ -7,6 +7,7 @@ from typing import get_args
 import pytest
 from sqlalchemy import insert, select, text, update
 
+from swinventory.common.models import PackageRecord
 from swinventory.server.impact import NOT_ASSESSED, Unassessed
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.crypto import DATA_PREFIX
@@ -209,6 +210,30 @@ def test_bulk(site):
     others = {(r["host_id"], r["name"]): r["has_pending"] for r in site.get("alice", "/v1/software-request-batches/installations")["items"]}
     assert not any(others.values())
     assert {r["host_id"] for r in site.get("lee", "/v1/software-request-batches/installations")["items"]} == {"app1"}
+
+
+def test_the_list_to_request_from_grows_with_the_requests(site):
+    """SQLite 가 실행한 연산 수로 잰다. 설치 한 줄마다 그 사람의 신청을 모두 훑으면, 신청이 두 배일 때 네 배가 된다."""
+    if site.repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 의 연산 수로 잰다.")
+    with site.repo._engine.connect() as c:
+        database = c.connection.driver_connection  # 인메모리 DB 는 모든 요청이 이 연결 하나를 쓴다
+
+    def work_with_requests(count):
+        """app1 에 앱이 count 개 있고 kim 이 모두 신청해 두었다."""
+        apps = [PackageRecord("registry", f"app-{number:03d}", "1.0", "x64", package_type="application") for number in range(count)]
+        site.install("app1", *apps, sources=("registry",))
+        items = [{"host_id": "app1", "source": app.source, "name": app.name, "arch": app.arch} for app in apps[-200:]]
+        assert site.post("kim", "/v1/software-request-batches/bulk", {"items": items, "purpose": "업무에 필요합니다."}).status_code == 201
+        headers, steps = site.headers("kim"), []
+        database.set_progress_handler(lambda: steps.append(1), 100)
+        listed = site.client.get("/v1/software-request-batches/installations", headers=headers).json()["items"]
+        database.set_progress_handler(None, 0)
+        assert sum(item["has_pending"] for item in listed) == count
+        return len(steps)
+
+    before, after = work_with_requests(200), work_with_requests(400)
+    assert after < before * 2.5, (before, after)
 
 
 def test_a_refusal_names_the_software_and_the_server(site):

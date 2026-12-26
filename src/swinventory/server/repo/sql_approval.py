@@ -267,21 +267,23 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             return batch_ids
 
     def software_request_installations(self, at: str, requester_id: str) -> list[dict[str, Any]]:
-        p, h, request, target = S.installed_packages, S.hosts, S.software_requests, S.software_request_hosts
+        p, h = S.installed_packages, S.hosts
         known, category = S.software_classifications.c, effective_category(p)
         allowed = centrally_allowed(p.c)
-        pending = exists(select(request.c.id).join_from(request, target, target.c.request_id == request.c.id).where(
-            target.c.host_id == p.c.host_id, matches(request, p.c), request.c.requester_id == requester_id, request.c.status.in_(OPEN_STATUSES)))
         stmt = (select(p.c.host_id, h.c.hostname, p.c.source, p.c.name, p.c.arch, p.c.version, category.label("category"),
                        func.coalesce(known.product_name, "").label("product_name"), allowed.label("centrally_allowed"),
                        case((or_(allowed, approved(p.c, at)), "active"), (category == "business_app", "not_active"),
                             else_="classification_required").label("approval_status"),
-                       approved_until(p.c, at).label("approval_until"), pending.label("has_pending"))
+                       approved_until(p.c, at).label("approval_until"))
                 .select_from(with_classification(p).join(h, h.c.host_id == p.c.host_id))
                 .where(self._seen(p.c.host_id), category.in_(REQUESTABLE_CATEGORIES)))
-        with self._snapshot() as c:
+        with self.snapshot(), self._conn() as c:
             rows = [dict(row) for row in c.execute(stmt).mappings()]
             apply_version_policies(c, rows)
+            # 하위 쿼리로 찾으면 SQLite 는 설치 한 줄마다 그 사람의 신청을 모두 훑는다
+            waiting = self.open_software_requests({row["host_id"] for row in rows}, requester_id)
+        for row in rows:
+            row["has_pending"] = (row["host_id"], *(row[key] for key in PRODUCT_KEY)) in waiting
         rows.sort(key=lambda row: (row["name"].casefold(), row["source"], row["arch"], row["hostname"].casefold(), row["host_id"], row["version"]))
         return rows
 
