@@ -251,6 +251,7 @@ def test_an_approval_that_was_withdrawn_says_when_and_why(desk, make_page):
     page = opened(desk, make_page, "bob", f"#/sw-requests/{desk.desk}")
     record = page.get_by_role("region", name="유효 승인 범위")
     expect(record.locator("tbody td")).to_have_text(["app1.example", "모든 버전", re.compile(" – "), "유효", "bob · 업무상 필요를 확인했습니다."])
+    expect(record.get_by_role("link", name="app1.example")).to_have_attribute("href", re.compile(r"^#/hosts/app1\?"))
     page.get_by_role("button", name="승인 취소").click()
     dialog_of(page).get_by_label("취소 사유").fill("보안 문제가 확인됐습니다.")
     dialog_of(page).get_by_role("button", name="승인 취소").click()

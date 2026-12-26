@@ -250,7 +250,7 @@ export function BatchDetail({ initial, path, admins, back }) {
 const period = (from, until) => <><span className="nobreak">{timeEl(from)} –</span> {until ? timeEl(until) : "무기한"}</>;
 
 const approvalColumns = (host) => [
-  { title: "호스트", cls: "request-host", render: () => host.hostname || host.host_id },
+  { title: "호스트", cls: "request-host", render: () => hostLink(host, { section: "software" }) },
   { title: "승인 범위", render: () => "모든 버전" },
   { title: "유효 기간", render: (row) => <>{period(row.valid_from, row.valid_until)}
     {row.ended_at && <div className="cell-note">{timeEl(row.ended_at)} 취소 · {row.end_reason}</div>}</> },
