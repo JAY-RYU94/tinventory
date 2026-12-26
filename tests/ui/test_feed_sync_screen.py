@@ -341,8 +341,8 @@ def test_the_vulnerability_list_follows_the_sync_and_refreshes_when_it_ends(laun
     listed = []
     page.on("request", lambda request: listed.append(request.url) if "/v1/vulnerabilities?" in request.url else None)
     poll(page)
-    page.clock.run_for(100)
     expect(page.get_by_role("alert").filter(has_text="끝까지 마치지 못한 항목이 있습니다: NVD")).to_be_visible()
+    page.clock.run_for(100)                                     # 끝난 것을 안 뒤에야 목록을 다시 읽도록 예약한다
     expect(button(page)).to_be_enabled()
     expect(page.locator(".feed-caution")).to_contain_text("NVD 실패 (마지막 성공 ")
     assert len(listed) == 1, listed
