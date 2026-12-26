@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.config import ServerConfig
@@ -445,6 +446,27 @@ def test_every_reader_sees_the_plan_and_reading_does_not_store_it(site, repo):
     create_user(client, "asker", "request")
     for headers in (session(client, "asker"), bearer("ing")):
         assert client.get(URL, headers=headers).status_code == 403
+
+
+def test_a_run_that_starts_while_the_screen_reads_does_not_look_dead(file_repo, server, clock, world):
+    """화면이 실행 기록을 읽은 뒤에 예약 실행이 시작된다. 일정의 상태만 그 뒤의 것으로 읽으면 방금 시작한 것이 '실패' 로 보인다."""
+    client = TestClient(create_app(file_repo, ApiSettings(ingest_tokens=("ing",), read_tokens=("rd",), admin_tokens=("ad",)), clock=clock,
+                                   env={"SWINV_JWT_SECRET": "k" * 40}, feed_sync=Sync(file_repo, clock, world)))
+    other = server(spawn=lambda _: None, repo=file_repo)
+    other.tick()
+    clock.advance(hours=18)
+    starting = threading.Thread(target=other.tick)
+
+    @event.listens_for(file_repo._engine, "after_cursor_execute")
+    def start_after_the_runs_are_read(_conn, _cursor, statement, *_):
+        if "FROM job_runs" in statement and starting.ident is None:
+            starting.start()
+            starting.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
+
+    state = lambda: client.get(URL, headers=bearer("rd")).json()["state"]  # noqa: E731
+    assert state() == "idle"
+    starting.join(30)
+    assert state() == "running"
 
 
 def test_only_a_signed_in_administrator_changes_the_plan_and_it_is_recorded(site):

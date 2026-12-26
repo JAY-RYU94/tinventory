@@ -123,7 +123,8 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
         return next((row for row in jobs.status() if row["name"] == daily.job.name), None)
 
     def plan() -> dict[str, Any]:
-        return {**daily.view(last_sync()), "fixed_hours": fixed_hours}
+        with repo.snapshot():
+            return {**daily.view(last_sync()), "fixed_hours": fixed_hours}
 
     def feeds(seen: Inventory) -> list[dict[str, Any]]:
         """피드별 마지막 결과. 담당자에게는 모든 서버에서 찾은 수와, 다른 서버의 배포판이 적히기도 하는 오류를 뺀다."""
@@ -157,7 +158,8 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
     @router.get("/vulnerability-feeds")
     def feeds_status(seen: Inventory = Depends(access.inventory)):
         """피드별 마지막 결과(feeds)와 마지막 동기화 실행(job). 실행 중이면 job.detail.feeds 에 피드별 진행 상황이 있다."""
-        return {"feeds": feeds(seen), "job": None if seen.narrowed else last_sync()}
+        with repo.snapshot():
+            return {"feeds": feeds(seen), "job": None if seen.narrowed else last_sync()}
 
     @router.get("/settings/vulnerability-sync", dependencies=[Depends(access.read)])
     def sync_plan():

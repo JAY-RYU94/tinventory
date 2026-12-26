@@ -223,6 +223,24 @@ def test_the_server_runs_it_on_its_own_thread(file_repo, clock, web):
     assert body["job"]["state"] == "ok" and {row["state"] for row in body["feeds"]} == {"ok"}
 
 
+def test_a_finished_run_comes_with_the_results_of_that_run(file_repo, clock, web):
+    """화면은 끝난 실행을 보면 더 묻지 않는다. 피드의 결과를 읽은 뒤에 끝난 실행을 함께 주면 그 전의 결과가 계속 보인다."""
+    job = FeedSyncJob(file_repo, clock, ApiSettings(), connect=lambda: web, timer=FakeTimer())
+    client = TestClient(create_app(file_repo, ApiSettings(**TOKENS), clock=clock, feed_sync=job))
+    syncing = threading.Thread(target=JobRunner(file_repo, clock).run, args=(job, "x"))
+
+    @event.listens_for(file_repo._engine, "after_cursor_execute")
+    def sync_after_the_results_are_read(_conn, _cursor, statement, *_):
+        if "FROM vulnerability_feed_status" in statement and syncing.ident is None:
+            syncing.start()
+            syncing.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
+
+    assert client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json() == {"feeds": [], "job": None}
+    syncing.join(30)
+    body = client.get("/v1/vulnerability-feeds", headers=bearer(STATIC["read"])).json()
+    assert (body["job"]["state"], [row["state"] for row in body["feeds"]]) == ("ok", ["ok"] * 4)
+
+
 @pytest.mark.parametrize("role", ["ingest", "read", "admin"])
 def test_only_a_signed_in_administrator_can_start(serve, role):
     client, _, started = serve()
