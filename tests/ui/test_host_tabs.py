@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from tests.ui.browser import expect, hash_query, open_route, settle, spilled_cells  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import expect, hash_query, open_route, press_menu, settle, spilled_cells  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from swinventory.common.models import PackageRecord
 from swinventory.server.impact import Assessment, Finding, ecosystem
 from swinventory.server.timeutil import normalize_ts
@@ -135,6 +135,28 @@ def test_moving_between_the_tabs_keeps_the_list_to_go_back_to(fleet, make_page):
     settle(page)
     assert hash_query(page) == {"has": ["clock_skew_seconds"], "q": ["trou"]}
     expect(page.get_by_role("link", name="troubled.example", exact=True)).to_be_focused()
+
+
+def test_a_server_far_down_a_long_list_is_returned_to(fleet, make_page):
+    """목록은 200대씩 이어 그린다. 뒤쪽 서버를 보고 오면 처음 200대로 줄어, 보던 서버를 다시 찾아야 했다."""
+    page = make_page()
+    real = next(host for host in fleet.call("/v1/hosts") if host["host_id"] == "busy")
+    others = [{**real, "host_id": f"h{n:03}", "hostname": f"node{n:03}.example"} for n in range(449)]
+    page.route("**/v1/hosts?*", lambda route: route.fulfill(json=[*others[:430], real, *others[430:]]))
+    open_route(page, fleet.base, "#/hosts")
+    rows, more, link = page.locator("#app tbody tr"), page.get_by_role("button", name="개 더 보기"), page.get_by_role("link", name=real["hostname"], exact=True)
+    more.click()
+    more.click()
+    link.click()
+    settle(page)
+    back_link(page).click()
+    expect(link).to_be_focused()
+    expect(link).to_be_in_viewport()
+    expect(rows).to_have_count(450)
+    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="개요").click()
+    settle(page)
+    press_menu(page, "호스트·자산", "호스트")
+    expect(rows).to_have_count(200)                                     # 메뉴로 새로 연 목록은 처음부터 그린다
 
 
 def test_the_back_button_goes_through_the_tabs_that_were_opened(fleet, make_page):

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { rowsToResume } from "./focus";
 import { number } from "./labels";
 import { SelectMenu } from "./select-menu";
 import { Icon } from "./workspace";
@@ -158,7 +159,7 @@ const ROWS_AT_ONCE = 200;
 
 // 긴 목록을 나눠 그린다: 지금까지 보일 수와 '더 보기'. 마지막까지 이으면 단추가 사라지므로 초점을 받을 곳을 onEnd(직전까지 보인 수)가 정한다.
 export function useShowMore(total, onEnd) {
-  const [limit, setLimit] = useState(ROWS_AT_ONCE);
+  const [limit, setLimit] = useState(() => Math.max(ROWS_AT_ONCE, rowsToResume()));
   const shownBefore = useRef(null);
   const remaining = total - limit;
   useLayoutEffect(() => {

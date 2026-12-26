@@ -21,10 +21,13 @@ export function focusTitle() {
   if (title) { title.setAttribute("tabindex", "-1"); title.focus({ preventScroll: true }); }
 }
 
-// 목록에서 상세(path)를 열 때 보던 자리를 적어 둔다.
+// 목록에서 상세(path)를 열 때 보던 자리와 '더 보기'로 그때까지 그린 행의 수를 적어 둔다.
 export function markPlace(link, path) {
-  Object.assign(returnTo, { address: currentReturn(), detail: path.slice(2).split("?")[0], focus: keyOf(link), scrollY: window.scrollY });
+  Object.assign(returnTo, { address: currentReturn(), detail: path.slice(2).split("?")[0], focus: keyOf(link), scrollY: window.scrollY,
+    rows: link.closest("tbody")?.rows.length || 0 });
 }
+// 그 목록을 다시 그릴 때 처음부터 그려 둘 행의 수. 보던 행이 없으면 그 자리로 돌아갈 수 없다.
+export const rowsToResume = () => (returnTo.address === currentReturn() ? returnTo.rows : 0);
 // 그 상세에서 목록으로 돌아왔으면 보던 자리로 옮기고 true 를 준다. 다른 곳으로 갔으면 잊는다.
 export function resumePlace(path) {
   const { address, detail, focus, scrollY } = returnTo;
