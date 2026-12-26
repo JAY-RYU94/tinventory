@@ -18,15 +18,16 @@ export function HostTags({ hostId, initial }) {
     else formDrafts.set(address, { text, seen: seen.current });
   }
   /** 그사이 다른 관리자가 저장했으면 그 태그를 보여 준다. 보고 나서 다시 누르면 저장한다. */
-  async function explain(failure, text) {
+  async function explain(failure, form, text) {
     if (failure.status !== 409) return errMsg(failure, "저장 실패");
     seen.current = (await api(address)).tags;
-    remember(text);
+    if (form.isConnected) remember(text); // 답이 오기 전에 다른 탭으로 갔으면 이 알림을 보지 못한다. 돌아와 저장할 때 다시 알린다
     return `${failure.message} 지금 저장된 태그: ${tagLines(seen.current).join(", ") || "없음"}. 남길 것을 함께 적고 다시 저장하세요.`;
   }
   async function submit(event) {
     event.preventDefault();
-    const text = new FormData(event.currentTarget).get("tags");
+    const form = event.currentTarget;
+    const text = new FormData(form).get("tags");
     const tags = new Map();
     for (const line of text.split("\n").map((value) => value.trim()).filter(Boolean)) {
       const separator = line.indexOf("=");
@@ -36,13 +37,14 @@ export function HostTags({ hostId, initial }) {
       tags.set(name, line.slice(separator + 1).trim());
     }
     const wanted = Object.fromEntries(tags);
+    const draft = formDrafts.get(address);
     setBusy(true);
     try {
       await api(`${address}/tags`, { method: "PUT", body: JSON.stringify({ tags: wanted, expected_tags: seen.current }) });
       seen.current = wanted;
-      formDrafts.delete(address);
+      if (formDrafts.get(address) === draft) formDrafts.delete(address); // 다른 탭에 다녀와 더 적은 것은 아직 저장되지 않았다
       setMessage({ success: "저장했습니다." });
-    } catch (failure) { setMessage({ error: await explain(failure, text).catch(() => failure.message) }); }
+    } catch (failure) { setMessage({ error: await explain(failure, form, text).catch(() => failure.message) }); }
     finally { setBusy(false); }
   }
   return <section>

@@ -306,6 +306,46 @@ def test_tags_being_written_are_kept_while_another_tab_is_read(tmp_path, make_pa
         expect(form.get_by_role("status")).to_have_count(0)     # 되돌려 놓았으면 이어서 쓸 것이 없다
 
 
+def test_leaving_the_tab_before_a_save_is_answered_does_not_overwrite_or_lose_tags(tmp_path, make_page):
+    """저장을 누르고 답이 오기 전에 다른 탭을 보러 갔다. 그 사이에 온 답은 보지 못했고, 돌아와 더 적은 것은 아직 저장되지 않았다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1")
+        page = make_page()
+        open_route(page, fleet.base, "#/hosts/app1")
+        tags = page.get_by_label("태그 (key=value, 한 줄에 하나)")
+        form = page.locator("form", has=tags)
+        save = form.get_by_role("button", name="저장")
+        tabs = page.get_by_role("navigation", name="서버 상세")
+        stored = lambda: fleet.call("/v1/hosts/app1")["tags"]  # noqa: E731
+
+        def visit(tab):
+            tabs.get_by_role("link", name=tab).click()
+            expect(tabs.get_by_role("link", name=tab)).to_have_attribute("aria-current", "page")
+
+        tags.fill("env=prod")
+        fleet.call("/v1/hosts/app1/tags", "PUT", {"team": "infra"})
+        with held_answer(page, "**/v1/hosts/app1/tags") as arrive:
+            save.click()
+        visit("네트워크")
+        with page.expect_response("**/v1/hosts/app1"):
+            arrive()
+        visit("기본 정보")
+        save.click()                                            # 다른 관리자가 바꿨다는 답을 보지 못했다
+        expect(form.get_by_role("alert")).to_contain_text("지금 저장된 태그: team=infra.")
+        assert stored() == {"team": "infra"}
+
+        with held_answer(page, "**/v1/hosts/app1/tags") as arrive:
+            save.click()
+        visit("네트워크")
+        visit("기본 정보")
+        tags.fill("env=prod\nteam=web")
+        arrive()
+        assert stored() == {"env": "prod"}
+        visit("네트워크")
+        visit("기본 정보")
+        expect(tags).to_have_value("env=prod\nteam=web")
+
+
 def test_installed_software_can_be_searched_and_asked_again_when_the_states_cannot_be_read(tmp_path, make_page):
     with running_fleet(tmp_path) as fleet:
         fleet.report("app1", packages=[dpkg("bash", "5.1"), dpkg("nginx", "1.24.0")])
