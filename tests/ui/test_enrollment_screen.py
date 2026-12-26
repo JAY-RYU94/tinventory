@@ -178,9 +178,11 @@ def test_a_slow_server_is_asked_once_at_a_time_and_not_at_all_after_leaving(open
     page.wait_for_timeout(100)
     assert len(asked) == 1, asked
     asked[0].fulfill(json={"cursor": 1, "total": 0, "hosts": []})
-    page.wait_for_timeout(50)
-    page.clock.run_for(5_000)
-    page.wait_for_timeout(100)
+    for _ in range(100):                                        # 답을 처리한 뒤에야 다음 물음을 예약한다
+        page.clock.run_for(5_000)
+        page.wait_for_timeout(50)
+        if len(asked) > 1:
+            break
     assert len(asked) == 2, asked
     page.evaluate("() => { location.hash = '#/settings'; }")
     expect(page.get_by_role("heading", name="설정", level=1)).to_be_visible()     # 시계를 멈췄으므로 settle 을 쓸 수 없다
