@@ -1,12 +1,15 @@
 """환경변수 토큰을 맞혀 보는 주소를 막는다. 서버가 발급한 토큰은 난수라 맞힐 수 없으므로 막힌 주소에서도 계속 쓸 수 있다."""
 from __future__ import annotations
 
+import hmac
 import logging
+from types import SimpleNamespace
 
 import jwt
 import pytest
 from fastapi.testclient import TestClient
 
+from swinventory.server import auth
 from swinventory.server.accounts import limits
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.access import STATIC, bearer, create_user, session
@@ -37,6 +40,18 @@ def blocked(app):
     client = at(app, HOME)
     assert guess(client, LIMIT) == {401}
     return client
+
+
+def test_every_configured_token_is_compared_in_constant_time(app, monkeypatch):
+    """먼저 맞은 토큰에서 멈추거나 == 로 견주면 답이 오는 시간으로 토큰을 한 글자씩 알아낼 수 있다."""
+    compared = []
+
+    def compare_digest(candidate, given):
+        compared.append(candidate)
+        return hmac.compare_digest(candidate, given)
+    monkeypatch.setattr(auth, "hmac", SimpleNamespace(compare_digest=compare_digest))
+    assert at(app, OFFICE).get("/v1/hosts", headers=INGEST).status_code == 403
+    assert set(compared) == {STATIC[role].encode() for role in ("ingest", "read", "admin")}
 
 
 def test_an_address_that_keeps_guessing_cannot_use_configured_tokens(app, blocked):
