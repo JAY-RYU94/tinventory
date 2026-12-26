@@ -42,7 +42,8 @@ URLS = {
     "/v1/software-installations": [f"/v1/software-installations?name={name}&version={version}{more}" for name, version in (("openssl", "3"), ("openssl", "2"), ("nodejs", "20"))
                                    for more in ("", "&q=web", "&q=A-", "&package_type=os", f"&host={OTHER}")],
     "/v1/software/{name}": [f"/v1/software/{name}{query}" for name in _NAMES for query in ("", "?below=9", f"?host={OTHER}", "?format=csv")],
-    "/v1/network/ips": [f"/v1/network/ips{query}" for query in ("", "?q=10.0.0", "?conflicts=true", "?tag=env:prod", "?format=csv", *(f"?host={host}" for host in BOTH))],
+    "/v1/network/ips": [f"/v1/network/ips{query}" for query in ("", "?q=10.0.0", "?conflicts=true", "?tag=env:prod", "?tag=team:web", "?format=csv",
+                                                                *(f"?host={host}" for host in BOTH))],
     "/v1/network/ip-conflicts": ["/v1/network/ip-conflicts"],
     "/v1/network/ports": [f"/v1/network/ports{query}" for query in ("", "?exposure=exposed", "?tag=env:prod", *(f"?host={host}" for host in BOTH))],
     "/v1/network/port-hosts": [f"/v1/network/port-hosts{query}" for query in ("", "?notable=true", "?q=33", f"?host={OTHER}")],
@@ -100,6 +101,7 @@ class Company(ApprovalSite):
         for name in ("CorpDesk", "CorpNotes"):
             self.classify(name)
         self.allow_hosts("kim", MINE)
+        self._tag(MINE, team="web")
         self._register("A-100", "SN-MINE")
         self.approved("kim", MINE, product("CorpDesk"), days=10)
         issued = self.post("alice", "/v1/tokens", {"name": "kim-script", "user_id": self.ids["kim"], "role": "read", "expires_hours": 24 * 30})
@@ -114,8 +116,7 @@ class Company(ApprovalSite):
                  "containers": [ctr("app", "nginx:1.25", pod="web-2", namespace="prod"), ctr("cache", "redis:7", pod="cache-1", namespace="prod")]}
         self._report(OTHER, "a-web-other", [dpkg("openssl", "2"), dpkg("nodejs", "20")], **extra)
         self._report(OTHER, "a-web-other", [dpkg("openssl", "2"), dpkg("openssl", "3"), dpkg("nodejs", "20"), dpkg("curl", "8"), dpkg("CorpDesk", "1.0")], **extra)
-        tagged = self.client.put(f"/v1/hosts/{OTHER}/tags", headers=self.headers("alice"), json={"env": "prod"})
-        assert tagged.status_code == 200, tagged.text
+        self._tag(OTHER, env="prod")
         # Windows 는 OS 이름이 곧 제품 이름이고, 이 버전은 판정하지 못하는 OS 로 세어진다
         windows = replace(make_snapshot(host_id="win-9d04", hostname="a-win-other", at=self.clock.now, sources=(), kernel="10.0.17763.1"),
                           os=OsInfo("windows", "Windows Server 2019 Standard", "1809"))
@@ -125,6 +126,8 @@ class Company(ApprovalSite):
         self._register("A-300", "SN-NOWHERE")
         self.allow_hosts("lee", OTHER)
         self.approved("lee", OTHER, product("CorpDesk"), days=5)
+        assert self.repo.claim_job("vulnerability_feeds", "worker", "alice", AT, AT)   # 동기화의 결과에는 모든 서버에서 찾은 수와 다른 서버의 배포판이 남는다
+        assert self.repo.finish_job("vulnerability_feeds", "worker", "failed", AT, {"feeds": [{"source": "osv", "records": 314, "error": _REFUSED}]}, _REFUSED)
 
     def _judge(self, found: dict) -> None:
         self._answers |= {("Ubuntu:22.04:LTS", "dpkg", *key, ""): findings for key, findings in found.items()}
@@ -138,6 +141,10 @@ class Company(ApprovalSite):
                                  interfaces=[iface(addresses=(address,))], ports=ports, hardware=hw(serial=serial), containers=containers, k8s=k8s())
         response = self.client.post("/v1/ingest", headers=self.headers("ingest"), json=snapshot.to_dict())
         assert response.status_code == 200, response.text
+
+    def _tag(self, host_id, **tags):
+        tagged = self.client.put(f"/v1/hosts/{host_id}/tags", headers=self.headers("alice"), json=tags)
+        assert tagged.status_code == 200, tagged.text
 
     def _register(self, asset_no, serial, kind="physical", **more):
         created = self.client.post("/v1/assets", headers=self.headers("alice"), json={"asset_no": asset_no, "kind": kind, "serial": serial, "primary_owner": "김담당", **more})
