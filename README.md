@@ -48,6 +48,8 @@ docker compose up -d --build        # 기본은 127.0.0.1:8000 에만 바인딩
 
 쓸 수 있는 설정과 기본값은 모두 [`.env.example`](.env.example) 에 있다. 기동할 때 전부 검사하고, 쓸 수 없는 값이 있으면 이유를 알리고 멈춘다. 토큰과 관리자 계정이 모두 없어도 기동하지 않는다. `.env` 에는 이름을 적힌 그대로 쓴다(Compose 는 모르는 이름을 서버에 넘기지 않아 오타를 알리지 못한다). `.env` 를 고친 뒤에는 `docker compose up -d` 로 다시 띄운다(`docker compose restart` 는 고치기 전의 값을 쓴다).
 
+자산대장과 이력 같은 민감한 값은 DB 에 암호화해 둔다. 처음 띄우면 서버가 키(`/data/secret.key`)를 만들며, **이 키를 잃으면 그 자료를 읽을 수 없으므로** 바로 [백업한다](#백업과-복구).
+
 사내망에 열 때는 **반드시 TLS 를 끝내는 리버스 프록시 뒤에** 둔다. nginx 설정 예시는 [`deploy/nginx/swinventory.conf`](deploy/nginx/swinventory.conf) 이고, 다른 프록시를 쓰면 아래를 맞춘다.
 
 | 맞출 것 | 빠뜨리면 |
@@ -125,13 +127,19 @@ ansible-playbook -i inventory.ini site.yml --ask-vault-pass -e swinv_server_url=
 
 ## 로그인·계정·토큰
 
-사람은 ID·비밀번호로 로그인하고, 프로그램은 토큰을 쓴다. 공개 가입은 없고 관리자가 **사용자 관리**에서 계정을 만든다.
+사람은 ID·비밀번호로 로그인하고, 프로그램은 토큰을 쓴다. 공개 가입은 없고 관리자가 **설정 → 사용자 관리**에서 계정을 만든다.
 
 | 권한 | 할 수 있는 일 |
 |---|---|
-| 조회 | 전체 조회와 CSV |
-| 요청자 | 관리자가 지정한 서버만 조회하고, 그 서버에 설치된 소프트웨어의 사용 승인을 신청 |
+| 전체 조회 | 모든 서버의 조회와 CSV |
+| 담당자 | 할당된 서버만 조회하고, 그 서버에 설치된 소프트웨어의 사용 승인을 신청 |
 | 관리자 | 전체 조회, 승인 결정, 자산·설정·계정·토큰 관리 |
+
+**담당자의 서버**는 관리자가 **설정 → 사용자 관리 → 서버 할당**에서 정한다. 자산대장의 정·부 담당자 이름으로는 권한이 생기지 않는다.
+
+- 목록·검색·집계·CSV·MCP 와 담당자 명의의 조회 토큰까지 할당된 서버의 것만 나온다. 할당은 요청마다 확인하므로 바꾸면 바로 적용된다. 할당된 서버가 없으면 목록은 비고 수는 0 이다.
+- 할당을 풀면 그 서버에 낸 신청도 담당자에게 보이지 않고 관리자에게는 남는다. 서버를 삭제했을 때는 본인의 신청이 계속 보인다.
+- 취약점은 할당된 서버의 소프트웨어가 걸렸거나 관리자가 판정한 것만 본다. 관리자가 적은 근거와 조건은 보이지 않는다.
 
 **최초 관리자**는 `.env` 에 아래 두 값을 함께 적고 서버를 시작하면 만들어진다. 기본 ID·비밀번호는 없다.
 
@@ -149,7 +157,7 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 - **다중 인증**: **내 계정**에서 인증 앱(RFC 6238, 6자리·30초)을 등록하고 복구 코드 10개를 받는다. `SWINV_REQUIRE_MFA=admin`(또는 `all`)이면 등록하지 않은 사람은 등록 화면만 쓸 수 있다.
   필수로 바꾸기 전에 관리자부터 등록한다. 아직 등록하지 않은 계정에는 비밀번호를 아는 누구나 먼저 등록할 수 있다.
 - **로그인한 곳**: 내 계정에서 어디서 로그인돼 있는지 보고 끝낼 수 있다. 관리자는 다른 사용자의 로그인을 모두 끝낼 수 있다. 로그인은 8시간 뒤 끝난다.
-- 비밀번호·권한·활성 상태를 바꾸면 그 사용자의 로그인과 API 토큰이 다음 요청부터 모두 무효가 된다. 요청자를 다른 권한으로 바꾸면 지정해 둔 서버 범위도 비워진다. 마지막 활성 관리자는 낮추거나 끌 수 없다.
+- 비밀번호·권한·활성 상태를 바꾸면 그 사용자의 로그인과 API 토큰이 다음 요청부터 모두 무효가 된다. 담당자를 다른 권한으로 바꾸면 할당해 둔 서버도 비워진다. 마지막 활성 관리자는 낮추거나 끌 수 없다.
 - **틀린 로그인**: 한 주소에서 같은 ID 로 5번 틀리면 그 주소에서 그 ID 만, 여러 ID 로 모두 30번 틀리면 그 주소를 15분 막는다. 다른 곳에서 누가 틀려도 본인은 자기 자리에서 로그인할 수 있다. 대신 그 ID 의 실패가 쌓이면 응답이 최대 8초까지 늦어진다. 인증 코드는 여러 주소를 합해 15분에 10번까지 틀릴 수 있다. 관리자가 비밀번호를 초기화하면 그 ID 로 막힌 것은 바로 풀린다.
 
 **인증 앱과 복구 코드를 모두 잃었으면** 다른 관리자가 사용자 관리에서 다중 인증을 초기화한다. 관리자가 한 명뿐이면 `SWINV_ADMIN_TOKENS` 에 토큰을 넣어 서버를 다시 띄우고, `GET /v1/users` 로 찾은 ID 로 `DELETE /v1/users/{id}/mfa` 를 부른 뒤 그 토큰을 지운다.
@@ -158,10 +166,10 @@ SWINV_ADMIN_PASSWORD=직접_정한_12자_이상의_값
 
 - **수집 토큰**은 서버마다 하나이고 그 서버의 수집에만 쓸 수 있으며 만료가 없다. 에이전트를 설치할 때 등록 토큰을 주면 저절로 바뀌어 저장된다([서버 등록](#서버-등록--linuxwindows-를-한-줄로)).
 - **등록 토큰이 샜으면** API 토큰 화면에서 그 토큰을 회수하면서 그것으로 등록한 서버의 토큰도 함께 회수할지 고른다. 함께 회수한 서버는 다시 등록해야 한다. `SWINV_INGEST_TOKENS` 에 적은 토큰은 환경변수에서 지우고, 그것으로 등록한 서버는 `#/tokens?enrolled_with=env` 에서 찾아 회수한다.
-- **조회·관리자 토큰**은 **API 토큰** 화면에서 사용자를 골라 발급한다(1~720시간). 그 사용자의 권한을 넘지 못한다. 발급과 사용자 추가·변경·다중 인증 초기화는 ID·비밀번호로 로그인했거나 환경변수의 관리자 토큰을 쓸 때만 된다. 새 사용자의 토큰은 그 사람이 첫 로그인에서 비밀번호를 바꾼 뒤에 발급한다. 요청자에게는 발급하지 않는다.
+- **조회·관리자 토큰**은 **API 토큰** 화면에서 사용자를 골라 발급한다(1~720시간). 그 사용자의 권한을 넘지 못한다. 발급과 사용자 추가·변경·다중 인증 초기화는 ID·비밀번호로 로그인했거나 환경변수의 관리자 토큰을 쓸 때만 된다. 새 사용자의 토큰은 그 사람이 첫 로그인에서 비밀번호를 바꾼 뒤에 발급한다. 담당자에게 발급한 조회 토큰은 할당된 서버만 볼 수 있고 신청에는 쓸 수 없다.
 - 원문은 발급할 때 한 번만 보여 주고 DB 에는 해시만 남긴다. 회수하면 다음 요청부터 401 이다.
 - **환경변수 토큰**(`SWINV_INGEST_TOKENS`·`SWINV_READ_TOKENS`·`SWINV_ADMIN_TOKENS`)은 계정과 별개인 배포 자격증명이다. 바꾸거나 없앨 때는 환경변수를 고치고 다시 띄운다. 한 주소에서 15분에 100번 틀린 토큰을 보내면 그 주소에서는 환경변수 토큰을 받지 않는다. 발급한 토큰은 계속 받는다.
-- 토큰은 HS256 으로 서명하고 서명·발급자·대상·만료와 DB 의 회수 상태를 모두 확인한다. 서명 키는 `SWINV_JWT_SECRET`(32바이트 이상)이고, 없으면 암호화 키에서 따로 만들어 쓴다. 서버를 여러 개 띄우면 같은 DB 와 키를 쓴다.
+- 토큰은 HS256 으로 서명하고 서명·발급자·대상·만료와 DB 의 회수 상태를 모두 확인한다. 서명 키는 `SWINV_JWT_SECRET`(32바이트 이상)이고, 없으면 [DB 자료를 암호화하는 키](#db-유출에-대비한-데이터-암호화)에서 따로 만들어 쓴다. 서버를 여러 개 띄우면 같은 DB 와 키를 쓴다.
 
 브라우저는 로그인 토큰을 탭이 닫힐 때까지만 `sessionStorage` 에 둔다.
 
@@ -227,27 +235,33 @@ Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 정책을 켠 서
 
 ## 화면
 
-`/` 에 ID·비밀번호나 토큰으로 로그인한다. 권한에 따라 보이는 메뉴가 다르고, 할 수 없는 단추는 까닭과 함께 꺼져 있다. 요청자는 지정된 서버의 호스트·취약점·변경 이력·곧 끝나는 승인과 자기 신청, 중앙 허용 목록만 본다.
+`/` 에 ID·비밀번호나 토큰으로 로그인한다. 권한에 따라 보이는 메뉴가 다르고, 할 수 없는 단추는 까닭과 함께 꺼져 있다. 메뉴 검색(Ctrl+K, 맥은 ⌘K)에서는 하위 화면의 이름으로도 찾아간다.
 
-| 메뉴 | 내용 |
-|---|---|
-| 개요 | 먼저 확인할 것과 건수: 수집 끊김·오류, 거절한 수집, IP 충돌, 주의 포트, 커널 하한선 미달, 재부팅 필요, 끝나 가는 승인과 토큰, 멈춘 작업, 아직 판정하지 못한 것. 수집 정상률, 자산 연결 현황, 취약점 분포, 최근 변경 |
-| 호스트 | 서버 목록과 상세. 상세에서 커널·IP·열린 포트·소프트웨어와 승인 상태·컨테이너·변경 이력·수집기마다의 결과를 본다. 관리자는 태그를 고치고 폐기한 서버를 삭제한다 |
-| 자산 | 자산 대장과 수집된 서버의 연결. 담당자(정/부)·상위 호스트를 적고 CSV 로 내보내거나 가져온다 |
-| 소프트웨어 | 이름과 출처마다 버전 분포와 설치된 서버. "이 버전 미만"은 출처를 고른 뒤 쓴다 |
-| 커널 | 실행 중인 커널의 분포, 서버마다 적용된 하한선과 준수 여부, 재부팅 필요 |
-| 컨테이너 | 쿠버네티스 클러스터, 쓰는 이미지, 컨테이너 |
-| 네트워크 | 서버마다의 IP·MAC, 열린 포트와 노출 범위, IP 충돌. 관리자는 IP 대역에 지역명을 붙일 수 있다 |
-| 업무용 앱 | 제품 분류, 승인 없이 쓰는 소프트웨어, 곧 끝나는 승인, 중앙 허용 목록 |
-| SW 사용 승인 | 서버마다 또는 소프트웨어 목록에서 묶어 신청하고, 관리자가 검토·승인·반려한다. **내 검토**에는 본인에게 배정된 신청만 모인다 |
-| 취약점 | CVE 마다 영향받는 제품·버전·서버와 담당자, 판정의 근거 |
-| 변경 이력 | 설치·제거·버전·커널·IP·포트의 변경. 유형·서버·기간으로 찾는다 |
-| AI 리포트 | 조치할 일을 정리한 보고서와 그 근거로 쓴 수. 마크다운으로 저장하거나 인쇄한다 |
-| 서버 등록 | 에이전트 설치 명령과 방금 등록된 서버 |
-| 사용자 관리 · API 토큰 | 계정·권한·다중 인증, 토큰의 발급과 회수(관리자) |
-| 감사 기록 | 누가 언제 어디서 무엇을 바꿨는지(관리자) |
-| 설정 | 커널 하한선, 취약점 피드, AI 연결 |
-| 내 계정 | 비밀번호, 다중 인증, 로그인한 곳 |
+**관리자와 전체 조회**의 메뉴는 여덟 개이고, 하위 화면은 본문 위의 탭으로 오간다. 전체 조회에게는 SW 사용 승인과 관리자만 쓰는 설정이 보이지 않는다.
+
+| 메뉴 | 화면 | 내용 |
+|---|---|---|
+| 개요 | 현황 | 먼저 확인할 것과 건수: 수집 끊김·오류, 거절한 수집, IP 충돌, 주의 포트, 커널 하한선 미달, 재부팅 필요, 끝나 가는 승인과 토큰, 멈춘 작업, 아직 판정하지 못한 것. 수집 정상률, 자산 연결 현황, 취약점 분포, 최근 변경 |
+| | 변경 이력 | 설치·제거·버전·커널·IP·포트의 변경. 유형·서버·기간으로 찾는다 |
+| | AI 리포트 | 조치할 일을 정리한 보고서와 그 근거로 쓴 수. 마크다운으로 저장하거나 인쇄한다 |
+| 호스트·자산 | 호스트 | 서버 목록과 상세. 상세는 기본 정보·소프트웨어·취약점·네트워크·커널·컨테이너·변경 이력의 탭으로 나뉜다. 관리자는 태그를 고치고 폐기한 서버를 삭제한다 |
+| | 자산대장 | 자산 대장과 수집된 서버의 연결. 담당자(정/부)·상위 호스트를 적고 CSV 로 내보내거나 가져온다 |
+| | 커널 | 실행 중인 커널의 분포, 서버마다 적용된 하한선과 준수 여부, 재부팅 필요 |
+| | 서버 등록 | 에이전트 설치 명령과 방금 등록된 서버. 개요와 호스트 목록의 단추로 연다 |
+| 소프트웨어 | 설치 현황 | 소프트웨어마다 설치된 버전, 그 버전이 설치된 서버. "이 버전 미만"은 출처를 고른 뒤 쓴다 |
+| | 업무용 앱 | 제품 분류, 중앙 허용 등록, 버전 정책. 승인 없이 쓰는 소프트웨어와 곧 끝나는 승인도 여기서 연다 |
+| | 중앙 허용 목록 | 모든 서버에서 신청 없이 쓰는 제품 |
+| 컨테이너 | | 쿠버네티스 클러스터, 쓰는 이미지, 컨테이너 |
+| 네트워크 | | 서버마다의 IP·MAC, 열린 포트와 노출 범위, IP 충돌. 관리자는 IP 대역에 지역명을 붙일 수 있다 |
+| 취약점 | | CVE 마다 영향받는 제품·버전·서버와 담당자, 판정의 근거, 서버별 CSV |
+| SW 사용 승인 | | 서버마다 또는 소프트웨어 목록에서 묶어 신청하고, 관리자가 검토·승인·반려한다. **내 검토**에는 본인에게 배정된 신청만 모인다 |
+| 설정 | 일반 | 커널 하한선 |
+| | 취약점 동기화 | 자동으로 받는 시각, 지금 받기, 자료마다의 상태 |
+| | AI 연결 | AI 서버의 주소와 키, 연결 테스트(관리자) |
+| | 사용자 관리 · API 토큰 | 계정·권한·서버 할당·다중 인증, 토큰의 발급과 회수(관리자) |
+| | 감사 기록 | 누가 언제 어디서 무엇을 바꿨는지(관리자) |
+
+**담당자**에게는 **내 현황, 내 서버, 취약점, SW 사용 신청**이 보이고 모두 할당된 서버의 것이다. 비밀번호·다중 인증·로그인한 곳은 누구나 화면 위의 **내 계정**에서 관리한다.
 
 - 목록의 검색·필터는 주소에 남아 그대로 공유할 수 있고(정렬은 여러 쪽으로 나뉜 목록에서만 남는다), **CSV 는 화면에 보이는 조건 그대로** 받는다. 엑셀이 수식으로 읽는 셀(`=`, `+`, `-`, `@` 로 시작)에는 `'` 를 붙인다.
 - 컨테이너와 열린 포트는 서버마다, 소프트웨어는 이름마다 접어 수만 먼저 보이고, 펼친 것만 받는다.
@@ -262,6 +276,7 @@ Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 정책을 켠 서
 | 파일 | 맡는 일 |
 |---|---|
 | `app.jsx` · `navigation.js` | 주소와 화면을 잇는다 |
+| `menu.js` · `workspace.jsx` | 화면의 이름과 메뉴의 구성(역할마다 여는 화면), 메뉴·탭·메뉴 검색이 있는 틀 |
 | `session.js` | 로그인, 권한 판단, API 호출 |
 | `<이름>-routes.jsx` | 메뉴 하나의 화면. 주소의 조건을 읽고 API 를 불러 그린다 |
 | `ui-table.jsx` · `collection-grid.jsx` · `form-controls.jsx` | 공통 표, 목록의 틀(쪽·검색·필터·CSV), 입력 칸과 창 |
@@ -294,16 +309,18 @@ Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 정책을 켠 서
 | 자료 | 쓰는 곳 | 접속하는 곳(443) |
 |---|---|---|
 | CISA KEV | 실제로 악용된 취약점 표시와 조치 기한 | `www.cisa.gov` |
-| NVD | CVE 의 설명·심각도·링크, Windows 영향 판정 | `services.nvd.nist.gov` |
+| NVD | CVE 의 설명·심각도·링크, Windows 와 거기 설치된 프로그램의 영향 판정 | `services.nvd.nist.gov` |
 | OSV | Linux 배포판 패키지와 프로젝트 의존성의 영향 판정 | `api.osv.dev` |
 
-**자료 받기**: **설정 → 취약점 피드 → 피드 동기화**(개인 관리자 계정)나 아래 명령으로 시작한다. 화면에서 시작하면 뒤에서 돌고 진행 상황이 보인다. 이미 돌고 있으면 새로 시작하지 않는다.
+서버는 기본적으로 **매일 03:00(Asia/Seoul)** 에 스스로 받는다. 처음 설치하거나 이 버전으로 올리면 다음 예약 시각부터 시작한다. 개인 관리자가 **설정 → 취약점 동기화**에서 자동 실행 여부, 시각, IANA 시간대, 실패 시 재시도 횟수(0~5회)를 바꾸면 바로 적용된다. **OSV 조회 시 해당 패키지의 생태계, 이름, 버전을 외부로 전송한다.** 외부 전송이 제한된 환경에서는 첫 예약 전에 자동 동기화를 끄거나 `SWINV_FEED_SYNC_HOURS=0` 으로 띄운다.
+
+**지금 받기**: **설정 → 취약점 동기화 → 피드 동기화** 또는 **취약점 → 피드 동기화**(개인 관리자 계정)나 아래 명령으로 시작한다. 화면에서 시작하면 뒤에서 돌고 진행 상황이 보인다. 이미 돌고 있으면 새로 시작하지 않는다.
 
 ```bash
 docker compose exec -T server python -m swinventory.server sync-feeds      # 하나만 받으려면 --only kev | nvd | osv
 ```
 
-- `SWINV_FEED_SYNC_HOURS=24` 를 두면 서버가 그 간격으로 스스로 받는다. 기본은 꺼져 있다([예약 실행](#예약-실행)).
+- 놓친 예약은 서버를 다시 켤 때 한 번으로 합친다. 실패하면 10분 간격으로 **실패한 자료만** 다시 받고, 다음 날 예약 시각이 오면 전체를 새로 받는다. 자동 실행을 끄면 다음 예약과 기다리던 재시도를 취소하고, 이미 도는 것은 마친다.
 - 첫 실행은 NVD 전체(약 45만 건)를 받아 25분 넘게 걸리고 DB 가 1GB 안팎 늘어난다. 그 뒤에는 바뀐 것만 받는다. `SWINV_NVD_API_KEY` 를 두면 첫 실행이 빨라진다(없어도 된다).
 - 도중에 끊기거나 서버가 꺼져도 다시 실행하면 받은 곳부터 이어진다. 한 자료가 실패해도 나머지는 계속하고, 실패한 자료는 마지막으로 받은 것을 쓴다.
 - 명령은 모두 끝나면 0, 하나라도 실패하거나 다 받지 못하면 1, 설정이나 인자가 틀리면 2 로 끝난다.
@@ -332,8 +349,9 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | Debian·Ubuntu·Rocky Linux·AlmaLinux 의 OS 패키지 | 그 배포판의 보안 공지(OSV). 번호는 낮아도 배포판이 패치를 넣은 버전은 고쳐진 것으로 본다 |
 | 프로젝트 의존성(npm·PyPI·crates.io·Maven·Packagist·NuGet·RubyGems) | OSV |
 | Windows 7 이상과 Windows Server 의 OS | NVD 에 적힌 빌드 범위 |
+| Windows 에 설치된 프로그램 | NVD 에 적힌 제품과 버전 범위. 프로그램의 표시 이름을 NVD 의 제조사·제품 이름과 견준다 |
 
-**RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지와 Windows 에 설치한 프로그램은 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 세고, 그 서버의 소프트웨어 탭과 취약점 목록에는 판정하지 못한 수와 까닭을 적는다.
+**RHEL·CentOS·Oracle Linux·Amazon Linux·SUSE·Fedora 의 패키지는 자동으로 판정하지 않는다.** 이런 서버는 개요에 "평가하지 못한 서버"로 세고, 그 서버의 소프트웨어 탭과 취약점 목록에는 판정하지 못한 수와 까닭을 적는다.
 
 배포판마다 공지를 읽는 법이 다르다.
 
@@ -341,6 +359,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **Ubuntu 장기 지원판**: Ubuntu Pro(ESM)의 공지까지 본다. 표준 지원이 끝난 18.04·20.04 의 취약점과 ESM 으로 고친 버전이 거기에 있다.
 - **지원이 끝난 Debian(11 이하)과 Ubuntu 중간판**: 공지가 더 나오지 않으므로, 걸린 취약점이 없는 패키지는 "확정 일치 없음"이 아니라 "미평가"다.
 - **Debian 백포트**(`~bpo`): 버전을 옮겨 온 다음 릴리스의 공지로 판정한다.
+- **어느 이름으로 견주나**: Debian·Ubuntu 는 소스 패키지, AlmaLinux 는 설치한 패키지, Rocky Linux 는 둘 다 쓴다. Debian·Ubuntu 의 서명한 커널 이미지는 서명용 소스가 아니라 거기 쓴 커널 소스(`Built-Using`)의 공지로 본다.
 
 ### 판정
 
@@ -353,14 +372,15 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 영향 없음 판정 | 관리자가 영향이 없다고 정했다 |
 | 미평가 | 위의 대상이 아니거나, 조회를 껐거나, 아직 동기화하지 않았다 |
 
-- 한 서버에 여러 판정이 걸리면 위에 있는 것 하나로 한 번만 센다. 목록은 할 일이 남은 위의 셋을 먼저 보여 준다.
-- **"미평가"에는 까닭이 함께 보인다**(API 의 `unassessed_reason`): 자동 판정의 대상이 아님(`unsupported`), OSV 조회를 끔(`feed_off`), 아직 끝까지 동기화하지 않음(`not_synced`), 마지막 동기화 뒤에 설치됨(`not_asked`), 답을 얻지 못함(`no_answer`: 제외한 이름, 지원이 끝난 배포판, 소스를 모르는 패키지).
-- **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. "영향 확인"은 고른 버전에만 적용되고 나머지 버전은 자동 판정을 따른다. "확인 필요"와 "영향 없음 판정"은 앞으로 설치되는 버전까지 적용된다. 근거 문구만 고치면 판정은 계속 자동으로 바뀐다.
-- **요청자**는 지정된 서버에서 걸렸거나 관리자가 판정한 취약점만 본다.
+- 목록의 수는 **판정마다의 서버 수**다. 한 판정에서 같은 서버는 한 번만 세지만, 영향받는 버전과 확인이 필요한 버전이 함께 설치된 서버는 두 칸에 모두 든다. 취약점·제품·서버의 판정을 하나로 보일 때는 위에 있는 것을 쓴다. 목록은 할 일이 남은 위의 셋을 먼저 보여 준다.
+- **"미평가"에는 까닭이 함께 보인다**(API 의 `unassessed_reason`): 자동 판정의 대상이 아님(`unsupported`), OSV 조회를 끔(`feed_off`), 아직 끝까지 동기화하지 않음(`not_synced`), 마지막 동기화 뒤에 설치됨(`not_asked`), 답을 얻지 못함(`no_answer`: 제외한 이름, 지원이 끝난 배포판, 소스를 모르는 패키지), NVD 에 같은 이름의 제품이 없음(`unmatched`), 버전을 적지 않은 프로그램(`no_version`).
+- **관리자의 판정은 동기화가 덮어쓰지 않는다.** 되돌리기를 해야 다시 자동으로 바뀐다. "영향 확인"은 고른 버전에, "확인 필요"와 "영향 없음 판정"은 저장할 때 설치돼 있던 버전에 적용된다. 그 뒤에 설치된 버전은 자동 판정을 따르고, 자동으로 답할 수 없으면 "재판정 대기"가 된다. 근거 문구만 고치면 판정은 계속 자동으로 바뀐다.
+- **커널 패키지**는 설치된 버전마다 판정한다. 상세에 그 버전이 지금 실행 중인지 함께 적는다. 고친 커널을 설치하고 재부팅하지 않은 서버를 가려내기 위해서다.
+- **Windows 프로그램**은 제조사와 제품 이름이 모두 맞고 버전이 범위 안일 때만 "영향 확인"이다. 제품 이름만 맞거나, 언어·판처럼 수집하지 않는 조건이 적혀 있으면 "확인 필요"다.
 - Rocky Linux 의 공지에는 같은 버전의 AlmaLinux 보다 CVE 가 적게 적혀 있다(실시간 커널 `kernel-rt` 는 425건과 1,576건). 두 배포판의 수를 견주지 않는다.
-- Ubuntu 는 CVE 마다의 기록으로 판정한다. 여러 CVE 를 묶어 적는 보안 공지(USN)와는 1~2% 가 다르다. 공지는 다른 릴리스의 CVE 까지 함께 적기 때문이다.
-- Windows 는 CPU 구조를 수집하지 않으므로, 모든 구조가 영향받는 취약점만 "영향 확인"이 된다.
-- 예전 버전의 DB 를 이어 쓰면 옛 자동 판정은 지워지고 다음 동기화 뒤에 다시 생긴다. 관리자의 판정은 남는다.
+- Ubuntu 는 CVE 마다의 기록으로 확정한다. 여러 CVE 를 묶어 적는 보안 공지(USN)는 다른 릴리스의 CVE 까지 함께 적으므로, 공지에만 있는 CVE 는 "확인 필요"로 남긴다.
+- Windows OS 의 CPU 구조는 수집하지 않으므로, 모든 구조가 영향받는 취약점만 "영향 확인"이 된다.
+- 예전 버전의 DB 를 이어 쓰면 옛 자동 판정은 지워진다. 올린 뒤 **피드 동기화**를 한 번 실행하거나 다음 예약을 기다리면 다시 채워진다. 관리자의 판정은 남는다.
 
 ## 업무용 소프트웨어 승인과 CVE 영향
 
@@ -428,12 +448,12 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 분류 확인 필요 `classification_required` | 업무용 앱인지 아직 정하지 않았다 |
 | 대상 제외 `not_required` | OS 패키지나 개발 의존성이다 |
 
-- **누가 무엇을 보나**: 조회 역할은 승인 상태만, 요청자는 지정된 서버와 본인의 신청만, 관리자는 전체를 본다.
+- **누가 무엇을 보나**: 조회 역할은 승인 상태만, 담당자는 할당된 서버와 거기에 낸 본인의 신청만, 관리자는 전체를 본다.
 - **신청 큐의 순서**: 처리할 것이 남은 신청이 먼저, 그 안에서 기한이 빠른 것부터다. 진행 상태와 CVE 영향을 함께 고르면 한 항목이 두 조건을 모두 만족하는 신청서만 나온다.
 
 ## 자산 관리: VM/물리·시리얼·도메인·IP
 
-웹 **자산** 탭에서 자산번호·구분(물리/VM)·시리얼·호스트명·도메인·관리 IP·상위 물리 호스트(VM 이 올라간 장비)·정/부 담당자·비고를 입력한다(쓰기는 관리자). 담당자는 계정에 연결하지 않는 문자열(각 128자 이하)이며, 사용자 계정이 없는 외부 담당자도 기록할 수 있다. 에이전트 재수집은 이 값을 변경하지 않는다.
+**호스트·자산 → 자산대장**에서 자산번호·구분(물리/VM)·시리얼·호스트명·도메인·관리 IP·상위 물리 호스트(VM 이 올라간 장비)·정/부 담당자·비고를 입력한다(쓰기는 관리자). 담당자는 계정에 연결하지 않는 문자열(각 128자 이하)이며, 사용자 계정이 없는 외부 담당자도 기록할 수 있다. 에이전트 재수집은 이 값을 변경하지 않는다.
 **자산 대장이 없어도 에이전트가 수집한 값은 모든 목록에 그대로 보인다** — 자산이 없으면 자산번호만 "미등록"이고 구분·도메인은 감지 값이다.
 
 - **연결**: 대장과 수집 호스트는 읽을 때마다 자동 계산해 잇는다(저장하지 않아 어긋난 연결이 남지 않는다). 우선순위 **명시 지정 > 시리얼 > 호스트명 > IP**. **모호하면 연결하지 않는다**(클론된 VM 의 같은 시리얼, 같은 짧은 이름 등) — 잘못 묶는 것보다 '미수집'으로 남는 편이 안전하다. IP 는 다른 서버가 이어받을 수 있어서, 시리얼이나 호스트명이 양쪽에 있는데 서로 다르거나 여러 서버가 함께 쓰는 IP 이면 근거로 쓰지 않는다. 그런 서버는 연결하지 않고 화면에 이름만 알려 준다. 자동 연결이 안 되는 장비는 편집 화면에서 호스트를 직접 지정한다. 지정한 호스트를 지워도 자산과 지정은 남고, 다시 수집되면 이어진다.
@@ -451,9 +471,9 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 ## 컨테이너·쿠버네티스
 
-웹 **컨테이너** 탭: **클러스터**(노드·파드·네임스페이스·이미지, 버전 혼재 표시, 이름 지정) · **이미지**(저장소별 태그 분포 — 같은 이미지의 태그가 갈라지면 "버전 혼재") · **컨테이너**(전체 목록·필터·CSV). 컨테이너 수는 종료된 것만 뺀 수다(만들어 둔 것과 일시정지한 것은 든다).
+**컨테이너** 화면: **클러스터**(노드·파드·네임스페이스·이미지, 버전 혼재 표시, 이름 지정) · **이미지**(저장소별 태그 분포 — 같은 이미지의 태그가 갈라지면 "버전 혼재") · **컨테이너**(전체 목록·필터·CSV). 컨테이너 수는 종료된 것만 뺀 수다(만들어 둔 것과 일시정지한 것은 든다).
 
-노드는 기존 호스트라서 호스트 상세의 "컨테이너" 섹션과 모든 목록의 자산번호·구분 열이 그대로 이어진다. 서버 위 도커 컨테이너도 같은 목록에 보인다.
+노드는 기존 호스트라서 호스트 상세의 "컨테이너" 탭과 모든 목록의 자산번호·구분 열이 그대로 이어진다. 서버 위 도커 컨테이너도 같은 목록에 보인다.
 
 - **쿠버네티스 API 를 쓰지 않는다**(접근 권한이 없어도 된다). 대신 **노드에 설치한 에이전트**가 노드의 컨테이너 런타임(containerd·CRI-O·docker)에서 읽는다 → **에이전트가 설치된 노드의 파드만 보이고, Deployment 같은 워크로드 단위는 알 수 없다**(파드 이름·네임스페이스는 컨테이너 라벨에서 얻는다).
 - **root 권한 분리**: 런타임 소켓은 root 만 쓸 수 있고 에이전트는 root 가 아니다. `install.sh` 는 `crictl` 이 있거나 Docker 가 돌고 있으면 **읽기 전용 root 헬퍼**(`containers-helper.sh`, systemd timer 15분)를 함께 설치한다. 헬퍼는 고정된 조회 명령만 런타임마다 따로 실행해 **원본 출력**을 `/var/lib/swinventory-helper`(`root:swinventory 2750`, 파일 640)에 쓰고, **해석은 비특권 에이전트**가 한다. 에이전트 계정은 런타임 소켓을 직접 못 쓰고 결과 파일도 못 쓴다(e2e 가 확인). `--no-containers` 로 끄고 `--containers` 로 강제한다.
@@ -607,6 +627,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 **시각**
 
+- **수집 끊김**은 마지막으로 받아들인 수집의 시각이 `SWINV_STALE_AFTER_HOURS`(기본 48시간)보다 오래된 것이다. 통신은 되지만 옛 자료만 오는 서버도 끊긴 것으로 보고, 서버 상세에는 통신까지 끊겼는지 따로 적는다. 보존 정리(`--host-days`)는 마지막 통신 시각을 쓴다.
 - 순서, 수집 끊김, 이벤트 시각은 모두 관리 서버의 시계로 정한다. 보낸 서버의 시계가 틀려도 거절하지 않고, 5분 넘게 어긋나면 화면에 표시한다.
 
 **식별자가 겹친 서버**
@@ -628,7 +649,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 `Authorization: Bearer <토큰>` 으로 부른다. 로그인, `/healthz`, 설치 파일만 토큰 없이 쓴다. 입력과 응답의 자세한 모양은 `/openapi.json` 에 있다([OpenAPI·MCP 연동](#openapimcp-연동)).
 
-- **권한**: 표에 따로 적지 않은 것은 조회 역할이면 쓸 수 있다. **관리자**는 관리자만, **요청자 가능**은 요청자도 쓰되 지정된 서버의 것만 보인다.
+- **권한**: 표에 따로 적지 않은 조회는 조회 역할과 담당자가 쓰고, 담당자에게는 할당된 서버의 것만 나온다. **전체 조회**는 조회 역할만(담당자는 403), **관리자**는 관리자만 쓴다. 관리자는 모두 쓸 수 있다.
 - **목록**: `page`·`page_size` 가 있는 목록은 `{items, total, page, page_size}` 를 주고, `sort`·`direction` 은 전체를 정렬한다. `format=csv` 는 같은 조건의 전부를 내보낸다. 태그는 `tag=team:ops` 처럼 적고 여러 번 줄 수 있다.
 - **거절**: `{"detail": "이유"}`. 다음에 할 일이 정해진 거절에는 `code` 가 붙는다.
 - **본문 상한**: 수집 `SWINV_MAX_BODY_BYTES`(기본 32MiB), 자산 CSV 8MiB, `/mcp` 256KiB, 로그인 64KiB, 나머지 1MiB. 넘으면 413 이다.
@@ -642,19 +663,19 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/ingest/identity` | 이 수집 토큰이 어느 서버용인지, 등록 토큰인지. 수집 토큰만 |
 | POST | `/v1/enroll` | 등록 토큰을 그 서버 전용 토큰으로 교환. 수집 토큰만 |
 | GET | `/v1/ingest/refused` | 최근에 거절한 에이전트와 이유. 관리자 |
-| GET | `/v1/enrollment?base_url=&ca=&include_token=` , `/v1/enrollment/hosts?after=` | 설치 명령과 배포 파일(등록 토큰은 관리자만) / 새로 등록된 서버 |
+| GET | `/v1/enrollment?base_url=&ca=&include_token=` , `/v1/enrollment/hosts?after=` | 설치 명령과 배포 파일(등록 토큰은 관리자만) / 새로 등록된 서버. 전체 조회 |
 
 ### 서버
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/whoami` | 이 토큰의 역할. 요청자 가능 |
+| GET | `/v1/whoami` | 이 토큰의 역할 |
 | GET | `/v1/overview` | 서버 수, 수집 상태, 재부팅 필요·하한선 미달·판정 못 한 수, 커널 분포, 승인 현황, 최근 변경 |
-| GET | `/v1/hosts?tag=&ip=&q=&status=&has=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `has`: warnings·clock_skew_seconds·identity_conflict 가 있는 서버만, `q`: 이름·OS·자산번호·도메인·IP 의 일부나 ID 의 앞부분) / 상세. 요청자 가능 |
+| GET | `/v1/hosts?tag=&ip=&q=&status=&reboot_required=&has=&format=csv` , `/v1/hosts/{id}` | 목록(`status`: ok·error·stale, `reboot_required`: true·false·unknown, `has`: warnings·clock_skew_seconds·identity_conflict 가 있는 서버만, `q`: 이름·OS·자산번호·도메인·IP 의 일부나 ID 의 앞부분) / 상세 |
 | GET | `/v1/hosts/{id}/snapshots?limit=` | 이 서버의 수집을 언제 어느 토큰·주소로 받았는지. 관리자 |
-| PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제(신청·승인 이력은 남는다). 관리자 |
+| PUT, DELETE | `/v1/hosts/{id}/tags` , `/v1/hosts/{id}` | 태그 전체 교체 / 폐기한 서버 삭제. 담당자에게 할당됐거나 신청·승인 이력이 있는 서버는 409(`host_has_requests`)이고, `?close_requests=true` 를 붙이면 할당과 처리 중인 신청·승인을 끝내고 지운다(이력은 남는다). 관리자 |
 | GET | `/v1/kernels` , `/v1/kernels/hosts?reboot_required=&running=&compliant=&platform=&distribution=&tag=&q=&format=csv` | 커널 분포 / 서버별 커널과 하한선 판정. `compliant=unknown` 은 맞는 규칙이나 커널 정보가 없어 판정하지 못한 서버 |
-| GET | `/v1/events?host=&type=&since=&until=&sort=&direction=&page=&page_size=&format=csv` | 변경 이력(`until` 은 그 시각 전까지). 요청자 가능 |
+| GET | `/v1/events?host=&type=&since=&until=&sort=&direction=&page=&page_size=&format=csv` | 변경 이력(`until` 은 그 시각 전까지) |
 
 ### 소프트웨어
 
@@ -666,36 +687,37 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | GET | `/v1/software-versions?name=&source=&package_type=&host=` , `/v1/software-installations?name=&version=&source=&package_type=&host=&q=&sort=&direction=&page=` | 한 소프트웨어의 버전 / 설치한 서버. 버전 정책이 있으면 `version_status` 를 함께 준다 |
 | GET | `/v1/software?q=&source=&host=&limit=` , `/v1/software/{name}?source=&host=&version=&below=&format=csv` | 이름별 집계 / 설치한 서버(`version` 은 정확히, `below` 는 그 버전 미만. 출처가 하나로 정해져야 한다) |
 | GET | `/v1/software-hosts?q=&source=&host=` | 서버별 설치 항목 수 |
-| GET | `/v1/hosts/{id}/software-summary` | 한 서버의 설치마다 분류·승인·버전 정책·CVE 영향. 요청자 가능 |
+| GET | `/v1/hosts/{id}/software-summary` | 한 서버의 설치마다 분류·승인·버전 정책·CVE 영향 |
 
 ### 사용 승인
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/v1/software-products?q=&category=&sort=&direction=&page=` | 제품과 분류의 목록. 중앙 허용 여부와 버전 정책을 함께 준다 |
-| GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(로그인한 관리자) |
-| GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력 |
+| GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`, 전체 조회) / 분류 저장(로그인한 관리자) |
+| GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력. 전체 조회 |
 | PUT | `/v1/software-products/version-policy` | 제품의 버전 정책. `{source, name, arch, minimum_versions, blocked_versions, expected_revision}`. 두 목록을 비우면 제한하지 않는다(로그인한 관리자) |
-| GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch}], purpose}` 로 신청. 승인은 제품의 모든 버전에 걸린다. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
-| GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 요청자·관리자, 승인 결정은 로그인한 관리자만 |
-| GET | `/v1/software-request-batches/installations` | 신청할 수 있는 모든 서버의 설치와 승인·버전 정책 상태. 요청자·관리자 |
-| POST | `/v1/software-request-batches/bulk` | 여러 서버의 설치를 한 번에 신청. `{items:[{host_id,source,name,arch}], purpose}`, 5,000건까지. 하나라도 받을 수 없으면 아무것도 접수하지 않는다. 요청자·관리자 |
-| GET, POST | `/v1/software-requests?status=&scope=&pending=&assigned_to_me=&overdue=&sort=&direction=&page=` | 항목별 신청 목록 / 여러 서버에 한 번에 신청(서버마다 하나씩 생긴다). 요청자·관리자 |
-| GET, POST | `/v1/software-requests/{id}` , `/v1/software-requests/{id}/actions` | 상세 / 처리. 요청자·관리자 |
-| GET, POST, DELETE | `/v1/software-preapprovals?q=&sort=&direction=&page=` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록 / 제품 등록·해제(로그인한 관리자). 등록한 제품은 모든 버전이 모든 서버에서 허용된다 |
+| GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch}], purpose}` 로 신청. 승인은 제품의 모든 버전에 걸린다. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 담당자·관리자 |
+| GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 담당자·관리자, 승인 결정은 로그인한 관리자만 |
+| GET | `/v1/software-request-batches/installations` | 신청할 수 있는 모든 서버의 설치와 승인·버전 정책 상태. 담당자·관리자 |
+| POST | `/v1/software-request-batches/bulk` | 여러 서버의 설치를 한 번에 신청. `{items:[{host_id,source,name,arch}], purpose}`, 5,000건까지. 하나라도 받을 수 없으면 아무것도 접수하지 않는다. 담당자·관리자 |
+| GET, POST | `/v1/software-requests?status=&scope=&pending=&assigned_to_me=&overdue=&sort=&direction=&page=` | 항목별 신청 목록 / 여러 서버에 한 번에 신청(서버마다 하나씩 생긴다). 담당자·관리자 |
+| GET, POST | `/v1/software-requests/{id}` , `/v1/software-requests/{id}/actions` | 상세 / 처리. 담당자·관리자 |
+| GET, POST, DELETE | `/v1/software-preapprovals?q=&sort=&direction=&page=` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록(전체 조회) / 제품 등록·해제(로그인한 관리자). 등록한 제품은 모든 버전이 모든 서버에서 허용된다 |
 | GET | `/v1/software-approvals/unapproved?category=&source=&host=&q=&sort=&direction=&page=&format=csv` , `/v1/software-approvals/unapproved/hosts` | 승인 없이 쓰는 소프트웨어 / 그 서버 |
-| GET | `/v1/software-approvals/expiring?days=&host=&q=&sort=&direction=&page=&format=csv` | 곧 끝나는 승인. 요청자 가능 |
-| GET, PUT | `/v1/software-request-scopes/{user_id}` | 요청자에게 지정한 서버(관리자) / 바꾸기(로그인한 관리자) |
-| GET | `/v1/software-request-scopes/me` , `/v1/software-request-scopes/{user_id}/history` | 내가 신청할 수 있는 서버(요청자 가능) / 지정 이력(관리자) |
+| GET | `/v1/software-approvals/expiring?days=&host=&q=&sort=&direction=&page=&format=csv` | 곧 끝나는 승인 |
+| GET, PUT | `/v1/software-request-scopes/{user_id}` | 담당자에게 할당한 서버(관리자) / 바꾸기(로그인한 관리자) |
+| GET | `/v1/software-request-scopes/me` , `/v1/software-request-scopes/{user_id}/history` | 내가 신청할 수 있는 서버 / 할당 이력(관리자) |
 
 ### 취약점
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체) / 상세와 설치된 서버. 요청자는 지정된 서버를 `host` 로 골라야 한다. 서버나 제품으로 좁힌 목록에는 판정하지 못한 소프트웨어의 수와 까닭(`unjudged`)이 함께 온다. 목록이 비어도 이것이 있으면 안전하다는 뜻이 아니다 |
+| GET | `/v1/vulnerabilities?host=&product_source=&product_name=&product_arch=&product_version=&q=&kev=&impact=&sort=&direction=&page=&format=csv` , `/v1/vulnerabilities/{id}` | 목록(기본은 조치할 것만, `impact=all` 이면 전체. `sort` 는 `priority`·`cve`·`score`·`modified`·`kev` 와 판정의 이름) / 상세와 설치된 서버. CSV 는 고른 판정을 받은 설치를 한 줄씩 내보내고, 1,048,575줄을 넘으면 422 다. 서버나 제품으로 좁힌 목록과 담당자의 목록에는 판정하지 못한 소프트웨어의 수와 까닭(`unjudged`)이 함께 온다. 목록이 비어도 이것이 있으면 안전하다는 뜻이 아니다 |
 | GET | `/v1/vulnerability-products?q=&limit=` | 판정할 제품과 설치된 버전 찾기 |
 | PUT, POST | `/v1/vulnerabilities/matches` , `/v1/vulnerabilities/matches/revert` | 제품의 영향 판정과 근거 저장 / 사람이 고친 판정을 지우고 자동 판정으로 되돌리기. 로그인한 관리자 |
-| GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업, 자동 동기화 간격 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
+| GET, POST | `/v1/vulnerability-feeds` , `/v1/vulnerabilities/sync` | 자료의 상태, 진행 중인 작업 / 동기화를 백그라운드로 시작(202, 로그인한 관리자) |
+| GET, PUT | `/v1/settings/vulnerability-sync` | 자동 동기화의 일정과 상태(전체 조회) / 일정 바꾸기(로그인한 관리자). 저장할 때 `enabled`, `time`, `timezone`, `retries` 와 조회한 `revision` 을 `expected_revision` 으로 보낸다 |
 
 ### 네트워크·컨테이너
 
@@ -703,7 +725,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 |---|---|---|
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록(`internal` 은 서버 안에서만 쓰는 주소) / 서로 다른 서버가 쓰는 같은 IP |
 | GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수와 주의 포트의 이름(`notable_ports`) / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
-| GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 전체 교체(관리자) |
+| GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역(전체 조회) / 전체 교체(관리자) |
 | GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` , `/v1/container-hosts`(같은 조건) | 컨테이너 목록 / 서버마다의 컨테이너 수. `image` 는 이미지 하나(`저장소`, `저장소:태그`)를 정확히 고른다. 이름의 일부로 찾을 때는 `q` |
 | GET | `/v1/images?q=&active=` , `/v1/images/{repo}?cluster=&active=` | 이미지 목록 / 태그 분포와 쓰는 컨테이너 |
 | GET, PUT | `/v1/k8s/clusters` , `/v1/k8s/clusters/{id}` , `/v1/k8s/clusters/{id}/name` | 클러스터 목록 / 상세 / 이름 저장(관리자) |
@@ -720,16 +742,16 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET, PUT | `/v1/settings/kernel-policy` | 커널 하한선 / 전체 교체(관리자) |
+| GET, PUT | `/v1/settings/kernel-policy` | 커널 하한선(전체 조회) / 전체 교체(관리자) |
 | GET, PUT, POST | `/v1/settings/ai` , `/v1/settings/ai/test` | AI 연결 설정 / 저장 / 연결 테스트. 관리자 |
-| GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용 / 생성(관리자. 502 AI 실패와 409 설정 없음에는 `code: "ai_settings"`, 429 생성 중) / 삭제(관리자) |
-| GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다 |
-| GET | `/metrics` | 감시용 지표(Prometheus 형식) |
+| GET, POST, DELETE | `/v1/reports` , `/v1/reports/{id}` | 리포트 목록과 내용(전체 조회) / 생성(관리자. 502 AI 실패와 409 설정 없음에는 `code: "ai_settings"`, 429 생성 중) / 삭제(관리자) |
+| GET | `/v1/reports/facts` | 리포트의 근거 집계. AI 에는 이 가운데 조치할 항목만 보낸다. 전체 조회 |
+| GET | `/metrics` | 감시용 지표(Prometheus 형식). 전체 조회 |
 | GET | `/v1/audit?q=&actor=&action=&target_type=&target_id=&since=&until=&page=&format=csv` | 감사 기록. `q` 는 대상의 이름과 바뀐 내용의 일부나 번호의 앞부분으로 찾고, `action` 은 `token.` 처럼 점으로 끝내면 그 부류 전체를 고른다. `target_name` 은 대상이 지금 쓰는 이름이고 지워졌으면 `null` 이다. 바뀐 내용의 목록이 200개를 넘으면 달라진 것만 남기고 앞에 `그대로 N개` 를, 그래도 넘치면 끝에 `외 N개` 를 적는다. CSV 는 한 번에 만들므로 오래 모은 기록은 기간으로 나눠 받는다. 관리자 |
 
 커널 하한선·AI 연결·IP 대역은 조회할 때 `revision` 을 함께 준다. 저장할 때 그 값을 `expected_revision` 으로 돌려보내면, 그사이 다른 관리자가 바꾼 설정을 덮어쓰지 않고 409(`setting_changed`)로 답한다. 보내지 않으면 확인하지 않고 바꾼다. 이미 같은 내용이면 답만 잃고 다시 보낸 것으로 보고 받는다.
 자산, 제품 분류, 취약점 판정도 조회한 `revision` 을 `expected_revision` 으로 돌려보내면 같은 방법으로 막는다. 자산은 보내지 않으면 확인하지 않고 바꾼다. 분류와 판정은 이미 있는 것을 고칠 때 꼭 보내야 한다(없으면 409).
-호스트 태그와 요청 서버는 읽은 값을 그대로 함께 보내면 같은 방법으로 막는다(`{"tags": {…}, "expected_tags": {…}}`, `{"host_ids": […], "expected_host_ids": […]}`).
+호스트 태그와 담당자의 서버 할당은 읽은 값을 그대로 함께 보내면 같은 방법으로 막는다(`{"tags": {…}, "expected_tags": {…}}`, `{"host_ids": […], "expected_host_ids": […]}`).
 
 로그인·계정·토큰의 API 는 [위](#로그인계정토큰)에 있다.
 
@@ -738,22 +760,24 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **보존 정리**: `python -m swinventory.server prune --snapshot-days 90 --event-days 365 --host-days 180`. 지정한 것만 지우고 기본값은 없다. 관리 서버가 받은 시각으로 세며, 조금씩 지우므로 그동안에도 수집과 화면이 멈추지 않는다. 도중에 끊기면 다시 실행한다.
   - 스냅샷 기록은 누가 언제 보냈는지와 식별자가 겹쳤는지를 아는 근거다. 이틀보다 짧게 두지 않는다(90일을 권한다).
   - `--token-days 90` 은 만료되거나 회수된 지 그만큼 지난 토큰의 행을 지운다. 감사 기록은 지우지 않는다.
+  - `--host-days` 는 담당자에게 할당됐거나 신청·승인 이력이 있는 서버를 지우지 않고 그 수를 `hosts_skipped` 로 알린다. 아래처럼 한 대씩 확인하고 지운다.
 - **서버의 토큰 교체**: **API 토큰** 화면에서 그 서버의 수집 토큰을 회수하고, 대상 서버에서 설치 명령을 새 등록 토큰으로 다시 실행한다(Ansible 은 `-e swinv_force=true --limit 서버`). 회수한 동안의 스냅샷은 보관됐다가 다시 등록하면 전송된다.
-- **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
-- **업그레이드**: 서버를 먼저 올리고(새 소스에서 `docker compose up -d --build`) 에이전트는 그 뒤에 올린다(방법은 [서버 등록](#서버-등록--linuxwindows-를-한-줄로)). 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾼다(이력이 많으면 색인을 만드느라 첫 시작이 길어진다). 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+- **폐기 서버**: 화면의 "호스트 삭제" 또는 `DELETE /v1/hosts/{id}`. 담당자에게 할당됐거나 신청·승인 이력이 있는 서버는 먼저 막고(409), 화면에서 한 번 더 확인하거나 `?close_requests=true` 를 붙이면 할당과 처리 중인 신청·유효한 승인을 끝낸 뒤 지운다. 신청 이력은 남는다. 같은 `host_id` 가 다시 수집되면 새 호스트(기준선)로 등록된다.
+- **업그레이드**: 서버를 먼저 올리고(새 소스에서 `docker compose up -d --build`) 에이전트는 그 뒤에 올린다(방법은 [서버 등록](#서버-등록--linuxwindows-를-한-줄로)). 서버가 시작할 때 DB 구조를 새 버전에 맞게 바꾸고 민감한 값을 [암호화한다](#db-유출에-대비한-데이터-암호화). 변경 이력이 30만 건이면 첫 시작이 1~2분 걸린다. 되돌리는 기능은 없으므로 먼저 아래대로 백업한다.
+  올린 뒤에는 **취약점 → 피드 동기화**를 한 번 실행한다(자동 판정을 새로 만든다). 버전마다 받았던 사용 승인과 중앙 허용은 제품 전체로 넓어지므로, 막아야 할 버전이 있으면 버전 정책에 적는다.
   서버 여러 대가 토큰 하나로 수집을 보내고 있었다면 올린 뒤에는 403 으로 거절된다. 에이전트가 보관해 두므로, 대상 서버에서 설치 명령을 다시 실행해 등록하면 그동안의 것까지 전송된다. 한꺼번에 등록할 수 없으면 끝날 때까지 `SWINV_REQUIRE_SCOPED_INGEST=false` 로 둔다.
   예전 `.env.example` 은 값과 같은 줄에 설명이 있었다. 관리자 비밀번호 칸을 비운 채 띄운 적이 있으면 그 설명 문장이 비밀번호가 됐으므로, **사용자 관리**에서 바꾼다(`.env` 를 고쳐도 이미 만든 계정은 그대로다).
 
 ### 예약 실행
 
-정리와 취약점 동기화는 서버가 떠 있는 동안 스스로 돌릴 수 있다. cron 을 따로 걸지 않는다. **기본은 둘 다 꺼져 있다.**
+정리와 취약점 동기화는 서버가 떠 있는 동안 스스로 돌릴 수 있다. cron 을 따로 걸지 않는다. **정리는 기본으로 꺼져 있고, 취약점 동기화는 화면에서 정한 시각(기본 매일 03:00)에 돈다.**
 
 | 설정 | 하는 일 |
 |---|---|
 | `SWINV_PRUNE_SNAPSHOT_DAYS`(2 이상) · `SWINV_PRUNE_EVENT_DAYS` · `SWINV_PRUNE_HOST_DAYS` · `SWINV_PRUNE_TOKEN_DAYS` | 하루에 한 번 `prune` 과 같은 정리를 한다. 비운 항목은 지우지 않는다 |
-| `SWINV_FEED_SYNC_HOURS`(1~720) | 그 간격으로 취약점 자료를 받는다 |
+| `SWINV_FEED_SYNC_HOURS`(1~720, 0) | 화면의 일정 대신 그 간격으로 취약점 자료를 받는다. `0` 이면 스스로 받지 않는다. 비우면 화면의 일정을 따른다 |
 
-켜면 바로 한 번 돌고, 그 뒤로는 서버를 다시 띄워도 간격이 이어진다. 실패하면 10분부터 시간을 늘려 가며 다시 한다. 서버를 여러 대 띄워도 하나만 돈다. 실패하거나 밀린 작업은 개요에 보인다.
+간격으로 도는 것은 켜면 바로 한 번 돌고, 그 뒤로는 서버를 다시 띄워도 간격이 이어진다. 실패하면 10분부터 시간을 늘려 가며 다시 한다. 서버를 여러 대 띄워도 하나만 돈다. 실패하거나 밀린 작업은 개요에 보인다.
 
 - 예약 정리는 최근 사흘 동안 날마다 수집을 받았을 때만 서버를 지운다. 오래 꺼 두었던 관리 서버를 켜자마자 멀쩡한 서버를 지우지 않기 위해서다. `prune` 명령은 바로 지운다.
 - `prune` 을 cron 에 걸어 두었다면 지운다. 둘을 함께 두면 cron 이 간격을 채워 예약 정리가 돌지 않는다.
@@ -783,15 +807,31 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **로그**는 표준 오류에 UTC 시각으로 한 줄씩 남는다. 요청마다 메서드·경로·상태·걸린 시간·접속 주소·사용자나 토큰의 이름이 남고 주소의 쿼리는 남기지 않는다. `--log-level warning` 이면 요청 기록을 끈다.
 - **오류 번호**: 화면이나 응답에 오류 번호가 나오면 `docker compose logs server | grep -A200 <번호>` 에 원인이 있다.
 
+### DB 유출에 대비한 데이터 암호화
+
+서버는 민감한 값을 DB 에 쓰기 전에 암호화하고 읽을 때 푼다. DB 파일이나 덤프만 새어 나가면 아래 값은 암호문이다. 실행 중인 서버나 키까지 빼앗긴 경우는 막지 못한다.
+
+| | 대상 |
+|---|---|
+| 암호화한다 | 자산번호와 자산대장(시리얼·호스트명·IP·담당자·비고), 수집한 IP·MAC·포트 바인딩·장비·클러스터 정보, 변경 이력의 내용, 수집 오류, 리포트, 승인 사유, 취약점 판정의 근거, 토큰 이름, 감사 기록의 내용과 접속 주소, 예약 실행의 결과 |
+| 그대로 둔다(DB 가 찾고 정렬한다) | 호스트 ID·호스트명·OS, 설치 패키지·커널, 태그, 사용자명, 승인한 제품·상태 |
+
+- **키**는 `SWINV_SECRET_KEY` 이거나 키 파일(Docker 는 `appdata` 볼륨의 `/data/secret.key`)이다. 처음 시작할 때 없으면 만든다. 키 파일을 DB 백업과 같은 곳에 두면 암호화한 뜻이 없다.
+- 키가 없거나 다르면 서버와 관리 명령(`prune`, `sync-feeds` 등)은 DB 를 건드리지 않고 이유를 알리며 멈춘다. 명령을 컨테이너 밖에서 돌릴 때는 서버와 같은 키를 준다.
+- **쓰던 DB 는 올린 뒤 처음 시작할 때 한 번 변환한다.** 변경 이력과 감사 기록이 30만 건씩이면 1~2분 걸리고, 두 표의 크기가 서너 배로 늘어난다. 디스크에 여유를 두고 시작한다. 도중에 멈추면 다음 시작 때 처음부터 다시 한다.
+- PostgreSQL 은 지운 값이 파일에 남으므로 변환 뒤에 `VACUUM FULL` 을 한 번 돌린다(그동안 화면과 수집이 멈춘다). SQLite 는 서버가 알아서 정리한다. **변환하기 전의 백업에는 평문이 들어 있다.**
+- 변경 이력을 '대상' 순으로 정렬하거나 감사 기록을 검색어로 찾으면 이력이 30만 건일 때 4~5초 걸린다. 기간이나 동작으로 좁히면 줄어든다.
+
 ### 암호화 키 바꾸기
 
-1. 새 키(만드는 명령은 `.env.example` 에 있다)를 `SWINV_SECRET_KEY` 에, 쓰던 키를 `SWINV_SECRET_KEY_PREVIOUS` 에 적는다. 키 파일을 썼다면 `/data/secret.key` 의 내용이 쓰던 키다. 쓰던 키를 적지 않으면 로그인과 모든 토큰이 무효가 된다.
-2. 서버를 다시 띄우고 저장된 비밀(AI 키, 다중 인증)을 새 키로 옮긴다.
+1. 새 키(만드는 명령은 `.env.example` 에 있다)를 `SWINV_SECRET_KEY` 에, 쓰던 키를 `SWINV_SECRET_KEY_PREVIOUS` 에 적는다. 키 파일을 썼다면 `/data/secret.key` 의 내용이 쓰던 키다. 쓰던 키를 적지 않으면 서버가 뜨지 않는다.
+2. 서버를 다시 띄우고 DB 의 암호화한 자료와 저장된 비밀(AI 키, 다중 인증)을 새 키로 옮긴다. 서버를 멈추지 않아도 되고, 끊기면 다시 실행한다.
 
    ```bash
    docker compose up -d
-   docker compose exec -T server python -m swinventory.server rotate-secrets     # {"reencrypted": 3, "unreadable": 0, "previous_key_tokens": 120}
+   docker compose exec -T server python -m swinventory.server rotate-secrets     # {"reencrypted": 48210, "unreadable": 0, "previous_key_tokens": 120}
    ```
+   이 명령이 끝나기 전에 쓰던 키를 지우면 서버가 뜨지 않는다. `unreadable` 이 0 이 아니면 읽지 못한 열의 이름을 알려 준다.
 3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** **API 토큰** 화면에 "이전 키"로 표시된 것을 회수하고 그 서버를 다시 등록하거나, 쓰던 키를 계속 둔다.
 4. 0 이 되면 `SWINV_SECRET_KEY_PREVIOUS` 를 지운다. 예전 DB 백업을 되돌릴 때는 그때의 키가 필요하므로 백업을 두는 동안 함께 보관한다.
 
@@ -800,13 +840,13 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 ### 서버를 여러 대 띄우기
 
 - 같은 PostgreSQL 과 같은 키(`SWINV_SECRET_KEY`)를 쓴다. 기동 로그의 `토큰 서명 키` 값이 모두 같아야 한다.
-- 키를 바꿀 때는 새 키를 모든 서버의 `_PREVIOUS` 에 먼저 넣고, 한 대씩 두 값을 맞바꾼 뒤 `rotate-secrets` 를 한 번 실행한다.
+- 키를 바꿀 때는 새 키를 모든 서버의 `_PREVIOUS` 에 먼저 넣고, 한 대씩 두 값을 맞바꾼다. **모든 서버가 맞바꾼 뒤에** `rotate-secrets` 를 한 번 실행한다.
 - 거절당한 에이전트의 목록, 요청 지표, 한 주소에서 보낸 틀린 토큰의 횟수, 수집 토큰의 몫(동시 3건, 한 시간 300건)은 서버마다 따로 센다. 지표는 로드밸런서가 아니라 서버마다 읽는다.
 
 ### 백업과 복구
 
-DB 와 암호화 키를 **둘 다** 백업하되 **서로 다른 곳에** 둔다. 이 키로 로그인·API·수집 토큰의 서명을 만들고, 저장된 AI 키와 다중 인증 비밀을 푼다.
-키를 잃으면 모든 에이전트를 다시 등록하고, AI 키를 다시 입력하고, 다중 인증을 다시 등록해야 한다(복구 코드로는 로그인할 수 있다). DB 와 키를 함께 얻은 사람은 저장된 비밀을 풀고 새 토큰에 서명할 수 있다.
+DB 와 암호화 키를 **둘 다** 백업하되 **서로 다른 곳에** 둔다. 이 키로 자산대장·변경 이력·리포트 같은 [암호화한 자료](#db-유출에-대비한-데이터-암호화)와 AI 키, 다중 인증 비밀을 풀고, 로그인·API·수집 토큰에 서명한다.
+**키를 잃으면 암호화한 자료는 되살릴 수 없다.** 그 DB 로는 서버도 뜨지 않으므로 새 DB 에서 다시 시작하고 모든 에이전트를 다시 등록해야 한다. DB 와 키를 함께 얻은 사람은 저장된 비밀을 풀고 새 토큰에 서명할 수 있다.
 
 ```bash
 umask 077
@@ -904,20 +944,20 @@ tests/          agent/ common/ server/ ui/ 와 층을 잇는 시험
 
 **규모**
 
-PostgreSQL 에 서버 3,000대(패키지 234만 행, CVE 45만 건, 승인·신청 9만 건)를 넣고 4코어 컴퓨터에서 조회 API 를 모두 재었다. 대부분 1초 안에, 개요·취약점·승인 CSV 는 3초 안에 답했다. AI 리포트의 근거와 변경 이력 30만 건의 CSV 는 5초쯤 걸렸다.
+PostgreSQL 에 서버 3,000대(패키지 234만 행, CVE 45만 건, 승인·신청 9만 건)를 넣고 4코어 컴퓨터에서 조회 API 를 모두 재었다. 대부분 1초 안에, 개요·취약점·승인 CSV 는 3초 안에 답했다. AI 리포트의 근거와 변경 이력 30만 건의 CSV 는 5초쯤 걸렸다. 변경 이력의 대상순 정렬과 감사 기록 검색은 [암호화한 값을 풀어 견주므로](#db-유출에-대비한-데이터-암호화) 이력이 많으면 몇 초 걸린다.
 서버·IP·포트·컨테이너 목록은 나눠 보내지 않고 전체를 한 번에 보낸다. 서버가 수만 대가 되면 응답이 수십 MB 로 커지고 수 초가 걸린다.
 
 ## OpenAPI·MCP 연동
 
 | 경로 | 용도 |
 |---|---|
-| `/mcp` | MCP Streamable HTTP. 조회 역할의 토큰이 필요하다 |
+| `/mcp` | MCP Streamable HTTP. 조회할 수 있는 토큰이 필요하고, 담당자의 토큰에는 할당된 서버의 것만 준다 |
 | `/docs` , `/redoc` | API 문서 화면. `/docs` 는 **Authorize** 에 토큰을 넣고 바로 불러 볼 수 있다 |
 | `/openapi.json` | 라우트·입력·응답과 필요한 역할(`x-required-role`) |
 
 문서 세 경로는 `SWINV_API_DOCS_ENABLED=true` 일 때만 열린다. 문서를 열어도 데이터 API 의 권한 검사는 그대로다.
 
-**MCP 연결**: 클라이언트에 `https://<서버>/mcp` 를 등록하고 머리글 `Authorization: Bearer <조회 토큰>` 을 넣는다. 토큰은 **API 토큰** 화면에서 조회 역할로 발급한다. OAuth 로그인은 제공하지 않으므로 머리글을 직접 넣을 수 있는 클라이언트가 필요하다. 프록시 뒤에서는 `SWINV_PUBLIC_URL` 을 접속 주소로 정한다. 요청에 `Origin` 이 있으면 이 주소와 같아야 한다.
+**MCP 연결**: 클라이언트에 `https://<서버>/mcp` 를 등록하고 머리글 `Authorization: Bearer <조회 토큰>` 을 넣는다. 토큰은 **설정 → API 토큰**에서 조회 역할로 발급한다. OAuth 로그인은 제공하지 않으므로 머리글을 직접 넣을 수 있는 클라이언트가 필요하다. 프록시 뒤에서는 `SWINV_PUBLIC_URL` 을 접속 주소로 정한다. 요청에 `Origin` 이 있으면 이 주소와 같아야 한다.
 
 - **도구**: `inventory_overview`, `inventory_hosts`, `inventory_kernels`, `inventory_software`, `inventory_ips`, `inventory_ip_conflicts`, `inventory_ports`, `inventory_port_summary`, `inventory_containers`, `inventory_images`, `inventory_clusters`, `inventory_assets`, `inventory_events`. 모두 조회만 한다. 계정·토큰·설정은 내보내지 않는다.
 - **입력**은 같은 이름의 REST 조건과 같다. `host` 는 서버 ID, `tag` 는 `["team:ops"]` 같은 배열이다.
