@@ -536,6 +536,13 @@ def test_every_installation_explains_its_verdict(site, opened, product):
         expect(row).to_contain_text(text)
 
 
+def test_the_reason_stays_on_one_line_when_the_table_is_narrow(opened):
+    """표가 좁으면 이 칸부터 눌려, 글자 네댓 개가 세 줄이 되고 모든 행이 그만큼 높아졌다."""
+    page = opened(width=768)
+    heights = page.locator(".evidence-disclosure > summary").evaluate_all("(all) => all.map((one) => one.getBoundingClientRect().height)")
+    assert heights and max(heights) < 30, heights
+
+
 def test_an_unassessed_installation_says_what_to_do(site, opened, product):
     site.install(f"{product.host}-odd", "Unknown", deb(product.name, "1.1"))
     page = opened()
