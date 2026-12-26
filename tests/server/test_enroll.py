@@ -260,6 +260,14 @@ def test_linux_command_downloads_nothing_until_it_is_root(target):
         assert (r.returncode, r.stdout, r.stderr) == (1, "REFUSED\n", "") and list(target.tmp.iterdir()) == []
 
 
+def test_linux_command_tells_an_ordinary_user_that_there_is_no_sudo(client):
+    """sudo 를 넣지 않은 서버가 있다. Debian 은 설치할 때 root 의 비밀번호를 정하면 넣지 않는다."""
+    before, as_root = shlex.split(enroll(client).json()["commands"]["linux"])[3:5]
+    ordinary_user = "import os, sys; os.getuid = lambda: 1000; exec(sys.argv.pop(1))"      # 시험을 root 로 돌려도 일반 사용자처럼 실행한다
+    r = subprocess.run([sys.executable, "-I", "-c", ordinary_user, before, as_root], capture_output=True, text=True, timeout=60, env={"PATH": "/nonexistent"})
+    assert (r.returncode, r.stdout, r.stderr) == (1, "", "ERROR: sudo was not found. Log in as root and run this command again.\n")
+
+
 @pytest.mark.parametrize("params,reason", [({}, "CERTIFICATE_VERIFY_FAILED"), ({"ca": "true"}, "'/path/to/ca.pem'")])
 def test_linux_command_explains_why_it_could_not_download(target, params, reason):
     r = target.paste(target.command(**params))

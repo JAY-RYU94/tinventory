@@ -40,7 +40,13 @@ def ps_quote(value: str) -> str:
 # 받고 확인하는 일부터 root 로 한다. 사용자의 파일에 받아 확인한 뒤 sudo 로 실행하면, sudo 가 비밀번호를 묻는 동안 같은 사용자의 다른 프로그램이
 # 그 파일을 바꿔 root 로 실행시킬 수 있다. 앞의 코드는 뒤의 코드를 root 로 실행하기만 한다.
 # Redirect 를 따라가면 HTTPS 원본이 다른 호스트나 HTTP 로 넘길 수 있다. 고정 SHA-256 확인 전에 리다이렉트하지 않는다.
-_AS_ROOT = 'import os, sys; run = ["sudo"] * (os.getuid() != 0) + [sys.executable, "-I", "-c"] + sys.argv[1:]; os.execvp(run[0], run)'
+_AS_ROOT = "; ".join((
+    "import os, shutil, sys",
+    'sudo = ["sudo"] * (os.getuid() != 0)',
+    'sudo and not shutil.which("sudo") and sys.exit("ERROR: sudo was not found. Log in as root and run this command again.")',
+    'run = sudo + [sys.executable, "-I", "-c"] + sys.argv[1:]',
+    "os.execvp(run[0], run)",
+))
 _LINUX_BOOTSTRAP = "; ".join((
     "import hashlib, ssl, subprocess, sys, tempfile, urllib.request",
     "url, sha256, *args = sys.argv[1:]",
