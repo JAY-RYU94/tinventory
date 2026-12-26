@@ -342,16 +342,31 @@ def test_a_row_changed_while_it_is_being_moved_is_moved_too(start, clock, monkey
     assert seen["purpose"] == "업무에 필요한 앱입니다." and seen["history"][-1]["reason"] == "그 사이에 적은 사유"
 
 
-def test_a_value_no_key_can_read_does_not_stop_the_rotation(empty_engines, start):
+def test_a_value_no_key_can_read_does_not_stop_the_rotation(empty_engines, start, capsys):
     engine, _ = empty_engines
     repo = start(SecretBox(NEW_KEY, previous=(DATA_KEY,)))
     repo.create_assets([_asset("A-1", note="메모"), _asset("A-2", note="지킬 메모")], AT)
     lost = DATA_PREFIX + SecretBox(base64.urlsafe_b64encode(b"x" * 32)).encrypt_literal("?")[len("enc:v1:"):]
     with engine.begin() as c:
         c.execute(text("UPDATE assets SET note = :lost WHERE id = 1"), {"lost": lost})
-    assert repo.reencrypt().unreadable == {"assets.note"}
+    env = {"SWINV_SECRET_KEY": NEW_KEY, "SWINV_SECRET_KEY_PREVIOUS": DATA_KEY}
+    assert main(["rotate-secrets"], repo=repo, env=env) == 1
+    told = capsys.readouterr()
+    assert json.loads(told.out)["unreadable"] == 1
+    assert "assets.note" in told.err and "SWINV_SECRET_KEY_PREVIOUS" in told.err and "DB 백업" in told.err, "이 값은 화면에서 새로 입력할 수 없다"
     with engine.connect() as c:
         assert c.execute(text("SELECT note FROM assets WHERE id = 1")).scalar_one() == lost
+
+
+def test_a_rotation_can_be_given_up_by_swapping_the_keys_back(empty_engines, start):
+    """새 키로 띄운 동안 저장한 값은 새 키로만 풀린다. README 대로 두 값을 맞바꿔 옮기면 쓰던 키 하나로 돌아온다."""
+    start(DATA_BOX)
+    before = _fill(start(SecretBox(NEW_KEY, previous=(DATA_KEY,))))
+    assert start(SecretBox(DATA_KEY, previous=(NEW_KEY,))).reencrypt().unreadable == set()
+    back = start(DATA_BOX)
+    assert _read(back) == before
+    with pytest.raises(ConflictError):
+        back.create_assets([_asset("SECRET-a-1")], AT)
 
 
 @pytest.mark.parametrize("expression", [

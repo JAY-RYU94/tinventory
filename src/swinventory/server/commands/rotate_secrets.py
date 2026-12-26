@@ -33,6 +33,8 @@ class RotateSecretsCommand(BaseCommand):
                   "그 전에 토큰을 회수하고 다시 등록하거나 새로 발급하세요.", file=sys.stderr)
         if result.unreadable:
             print(f"지금 키와 이전 키로 읽지 못한 값은 그대로 두었습니다: {', '.join(dict.fromkeys(result.unreadable))}. "
-                  "그 값을 저장할 때 쓰던 키를 SWINV_SECRET_KEY_PREVIOUS 에 적고 다시 실행하거나, 화면에서 값을 새로 입력하세요.", file=sys.stderr)
+                  "그 값을 저장할 때 쓰던 키를 SWINV_SECRET_KEY_PREVIOUS 에 적고 다시 실행하세요. "
+                  "그 키가 없으면 AI 연결 설정과 다중 인증은 화면에서 새로 등록합니다. 표.열 로 적힌 값은 화면에서 고칠 수 없고 "
+                  "그 값이 든 화면은 열리지 않으므로, 그 키를 찾거나 DB 백업에서 되살려야 합니다.", file=sys.stderr)
             return FAILED
         return OK

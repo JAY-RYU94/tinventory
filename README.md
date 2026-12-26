@@ -833,6 +833,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
    docker compose exec -T server python -m swinventory.server rotate-secrets     # {"reencrypted": 48210, "unreadable": 0, "previous_key_tokens": 120}
    ```
    이 명령이 끝나기 전에 쓰던 키를 지우면 서버가 뜨지 않는다. `unreadable` 이 0 이 아니면 읽지 못한 열의 이름을 알려 준다.
+   새 키로 한 번이라도 띄웠으면 그 키를 버리지 않는다. 그동안 저장한 값은 새 키로만 풀려, 쓰던 키만 남기고 되돌리면 서버는 떠도 화면이 열리지 않는다. 그만두려면 두 값을 맞바꿔 적고 `rotate-secrets` 를 실행한 뒤 새 키를 지운다.
 3. `previous_key_tokens` 는 쓰던 키를 지우면 끊기는 토큰의 수다(로그인은 세지 않는다. 8시간이면 모두 끝난다). 발급한 조회·관리자 토큰은 길어야 30일이면 없어진다. **서버별 수집 토큰은 저절로 바뀌지 않는다.** **API 토큰** 화면에 "이전 키"로 표시된 것을 회수하고 그 서버를 다시 등록하거나, 쓰던 키를 계속 둔다.
 4. 0 이 되면 `SWINV_SECRET_KEY_PREVIOUS` 를 지운다. 예전 DB 백업을 되돌릴 때는 그때의 키가 필요하므로 백업을 두는 동안 함께 보관한다.
 
