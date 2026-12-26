@@ -393,6 +393,25 @@ def test_a_run_started_before_the_first_answer_came_is_still_followed(launch, ma
     expect(page.get_by_text("마지막 동기화를 마쳤습니다.")).to_be_visible()
 
 
+def test_a_start_is_followed_even_when_an_answer_asked_meanwhile_came_first(launch, make_page):
+    """시작하라고 보낸 것의 답을 기다리는 동안 물은 상태의 답이 먼저 오면, 시작한 답을 늦게 온 것으로 버리고 따라가지 않았다."""
+    server = launch()
+    server.runner.start(server.sync, "admin-b")
+    server.advance(JobResult("ok", steps()))
+    page = make_page(token=server.admin)
+    waiting = []
+    page.route(SYNC, waiting.append)
+    page.route(FEEDS, lambda route: route.continue_() if waiting else route.abort())    # 상태를 알 때까지 되풀이해 묻는다
+    open_stopped(page, server.base, "#/cves")
+    button(page).click()
+    poll(page)
+    waiting[0].continue_()
+    expect(button(page)).to_have_text("피드 동기화 중…")
+    server.advance(JobResult("ok", steps()))
+    poll(page)
+    expect(page.get_by_text("마지막 동기화를 마쳤습니다.")).to_be_visible()
+
+
 def test_the_vulnerability_list_locks_the_button_while_another_run_is_going(launch, make_page):
     server = launch()
     server.runner.start(server.sync, "admin-b")
