@@ -1,8 +1,10 @@
 """담당자(request)에게 맡긴 서버만 보이는지 화면마다 본다. 모든 조회를 한꺼번에 견주는 것은 test_assigned_scope.py 다."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 
+import jwt
 import pytest
 
 from swinventory.common.models import PackageRecord
@@ -134,6 +136,29 @@ def test_a_read_token_follows_its_owner(company):
     assert refused.status_code == 422, "신청 권한은 토큰으로 내주지 않는다(낮2-28)"
     company.allow_hosts("kim")
     assert company.raw(token, "hosts").json() == []
+
+
+def _request_token_of_an_older_server(company):
+    """예전 서버는 신청 권한의 API 토큰도 내주었다. 지금은 발급하지 않아 DB 에 직접 넣는다."""
+    owner, now = company.repo.get_user(company.ids["kim"]), int(company.clock.now.timestamp())
+    token = jwt.encode(dict(iss="swinventory", aud="swinventory-api", sub=owner["id"], jti="old", iat=now, nbf=now, exp=now + 3600, scope="request", kind="api"),
+                       "k" * 40, algorithm="HS256")
+    company.repo.add_token(dict(id="old", token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=owner["id"], generation=owner["generation"], name="old",
+                                role="request", kind="api", created_at=AT, expires_at=now + 3600, host_id=None, enrolled=False))
+    return bearer(token)
+
+
+def test_a_request_token_of_an_older_server_answers_like_a_read_token(company):
+    """신청에 쓸 수 없는 것은 그때와 같다. 볼 수 있던 화면이 막히거나, 내 서버에 남이 신청했는지가 상태 코드의 차이로 드러나면 안 된다."""
+    company.allow_hosts("lee", "mine")
+    company.classify("sample")
+    others = company.requested("lee", "mine", product("sample", "1"))
+    old, read = _request_token_of_an_older_server(company), company.token()
+    paths = ["whoami", "auth/me", "hosts", "hosts/mine/software-summary", "software-requests", "software-request-scopes/me",
+             f"software-requests/{others['id']}", "software-requests/999", f"software-request-batches/{others['batch_id']}", "software-request-batches/999"]
+    answers = {path: [(answer.status_code, answer.json()) for answer in (company.raw(old, path), company.raw(read, path))] for path in paths}
+    assert not {path: pair for path, pair in answers.items() if pair[0] != pair[1]}
+    assert answers["hosts/mine/software-summary"][0][0] == 200 and answers["software-requests/999"][0][0] == 403
 
 
 def test_a_token_dies_with_the_role(company):

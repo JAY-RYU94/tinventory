@@ -37,11 +37,13 @@ class TokenStatus(StrEnum):
 
 
 def roles_of(principal: dict[str, Any]) -> set[str]:
-    """담당자(request)에게는 조회 역할(read) 대신 assigned 가 있다. 할당된 서버로 답을 좁히는 라우트(auth.Access.inventory)만 이 역할을 받는다."""
+    """담당자(request)에게는 조회 역할(read) 대신 assigned 가 있다. 할당된 서버로 답을 좁히는 라우트(auth.Access.inventory)만 이 역할을 받는다.
+    신청은 본인의 로그인으로만 하므로 API 토큰에는 request 가 없다. 예전 서버가 내준 신청 권한의 토큰도 조회 토큰과 같다."""
+    personal = principal["kind"] == "session"
     if principal["role"] == "admin":
-        return {"admin", "request", "read"} if principal["kind"] == "session" else {"admin", "read"}
+        return {"admin", "request", "read"} if personal else {"admin", "read"}
     if principal["user_role"] == "request" and principal["role"] != "ingest":
-        return {"request", "assigned"} if principal["role"] == "request" else {"assigned"}
+        return {"request", "assigned"} if principal["role"] == "request" and personal else {"assigned"}
     return {principal["role"]}
 
 
