@@ -820,7 +820,11 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 - **키**는 `SWINV_SECRET_KEY` 이거나 키 파일(Docker 는 `appdata` 볼륨의 `/data/secret.key`)이다. 처음 시작할 때 없으면 만든다. 키 파일을 DB 백업과 같은 곳에 두면 암호화한 뜻이 없다.
 - 키가 없거나 다르면 서버와 관리 명령(`prune`, `sync-feeds` 등)은 DB 를 건드리지 않고 이유를 알리며 멈춘다. 명령을 컨테이너 밖에서 돌릴 때는 서버와 같은 키를 준다.
 - **쓰던 DB 는 올린 뒤 처음 시작할 때 한 번 변환한다.** 변경 이력과 감사 기록이 30만 건씩이면 1~2분 걸리고, 두 표의 크기가 서너 배로 늘어난다. 디스크에 여유를 두고 시작한다. 도중에 멈추면 다음 시작 때 처음부터 다시 한다.
-- PostgreSQL 은 지운 값이 파일에 남으므로 변환 뒤에 `VACUUM FULL` 을 한 번 돌린다(그동안 화면과 수집이 멈춘다). SQLite 는 서버가 알아서 정리한다. **변환하기 전의 백업에는 평문이 들어 있다.**
+- PostgreSQL 은 지운 값이 파일에 남으므로 변환 뒤에 아래 명령을 한 번 돌린다(그동안 화면과 수집이 멈춘다). `ANALYZE` 를 먼저 하지 않으면 DB 의 통계에 평문의 일부가 남는다. SQLite 는 서버가 알아서 정리한다. **변환하기 전의 백업에는 평문이 들어 있다.**
+
+  ```bash
+  docker compose exec -T db psql -U swinv -d swinv -c 'ANALYZE' -c 'VACUUM FULL'
+  ```
 - 변경 이력을 '대상' 순으로 정렬하거나 감사 기록을 검색어로 찾으면 이력이 30만 건일 때 4~5초 걸린다. 기간이나 동작으로 좁히면 줄어든다.
 
 ### 암호화 키 바꾸기
