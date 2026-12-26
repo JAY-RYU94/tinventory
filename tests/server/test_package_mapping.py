@@ -1,5 +1,6 @@
 """실제 수집기의 출력 → 공지 조회 → 서버별 판정. 설치한 패키지를 어느 이름과 버전으로 공지와 견주는지 처음부터 끝까지 본다."""
 from dataclasses import replace
+from time import perf_counter
 
 import pytest
 
@@ -238,6 +239,10 @@ def test_windows_build_comparison_is_independent_of_application_versions(repo, p
     ("Notepad++ (64-bit x64)", "8.5.6", "x64", r"cpe:2.3:a:notepad-plus-plus:notepad\+\+:*:*:*:*:*:*:*:*", {"versionEndExcluding": "8.5.7"}, "needs_review"),
     ("Git", "2.43.0", "x64", "cpe:2.3:a:jenkins:git:*:*:*:*:*:jenkins:*:*", {"versionEndExcluding": "99"}, "needs_review"),
     ("Git", "2.43.0", "x64", "cpe:2.3:a:git-scm:git:*:*:*:*:*:linux:*:*", {}, None),
+    *(("Example CorpDesk" + kind, "1.2", "x64", "cpe:2.3:a:example:corpdesk:*:*:*:*:*:*:*:*", {"versionEndExcluding": "1.3"}, status) for kind, status in (
+        (" (x64)", "confirmed"), (" (64-bit x64)", "confirmed"), (" (64비트)", "confirmed"), (" 1.2 (x64 edition)", "confirmed"), (" (AArch64 en-US)", "confirmed"),
+        # 괄호 안의 다른 말은 이름의 일부다. 떼면 같은 제조사의 다른 제품으로 확정한다
+        (" (Viewer)", None), (" (Beta)", None), (" (Remote Agent)", None), (" (Pro)", None), (" (x64 Viewer)", None), (" (edition)", None))),
     ("Example CorpDesk", "1.2", "x64", "cpe:2.3:a:example:corpdesk:1.2:*:*:*:*:*:*:*", {}, "confirmed"),
     ("Example CorpDesk", "1.2.0", "x64", "cpe:2.3:a:example:corpdesk:1.2:*:*:*:*:*:*:*", {}, "confirmed"),
     ("Example CorpDesk", "1.20", "x64", "cpe:2.3:a:example:corpdesk:1.2:*:*:*:*:*:*:*", {}, None),
@@ -252,6 +257,14 @@ def test_programs_are_matched_by_name_version_and_architecture(repo, place, judg
     place(WINDOWS, registry(name, version, arch), running="10.0.22631.1")
     judge([{"nodes": [{"operator": "OR", "cpeMatch": [cpe(criterion, **bounds)]}]}])
     assert (rows(repo)[0]["impact_status"] if repo.vulnerability_detail(CVE)["matches"] else None) == status
+
+
+def test_a_program_name_cannot_stall_the_server(repo, place, judge):
+    """이름은 서버마다 마음대로 적어 보낼 수 있다. 정규식이 되풀이해 되돌아가면 그동안 서버 전체가 멈춘다."""
+    place(WINDOWS, registry("Tool (" + "a" * 64 + "!", "1.2"), registry("Tool (" + "x64 " * 120 + "!", "1.2"), running="10.0.22631.1")
+    begun = perf_counter()
+    judge([])
+    assert perf_counter() - begun < 2
 
 
 @pytest.mark.parametrize("environment, status", [

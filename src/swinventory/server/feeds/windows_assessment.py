@@ -28,8 +28,9 @@ _LAST_WITHOUT_ARM = 17763  # 1809 까지는 지원이 남은 판(LTSC)이 x86·x
 
 _COMPONENT = re.compile(r"(?<!\\):")
 _NAMED = re.compile(r'cpe:2\.3:a:((?:[^:\\"]|\\\\.)+):((?:[^:\\"]|\\\\.)+):')  # JSON 원문에서 프로그램의 제조사와 제품. 원문에는 백슬래시가 둘씩 적힌다
-_EDITION = re.compile(r"\s+\((?:(?:x86|x64|arm64|32-bit|64-bit|32비트|64비트|edition|[a-z]{2,3}(?:-[a-z]{2,4})?)\s*)+\)$", re.I)  # (x64), (64-bit), (x64 ko)
 _CPU = {"x64": "x64", "amd64": "x64", "x86_64": "x64", "x86": "x86", "i386": "x86", "arm64": "arm64", "aarch64": "arm64"}
+_BUILDS = {*_CPU, "32-bit", "64-bit", "32비트", "64비트"}
+_LANGUAGE = re.compile(r"[a-z]{2}(?:-[A-Z]{2})?")
 _OTHER_SYSTEMS = {"linux", "linux_kernel", "android", "macos", "mac_os_x", "iphone_os", "ipados", "ios", "unix"}
 
 
@@ -67,7 +68,7 @@ class Program:
 
     @classmethod
     def of(cls, name: str, version: str, arch: str) -> Program:
-        title = _EDITION.sub("", name.strip())
+        title = _without_build(name.strip())
         front, _, last = title.rpartition(" ")
         return cls(_title(front if front and _begins(version, last) else title), version.casefold(), _CPU.get(arch.casefold(), ""))
 
@@ -137,6 +138,15 @@ def _installed(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[Program, _Instal
 def _title(value: str) -> str:
     """단어를 나누는 글자만 맞춘다. 일부만 같거나 비슷한 이름을 같은 제품으로 보지 않는다."""
     return re.sub(r"[_\s-]+", " ", value.casefold()).strip()
+
+
+def _without_build(name: str) -> str:
+    """이름 끝의 (x64), (64-bit), (x64 edition), (x64 en-US) 를 뗀다. 다른 말이 섞인 괄호는 (Viewer) 처럼 이름의 일부다."""
+    front, _, inside = name.removesuffix(")").rpartition(" (")
+    words = inside.split() if front and name.endswith(")") else []
+    builds = [word for word in words if word.casefold() in _BUILDS]
+    rest = [word for word in words if word.casefold() not in (*_BUILDS, "edition") and not _LANGUAGE.fullmatch(word)]
+    return front.rstrip() if builds and not rest else name
 
 
 def _begins(version: str, written: str) -> bool:
