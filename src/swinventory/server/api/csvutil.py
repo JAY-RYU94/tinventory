@@ -32,6 +32,8 @@ def _cell(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, dict):
         value = ";".join(f"{k}={v}" for k, v in sorted(value.items()))
+    if isinstance(value, (list, tuple)):
+        value = ", ".join(map(str, value))
     return _guarded(str(value))
 
 

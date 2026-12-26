@@ -10,7 +10,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property, reduce
 from operator import or_
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args
 
 from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select, true,
                         union, union_all)
@@ -25,6 +25,7 @@ _LOOKUP, _FINDING = S.vulnerability_lookups, S.vulnerability_findings
 _PERSON, _DECIDED = S.vulnerability_product_matches, S.vulnerability_match_versions  # 사람의 판정과 그 판정이 정한 버전
 _RANKS = {status: rank for rank, status in enumerate(IMPACTS)}
 _SHOWN_CVES = 100
+_WHY = (None, *get_args(Unassessed))
 
 type _Name = tuple[str, str]                    # (source, name)
 type _Product = tuple[str, str, str]            # (source, name, arch)
@@ -470,17 +471,19 @@ class Impacts:
         return [impacts[variant] for variant in variants]
 
     def requests(self, request_ids: Collection[int] | Select | None = None) -> dict[int, ProductImpact]:
-        """승인 신청마다 판정. 지금 설치돼 있는지와 관계없이 신청한 버전과 그 서버의 배포판으로 본다. 서버를 여럿 고른 옛 신청은 가장 급한 것이다."""
-        r, target, h = S.software_requests, S.software_request_hosts, S.hosts
-        stmt = (select(r.c.id, r.c.source, r.c.name, r.c.arch, r.c.version, h.c.os_name, h.c.os_version)
-                .select_from(r.outerjoin(target, target.c.request_id == r.c.id).outerjoin(h, h.c.host_id == target.c.host_id)))
+        """승인 신청마다 판정. 그 서버에 지금 설치된 모든 버전을 함께 본다. 설치되어 있지 않으면 신청할 때의 버전이다."""
+        r, target, h, p = S.software_requests, S.software_request_hosts, S.hosts, S.installed_packages
+        installed = and_(p.c.host_id == target.c.host_id, p.c.source == r.c.source, p.c.name == r.c.name, p.c.arch == r.c.arch)
+        stmt = (select(r.c.id, r.c.source, r.c.name, r.c.arch, func.coalesce(p.c.version, r.c.version), h.c.os_name, h.c.os_version)
+                .select_from(r.outerjoin(target, target.c.request_id == r.c.id).outerjoin(h, h.c.host_id == target.c.host_id)
+                             .outerjoin(p, installed)))
         if request_ids is not None:
             stmt = stmt.where(r.c.id.in_(request_ids))
         requested = [(request_id, _variant(source, name, arch, version, os_name or "", os_version or ""))
                      for request_id, source, name, arch, version, os_name, os_version in self._conn.execute(stmt)]
         impacts, found = self._product_impacts({variant for _, variant in requested}), {}
         for request_id, variant in requested:
-            found[request_id] = min(impacts[variant], found.get(request_id, impacts[variant]), key=lambda impact: (impact.rank, -impact.cve_count))
+            found[request_id] = _together(found[request_id], impacts[variant]) if request_id in found else impacts[variant]
         return found
 
     def batches(self, batch_ids: Collection[int]) -> dict[int, dict[str, Any]]:
@@ -550,6 +553,13 @@ class Impacts:
             for source, name, cve_id in self._conn.execute(stmt):
                 linked[source, name].add(cve_id)
         return linked
+
+
+def _together(first: ProductImpact, second: ProductImpact) -> ProductImpact:
+    """한 서버에 함께 설치된 두 버전의 판정. 취약점마다 급한 쪽을, 평가하지 못한 까닭은 목록에서 앞선 것을 고른다. 행의 순서에 기대지 않는다."""
+    urgent = min(first, second, key=lambda impact: (impact.rank, _WHY.index(impact.unassessed)))
+    ranks = {cve_id: min(impact.ranks.get(cve_id, len(IMPACTS)) for impact in (first, second)) for cve_id in {*first.ranks, *second.ranks}}
+    return ProductImpact(urgent.rank, ranks, urgent.unassessed)
 
 
 def batch_impact(statuses: Iterable[str]) -> dict[str, Any]:

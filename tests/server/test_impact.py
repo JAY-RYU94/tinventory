@@ -119,6 +119,13 @@ class Rules:
         status = first(candidates)
         return status, 0 if status in ("no_observed_match", "not_assessed") else found[status]
 
+    def request(self, place, source, name, arch, versions):
+        """신청 하나의 판정, 그 판정을 받은 취약점 수, 걸린 취약점. 서버에 있는 모든 버전을 합치고 취약점마다 앞선 판정을 쓴다."""
+        found = {cve_id: first({self.one(cve_id, place, source, name, arch, version) for version in versions}) for cve_id in self.linked(source, name, arch)}
+        status = first({self.product(place, source, name, arch, version)[0] for version in versions})
+        count = 0 if status in ("no_observed_match", "not_assessed") else sum(judged == status for judged in found.values())
+        return status, count, {cve_id: judged for cve_id, judged in found.items() if judged not in ("no_observed_match", "not_assessed")}
+
     def hosts(self, cve_id, **only):
         """취약점 하나에 연결된 서버마다 가장 앞선 판정."""
         found = defaultdict(set)
@@ -269,30 +276,30 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
             blank[row["impact_status"], row["source"]] += row["software_count"]
         assert blank == Counter((status, source) for (source, *_), (status, _) in expected_products.items() if status in ("pending", "not_assessed"))
 
-    # 승인 신청. 신청한 뒤에 다른 버전을 설치해도 신청한 버전으로 판정한다.
+    # 승인 신청. 제품마다 하나이고, 그 서버에 지금 설치된 모든 버전으로 판정한다. 제거한 제품은 신청할 때의 버전으로 본다.
     requested = {}
     for host_id, (_, packages) in hosts.items():
-        items = [dict(zip(("source", "name", "arch", "version"), package)) for package in packages if package[0] != "npm"]
+        items = [dict(zip(("source", "name", "arch"), product)) for product in sorted({package[:3] for package in packages if package[0] != "npm"})]
         created = client.post("/v1/software-request-batches", headers=admin, json={"host_id": host_id, "purpose": "업무에 필요합니다.", "items": items})
         assert created.status_code == 201, created.text
         requested[created.json()["id"]] = {row["id"]: (host_id, row["source"], row["name"], row["arch"], row["version"]) for row in created.json()["items"]}
     install("h0", hosts["h0"][0], dpkg("other", "9"))
+    now = {host_id: packages if host_id != "h0" else [] for host_id, (_, packages) in hosts.items()}
     queue = {row["id"]: row for row in client.get("/v1/software-request-batches", headers=admin, params={"page_size": 200}).json()["items"]}
     single = {row["id"]: row for row in client.get("/v1/software-requests", headers=admin, params={"page_size": 200}).json()["items"]}
     for batch_id, items in requested.items():
-        judged = {item_id: rules.product(place_of[host_id, product[0]], *product) for item_id, (host_id, *product) in items.items()}
-        counts = Counter(status for status, _ in judged.values())
+        judged = {item_id: rules.request(place_of[host_id, product[0]], *product, [package[3] for package in now[host_id] if list(package[:3]) == product] or [version])
+                  for item_id, (host_id, *product, version) in items.items()}
+        counts = Counter(status for status, *_ in judged.values())
         assert queue[batch_id]["security_impact_counts"] == {status: counts[status] for status in IMPACTS}
         assert queue[batch_id]["security_impact"] == (next(iter(counts)) if len(counts) == 1 else "mixed")
         detail = client.get(f"/v1/software-request-batches/{batch_id}", headers=admin).json()
         assert detail["security_impact_counts"] == queue[batch_id]["security_impact_counts"] and detail["security_impact"] == queue[batch_id]["security_impact"]
         for row in detail["items"]:
-            host_id, *product = items[row["id"]]
-            place = place_of[host_id, product[0]]
-            assert (row["security_impact"]["status"], row["security_impact"]["cve_count"]) == judged[row["id"]]
-            assert {found["cve_id"]: found["impact_status"] for found in row["impact_cves"]} == {
-                cve_id: status for cve_id in rules.linked(*product[:3]) if (status := rules.one(cve_id, place, *product)) not in ("no_observed_match", "not_assessed")}
-            assert (single[row["id"]]["security_impact"], single[row["id"]]["security_cve_count"]) == judged[row["id"]]
+            status, count, found = judged[row["id"]]
+            assert (row["security_impact"]["status"], row["security_impact"]["cve_count"]) == (status, count)
+            assert {cve["cve_id"]: cve["impact_status"] for cve in row["impact_cves"]} == found
+            assert (single[row["id"]]["security_impact"], single[row["id"]]["security_cve_count"]) == (status, count)
             alone = client.get(f"/v1/software-requests/{row['id']}", headers=admin).json()
             assert (alone["security_impact"], alone["impact_cves"]) == (row["security_impact"], row["impact_cves"])
     for status in IMPACTS:

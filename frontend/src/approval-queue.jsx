@@ -1,21 +1,25 @@
 import { useEffect, useRef, useState } from "react";
-import { SubmitAccessNote } from "./approval-actions";
+import { RequestStartLinks, SubmitAccessNote } from "./approval-actions";
 import { batchStatusSummary, ImpactCounts } from "./approval-detail";
 import { emptyPageMessage, Pagination } from "./collection-grid";
 import { IMPACT_STATUS, labelOptions, number, REQUEST_STATUS } from "./labels";
 import { FilterChip } from "./list-controls";
 import { enc, hashOf, replaceQuery } from "./navigation";
-import { api, canSubmitSoftware, errMsg, isAdminSession, session } from "./session";
+import { api, canSubmitSoftware, errMsg, session } from "./session";
 import { deadlineEl } from "./time";
-import { GridBody, GridFrame, GridSearch, GridSelect, GridToggle, orderedRows, SortSelect } from "./ui-table";
+import { GridBody, GridFrame, GridSearch, GridSelect, orderedRows, SortSelect } from "./ui-table";
+import { FeedNotice } from "./vulnerability-feeds";
 import { Icon } from "./workspace";
 
 const base = "#/sw-requests";
 const pageSize = 50;
-const scopeLabels = { pending: "검토 대기", all: "전체", overdue: "기한 초과" };
+const scopeLabels = { pending: "검토 대기", all: "전체", assigned: "내 검토", overdue: "기한 초과" };
 export const requestStatuses = [["", "모든 상태"], ...labelOptions(REQUEST_STATUS)];
 export const securityImpacts = [["", "모든 보안 영향"], ...labelOptions(IMPACT_STATUS)];
 
+export const queueTitle = () => (session.assigned ? "SW 사용 신청" : "호스트별 승인 요청");
+
+// 담당자에게는 취약점 판정을 보이지 않는다. 신청할지는 업무에 필요한지로 정하고, 판정은 취약점 메뉴에 있다.
 export function queueColumns(href) {
   const batchLink = (row, label) => <a href={href(row)} className="batch-queue-link" data-batch-id={String(row.id)}>{label}</a>;
   return [
@@ -25,7 +29,8 @@ export function queueColumns(href) {
     { title: "소프트웨어 수", cls: "batch-queue-items", align: "right", sort: (row) => row.item_count,
       render: (row) => `${Number(row.item_count) || 0}개` },
     { title: "진행 / 결과", cls: "batch-queue-status", serverSort: "status", render: (row) => <span className="batch-status">{batchStatusSummary(row)}</span> },
-    { title: "보안 영향", cls: "batch-queue-security", render: (row) => <ImpactCounts counts={row.security_impact_counts} shown={2} /> },
+    ...(session.assigned ? [] : [{ title: "보안 영향 (참고)", cls: "batch-queue-security",
+      render: (row) => <ImpactCounts counts={row.security_impact_counts} shown={2} /> }]),
     { title: "요청자", cls: "batch-queue-requester", render: (row) => row.requester_name || "—" },
     { title: "검토자", cls: "batch-queue-reviewer", render: (row) => (row.assignees || []).join(", ") || "미배정" },
     { title: "처리 기한", cls: "batch-queue-due", serverSort: "due", render: (row) => deadlineEl(row.due_at) },
@@ -36,8 +41,7 @@ export function queueColumns(href) {
 function queueQuery(filters) {
   return {
     q: filters.q.trim(), host: filters.host.trim(), status: filters.status, security_impact: filters.security,
-    scope: filters.scope, assigned: filters.assigned && "1", sort: filters.sort, direction: filters.sort && filters.direction,
-    page: filters.page === 1 ? "" : filters.page,
+    scope: filters.scope, sort: filters.sort, direction: filters.sort && filters.direction, page: filters.page === 1 ? "" : filters.page,
   };
 }
 
@@ -47,7 +51,7 @@ function getQueue(filters) {
   for (const key of ["q", "host", "status", "security_impact", "sort"]) {
     if (args[key]) params.set(key, args[key]);
   }
-  if (filters.assigned) params.set("assigned_to_me", "true");
+  if (filters.scope === "assigned") params.set("assigned_to_me", "true");
   if (filters.sort) params.set("direction", filters.direction);
   return api(`/v1/software-request-batches?${params}`);
 }
@@ -115,13 +119,14 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
   const label = hostInfo?.host?.hostname || hostInfo?.hostname || "선택한 호스트";
   const assetNo = hostInfo?.asset?.asset_no || hostInfo?.asset_no;
   const actions = <>
-    <a className="button-link" href="#/business-apps/expiring">곧 끝나는 승인</a>
-    {!session.assigned && <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>}
-    {canSubmitSoftware() && <a className="button-link primary" href="#/sw-requests/new">호스트에서 신청</a>}
+    {session.assigned ? <a className="button-link" href="#/business-apps/expiring">곧 끝나는 승인</a>
+      : <a className="button-link" href="#/business-apps/allowlist">중앙 허용 목록</a>}
+    {canSubmitSoftware() && <RequestStartLinks />}
   </>;
   return <div className="workflow-page batch-queue-page list-workspace">
-    <div className="page-heading"><h1><Icon name="sw-requests" />호스트별 승인 요청</h1></div>
+    <div className="page-heading"><h1><Icon name="sw-requests" />{queueTitle()}</h1></div>
     <SubmitAccessNote />
+    {filters.security && result.vulnerability_feeds && <FeedNotice feeds={result.vulnerability_feeds} />}
     <nav className="view-tabs" aria-label="승인 요청 범위">
       {allowedScopes.map((scope) => <a key={scope} className={scope === filters.scope ? "active" : undefined}
         data-scope={scope} aria-current={scope === filters.scope ? "page" : undefined}
@@ -132,10 +137,9 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
         <GridSelect label="요청 상태" ariaLabel="요청 상태 필터" value={filters.status}
           options={requestStatuses}
           onChange={(status) => apply({ status })} />
-        <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
+        {!session.assigned && <GridSelect label="보안 영향" ariaLabel="보안 영향 필터" value={filters.security}
           options={securityImpacts}
-          onChange={(security) => apply({ security })} />
-        {isAdminSession() && <GridToggle label="내 담당만" checked={filters.assigned} onChange={(assigned) => apply({ assigned })} />}
+          onChange={(security) => apply({ security })} />}
         <GridSearch label="승인 요청 검색" placeholder="호스트·제품·요청자·번호" value={filters.q} inputRef={searchRef}
           onChange={(q) => apply({ q })} />
         {filters.host && <FilterChip text={`호스트: ${label}${assetNo ? ` · 자산 ${assetNo}` : ""}`} label="호스트"
@@ -144,7 +148,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
           {loading ? "불러오는 중…" : result.error ? "조회 실패" : `전체 ${number(result.total)}건`}
         </span>
         <button type="button" className="link table-filter-reset" onClick={() => {
-          apply({ q: "", status: "", security: "", assigned: false }); searchRef.current.focus();
+          apply({ q: "", status: "", security: "" }); searchRef.current.focus();
         }}>초기화</button>
     </>}>
       {loading ? <p className="muted" role="status">승인 요청을 불러오는 중…</p>
@@ -160,6 +164,7 @@ export function ApprovalQueue({ initialFilters, allowedScopes, href }) {
               navigate={({ page }) => { location.hash = hashOf(base, { ...query, page: page === 1 ? "" : page }); }} />
           </>} />}
     </GridFrame>
-    <p className="table-note">상태·보안 필터는 요청한 소프트웨어 중 하나라도 조건에 맞으면 해당 요청을 표시합니다.</p>
+    <p className="table-note">SW 사용 승인은 취약점 판정과 별개입니다. 취약점은 <a href="#/cves">취약점 메뉴</a>에서 확인하세요.
+      {" "}{session.assigned ? "상태" : "상태·보안"} 필터는 요청한 소프트웨어 중 하나라도 조건에 맞으면 해당 요청을 표시합니다.</p>
   </div>;
 }

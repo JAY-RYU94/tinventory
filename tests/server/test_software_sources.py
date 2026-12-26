@@ -43,18 +43,18 @@ def found(rows, *keys):
 
 def test_the_same_name_from_another_source_is_a_separate_row(client):
     page = get(client, "/v1/software-catalog", q="redis")
-    assert page["items"] == [{"source": "dpkg", "name": "redis", "host_count": 1, "version_count": 1},
-                             {"source": "npm", "name": "redis", "host_count": 1, "version_count": 2},
-                             {"source": "pypi", "name": "redis", "host_count": 1, "version_count": 1}]
+    redis = [{"source": "dpkg", "name": "redis", "host_count": 1, "version_count": 1},
+             {"source": "npm", "name": "redis", "host_count": 1, "version_count": 2},
+             {"source": "pypi", "name": "redis", "host_count": 1, "version_count": 1}]
+    assert page["items"] == [{**row, "source_count": 3} for row in redis]
     assert page["total"] == 3
-    assert get(client, "/v1/software", q="redis") == page["items"]
+    assert get(client, "/v1/software", q="redis") == redis
 
 
 def test_the_catalog_can_be_filtered_and_sorted_by_source(client):
     page = get(client, "/v1/software-catalog", source="dpkg")
     assert found(page["items"], "source", "name", "host_count") == [("dpkg", "openssl", 2), ("dpkg", "redis", 1)] and page["total"] == 2
-    assert page["sources"] == {"cargo": 1, "dpkg": 2, "npm": 1, "pypi": 1}, "고른 출처와 상관없이 고를 수 있는 출처를 모두 알려 준다"
-    assert get(client, "/v1/software-catalog", source="dpkg", q="redis", host="db01")["sources"] == {"dpkg": 1}
+    assert found(page["items"], "source_count") == [(2,), (3,)], "고른 출처와 상관없이 이름이 같은 것을 센다"
     assert found(get(client, "/v1/software-catalog", sort="source", direction="desc")["items"], "source") == [("pypi",), ("npm",), ("dpkg",), ("dpkg",), ("cargo",)]
     empty = get(client, "/v1/software-catalog", source="rpm")
     assert (empty["total"], empty["items"]) == (0, [])
@@ -69,7 +69,7 @@ def test_the_catalog_counts_and_sorts_within_the_chosen_server(client):
         ("dpkg", "openssl", 2, 2), ("npm", "redis", 1, 2)]
     page = get(client, "/v1/software-catalog", host="app01", sort="versions")
     assert found(page["items"], *keys) == [("cargo", "openssl", 1, 1), ("dpkg", "openssl", 1, 1), ("npm", "redis", 1, 2)]
-    assert page["sources"] == {"cargo": 1, "dpkg": 1, "npm": 1}
+    assert found(page["items"], "source_count") == [(2,), (2,), (1,)], "다른 서버에만 있는 출처는 세지 않는다"
 
 
 def test_every_page_of_the_catalog_reports_the_total(client):

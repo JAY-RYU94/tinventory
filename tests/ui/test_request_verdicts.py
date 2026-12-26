@@ -1,4 +1,4 @@
-"""승인할 소프트웨어의 취약점 판정: 신청 창·처리 화면·큐가 취약점 화면과 같은 이름으로 보이고, 근거로 이어지는가."""
+"""승인할 소프트웨어의 취약점 판정: 처리 화면과 큐가 취약점 화면과 같은 이름으로 참고로 보이고, 근거로 이어지는가."""
 from __future__ import annotations
 
 import re
@@ -61,36 +61,53 @@ def item(page, name: str):
     return items(page).filter(has=page.locator(".batch-item-product", has_text=re.compile(rf"^{re.escape(name)}(dpkg|npm)")))
 
 
-def test_each_item_has_the_verdict_of_the_vulnerability_screens(site, page):
+def impacts(site, page):
+    """사용 승인과 별개인 판정은 접어 둔 칸에 있다."""
     open_route(page, site.base, f"#/sw-requests/batches/{site.batch}")
     expect(items(page)).to_have_count(len(VERDICTS))
+    page.get_by_text("취약점 정보 보기 (참고)", exact=True).click()
+    return page.locator(".batch-history-details")
+
+
+def verdict(details, name: str):
+    return details.get_by_role("listitem").filter(has=details.page.get_by_text(name, exact=True))
+
+
+def test_each_item_has_the_verdict_of_the_vulnerability_screens(site, page):
+    details = impacts(site, page)
     for name, status in VERDICTS.items():
         label, tone = STATUSES[status]
-        verdict = item(page, name).locator(".batch-item-impact .badge")
-        expect(verdict).to_have_text(label)
-        assert set(verdict.get_attribute("class").split()) == {"badge", *tone.split()}, name
-    counted = page.locator(".batch-security-summary .badge").all_inner_texts()
+        badge = verdict(details, name).locator(".badge")
+        expect(badge).to_have_text(label)
+        assert set(badge.get_attribute("class").split()) == {"badge", *tone.split()}, name
+    counted = details.locator("p .badge").all_inner_texts()
     assert counted == [label for label, _ in STATUSES.values()]                 # 급한 것부터 모두
     notes = page.get_by_role("list", name="판정하지 못한 소프트웨어").get_by_role("listitem")
     expect(notes).to_have_text([re.compile("재판정 대기 소프트웨어 1개.*동기화하면 다시 판정합니다"), re.compile("미평가 소프트웨어 1개.*OSV 에서 답을 얻지 못했습니다")])
-    expect(item(page, "left-out").locator(".batch-item-impact [title]")).to_have_attribute("title", re.compile("OSV 에서 답을 얻지 못했습니다"))
+    expect(verdict(details, "left-out").locator("[title]")).to_have_attribute("title", re.compile("OSV 에서 답을 얻지 못했습니다"))
+
+
+def test_the_verdict_is_a_reference_and_not_a_column_of_the_decision(site, page):
+    open_route(page, site.base, f"#/sw-requests/batches/{site.batch}")
+    expect(items(page)).to_have_count(len(VERDICTS))
+    expect(page.locator(".batch-history-details .badge").first).to_be_hidden()
+    assert not {label for label, _ in STATUSES.values()} & set(" ".join(items(page).all_inner_texts()).split("\n"))
+    expect(impacts(site, page)).to_contain_text("SW 사용 승인과 CVE 판정은 별개입니다.")
 
 
 def test_an_item_lists_the_urgent_vulnerabilities_and_leads_to_the_rest(site, page):
-    route = f"#/sw-requests/batches/{site.batch}"
-    open_route(page, site.base, route)
-    cell = item(page, "openssl").locator(".batch-item-impact")
-    expect(cell.get_by_role("link")).to_have_text(["영향 확인", KEV, "모두 보기"])
-    expect(cell).to_have_text(f"영향 확인{KEV} KEV · 모두 보기")
-    expect(item(page, "bash").locator(".batch-item-impact")).to_have_text("확정 일치 없음")
-    expect(item(page, "perl").locator(".batch-item-impact")).to_have_text(f"확인 필요{CVES[0]} · 모두 보기")
-    expect(item(page, "nginx").locator(".batch-item-impact")).to_have_text(f"영향 없음 판정{CVES[0]}")
+    details = impacts(site, page)
+    expect(verdict(details, "openssl").get_by_role("link")).to_have_text(["영향 확인", KEV, CVES[0], CVES[1], "모두 보기"])
+    expect(verdict(details, "openssl")).to_have_text(f"openssl 영향 확인 {KEV} KEV · {CVES[0]} · {CVES[1]} · 모두 보기")
+    expect(verdict(details, "bash")).to_have_text("bash 확정 일치 없음 · 매핑 없음")
+    expect(verdict(details, "perl")).to_have_text(f"perl 확인 필요 {CVES[0]} · {CVES[1]}(영향 없음 판정)")          # 제품의 판정과 다른 것에만 적는다
+    expect(verdict(details, "nginx")).to_have_text(f"nginx 영향 없음 판정 {CVES[0]}")
     for link, number in (("모두 보기", 5), ("영향 확인 CVE 4건", 4)):
-        open_route(page, site.base, route)
-        item(page, "openssl").get_by_role("link", name=link).click()
+        verdict(impacts(site, page), "openssl").get_by_role("link", name=link).click()
         settle(page)
         expect(page.locator(".vulnerability-table > tbody > tr")).to_have_count(number)
-        assert (hash_query(page)["product_name"], hash_query(page)["host"]) == (["openssl"], ["mixed"])
+        query = hash_query(page)
+        assert (query["product_name"], query["host"], query.get("product_version")) == (["openssl"], ["mixed"], None)       # 승인은 버전에 붙지 않는다
 
 
 @pytest.mark.parametrize("width", [390, 700])
@@ -109,23 +126,34 @@ def test_moving_through_the_items_by_keyboard_hides_neither_the_focus_nor_the_pr
 
 
 def test_the_way_back_from_a_vulnerability_leads_to_the_request(site, page):
-    route = f"#/sw-requests/batches/{site.batch}"
-    open_route(page, site.base, route)
-    item(page, "perl").get_by_role("link", name=CVES[0]).click()
+    verdict(impacts(site, page), "perl").get_by_role("link", name=CVES[0]).click()
     settle(page)
     expect(page.get_by_role("heading", level=1)).to_contain_text(CVES[0])
-    page.locator(f'#app a[href="{route}"]').first.click()
+    page.locator(f'#app a[href="#/sw-requests/batches/{site.batch}"]').first.click()
     settle(page)
     expect(items(page)).to_have_count(len(VERDICTS))
 
 
-def test_the_queue_counts_with_the_same_names(site, page):
+def test_the_queue_counts_with_the_same_names(site, make_page):
+    page = make_page(site.manager)
     open_route(page, site.base, "#/sw-requests?scope=all")
+    expect(page.get_by_role("columnheader", name="보안 영향 (참고)")).to_be_visible()
     cell = page.get_by_role("region", name="호스트별 승인 요청").locator("tbody tr .batch-queue-security")
     assert cell.locator(".badge").all_inner_texts() == ["영향 확인", "확인 필요"]                    # 가장 급한 둘. 나머지는 묶어 행이 길어지지 않는다
     expect(cell.get_by_text("외 5개")).to_have_attribute("title", "재판정 대기 1개, 확정 일치 없음 2개, 영향 없음 판정 1개, 미평가 1개")
     choose_grid_option(page, "보안 영향 필터", "재판정 대기")
     expect(cell).to_have_count(1)
+
+
+
+def test_the_requester_reads_the_queue_without_verdicts(site, make_page):
+    """신청할지는 업무에 필요한지로 정한다. 조건을 주소로 받아도 보이지 않는 거르개로 목록을 줄이지 않는다."""
+    page = make_page(site.kim)
+    open_route(page, site.base, "#/sw-requests?security_impact=not_affected&q=openssl")
+    expect(page.get_by_role("region", name="호스트별 승인 요청").locator("tbody tr")).to_have_count(1)
+    expect(page.get_by_role("columnheader")).to_have_text([re.compile(title) for title in ("호스트", "소프트웨어 수", "진행 / 결과", "요청자", "검토자", "처리 기한", "요청 번호")])
+    expect(page.get_by_label("보안 영향 필터")).to_have_count(0)
+    assert "security_impact" not in hash_query(page) or page.locator(".table-toolbar-result").inner_text() == "전체 1건"
 
 
 def open_single(page, site, name: str):
@@ -151,22 +179,13 @@ def test_a_single_request_is_readable_on_a_phone(site, make_page, scheme):
     assert all(time.bounding_box()["height"] < 24 for time in page.locator(".detail-list time").all())      # 날짜 중간에서 줄이 바뀌지 않는다
 
 
-def test_the_dialog_shows_what_is_being_requested(site, make_page):
-    """이미 신청한 것은 다시 고를 수 없다. 신청하지 않은 other 의 curl 로 본다."""
-    page = make_page(site.manager)
-    open_route(page, site.base, "#/hosts/other?section=software")
-    page.get_by_role("checkbox", name="curl 1.0 선택").check()
-    page.get_by_role("button", name="선택 항목 승인 요청").click()
-    dialog = page.get_by_role("dialog")
-    expect(dialog.locator(".batch-request-summary .badge")).to_have_text("영향 확인")
-    expect(dialog.locator(".batch-request-summary")).to_contain_text("영향 확인 CVE 1건")
-
-
 @pytest.mark.parametrize("width, scheme", [(1360, "light"), (1360, "dark"), (390, "light"), (390, "dark")])
 def test_the_verdicts_are_readable(site, make_page, width, scheme):
     page = make_page(site.manager, width=width, scheme=scheme)
     for route in ("#/sw-requests?scope=all", f"#/sw-requests/batches/{site.batch}"):
         open_route(page, site.base, route)
+        for summary in page.locator(".batch-history-details > summary").all():
+            summary.click()
         assert_usable(page)
         assert spilled_cells(page) == []
         if width == 1360:

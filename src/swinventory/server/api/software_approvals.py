@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from swinventory.server.api.csvutil import csv_response
 from swinventory.server.api.params import FORMAT, SOURCE
-from swinventory.server.api.software_inventory import InstallationItem, Page, annotate_hosts
+from swinventory.server.api.software_inventory import InstalledHost, Page, annotate_hosts
 from swinventory.server.assets import AssetService
 from swinventory.server.auth import Access, Caller
 from swinventory.server.inventory import Inventory
@@ -20,7 +20,7 @@ from swinventory.server.repo.software import Direction
 from swinventory.server.services.approval import RENEWAL_WINDOW
 from swinventory.server.timeutil import normalize_ts
 
-_SOFTWARE = ("source", "name", "arch", "version", "category", "product_name", "publisher")
+_SOFTWARE = ("source", "name", "arch", "category", "product_name", "publisher")
 _HOST = ("asset_no", "kind", "domain", "primary_owner", "secondary_owner")
 _CATEGORY = Query(None, description="business_app(업무용 앱) 또는 needs_review(분류가 필요한 앱). 생략하면 둘 다")
 
@@ -29,14 +29,16 @@ class UnapprovedSoftware(BaseModel):
     source: str
     name: str
     arch: str
-    version: str
+    version: str | None    # 서버들에 설치된 버전이 하나뿐이면 그 버전
+    version_count: int
     category: RequestableCategory
     product_name: str
     publisher: str
     host_count: int
 
 
-class UnapprovedInstallation(InstallationItem):
+class UnapprovedInstallation(InstalledHost):
+    versions: list[str]
     name: str
     category: RequestableCategory
     product_name: str
@@ -87,19 +89,19 @@ def build_router(access: Access, clock: Callable[[], datetime]) -> APIRouter:
         """유효한 승인도 사전 허용도 없이 설치된 소프트웨어와 설치된 서버 수."""
         found = seen.repo.unapproved_software(normalize_ts(clock()), category=category, source=source, host=host, q=q.strip(), sort=sort,
                                          direction=direction)
-        return listing.respond(found, (*_SOFTWARE, "host_count"), "unapproved-software.csv")
+        return listing.respond(found, (*_SOFTWARE, "version", "version_count", "host_count"), "unapproved-software.csv")
 
     @router.get("/unapproved/hosts", response_model=Page[UnapprovedInstallation])
     def unapproved_hosts(source: str | None = SOURCE, name: str | None = Query(None, max_length=512),
-                         arch: str | None = Query(None, max_length=32), version: str | None = Query(None, max_length=256),
+                         arch: str | None = Query(None, max_length=32),
                          category: RequestableCategory | None = _CATEGORY, host: str | None = Query(None, max_length=128),
                          q: str = Query("", max_length=200), sort: UnapprovedHostSort = "hostname", direction: Direction = "asc",
                          listing: Listing = Depends(), seen: Inventory = Depends(access.inventory)) -> Response | dict:
-        """승인 없이 설치된 소프트웨어가 있는 서버. source·name·arch·version 을 주면 그 소프트웨어만 본다."""
-        product = {"source": source, "name": name, "arch": arch, "version": version}
+        """승인 없이 설치된 소프트웨어가 있는 서버. source·name·arch 를 주면 그 소프트웨어만 본다."""
+        product = {"source": source, "name": name, "arch": arch}
         found = seen.repo.unapproved_installations(normalize_ts(clock()), category=category, host=host, q=q.strip(), sort=sort,
                                               product={key: value for key, value in product.items() if value is not None}, direction=direction)
-        return listing.respond(found, ("host_id", "hostname", *_SOFTWARE, *_HOST), "unapproved-software-hosts.csv", seen.assets)
+        return listing.respond(found, ("host_id", "hostname", *_SOFTWARE, "versions", *_HOST), "unapproved-software-hosts.csv", seen.assets)
 
     @router.get("/expiring", response_model=Page[ExpiringApproval], response_model_exclude_unset=True)
     def expiring(days: int = Query(RENEWAL_WINDOW.days, ge=1, le=365, description="이 날수 안에 끝나는 승인"),
@@ -112,6 +114,6 @@ def build_router(access: Access, clock: Callable[[], datetime]) -> APIRouter:
                                              requester_id=caller.principal["user_id"] if role == "request" else None,
                                              include_request_state=role != "read", sort=sort, direction=direction)
         state = ("request_no", "request_status") if role != "read" else ()
-        return listing.respond(found, ("host_id", "hostname", *_SOFTWARE, "approval_until", *state, *_HOST), "expiring-approvals.csv", seen.assets)
+        return listing.respond(found, ("host_id", "hostname", *_SOFTWARE, "versions", "approval_until", *state, *_HOST), "expiring-approvals.csv", seen.assets)
 
     return router

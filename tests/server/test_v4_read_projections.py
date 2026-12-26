@@ -5,6 +5,7 @@ from sqlalchemy import update
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.timeutil import normalize_ts
+from swinventory.server.repo.approval import NewBatch
 from swinventory.server.repo.schema import software_approvals
 from tests.server.access import create_user
 from tests.server.conftest import make_snapshot, hw
@@ -155,7 +156,8 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     exact = by_key[("dpkg", "CorpDesk", "amd64", "1.2.3")]
     assert exact["approval_status"] == "active" and exact["request_status"] == "approved"
     assert exact["request_no"].startswith("SW-")
-    assert by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]["approval_status"] == "not_active"
+    upgraded = by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]            # 승인은 제품에 붙는다. 다른 버전에도 이어진다
+    assert upgraded["approval_status"] == "active" and upgraded["request_no"] == exact["request_no"]
     assert by_key[("rpm", "CorpDesk", "x86_64", "1.2.3")]["approval_status"] == "not_required"
     assert by_key[("dpkg", "Unclassified", "amd64", "5")]["approval_status"] == "classification_required"
 
@@ -220,9 +222,9 @@ def test_request_queue_pending_first_filters_and_request_number_search(repo, clo
 
     repo.replace_software_request_scope(requester["id"], ["queue-host"], admin_user["id"], at)
     # The only pending row is deliberately the oldest, after it 50 needs_changes rows are inserted.
-    batch_id = repo.create_software_request_batch("queue-host", [
-        {"source": "dpkg", "name": f"queue-app-{index:02d}", "arch": "amd64", "version": "1"} for index in range(51)],
-        "업무 처리에 필요합니다.", requester["id"], at)
+    [batch_id] = repo.create_software_request_batches([NewBatch("queue-host", tuple(
+        {"source": "dpkg", "name": f"queue-app-{index:02d}", "arch": "amd64", "version": "1"} for index in range(51)),
+        "업무 처리에 필요합니다.")], requester["id"], at)
     pending_id, *others = [item["id"] for item in repo.get_software_request_batch(batch_id)["items"]]
     for request_id in others:
         change(request_id, 1, "request_changes", {"status": "needs_changes", "decision_reason": "보완 필요"})

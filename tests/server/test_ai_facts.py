@@ -185,7 +185,7 @@ def test_every_list_tells_how_many_there_are_in_all(crowded):
         "ip_conflicts": 23, "ip_conflicts.items.hosts": 23, "notable_ports": len(NOTABLE_PORTS), "notable_ports.items.hosts": 23,
         "confirmed_cves": 23, "confirmed_cves.items.hosts": 23, "confirmed_cves.items.products": 23,
         "needs_review_cves": 23, "needs_review_cves.items.hosts": 23, "needs_review_cves.items.products": 23,
-        "unapproved_software": 69, "expiring_approvals": 23, "teams": 24, "systems": 25, "running_kernels": 24, "version_spread": 23,
+        "unapproved_software": 23, "expiring_approvals": 23, "teams": 24, "systems": 25, "running_kernels": 24, "version_spread": 23,
         "events.kernel_changes": 23}
     assert len(json.dumps(build_action_facts(crowded), ensure_ascii=False).encode()) < 100_000, "목록의 상한이 곧 AI 입력의 상한이다"
     names = ", ".join(f"`gone-{n:02}`" for n in range(5))
@@ -284,7 +284,8 @@ def test_approval_numbers_are_those_of_the_approval_screens(repo, clock):
     assert facts["unapproved_software"]["count"] == unapproved["total"] == overview["unapproved"]["software"] == 2
     assert facts["unapproved_software"]["items"] == [{key: row[key] for key in ("source", "name", "version", "host_count")} for row in unapproved["items"]]
     assert facts["expiring_approvals"]["count"] == expiring["total"] == overview["expiring"]["approvals"] == 1
-    assert facts["expiring_approvals"]["items"] == [{key: row[key] for key in ("hostname", "source", "name", "version", "approval_until")} for row in expiring["items"]]
+    assert facts["expiring_approvals"]["items"] == [
+        {**{key: row[key] for key in ("hostname", "source", "name", "approval_until")}, "version": ", ".join(row["versions"])} for row in expiring["items"]]
     found = to_do(facts)
     assert (found["unapproved_software"]["count"], found["expiring_approval"]["count"], found["expiring_approval"]["within_days"]) == (2, 1, 30)
     assert not {"kim", "alice", "request_id", "request_no"} & {*re.findall(r"\w+", json.dumps(facts))}, "조회 권한으로 볼 수 없는 신청자와 신청 번호"

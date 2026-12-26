@@ -126,10 +126,6 @@ def test_assigning_a_whole_batch_starts_the_review_only_for_items_that_do_not_wa
     assert [(item["status"], item["assignee_name"]) for item in assigned.json()["items"]] == [("needs_changes", "bob"), ("reviewing", "bob")]
 
 
-def _remove_scope(site):
-    site.allow_hosts("kim", "app2")
-
-
 def _uninstall(site):
     site.install("app1", dpkg("CorpNotes", "2.0"))
 
@@ -139,10 +135,10 @@ def _reclassify(site):
 
 
 def _allow_centrally(site):
-    assert site.post("alice", "/v1/software-preapprovals", DESK).status_code == 201
+    site.preapprove(DESK)
 
 
-@pytest.mark.parametrize("change, reason", [(_remove_scope, "범위"), (_uninstall, "설치되어"), (_reclassify, "개발 라이브러리"), (_allow_centrally, "사전 허용")])
+@pytest.mark.parametrize("change, reason", [(_uninstall, "설치되어"), (_reclassify, "개발 라이브러리"), (_allow_centrally, "사전 허용")])
 def test_a_resubmission_meets_the_conditions_of_a_new_request(site, waiting, change, reason):
     change(site)
     assert site.submit("kim", "app1", DESK).status_code in (403, 409, 422), "새로 신청해도 거절된다"
@@ -152,6 +148,16 @@ def test_a_resubmission_meets_the_conditions_of_a_new_request(site, waiting, cha
     assert refused.status_code == 409 and reason in refused.json()["detail"]
     assert site.request(waiting)["status"] == "needs_changes"
     assert site.act("kim", waiting, "withdraw").status_code == 200
+
+
+def test_a_request_for_a_server_taken_away_cannot_be_resubmitted(site, waiting, monkeypatch):
+    """할당을 풀면 그 서버의 신청은 보이지 않는다. 신청을 찾은 바로 뒤에 풀렸어도 잠금 안에서 할당을 다시 본다."""
+    site.allow_hosts("kim", "app2")
+    assert site.act("kim", waiting, "resubmit", purpose=PURPOSE).status_code == 404
+    monkeypatch.setattr(site.repo, "visible_to", lambda host_ids: site.repo)        # 찾을 때는 아직 할당돼 있었다
+    refused = site.act("kim", waiting, "resubmit", purpose=PURPOSE)
+    assert refused.status_code == 409 and "범위" in refused.json()["detail"]
+    assert site.request(waiting)["status"] == "needs_changes"
 
 
 def test_an_administrator_resubmits_without_a_host_scope(site):
@@ -252,7 +258,7 @@ def _deletion(site):
 
 
 @postgres_only
-@pytest.mark.parametrize("step", ["_check_approval", "update_software_request_batch"])
+@pytest.mark.parametrize("step", ["_check_approvals", "update_software_request_batch"])
 def test_a_server_deleted_while_an_approval_is_being_saved_keeps_no_approval(site, monkeypatch, step):
     request = site.requested("kim", "app1", DESK)
     site.assign(request["id"])
@@ -263,7 +269,7 @@ def test_a_server_deleted_while_an_approval_is_being_saved_keeps_no_approval(sit
 @postgres_only
 def test_a_server_deleted_while_a_request_is_being_saved_closes_that_request(site, monkeypatch):
     request = {**DESK, "host_ids": ["app1", "app2"], "purpose": PURPOSE}
-    created, deleted = _overlap(site, monkeypatch, "create_software_request_batch", lambda: site.post("bob", "/v1/software-requests", request), _deletion(site))
+    created, deleted = _overlap(site, monkeypatch, "create_software_request_batches", lambda: site.post("bob", "/v1/software-requests", request), _deletion(site))
     assert (created.status_code, deleted) == (201, 200)
     closed, kept = (site.request(item["id"]) for item in created.json()["requests"])
     assert (closed["status"], closed["history"][-1]["action"], kept["status"]) == ("withdrawn", "host_deleted", "submitted")

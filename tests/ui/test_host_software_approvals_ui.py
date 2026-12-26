@@ -332,7 +332,7 @@ def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_
         admin.goto(f"{base}/#/business-apps/allowlist")
         admin.get_by_role("button", name="사전 허용 등록").click()
         form = admin.get_by_role("dialog")
-        for label, value in [("패키지명", "nginx"), ("출처", "dpkg"), ("아키텍처", "amd64"), ("버전", "1.24.0")]:
+        for label, value in [("패키지명", "nginx"), ("출처", "dpkg"), ("아키텍처", "amd64")]:
             form.get_by_label(label, exact=True).fill(value)
         form.get_by_role("button", name="사전 허용 등록").click()
         playwright.expect(admin.get_by_role("cell", name="nginx", exact=True)).to_be_visible()
@@ -384,7 +384,7 @@ def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_
         playwright.expect(admin.get_by_role("button", name="Unclassified Demo 승인", exact=True)).to_be_disabled()
         playwright.expect(admin.get_by_text("승인하려면 제품을 업무용 앱으로 분류하세요.", exact=True)).to_be_visible()
         receipt.get_by_role("link", name="이 호스트의 신청 목록 보기").click()
-        playwright.expect(page.get_by_role("heading", name="호스트별 승인 요청")).to_be_visible()
+        playwright.expect(page.get_by_role("heading", name="SW 사용 신청", level=1)).to_be_visible()
         browser.close()
 
 
@@ -407,8 +407,9 @@ def test_an_installed_version_is_preapproved_from_its_own_row(host_batch_server,
         page.get_by_role("button", name="corp-tool 1.2.3 중앙 사전 허용", exact=True).click()
         assert not errors, errors
         form = page.get_by_role("dialog", name="중앙 사전 허용 등록")
-        for label, value in (("패키지명", "corp-tool"), ("출처", "dpkg"), ("아키텍처", "amd64"), ("버전", "1.2.3")):
+        for label, value in (("패키지명", "corp-tool"), ("출처", "dpkg"), ("아키텍처", "amd64")):
             playwright.expect(form.get_by_label(label, exact=True)).to_have_value(value)
+        playwright.expect(form.get_by_label("버전", exact=True)).to_have_count(0)     # 제품의 모든 버전을 허용한다
         form.get_by_role("button", name="사전 허용 등록").click()
 
         table = page.locator(".software-table")
@@ -453,7 +454,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             for checkbox in (nginx, python, approved, pending):
                 expect(checkbox).to_be_disabled()
 
-            # 정렬 뒤에도 선택 identity가 전체 튜플과 함께 보존된다.
+            # 정렬 뒤에도 제품 단위 선택이 유지된다.
             page.get_by_role("button", name="소프트웨어 정렬", exact=True).click()
             corp.check()
             agent.check()
@@ -465,8 +466,8 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
                 )
             }
             assert selected_keys == {
-                ("dpkg", "corp-tool", "amd64", "1.2.3"),
-                ("dpkg", "inventory-agent", "amd64", "4.5.6"),
+                ("dpkg", "corp-tool", "amd64"),
+                ("dpkg", "inventory-agent", "amd64"),
             }
 
             # 검색 필터가 선택 항목 하나를 숨겨도 기존 선택과 카운터가 유지된다.
@@ -489,9 +490,9 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
                 )
             }
             assert keys == {
-                ("dpkg", "corp-tool", "amd64", "1.2.3"),
-                ("dpkg", "inventory-agent", "amd64", "4.5.6"),
-                ("dpkg", "unclassified-demo", "amd64", "0.9.0"),
+                ("dpkg", "corp-tool", "amd64"),
+                ("dpkg", "inventory-agent", "amd64"),
+                ("dpkg", "unclassified-demo", "amd64"),
             }
 
             # 호스트 화면을 이동해 돌아오면 앞 호스트 선택이 남지 않는다.
@@ -563,7 +564,8 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             submitted = request_info.value.post_data_json
             assert submitted["host_id"] == host_batch_server["host_id"]
             assert submitted["purpose"] == "배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다."
-            assert {tuple((row["source"], row["name"], row["arch"], row["version"])) for row in submitted["items"]} == keys
+            assert {(row["source"], row["name"], row["arch"]) for row in submitted["items"]} == keys
+            assert all("version" not in row for row in submitted["items"])
             expect(page).to_have_url(__import__("re").compile(r"#/sw-requests/batches/\d+"))
 
             batch_id = page.url.split("/batches/")[-1].split("?")[0]
@@ -793,3 +795,107 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
                 admin_context.close()
             context.close()
             browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_software_first_requests_share_host_approval_state_in_chrome(host_batch_server, width):
+    playwright = pytest.importorskip("playwright.sync_api")
+    base = host_batch_server["base"]
+    with playwright.sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": width, "height": 860})
+        token = json.dumps(host_batch_server["request_token"])
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {token})")
+        page = context.new_page()
+        page.set_default_timeout(6500)
+        expect = playwright.expect
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{base}/#/sw-requests")
+        expect(page.get_by_role("link", name="호스트에서 신청")).to_be_visible()
+        page.get_by_role("link", name="SW 목록에서 신청").click()
+        expect(page.get_by_role("heading", name="SW 목록에서 신청")).to_be_visible()
+        grid = page.get_by_role("table", name="소프트웨어별 설치 서버와 신청 상태")
+        expect(grid.get_by_role("row").filter(has_text="Approved Demo")).to_contain_text("승인됨")
+        expect(grid.get_by_role("row").filter(has_text="Pending Demo")).to_contain_text("신청 진행 중")
+        expect(grid).not_to_contain_text("Nginx")
+        expect(grid).not_to_contain_text("CVE")
+        page.get_by_role("button", name="Corp Tool", exact=True).click()
+        expect(grid.get_by_role("checkbox")).to_have_count(2)
+        expect(grid).not_to_contain_text("batch-ui-02.corp.example")
+        search = page.get_by_role("searchbox", name="설치 SW 검색")
+        search.fill("batch-ui-01")
+        page.get_by_role("button", name="검색 결과 전체 추가").click()
+        expect(page.get_by_text("선택한 서버 1대 · 설치 3건")).to_be_visible()
+        search.fill("")
+        page.get_by_role("button", name="전체 추가", exact=True).click()
+        expect(page.get_by_text("선택한 서버 2대 · 설치 5건")).to_be_visible()
+        grid.get_by_role("checkbox", name="batch-ui-unregistered.corp.example").uncheck()
+        expect(page.get_by_text("선택한 서버 2대 · 설치 4건")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        assert grid.evaluate("""table => {
+          const first = table.querySelector('tbody tr');
+          const cells = first.querySelectorAll('.grid-cell');
+          return cells[0].clientWidth >= 140 && cells[cells.length-1].getBoundingClientRect().right
+            >= table.getBoundingClientRect().right - 2;
+        }""")
+        page.get_by_role("button", name="선택 항목 일괄 신청").click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).not_to_contain_text("Pending Demo")
+        expect(dialog).not_to_contain_text("Approved Demo")
+        expect(dialog).not_to_contain_text("CVE")
+        dialog.get_by_role("textbox", name="공통 요청 사유").fill("업무 자료 작성에 사용합니다.")
+        dialog.get_by_role("button", name="승인 요청 제출").click()
+        expect(dialog.get_by_role("link", name=re.compile("^SWB-"))).to_have_count(2)
+        dialog.get_by_role("link", name="신청 내역 보기").click()
+        page.get_by_role("link", name="SW 목록에서 신청").click()
+        page.get_by_role("checkbox", name="신청 가능만").check()
+        expect(grid.get_by_role("button", name="Corp Tool", exact=True)).to_be_visible()
+        expect(grid).not_to_contain_text("Inventory Agent")
+        page.get_by_role("button", name="전체 추가", exact=True).click()
+        expect(page.get_by_text("선택한 서버 1대 · 설치 1건")).to_be_visible()
+        assert not errors
+        browser.close()
+
+
+def test_product_policy_and_indefinite_approval_are_independent_in_chrome(host_batch_server):
+    playwright = pytest.importorskip("playwright.sync_api")
+    base = host_batch_server["base"]
+    with playwright.sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.set_default_timeout(7000)
+        page.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(host_batch_server['admin_token'])})")
+        expect = playwright.expect
+        page.goto(f"{base}/#/business-apps")
+        product = page.get_by_role("row").filter(has_text="Corp Tool")
+        product.get_by_role("button", name="버전 정책", exact=True).click()
+        form = page.get_by_role("dialog")
+        form.get_by_label("계열별 최소 버전").fill("1.2.0, 1.3.4")
+        form.get_by_label("제한 버전").fill("1.2.3")
+        form.get_by_role("button", name="버전 정책 저장").click()
+        expect(product).to_contain_text("최소 1.2.0, 1.3.4")
+        status, result = _http_json(base, host_batch_server["request_token"], "/v1/software-request-batches/bulk",
+            method="POST", body={"purpose": "문서 검토용 프로그램을 사용합니다.", "items": [
+                {"host_id": HOST_ID, "source": "dpkg", "name": "corp-tool", "arch": "amd64"}]})
+        assert status == 201, result
+        path = f"/v1/software-request-batches/{result['batches'][0]['id']}"
+        _, batch = _http_json(base, host_batch_server["admin_token"], path)
+        status, result = _http_json(base, host_batch_server["admin_token"], path + "/actions", method="POST",
+            body={"action": "assign", "items": [{"request_id": batch["items"][0]["id"], "expected_revision": 1}],
+                  "assignee_id": host_batch_server["admin_user_id"], "due_at": "2026-11-30T12:00:00+09:00"})
+        assert status == 200, result
+        page.goto(f"{base}/#/sw-requests/batches/{batch['id']}")
+        page.get_by_role("button", name="Corp Tool 승인", exact=True).click()
+        form.get_by_label("승인 사유").fill("장기 업무용으로 사용합니다.")
+        form.get_by_role("checkbox", name="무기한 승인").check()
+        expect(form.get_by_label("승인 유효 기한", exact=True)).to_have_count(0)
+        form.get_by_role("button", name="승인", exact=True).click()
+        expect(page.locator(".batch-item-approval.grid-value")).to_contain_text("무기한")
+        page.goto(f"{base}/#/hosts/{HOST_ID}?section=software")
+        page.get_by_role("button", name=re.compile("^버전 위반")).click()
+        row = page.get_by_role("row").filter(has_text="Corp Tool")
+        expect(row).to_contain_text("버전 위반 · 제한 버전")
+        expect(row).to_contain_text("승인됨")
+        expect(row.get_by_role("checkbox")).to_be_disabled()
+        browser.close()

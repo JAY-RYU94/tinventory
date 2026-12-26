@@ -3,7 +3,7 @@ import { CollectionGrid } from "./collection-grid";
 import { number } from "./labels";
 import { ServerFilter } from "./list-controls";
 import { enc, hashOf, queryOf, replaceQuery, returnHash, setQuery, withFormat } from "./navigation";
-import { api, download } from "./session";
+import { api, download, session } from "./session";
 import { catalogCriteria, loadSoftwareCatalog, SoftwareInventory } from "./software-inventory";
 import { GridSelect, SortableGrid } from "./ui-table";
 import { Icon } from "./workspace";
@@ -20,7 +20,9 @@ export async function viewSoftware(rest, q) {
     navigate={(criteria) => setQuery("#/software", urlCriteria(criteria))} />;
 }
 
-const backLink = (back) => <a className="back-link" href={back || "#/software"}>{back ? "← 이전 화면" : "← 소프트웨어 목록"}</a>;
+// 담당자에게는 소프트웨어 목록이 없다. 서버의 상세에서만 온다.
+const backLink = (back) => <a className="back-link" href={back || (session.assigned ? "#/hosts" : "#/software")}>
+  {back ? "← 이전 화면" : session.assigned ? "← 내 서버" : "← 소프트웨어 목록"}</a>;
 // 버전을 정한 주소는 그 버전이 설치된 호스트를 연다. 정하지 않았으면 빈 문자열이다.
 const hostViewTitle = ({ version, below }) => version ? `버전 ${version} 설치 호스트` : below && `${below} 미만 설치 호스트`;
 
@@ -32,8 +34,9 @@ async function softwareDetail(name, q) {
   if (asked.source && hostViewTitle(asked)) return softwareHosts(name, asked, back);
   const load = async ({ source, host }) => {
     const versions = await api(`/v1/software-versions?${queryOf({ name, host })}`);
-    return { rows: versions.filter((row) => !source || row.source === source).map((row) => ({ ...row, host })),
-      sources: [...new Set(versions.map((row) => row.source))] };
+    const sources = [...new Set(versions.map((row) => row.source))];
+    return { sources, rows: versions.filter((row) => !source || row.source === source)
+      .map((row) => ({ ...row, host, shared: !source && sources.length > 1 })) };
   };
   if (!hostViewTitle(asked)) {
     const [hosts, initialResult] = await Promise.all([api("/v1/hosts"), load(asked)]);
@@ -56,21 +59,20 @@ async function softwareDetail(name, q) {
 function versionList(name, { base, back, ...collection }) {
   const columns = [
     { title: "버전", mono: true, sort: (row) => row.version,
-      render: (row) => row.version
+      render: (row) => <>{row.version
         ? <a className="record-link" href={softwareHref({ source: row.source, name }, { version: row.version, host: row.host, return: location.hash })}>{row.version}</a>
-        : <span className="muted">버전 미기록</span> },
-    { title: "출처", sort: (row) => row.source, render: (row) => row.source },
+        : <span className="muted">버전 미기록</span>}{row.shared && <span className="muted"> · {row.source}</span>}</> },
     { title: "호스트 수", align: "right", sort: (row) => row.host_count,
       render: (row) => number(row.host_count) },
   ];
-  return <CollectionGrid {...collection} documentTitle={name} title={name} titleClass="mono" before={backLink(back)}
-    summary={<p className="hint">버전을 선택하면 그 버전이 설치된 호스트를 볼 수 있습니다. 1:3.0.11처럼 epoch이 붙은 버전은 3.0.11만 적어도 비교합니다.</p>}
-    frame={{ title: "설치 버전", icon: "software", countUnit: "개" }} columns={columns}
+  return <CollectionGrid {...collection} documentTitle={name} before={backLink(back)}
+    summary={<p className="hint">버전별 설치 호스트 수입니다. 버전을 선택하면 해당 버전이 설치된 호스트를 확인할 수 있습니다. 1:3.0.11처럼 epoch이 붙은 버전은 3.0.11만 적어도 비교합니다.</p>}
+    frame={{ title: name, icon: "software", countUnit: "개" }} columns={columns}
     replace={(criteria) => replaceQuery(base, { ...criteria, return: back })}
     options={{ fixed: true, tableClass: "software-version-grid", ariaLabel: `${name} 설치 버전`, rowKey: (row) => JSON.stringify([row.source, row.version]) }}
     filters={(criteria, _go, apply, { sources }) => <>
-      <GridSelect label="출처" ariaLabel="출처 필터" value={criteria.source}
-        options={[["", "모든 출처"], ...sources.map((source) => [source, source])]} onChange={(source) => apply({ source })} />
+      {(sources.length > 1 || criteria.source) && <GridSelect label="출처" ariaLabel="출처 필터" value={criteria.source}
+        options={[["", "모든 출처"], ...sources.map((source) => [source, source])]} onChange={(source) => apply({ source })} />}
       <ServerFilter hosts={collection.hosts} value={criteria.host} onChange={(host) => apply({ host })} />
       {criteria.source || sources.length < 2
         ? <BelowForm open={(below) => setQuery(base, { source: criteria.source || sources[0], below, host: criteria.host, return: location.hash })} />

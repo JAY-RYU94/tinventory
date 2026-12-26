@@ -68,7 +68,7 @@ def test_changing_my_password_keeps_this_browser_and_ends_the_rest(server, make_
     expect(page.get_by_label("새 비밀번호", exact=True)).to_have_value("")
     now = page.evaluate(TOKEN_IN_TAB)
     assert [works(server, t) for t in (token, elsewhere, now)] == [False, False, True]
-    page.get_by_role("link", name="호스트", exact=True).first.click()
+    page.get_by_role("link", name="호스트·자산", exact=True).click()
     expect(page.locator("#role")).to_have_text("조회 전용")
     expect(heading(page, "호스트 (0)")).to_be_visible()
     assert page.problems == []

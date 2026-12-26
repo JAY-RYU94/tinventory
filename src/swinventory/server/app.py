@@ -213,8 +213,8 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(accounts_api.build_router(accounts, access))
     token_directory = TokenDirectory(accounts.tokens)
     include_router(tokens_api.build_router(accounts, token_directory, access, settings.require_scoped_ingest))
-    summaries = [VulnerabilitySection(repo), ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused), JobSection(jobs, schedules),
-                 FeedSection(repo)]
+    feeds = FeedSection(repo)
+    summaries = [VulnerabilitySection(repo), ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused), JobSection(jobs, schedules), feeds]
     overview = Overview([InventorySection(whole, policy_store.load, settings.stale_after_hours), *summaries], clock)
     reports = ReportService(repo, ai_store, ReportFacts(repo, policy_store.load, summaries, clock, settings.stale_after_hours), llm_factory, clock)
     include_router(metrics_api.build_router(FleetMetrics(overview, clock), requests, access))
@@ -226,7 +226,7 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
     include_router(network_api.build_router(repo, access, clock))
     include_router(settings_api.build_router(repo, access, policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, access, reports))
-    include_router(software_requests_api.build_router(repo, accounts, access, clock, allow_self_approval=settings.allow_self_approval))
+    include_router(software_requests_api.build_router(repo, accounts, access, clock, feeds, allow_self_approval=settings.allow_self_approval))
     # '/' 가 든 host_id 도 여는 호스트 상세의 경로는 /v1/hosts/{host_id}/software-summary 에도 맞는다. 그 라우트보다 뒤에 둔다
     include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, overview))
     include_router(software_approvals_api.build_router(access, clock))

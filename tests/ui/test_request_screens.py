@@ -117,7 +117,7 @@ def test_a_request_from_another_tool_waits_in_the_queue(office, make_page):
     settle(page)
     expect(page.get_by_role("link", name=number(office.single))).to_be_visible()
     expect(page).to_have_title(re.compile("^SWB-"))
-    expect(page.locator(".batch-detail-context").get_by_role("link", name="app1.example")).to_have_attribute("href", "#/hosts/app1?section=software")
+    expect(page.locator(".batch-detail-context").get_by_role("link", name="app1.example")).to_have_attribute("href", re.compile(r"^#/hosts/app1\?section=software&return="))
 
 
 @pytest.mark.parametrize("typed", ["SW-{:06d}", "sw-{}"])
@@ -156,9 +156,7 @@ def test_a_request_closed_by_removing_its_host_says_so(office, make_page):
     assert page.locator('#app a[href*="/hosts/app9"]').count() == 0        # 열 화면이 없다
     open_route(page, office.base, batch_route(office, office.gone))
     expect(page.locator(".batch-detail-context")).to_contain_text("app9.example (삭제됨)")
-    expect(page.locator("tbody .batch-item-impact")).to_have_text("-")
-    expect(page.get_by_text("요청한 소프트웨어의 보안 영향")).to_have_count(0)
-    expect(page.get_by_role("list", name="판정하지 못한 소프트웨어")).to_have_count(0)
+    expect(page.get_by_text("취약점 정보 보기 (참고)")).to_have_count(0)
     assert page.locator('#app a[href*="/hosts/app9"]').count() == 0
     open_route(page, office.base, "#/sw-requests?scope=all")
     expect(queue(page).filter(has_text="app9.example")).to_contain_text("삭제된 호스트")
@@ -185,16 +183,20 @@ def test_values_this_screen_does_not_know_do_not_break_it(office, make_page):
     open_route(page, office.base, f"#/sw-requests/{office.desk}")
     expect(page.locator(".action-bar")).to_have_text("알 수 없음(archived)")
     assert history_rows(page)[-1][1:3] == ["알 수 없음(archive)", "검토 중 → 알 수 없음(archived)"]
-    expect(page.get_by_role("region", name="승인 기록")).to_contain_text("알 수 없음(paused)")
+    expect(page.get_by_role("region", name="유효 승인 범위")).to_contain_text("알 수 없음(paused)")
     assert page.problems == []
 
 
 def test_a_requester_is_not_led_to_screens_that_do_not_open(office, make_page):
     page = opened(office, make_page, "kim", f"#/sw-requests/{office.desk}")
     expect(page.locator(".detail-list")).to_contain_text("CorpDesk · dpkg · amd64")
-    assert page.locator('#app a[href^="#/software"]').count() == 0
+    links = page.locator("#app a").evaluate_all("(links) => links.map((link) => link.hash)")
+    assert any(link.startswith("#/software/CorpDesk") for link in links)
+    for link in links:
+        open_route(page, office.base, link)
+        expect(page.locator("#app .error")).to_have_count(0)
     page.goto(fresh_url(office.base, f"#/sw-requests/{office.single}"))        # 남의 신청은 있는지도 알리지 않는다
-    expect(page.get_by_role("alert")).to_contain_text("요청을 찾을 수 없습니다")
+    expect(page.get_by_role("alert")).to_contain_text("신청을 찾을 수 없습니다")
 
 
 def test_changing_the_reviewer_leaves_the_request_with_the_requester(desk, make_page):
@@ -247,8 +249,8 @@ def test_the_latest_reason_is_offered_when_it_has_to_be_improved_again(desk, mak
 
 def test_an_approval_that_was_withdrawn_says_when_and_why(desk, make_page):
     page = opened(desk, make_page, "bob", f"#/sw-requests/{desk.desk}")
-    record = page.get_by_role("region", name="승인 기록")
-    expect(record.locator("tbody tr")).to_contain_text("유효")
+    record = page.get_by_role("region", name="유효 승인 범위")
+    expect(record.locator("tbody td")).to_have_text(["app1.example", "모든 버전", re.compile(" – "), "유효", "bob · 업무상 필요를 확인했습니다."])
     page.get_by_role("button", name="승인 취소").click()
     dialog_of(page).get_by_label("취소 사유").fill("보안 문제가 확인됐습니다.")
     dialog_of(page).get_by_role("button", name="승인 취소").click()
@@ -283,7 +285,7 @@ def test_nothing_is_said_about_logging_in_when_nothing_is_left_to_do(desk, make_
 
 
 @pytest.mark.parametrize("who, said", [("kim", "진행 중인 본인 요청을 상세에서 보완·철회할 수 있습니다."),
-                                       *((who, "이 호스트에서 해당 버전의 요청을 처리하고 있습니다.") for who in ("alice", "admin"))])
+                                       *((who, "이 호스트에서 해당 제품의 요청을 처리하고 있습니다.") for who in ("alice", "admin"))])
 def test_only_the_requester_is_told_the_request_is_their_own(office, make_page, who, said):
     """admin 은 공용 관리자 토큰이다. 남의 신청까지 보이지만 보완하거나 철회할 수는 없다."""
     page = opened(office, make_page, who, "#/hosts/app2?section=software")
@@ -293,11 +295,11 @@ def test_only_the_requester_is_told_the_request_is_their_own(office, make_page, 
 
 
 def test_what_cannot_be_done_now_says_why(desk, make_page):
-    desk.allow_hosts("kim", "app1")
+    desk.install("app2", dpkg("CorpNotes", "2.0"))                             # 신청한 CorpDesk 를 지웠다
     page = opened(desk, make_page, "kim", batch_route(desk, desk.waiting))
     refused = page.get_by_role("button", name="CorpDesk 보완 후 재제출")
     expect(refused).to_be_disabled()
-    expect(page.locator(".batch-item-actions").last).to_contain_text("요청 권한 범위에 포함된 서버만 신청할 수 있습니다. 관리자에게 범위 지정을 요청하세요.")
+    expect(page.locator(".batch-item-actions").last).to_contain_text("등록된 서버에 이 소프트웨어가 설치되어 있어야 합니다.")
     desk.restart(allow_self_approval=False)
     [first, *_] = desk.get("alice", f"/v1/software-request-batches/{desk.hostile}")["items"]
     desk.assign(first["id"], "alice")
@@ -307,6 +309,15 @@ def test_what_cannot_be_done_now_says_why(desk, make_page):
             open_route(admin, base, route)
             expect(admin.get_by_role("button", name=re.compile("승인$"), disabled=True)).to_have_count(1)
             expect(admin.get_by_text("본인이 신청한 요청은 승인할 수 없습니다. 다른 관리자에게 승인을 요청하세요.")).to_be_visible()
+
+
+def test_requests_for_a_server_taken_away_disappear_with_it(desk, make_page):
+    desk.allow_hosts("kim", "app1")
+    page = opened(desk, make_page, "kim", "#/sw-requests")
+    expect(queue(page)).to_have_count(1)
+    expect(queue(page)).to_contain_text("app1.example")
+    page.goto(fresh_url(desk.base, f"#/sw-requests/{desk.waiting}"))
+    expect(page.get_by_role("alert")).to_contain_text("신청을 찾을 수 없습니다")
 
 
 def screen_of(site, screen: str) -> str:
@@ -405,7 +416,7 @@ def test_a_late_answer_does_not_take_back_the_decision_made_after_it(desk, make_
     expect(page.locator(".action-bar")).to_have_text("반려")
 
 
-def unanswered(site, make_page, action: str):
+def unanswered(site, make_page, action: str, *, indefinite: bool = False):
     """창을 채워 눌렀고 처리됐지만 답을 받지 못한 채 다시 이어졌다."""
     who, request_id = ("kim", site.waiting) if action == "보완 후 재제출" else ("alice", site.single)
     if action == "승인":
@@ -419,7 +430,9 @@ def unanswered(site, make_page, action: str):
         dialog.get_by_role("button", name="7일 후").click()
     elif action == "승인":
         dialog.get_by_label("승인 사유").fill("회의록 표준 도구입니다.")
-        dialog.get_by_role("button", name="30일 후").click()
+        dialog.get_by_label("무기한 승인").set_checked(indefinite)
+        if not indefinite:
+            dialog.get_by_role("button", name="30일 후").click()
     else:
         dialog.get_by_label("요청 사유").fill("구매팀이 계약서를 만드는 데 씁니다.")
     dialog.get_by_role("button", name=action, exact=True).click()
@@ -428,25 +441,33 @@ def unanswered(site, make_page, action: str):
     return page, dialog
 
 
-@pytest.mark.parametrize("action, said", [("담당 배정", "담당자를 지정했습니다."), ("승인", "승인했습니다."), ("보완 후 재제출", "다시 제출했습니다.")])
-def test_pressing_again_finishes_what_was_already_saved(desk, make_page, action, said):
+@pytest.mark.parametrize("action, indefinite, said", [("담당 배정", False, "담당자를 지정했습니다."), ("승인", False, "승인했습니다."), ("승인", True, "승인했습니다."),
+                                                      ("보완 후 재제출", False, "다시 제출했습니다.")])
+def test_pressing_again_finishes_what_was_already_saved(desk, make_page, action, indefinite, said):
     """이력에는 담당자가 이름으로, 시각이 더 자세히 적힌다. 글자 그대로 견주면 저장된 것을 저장하지 않았다고 한다."""
-    page, dialog = unanswered(desk, make_page, action)
+    page, dialog = unanswered(desk, make_page, action, indefinite=indefinite)
     dialog.get_by_role("button", name=action, exact=True).click()
     expect(page.locator(".feedback")).to_contain_text(said)
     expect(dialog).to_have_count(0)
 
 
-@pytest.mark.parametrize("action, change", [
-    pytest.param("담당 배정", lambda dialog: dialog.get_by_label("담당 관리자").select_option(label="bob"), id="담당자"),
-    pytest.param("담당 배정", lambda dialog: dialog.get_by_role("button", name="3일 후").click(), id="처리 기한"),
-    pytest.param("승인", lambda dialog: dialog.get_by_label("승인 사유").fill("올해까지만 씁니다."), id="승인 사유"),
-    pytest.param("승인", lambda dialog: dialog.get_by_role("button", name="90일 후").click(), id="승인 유효 기한"),
-    pytest.param("보완 후 재제출", lambda dialog: dialog.get_by_label("요청 사유").fill("총무팀이 계약서를 만드는 데 씁니다."), id="요청 사유"),
+def set_a_deadline(dialog) -> None:
+    dialog.get_by_label("무기한 승인").uncheck()
+    dialog.get_by_role("button", name="90일 후").click()
+
+
+@pytest.mark.parametrize("action, indefinite, change", [
+    pytest.param("담당 배정", False, lambda dialog: dialog.get_by_label("담당 관리자").select_option(label="bob"), id="담당자"),
+    pytest.param("담당 배정", False, lambda dialog: dialog.get_by_role("button", name="3일 후").click(), id="처리 기한"),
+    pytest.param("승인", False, lambda dialog: dialog.get_by_label("승인 사유").fill("올해까지만 씁니다."), id="승인 사유"),
+    pytest.param("승인", False, lambda dialog: dialog.get_by_role("button", name="90일 후").click(), id="승인 유효 기한"),
+    pytest.param("승인", False, lambda dialog: dialog.get_by_label("무기한 승인").check(), id="기한을 없앰"),
+    pytest.param("승인", True, set_a_deadline, id="기한을 둠"),
+    pytest.param("보완 후 재제출", False, lambda dialog: dialog.get_by_label("요청 사유").fill("총무팀이 계약서를 만드는 데 씁니다."), id="요청 사유"),
 ])
-def test_what_was_changed_before_pressing_again_is_not_said_to_be_saved(desk, make_page, action, change):
+def test_what_was_changed_before_pressing_again_is_not_said_to_be_saved(desk, make_page, action, indefinite, change):
     """답을 잃은 뒤 고쳐서 다시 누르면 고친 것은 저장되지 않는다. 이력에 앞의 처리가 있다고 고친 것까지 저장했다고 했다."""
-    page, dialog = unanswered(desk, make_page, action)
+    page, dialog = unanswered(desk, make_page, action, indefinite=indefinite)
     change(dialog)
     dialog.get_by_role("button", name=action, exact=True).click()
     expect(dialog.get_by_role("alert")).to_have_text("앞서 보낸 처리가 이미 저장돼 있어 이번에 적은 내용은 저장하지 않았습니다. "
@@ -547,7 +568,7 @@ def test_a_short_reason_for_one_product_is_refused_by_its_name(desk, make_page, 
     own.press_sequentially(reason)
     unfold.click()
     dialog.get_by_role("button", name="승인 요청 제출").click()
-    expect(dialog.get_by_role("alert")).to_have_text("CorpPaint 1.0의 개별 사유는 5자 이상 적거나 비워 두세요. 앞뒤 빈칸은 세지 않습니다.")
+    expect(dialog.get_by_role("alert")).to_have_text("CorpPaint의 개별 사유는 5자 이상 적거나 비워 두세요. 앞뒤 빈칸은 세지 않습니다.")
     unfold.click()
     own.fill("도면 수정")
     dialog.get_by_role("button", name="승인 요청 제출").click()
@@ -643,21 +664,25 @@ def test_only_the_handled_items_leave_the_selection(desk, make_page):
     expect(page.get_by_role("heading", level=1)).to_be_focused()                # 누른 일괄 단추가 사라졌다
 
 
-def test_a_reviewer_narrows_any_list_to_their_own_work(office, make_page):
+def scopes(page):
+    return page.get_by_role("navigation", name="승인 요청 범위").get_by_role("link")
+
+
+def test_a_reviewer_has_a_list_of_their_own_work(office, make_page):
+    """담당자가 정해진 신청은 셋이다(desk 는 bob, own 과 waiting 은 alice). 내 검토에는 내 것만 있어야 한다."""
     page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
+    expect(scopes(page)).to_have_text(["검토 대기", "전체", "내 검토", "기한 초과"])
     expect(queue(page)).to_have_count(6)
-    page.get_by_role("checkbox", name="내 담당만").check()
-    expect(queue(page)).to_have_count(2)                                        # own 과 waiting
-    assert hash_query(page) == {"scope": ["all"], "assigned": ["1"]}
-    page.get_by_role("navigation", name="승인 요청 범위").get_by_role("link", name="기한 초과").click()
+    scopes(page).filter(has_text="내 검토").click()
     settle(page)
-    expect(queue(page)).to_have_count(1)
-    expect(queue(page)).to_contain_text("app2.example")
-    expect(page.get_by_role("checkbox", name="내 담당만")).to_be_checked()
+    expect(queue(page)).to_have_count(2)                                        # own 과 waiting
+    assert hash_query(page) == {"scope": ["assigned"]}
     page.reload()
+    expect(queue(page)).to_have_count(2)
+    page.get_by_role("searchbox", name="승인 요청 검색").fill("CorpDesk")
     expect(queue(page)).to_have_count(1)
     page.get_by_role("button", name="초기화").click()
-    expect(page.get_by_role("checkbox", name="내 담당만")).not_to_be_checked()
+    expect(queue(page)).to_have_count(2)                                        # 초기화는 고른 목록을 바꾸지 않는다
 
 
 def test_a_queue_that_could_not_be_read_can_be_asked_again(office, make_page):
@@ -688,13 +713,13 @@ def test_a_page_that_is_gone_is_not_called_the_first_page_while_a_search_is_type
     expect(queue(page).first).to_contain_text("app1.example")
 
 
-@pytest.mark.parametrize("who", ["kim", "admin"])
-def test_only_a_person_who_can_review_has_work_of_their_own(office, make_page, who):
+@pytest.mark.parametrize("who, own", [("kim", ["전체", "검토 대기"]), ("admin", ["검토 대기", "전체", "기한 초과"])])
+def test_only_a_person_who_can_review_has_work_of_their_own(office, make_page, who, own):
     """공용 관리자 토큰에는 담당한 것이 없다. 물으면 거절되므로 주소에 적혀 있어도 보내지 않는다."""
     page = make_page(token(office, who))
-    open_route(page, office.base, "#/sw-requests?scope=all&assigned=1")
+    open_route(page, office.base, "#/sw-requests?scope=assigned")
     expect(queue(page).first).to_be_visible()
-    expect(page.get_by_role("checkbox", name="내 담당만")).to_have_count(0)
+    expect(scopes(page)).to_have_text(own)
     expect(page.get_by_role("alert")).to_have_count(0)
 
 
@@ -709,6 +734,8 @@ def test_requests_are_readable_with_hostile_names(office, make_page, width, sche
         assert_usable(page)
         beyond = page.locator("#app .table-wrap > .scroll").evaluate_all("(boxes) => boxes.map((box) => box.scrollWidth - box.clientWidth)")
         assert width == 390 or not any(beyond), f"넓은 화면에서는 표를 옆으로 밀지 않아도 다 보인다: {route} {beyond}"
+        tallest = max(page.locator("#app tbody tr").evaluate_all("(rows) => rows.map((row) => row.getBoundingClientRect().height)"))
+        assert width == 390 or tallest < 120, f"이름 하나가 행을 몇 줄씩 늘리지 않는다: {route} {tallest}"
     page.get_by_role("button", name="승인 취소").click()
     assert_usable(page)
 

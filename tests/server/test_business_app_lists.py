@@ -28,10 +28,10 @@ def catalog(shared_repo):
     classified = site.client.put("/v1/software-products/classification", headers=site.headers("alice"), json={
         "source": "dpkg", "name": "x-tool", "arch": "amd64", "category": "business_app", "product_name": "Archive Viewer", "evidence": "제품을 확인했습니다."})
     assert classified.status_code == 200, classified.text
-    for who, item in (("bob", product("zeta")), ("alice", product("Beta", source="rpm", arch="x86_64")), ("alice", product("alpha", "2.0", source="npm", arch="")),
-                      ("bob", product("alpha", "1.0", source="npm", arch=""))):
+    for who, item in (("bob", product("zeta")), ("alice", product("Beta", source="rpm", arch="x86_64")), ("alice", product("alpha", source="npm", arch="")),
+                      ("bob", product("alpha", source="dpkg"))):
         site.clock.advance(seconds=1)
-        assert site.post(who, RULES, item).status_code == 201
+        site.preapprove(item, who)
     return site
 
 
@@ -49,14 +49,14 @@ def test_products_are_ordered_by_what_the_list_shows(catalog, params, names):
     assert shown(catalog.get("read", PRODUCTS, **params)["items"]) == names
 
 
-@pytest.mark.parametrize("params, versions", [
-    ({}, ["alpha 2.0", "alpha 1.0", "Beta 1.0", "zeta 1.0"]),
-    ({"sort": "registered_at", "direction": "desc"}, ["alpha 1.0", "alpha 2.0", "Beta 1.0", "zeta 1.0"]),
-    ({"sort": "registered_by"}, ["alpha 2.0", "Beta 1.0", "alpha 1.0", "zeta 1.0"]),
-    ({"sort": "source", "direction": "desc"}, ["Beta 1.0", "alpha 2.0", "alpha 1.0", "zeta 1.0"]),
+@pytest.mark.parametrize("params, allowed", [
+    ({}, ["alpha npm", "alpha dpkg", "Beta rpm", "zeta dpkg"]),
+    ({"sort": "registered_at", "direction": "desc"}, ["alpha dpkg", "alpha npm", "Beta rpm", "zeta dpkg"]),
+    ({"sort": "registered_by"}, ["alpha npm", "Beta rpm", "alpha dpkg", "zeta dpkg"]),
+    ({"sort": "source", "direction": "desc"}, ["Beta rpm", "alpha npm", "alpha dpkg", "zeta dpkg"]),
 ], ids=["default", "registered_at", "registered_by", "source"])
-def test_allowed_software_can_be_sorted(catalog, params, versions):
-    assert [f"{row['name']} {row['version']}" for row in catalog.get("read", RULES, **params)["items"]] == versions
+def test_allowed_software_can_be_sorted(catalog, params, allowed):
+    assert [f"{row['name']} {row['source']}" for row in catalog.get("read", RULES, **params)["items"]] == allowed
 
 
 @pytest.mark.parametrize("path, sort", [*((PRODUCTS, sort) for sort in PRODUCT_SORTS), *((RULES, sort) for sort in RULE_SORTS)])

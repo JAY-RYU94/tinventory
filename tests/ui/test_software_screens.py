@@ -30,15 +30,15 @@ def software(tmp_path_factory):
     ingest = IngestService(repo, clock=lambda: now)
 
     def install(host_id, hostname, source, *packages, extra=()):
-        records = [PackageRecord(source, name, version, "amd64") for name, version in packages]
+        records = [PackageRecord(source, name, version, "amd64", package_type="os") for name, version in packages]
         sources = {source, *(record.source for record in extra)}
         ingest.ingest(replace(host_snapshot(host_id, hostname, now, [*records, *extra]),
                               collected=["os", "kernel", *(f"software.{name}" for name in sorted(sources))]))
 
-    libraries = [PackageRecord("npm", f"lib-{number:02d}", f"1.{version}.0", "")
+    libraries = [PackageRecord("npm", f"lib-{number:02d}", f"1.{version}.0", "", package_type="library")
                  for number in range(LIBRARIES) for version in range(1 + (number == 7) * 2)]
     install(API, "api01.corp.example", "dpkg", ("redis", "7.0.15"), ("openssl", "3.0.2"), (HTML, "1.0"), (QUOTED, '1"0'), (PATHLIKE, "1.0/2?3"), (LONG, "9" * 250),
-            extra=[PackageRecord("npm", "redis", "4.6.7", ""), *libraries])
+            extra=[PackageRecord("npm", "redis", "4.6.7", "", package_type="library"), *libraries])
     install(WEB, "web01.corp.example", "dpkg", ("redis", "7.0.10"), ("openssl", "3.0.11"))
     install(RHEL_OLD, "rhel01.corp.example", "rpm", ("openssl", "1:3.0.7-1.el9"))
     install(RHEL_NEW, "rhel02.corp.example", "rpm", ("openssl", "1:3.2.2-6.el9"))
@@ -52,9 +52,8 @@ def catalog(page):
 
 
 def product(page, name: str, source: str):
-    """목록에서 이 출처의 행"""
-    return catalog(page).filter(has=page.get_by_role("button", name=name, exact=True)).filter(
-        has=page.get_by_role("cell", name=source, exact=True))
+    """목록에서 이 출처의 행. 이름이 같은 소프트웨어가 여러 출처에 있을 때만 이름 옆에 출처가 붙는다."""
+    return catalog(page).filter(has=page.get_by_role("button", name=f"{name} · {source}", exact=True))
 
 
 def test_the_same_name_from_two_sources_is_two_products(software, make_page):
@@ -63,8 +62,8 @@ def test_the_same_name_from_two_sources_is_two_products(software, make_page):
     page.on("request", lambda request: asked.append(parse_qs(urlparse(request.url).query)) if "/v1/software-" in request.url else None)
     open_route(page, software, "#/software?q=redis")
     expect(catalog(page)).to_have_count(2)
-    expect(product(page, "redis", "dpkg").locator("td")).to_have_text(["redis", "dpkg", "2", "2"])
-    expect(product(page, "redis", "npm").locator("td")).to_have_text(["redis", "npm", "1", "1"])
+    expect(product(page, "redis", "dpkg").locator("td")).to_have_text(["redis · dpkg", "2", "2"])
+    expect(product(page, "redis", "npm").locator("td")).to_have_text(["redis · npm", "1", "1"])
     asked.clear()
     for source in ("npm", "dpkg"):                                        # 둘 다 펼쳐도 서로의 버전이 섞이지 않는다
         product(page, "redis", source).get_by_role("button").click()
@@ -80,29 +79,30 @@ def test_the_same_name_from_two_sources_is_two_products(software, make_page):
     assert page.problems == []
 
 
-def test_the_source_filter_counts_and_narrows_the_whole_list(software, make_page):
+def test_the_type_filter_narrows_the_whole_list(software, make_page):
     page = make_page(token=RD)
     open_route(page, software, "#/software")
-    choose_grid_option(page, "출처 필터", f"npm ({LIBRARIES + 1})")
+    expect(page.locator("#app thead th")).to_have_text(["소프트웨어", "버전 수", "호스트 수"])
+    choose_grid_option(page, "소프트웨어 유형", "개발 의존성")
     expect(page.locator("#app h1").locator("xpath=following-sibling::*[1]")).to_have_text(f"{LIBRARIES + 1}개")
-    assert hash_query(page) == {"source": ["npm"]}
+    assert hash_query(page) == {"package_type": ["library"]}
     page.get_by_role("button", name="다음", exact=True).click()
     expect(catalog(page)).to_have_count(LIBRARIES + 1 - 50)
-    assert hash_query(page) == {"source": ["npm"], "page": ["2"]}
+    assert hash_query(page) == {"package_type": ["library"], "page": ["2"]}
     page.reload()
     expect(catalog(page)).to_have_count(LIBRARIES + 1 - 50)
-    expect(grid_trigger(page, "출처 필터", f"npm ({LIBRARIES + 1})")).to_be_visible()
-    choose_grid_option(page, "출처 필터", "모든 출처")
+    expect(grid_trigger(page, "소프트웨어 유형", "개발 의존성")).to_be_visible()
+    choose_grid_option(page, "소프트웨어 유형", "전체 유형")
     expect(catalog(page)).to_have_count(50)
     assert hash_query(page) == {}
 
 
 def test_sorting_covers_every_page_and_stays_in_the_address(software, make_page):
     page = make_page(token=RD)
-    open_route(page, software, "#/software?source=npm")
+    open_route(page, software, "#/software?package_type=library")
     choose_grid_option(page, "소프트웨어 정렬 기준", "버전 수 ↓")
     expect(catalog(page).first).to_contain_text("lib-07")                 # 첫 쪽만 정렬해도 맨 앞이라 이름 역순으로 한 번 더 본다
-    assert hash_query(page) == {"source": ["npm"], "sort": ["versions"], "direction": ["desc"]}
+    assert hash_query(page) == {"package_type": ["library"], "sort": ["versions"], "direction": ["desc"]}
     page.get_by_role("columnheader", name=re.compile("소프트웨어")).get_by_role("button").click()
     choose_grid_option(page, "소프트웨어 정렬 기준", "소프트웨어 ↓")
     expect(catalog(page).first).to_contain_text("redis")
@@ -112,14 +112,14 @@ def test_sorting_covers_every_page_and_stays_in_the_address(software, make_page)
     page.reload()
     expect(catalog(page).last).to_contain_text("lib-00")
     expect(page.get_by_role("columnheader", name=re.compile("소프트웨어"))).to_have_attribute("aria-sort", "descending")
-    assert hash_query(page) == {"source": ["npm"], "sort": ["name"], "direction": ["desc"], "page": ["2"]}
+    assert hash_query(page) == {"package_type": ["library"], "sort": ["name"], "direction": ["desc"], "page": ["2"]}
     choose_grid_option(page, "소프트웨어 정렬 기준", "기본 순서")                # 순서가 바뀌면 보던 쪽은 뜻이 없다
     expect(catalog(page).first).to_contain_text("lib-00")
-    assert hash_query(page) == {"source": ["npm"]}
+    assert hash_query(page) == {"package_type": ["library"]}
 
 
-@pytest.mark.parametrize("address", ["sort=1%3A1", "sort=owners&direction=desc", "sort=name&direction=sideways"])
-def test_an_address_with_an_unknown_order_still_opens(software, make_page, address):
+@pytest.mark.parametrize("address", ["sort=1%3A1", "sort=owners&direction=desc", "sort=name&direction=sideways", "package_type=driver", "source=npm"])
+def test_an_address_with_an_unknown_condition_still_opens(software, make_page, address):
     page = make_page(token=RD)
     open_route(page, software, f"#/software?q=redis&{address}")
     expect(catalog(page)).to_have_count(2)
@@ -279,7 +279,7 @@ def test_a_failed_list_explains_itself(software, make_page):
 
 def test_versions_that_could_not_be_read_can_be_asked_again(software, make_page):
     page = make_page(token=RD)
-    open_route(page, software, "#/software?q=redis&source=dpkg", expand_inventory=False)
+    open_route(page, software, "#/software?q=redis&package_type=os", expand_inventory=False)
     page.route("**/v1/software-versions?*", lambda route: route.abort())
     page.get_by_role("button", name="redis", exact=True).click()
     failed = page.locator(".expanded-detail-content").get_by_role("alert")

@@ -172,8 +172,11 @@ class ReportFacts:
             at, category="business_app", source=None, **anywhere, sort="hosts", direction="desc").page(0, SHOWN)
         ending_count, ending = self._repo.expiring_approvals(
             at, until, **anywhere, requester_id=None, include_request_state=False, sort="until", direction="asc").page(0, SHOWN)
-        return {"unapproved_software": listed(missing, _columns("source", "name", "version", "host_count"), total=missing_count),
-                "expiring_approvals": listed(ending, _columns("hostname", "source", "name", "version", "approval_until"), total=ending_count)}
+        return {"unapproved_software": listed(missing, lambda row: {
+                    **_columns("source", "name", "host_count")(row),
+                    "version": f"{row['version_count']}개 버전" if row["version"] is None else row["version"]}, total=missing_count),
+                "expiring_approvals": listed(ending, lambda row: {
+                    **_columns("hostname", "source", "name", "approval_until")(row), "version": ", ".join(row["versions"])}, total=ending_count)}
 
     def _distributions(self, hosts: list[dict[str, Any]]) -> dict[str, Any]:
         """조치 항목은 아니지만 배경으로 볼 분포."""

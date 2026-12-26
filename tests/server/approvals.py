@@ -59,6 +59,12 @@ class ApprovalSite:
             "evidence": "제품과 사용 범위를 확인했습니다.", "expected_revision": revision})
         assert response.status_code == 200, response.text
 
+    def preapprove(self, item: dict[str, str], who: str = "alice") -> int:
+        """제품을 모든 서버에 허용하고 규칙의 번호를 돌려준다. 버전은 보내지 않는다(모든 버전에 걸린다)."""
+        response = self.post(who, "/v1/software-preapprovals", {key: item[key] for key in ("source", "name", "arch")})
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
     def allow_hosts(self, who: str, *host_ids: str) -> None:
         response = self.client.put(f"/v1/software-request-scopes/{self.ids[who]}", headers=self.headers("alice"), json={"host_ids": list(host_ids)})
         assert response.status_code == 200, response.text

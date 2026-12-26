@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.ui.browser import expect, held_answer, open_route, spilled_cells
+from tests.ui.browser import expect, held_answer, open_route, settle, spilled_cells
 from tests.ui.checks import assert_usable
 from tests.ui.security_site import deb, npm, running_security_site
 from tests.ui.site import ADM, RD
@@ -570,10 +570,13 @@ def test_only_a_signed_in_administrator_is_offered_the_editor(site, opened, prod
         assert page.problems == []
 
 
-def test_a_requester_sees_the_own_hosts_and_no_way_out(site, opened, product):
+def test_the_assigned_see_the_own_hosts_and_open_the_software(site, opened, product):
     page = opened(site.requester(site.judge_token, f"own-{product.name}", f"{product.host}-1.0"))
     expect(page.get_by_role("heading", name="설치 호스트 영향 판정 (1)")).to_be_visible()
-    expect(card(page, product.name).get_by_role("link")).to_have_count(0)    # 요청자가 열 수 없는 화면으로 잇지 않는다
+    card(page, product.name).get_by_role("link").click()
+    settle(page)
+    expect(page.locator("#app h1")).to_contain_text(product.name)
+    expect(page.locator("#app .error")).to_have_count(0)
 
 
 def test_the_assigned_learn_the_verdict_but_not_the_note_behind_it(site, opened, product):

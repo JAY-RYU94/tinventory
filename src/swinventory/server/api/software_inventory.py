@@ -12,7 +12,7 @@ from swinventory.server.assets import AssetService
 from swinventory.server.assetview import AssetBook
 from swinventory.server.auth import Access
 from swinventory.server.inventory import Inventory
-from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset
+from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, PackageType
 
 
 class CatalogItem(BaseModel):
@@ -20,6 +20,7 @@ class CatalogItem(BaseModel):
     name: str
     host_count: int
     version_count: int
+    source_count: int  # 이 이름의 소프트웨어가 몇 가지 출처에 있는가. source 로 거른 것과 상관없다
 
 
 class VersionItem(BaseModel):
@@ -28,16 +29,28 @@ class VersionItem(BaseModel):
     host_count: int
 
 
-class InstallationItem(BaseModel):
+class PolicyView(BaseModel):
+    minimum_versions: list[str]
+    blocked_versions: list[str]
+    revision: int
+
+
+class InstalledHost(BaseModel):
     host_id: str
     hostname: str
     source: str
     arch: str
-    version: str
     asset_id: int | None
     asset_no: str | None
     primary_owner: str
     secondary_owner: str
+
+
+class InstallationItem(InstalledHost):
+    """version_status 와 version_policy 는 관리자가 버전 정책을 정한 제품에만 있다."""
+    version: str
+    version_status: str | None = None
+    version_policy: PolicyView | None = None
 
 
 class Page[Item](BaseModel):
@@ -47,12 +60,11 @@ class Page[Item](BaseModel):
     items: list[Item]
 
 
-class CatalogPage(Page[CatalogItem]):
-    sources: dict[str, int]  # 출처별 소프트웨어 수. 고른 출처와 상관없이 모두 있다
-
-
 class InstallationPage(Page[InstallationItem]):
     host_count: int
+
+
+_TYPE = Query(None, description="os(OS 패키지), library(개발 의존성), application(설치형 앱)")
 
 
 def annotate_hosts(assets: AssetService, rows: list[dict], book: AssetBook | None = None) -> None:
@@ -70,24 +82,26 @@ def annotate_hosts(assets: AssetService, rows: list[dict], book: AssetBook | Non
 def build_router(access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
-    @router.get("/software-catalog", response_model=CatalogPage)
+    @router.get("/software-catalog", response_model=Page[CatalogItem])
     def software_catalog(q: str = Query("", max_length=200), source: str | None = SOURCE, host: str | None = Query(None, max_length=128),
-                         sort: CatalogSort = "name", direction: Direction = "asc",
+                         package_type: PackageType | None = _TYPE, sort: CatalogSort = "name", direction: Direction = "asc",
                          page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200),
                          seen: Inventory = Depends(access.inventory)) -> dict:
         """출처와 이름으로 묶은 소프트웨어 목록."""
-        total, sources, rows = seen.repo.software_catalog(q.strip(), source=source, host=host, sort=sort, direction=direction,
-                                                     offset=(page - 1) * page_size, limit=page_size)
-        return {"items": rows, "total": total, "sources": sources, "page": page, "page_size": page_size}
+        total, rows = seen.repo.software_catalog(q.strip(), source=source, host=host, package_type=package_type, sort=sort,
+                                                 direction=direction, offset=(page - 1) * page_size, limit=page_size)
+        return {"items": rows, "total": total, "page": page, "page_size": page_size}
 
     @router.get("/software-versions", response_model=list[VersionItem])
     def software_versions(name: str = Query(min_length=1, max_length=512), source: str | None = SOURCE,
-                          host: str | None = Query(None, max_length=128), seen: Inventory = Depends(access.inventory)) -> list[dict]:
-        return seen.repo.software_versions(name, source=source, host=host)
+                          host: str | None = Query(None, max_length=128), package_type: PackageType | None = _TYPE,
+                          seen: Inventory = Depends(access.inventory)) -> list[dict]:
+        return seen.repo.software_versions(name, source=source, host=host, package_type=package_type)
 
-    @router.get("/software-installations", response_model=InstallationPage)
+    @router.get("/software-installations", response_model=InstallationPage, response_model_exclude_unset=True)
     def software_installations(name: str = Query(min_length=1, max_length=512), version: str = Query(max_length=256),
-                               source: str | None = SOURCE, host: str | None = Query(None, max_length=128), q: str = Query("", max_length=200),
+                               source: str | None = SOURCE, host: str | None = Query(None, max_length=128),
+                               package_type: PackageType | None = _TYPE, q: str = Query("", max_length=200),
                                sort: InstallationSort = "hostname", direction: Direction = "asc",
                                page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200),
                                seen: Inventory = Depends(access.inventory)) -> dict:
@@ -100,7 +114,7 @@ def build_router(access: Access) -> APIRouter:
                        "secondary_owner": (asset.get("secondary_owner") or "").lower()}
                       for host_id, asset in book.linked_assets()]
         total, host_count, rows = seen.repo.software_installations(
-            name, version, source=source, host=host, q=term, sort=sort, direction=direction,
+            name, version, source=source, host=host, package_type=package_type, q=term, sort=sort, direction=direction,
             offset=(page - 1) * page_size, limit=page_size, linked_assets=linked)
         annotate_hosts(seen.assets, rows, book)
         return {"items": rows, "total": total, "host_count": host_count, "page": page, "page_size": page_size}

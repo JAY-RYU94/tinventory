@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from itertools import batched
 from typing import Any
 
-from sqlalchemy import ColumnElement, Connection, Select, String, cast, func, insert, select
+from sqlalchemy import ColumnElement, Connection, Select, String, case, cast, func, insert, select
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.audit import AuditRepository
@@ -22,7 +22,7 @@ _NAMES: dict[str, tuple[ColumnElement[str], ColumnElement[str]]] = {
     "token": (S.access_tokens.c.id, S.access_tokens.c.name),
     "host": (S.hosts.c.host_id, S.hosts.c.hostname),
     "asset": (cast(S.assets.c.id, String), S.assets.c.asset_no),
-    "software_request": (cast(_PRODUCT.id, String), _PRODUCT.name + " " + _PRODUCT.version),
+    "software_request": (cast(_PRODUCT.id, String), _PRODUCT.name + case((_PRODUCT.version != "", " " + _PRODUCT.version), else_="")),
     "software_request_batch": (cast(_BATCH.id, String), select(S.hosts.c.hostname).where(S.hosts.c.host_id == _BATCH.host_id).scalar_subquery()),
 }
 

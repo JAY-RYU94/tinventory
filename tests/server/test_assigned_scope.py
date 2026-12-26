@@ -70,6 +70,7 @@ URLS = {
     "/v1/software-requests/{request_id}": [f"/v1/software-requests/{number}" for number in (1, 2)],
     "/v1/software-request-batches": ["/v1/software-request-batches", *(f"/v1/software-request-batches?host={host}" for host in BOTH)],
     "/v1/software-request-batches/{batch_id}": [f"/v1/software-request-batches/{number}" for number in (1, 2)],
+    "/v1/software-request-batches/installations": ["/v1/software-request-batches/installations"],
     "/v1/software-approvals/unapproved": [f"/v1/software-approvals/unapproved{query}" for query in ("", "?q=Corp", "?sort=hosts&direction=desc", "?format=csv",
                                                                                                     *(f"?host={host}" for host in BOTH))],
     "/v1/software-approvals/unapproved/hosts": [f"/v1/software-approvals/unapproved/hosts{query}" for query in ("", "?name=CorpDesk", "?name=nodejs", "?format=csv",

@@ -34,6 +34,7 @@ ASSIGNED = {
     ("GET", "/v1/software-request-batches"), ("GET", "/v1/software-request-batches/{batch_id}"),
     ("POST", "/v1/software-requests"), ("POST", "/v1/software-requests/{request_id}/actions"),
     ("POST", "/v1/software-request-batches"), ("POST", "/v1/software-request-batches/{batch_id}/actions"),
+    ("GET", "/v1/software-request-batches/installations"), ("POST", "/v1/software-request-batches/bulk"),
 }
 # 승인 업무는 담당자와 관리자만 쓴다(조회 역할은 403).
 APPROVAL = {r for r in ASSIGNED if "software-request" in r[1]}
@@ -53,6 +54,7 @@ ADMIN = {
     ("PUT", "/v1/network/ip-ranges"), ("PUT", "/v1/k8s/clusters/{cluster_id}/name"), ("POST", "/v1/assets"), ("POST", "/v1/assets/import"),
     ("PUT", "/v1/assets/{asset_id}"), ("DELETE", "/v1/assets/{asset_id}"), ("POST", "/v1/reports"), ("DELETE", "/v1/reports/{report_id}"),
     ("POST", "/v1/software-preapprovals"), ("DELETE", "/v1/software-preapprovals/{rule_id}"), ("PUT", "/v1/software-products/classification"),
+    ("PUT", "/v1/software-products/version-policy"),
     ("GET", "/v1/software-request-scopes/{user_id}"), ("PUT", "/v1/software-request-scopes/{user_id}"),
     ("GET", "/v1/software-request-scopes/{user_id}/history"), ("POST", "/v1/vulnerabilities/sync"), ("PUT", "/v1/vulnerabilities/matches"),
     ("POST", "/v1/vulnerabilities/matches/revert"),

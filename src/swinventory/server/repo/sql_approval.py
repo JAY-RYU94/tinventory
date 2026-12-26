@@ -4,23 +4,24 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true,
                         update)
 
 from swinventory.server.impact import IMPACTS
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.approval import (OPEN_STATUSES, ApprovalTarget, PreapprovalSort, ProductSort,
+from swinventory.server.repo.approval import (OPEN_STATUSES, REQUESTABLE_CATEGORIES, ApprovalTarget, NewBatch, PreapprovalSort, ProductSort,
                                               SoftwareApprovalRepository)
 from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.software import Direction
-from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, VERSION_KEY, SqlRows, approved, approved_until,
+from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, SqlRows, approved, approved_until,
                                                          centrally_allowed, effective_category, matches, reported_category, request_no,
                                                          shown_requests, unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_impact import Impacts, batch_impact
-from swinventory.server.repo.sql_query import escape_like, table_of
+from swinventory.server.repo.sql_query import escape_like, one_of, table_of
+from swinventory.server.repo.sql_version_policy import apply_version_policies, set_version_policy, version_policy
 
 HOST_DELETED = "대상 서버가 삭제되었습니다."
 SERVER_ACTOR = "서버"  # 사람이 아니라 서버가 바꾼 이력의 행위자 이름
@@ -55,13 +56,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def list_software_preapprovals(self, q: str, *, sort: PreapprovalSort, direction: Direction,
                                    offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         rules = S.software_preapprovals
-        stmt = select(rules.c.id, rules.c.name, rules.c.source, rules.c.arch, rules.c.version,
+        # 버전마다 등록하던 때의 규칙이 여럿이어도 제품 하나로 보인다. 해제도 함께 한다.
+        latest = select(func.max(rules.c.id)).where(rules.c.revoked_at.is_(None)).group_by(*(rules.c[key] for key in PRODUCT_KEY))
+        stmt = select(rules.c.id, rules.c.name, rules.c.source, rules.c.arch,
             rules.c.registered_at, S.users.c.username.label("registered_by_name")).select_from(
-                rules.join(S.users, rules.c.registered_by == S.users.c.id)).where(rules.c.revoked_at.is_(None))
+                rules.join(S.users, rules.c.registered_by == S.users.c.id)).where(rules.c.id.in_(latest))
         if q:
             pattern = f"%{escape_like(q)}%"
-            stmt = stmt.where(or_(*(col.ilike(pattern, escape="\\") for col in
-                (rules.c.name, rules.c.source, rules.c.arch, rules.c.version))))
+            stmt = stmt.where(or_(*(col.ilike(pattern, escape="\\") for col in (rules.c.name, rules.c.source, rules.c.arch))))
         name = func.lower(rules.c.name)
         key = {"name": name, "source": rules.c.source, "arch": rules.c.arch, "registered_by": func.lower(S.users.c.username),
                "registered_at": rules.c.registered_at}[sort]
@@ -72,17 +74,20 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
 
     def register_software_preapproval(self, item: dict[str, str], actor_id: str, at: str) -> int:
         with self.transaction(), self._conn(write=True) as c:
-            result = c.execute(insert(S.software_preapprovals).values(**item, registered_by=actor_id, registered_at=at))
+            if c.scalar(select(centrally_allowed(item))):
+                raise ConflictError("software already preapproved")
+            result = c.execute(insert(S.software_preapprovals).values(**item, version="", registered_by=actor_id, registered_at=at))
             return int(result.inserted_primary_key[0])
 
     def revoke_software_preapproval(self, rule_id: int, actor_id: str, at: str) -> dict[str, Any] | None:
         rules = S.software_preapprovals
         with self.transaction(), self._conn(write=True) as c:
-            if c.execute(update(rules).where(rules.c.id == rule_id, rules.c.revoked_at.is_(None)).values(
-                    revoked_by=actor_id, revoked_at=at)).rowcount != 1:
+            product = c.execute(select(*(rules.c[key] for key in PRODUCT_KEY)).where(
+                rules.c.id == rule_id, rules.c.revoked_at.is_(None))).mappings().first()
+            if product is None:
                 return None
-            return dict(c.execute(select(rules.c.source, rules.c.name, rules.c.arch, rules.c.version)
-                                  .where(rules.c.id == rule_id)).mappings().one())
+            c.execute(update(rules).where(matches(rules, product), rules.c.revoked_at.is_(None)).values(revoked_by=actor_id, revoked_at=at))
+            return dict(product)
 
     def list_software_products(self, q: str, category: str | None, *, sort: ProductSort, direction: Direction,
                                offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
@@ -97,7 +102,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         stmt = select(r.c.source, r.c.name, r.c.arch, r.c.package_type, cat.label("category"),
                       func.coalesce(m.c.product_name, "").label("product_name"), func.coalesce(m.c.publisher, "").label("publisher"),
                       func.coalesce(m.c.evidence, evidence).label("classification_evidence"),
-                      m.c.updated_by, m.c.updated_at, m.c.revision, r.c.installs.label("install_count")).select_from(with_classification(r))
+                      m.c.updated_by, m.c.updated_at, m.c.revision, r.c.installs.label("install_count"),
+                      centrally_allowed(r.c).label("centrally_allowed")).select_from(with_classification(r))
         if category:
             stmt = stmt.where(cat == category)
         shown = func.lower(func.coalesce(func.nullif(m.c.product_name, ""), r.c.name))
@@ -115,7 +121,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             .select_from(listed.join(p, matches(p, listed.c, _REPORTED_KEY))).where(self._seen(p.c.host_id)).group_by(*kind))} if rows else {}
         for row in rows:
             row["host_count"], row["version_count"] = counted[tuple(row[key] for key in _REPORTED_KEY)]
-        return rows
+            row["centrally_allowed"] = bool(row["centrally_allowed"])
+        return apply_version_policies(c, rows)
 
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
                               include_request_state: bool = False) -> list[dict[str, Any]]:
@@ -138,7 +145,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             values.extend([request.c.request_status, request.c.request_id, request.c.batch_id])
         stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id, self._seen(p.c.host_id))
         with self._snapshot() as conn:
-            rows = [dict(row) for row in conn.execute(stmt).mappings()]
+            rows = apply_version_policies(conn, map(dict, conn.execute(stmt).mappings()))
             impacts = Impacts(conn).installed_on(host_id, rows)
         for row, impact in zip(rows, impacts):
             row.update(impact_status=impact.status, impact_cve_count=impact.cve_count, unassessed_reason=impact.unassessed)
@@ -220,34 +227,73 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             return [{**dict(row), "old_host_ids": json.loads(row["old_host_ids"]),
                      "new_host_ids": json.loads(row["new_host_ids"])} for row in rows]
 
-    def lock_host(self, host_id: str) -> None:
+    def lock_hosts(self, host_ids: Collection[str]) -> None:
         with self._conn(write=True) as c:
-            self._lock_hosts(c, [host_id])
+            self._lock_hosts(c, host_ids)
 
-    def has_open_software_request(self, item: Mapping[str, Any], host_id: str, requester_id: str) -> bool:
+    def open_software_requests(self, host_ids: Collection[str], requester_id: str) -> set[tuple[str, str, str, str]]:
         requests, targets = S.software_requests, S.software_request_hosts
         with self._conn() as c:
-            return c.execute(select(requests.c.id).select_from(requests.join(targets, targets.c.request_id == requests.c.id)).where(
-                targets.c.host_id == host_id, requests.c.requester_id == requester_id, matches(requests, item),
-                requests.c.status.in_(OPEN_STATUSES)).limit(1)).first() is not None
+            return {tuple(row) for row in c.execute(
+                select(targets.c.host_id, *(requests.c[key] for key in PRODUCT_KEY)).join_from(requests, targets, targets.c.request_id == requests.c.id)
+                .where(one_of(targets.c.host_id, host_ids), requests.c.requester_id == requester_id, requests.c.status.in_(OPEN_STATUSES)))}
 
-    def create_software_request_batch(self, host_id: str, products: Sequence[Mapping[str, str]], purpose: str,
-                                      requester_id: str, at: str) -> int:
+    def create_software_request_batches(self, batches: Sequence[NewBatch], requester_id: str, at: str) -> list[int]:
         requests, classification = S.software_requests, S.software_classifications
         with self.transaction(), self._conn(write=True) as c:
-            batch_id = int(c.execute(insert(S.software_request_batches).values(
-                requester_id=requester_id, host_id=host_id, purpose=purpose, created_at=at)).inserted_primary_key[0])
-            for order, product in enumerate(products):
-                known = c.scalar(select(classification.c.product_name).where(matches(classification, product, PRODUCT_KEY)))
-                request_id = int(c.execute(insert(requests).values(
-                    **product, requester_id=requester_id, product_name=known or product["name"], purpose=purpose,
-                    status="submitted", revision=1, created_at=at, updated_at=at)).inserted_primary_key[0])
-                c.execute(insert(S.software_request_hosts).values(request_id=request_id, host_id=host_id))
-                c.execute(insert(S.software_request_batch_items).values(batch_id=batch_id, request_id=request_id, item_order=order))
-                c.execute(insert(S.software_request_events).values(request_id=request_id, actor_id=requester_id, action="submit",
-                    from_status=None, to_status="submitted", reason="",
-                    detail=json.dumps({"host_ids": [host_id], "batch_id": batch_id}, sort_keys=True), revision=1, occurred_at=at))
-            return batch_id
+            def add(table, rows) -> list[int]:
+                """번호를 준 순서대로 돌려준다. 여러 행을 한 문장으로 넣는다."""
+                return list(c.scalars(insert(table).returning(table.c.id, sort_by_parameter_order=True), rows))
+
+            batch_ids = add(S.software_request_batches, [dict(requester_id=requester_id, host_id=batch.host_id, purpose=batch.purpose,
+                                                              created_at=at) for batch in batches])
+            wanted = table_of(c, "wanted", dict.fromkeys(PRODUCT_KEY, String),
+                              {tuple(product[key] for key in PRODUCT_KEY) for batch in batches for product in batch.products})
+            known = {tuple(row[:-1]): row[-1] for row in c.execute(
+                select(*(wanted.c[key] for key in PRODUCT_KEY), classification.c.product_name)
+                .join_from(wanted, classification, matches(classification, wanted.c)))}
+            chosen = [(batch, batch_id, order, product) for batch, batch_id in zip(batches, batch_ids) for order, product in enumerate(batch.products)]
+            request_ids = add(requests, [dict(
+                **product, requester_id=requester_id, product_name=known.get(tuple(product[key] for key in PRODUCT_KEY)) or product["name"],
+                purpose=batch.purpose, status="submitted", decision_reason="", revision=1, created_at=at, updated_at=at) for batch, _, _, product in chosen])
+            c.execute(insert(S.software_request_hosts), [dict(request_id=request_id, host_id=batch.host_id)
+                                                         for request_id, (batch, *_) in zip(request_ids, chosen)])
+            c.execute(insert(S.software_request_batch_items), [dict(batch_id=batch_id, request_id=request_id, item_order=order)
+                                                               for request_id, (_, batch_id, order, _) in zip(request_ids, chosen)])
+            c.execute(insert(S.software_request_events), [dict(
+                request_id=request_id, actor_id=requester_id, action="submit", from_status=None, to_status="submitted", reason="",
+                detail=json.dumps({"host_ids": [batch.host_id], "batch_id": batch_id}, sort_keys=True), revision=1, occurred_at=at)
+                for request_id, (batch, batch_id, _, _) in zip(request_ids, chosen)])
+            return batch_ids
+
+    def software_request_installations(self, at: str, requester_id: str) -> list[dict[str, Any]]:
+        p, h, request, target = S.installed_packages, S.hosts, S.software_requests, S.software_request_hosts
+        known, category = S.software_classifications.c, effective_category(p)
+        allowed = centrally_allowed(p.c)
+        pending = exists(select(request.c.id).join_from(request, target, target.c.request_id == request.c.id).where(
+            target.c.host_id == p.c.host_id, matches(request, p.c), request.c.requester_id == requester_id, request.c.status.in_(OPEN_STATUSES)))
+        stmt = (select(p.c.host_id, h.c.hostname, p.c.source, p.c.name, p.c.arch, p.c.version, category.label("category"),
+                       func.coalesce(known.product_name, "").label("product_name"), allowed.label("centrally_allowed"),
+                       case((or_(allowed, approved(p.c, at)), "active"), (category == "business_app", "not_active"),
+                            else_="classification_required").label("approval_status"),
+                       approved_until(p.c, at).label("approval_until"), pending.label("has_pending"))
+                .select_from(with_classification(p).join(h, h.c.host_id == p.c.host_id))
+                .where(self._seen(p.c.host_id), category.in_(REQUESTABLE_CATEGORIES)))
+        with self._snapshot() as c:
+            rows = [dict(row) for row in c.execute(stmt).mappings()]
+            apply_version_policies(c, rows)
+        rows.sort(key=lambda row: (row["name"].casefold(), row["source"], row["arch"], row["hostname"].casefold(), row["host_id"], row["version"]))
+        return rows
+
+    def software_version_policy(self, product: Mapping[str, str]) -> dict[str, Any] | None:
+        with self._conn() as c:
+            return version_policy(c, product)
+
+    def set_software_version_policy(self, product: Mapping[str, str], minimum_versions: Sequence[str], blocked_versions: Sequence[str],
+                                    actor_id: str, at: str, expected_revision: int | None) -> dict[str, Any]:
+        with self.transaction(), self._conn(write=True) as c:
+            return set_version_policy(c, product, {"minimum_versions": list(minimum_versions), "blocked_versions": list(blocked_versions)},
+                                      actor_id, at, expected_revision)
 
     def list_software_request_batches(self, *, requester_id: str | None, scope: str,
                                       status: str | None, host_id: str | None,
@@ -400,14 +446,15 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             if len(memberships) != len(actions):
                 raise ValueError("묶음에 포함된 요청 항목만 처리할 수 있습니다.")
             by_id = {row["request_id"]: row for row in memberships}
+            granted = [approval for action in actions for approval in action["approvals"]]
             for action in actions:
                 current = by_id[action["request_id"]]
                 if current["revision"] != action["expected_revision"]:
                     raise ConflictError("software request batch revision changed")
                 for approval in action["approvals"]:
-                    if approval["host_id"] != batch or any(approval[key] != current[key] for key in VERSION_KEY):
+                    if approval["host_id"] != batch or any(approval[key] != current[key] for key in PRODUCT_KEY):
                         raise ConflictError("batch approval scope changed")
-                    self._check_approval(c, approval, at)
+            self._check_approvals(c, granted, at)
             for action in actions:
                 rid, expected = action["request_id"], action["expected_revision"]
                 current = by_id[rid]
@@ -526,11 +573,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         data["approvals"] = [dict(a) for a in approvals]
         return data
 
-    def renewal_request(self, approval: Mapping[str, Any]) -> int | None:
+    def other_approvals(self, approval: Mapping[str, Any], at: str) -> list[int]:
         a = S.software_approvals
+        others = select(a.c.request_id).where(a.c.host_id == approval["host_id"], matches(a, approval), unexpired(at),
+                                              a.c.request_id != approval["request_id"]).order_by(a.c.request_id)
+        if approval["valid_from"] > at:  # 시작하기 전의 갱신이다. 지금 쓰는 승인은 남긴다
+            others = others.where(a.c.valid_from >= approval["valid_from"])
         with self._conn() as c:
-            return c.scalar(select(a.c.request_id).where(a.c.host_id == approval["host_id"], matches(a, approval), a.c.state == "active",
-                                                         a.c.valid_from == approval["valid_until"]))
+            return list(c.scalars(others))
 
     def host_has_requests(self, host_id: str) -> bool:
         linked = (S.software_request_host_scopes, S.software_request_hosts, S.software_approvals)
@@ -552,29 +602,44 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                     to_status="withdrawn", reason=HOST_DELETED, detail=json.dumps({"host_ids": [host_id]}),
                     revision=row["revision"] + 1, occurred_at=at))
 
-    def approval_target(self, item: Mapping[str, Any], host_id: str, at: str) -> ApprovalTarget:
-        with self._conn() as connection:
-            return self._approval_target(connection, item, host_id, at)
+    def approval_targets(self, products: Sequence[Mapping[str, Any]], at: str) -> list[ApprovalTarget]:
+        with self._snapshot() as connection:
+            return self._approval_targets(connection, products, at)
 
     @staticmethod
-    def _approval_target(connection: Connection, item: Mapping[str, Any], host_id: str, at: str,
-                         *, lock: bool = False) -> ApprovalTarget:
-        classifications, packages, approvals = S.software_classifications, S.installed_packages, S.software_approvals
+    def _approval_targets(connection: Connection, products: Sequence[Mapping[str, Any]], at: str, *, lock: bool = False) -> list[ApprovalTarget]:
+        """lock 이면 판단의 근거로 읽은 분류·설치·승인 행을 트랜잭션이 끝날 때까지 잠근다."""
+        if not products:
+            return []
+        host_key = ("host_id", *PRODUCT_KEY)
+        keys = [tuple(product[key] for key in host_key) for product in products]
 
-        def found(statement):  # 외부 조인에는 FOR UPDATE 를 걸 수 없어 표마다 따로 읽는다
-            return connection.scalars(statement.with_for_update() if lock else statement).all()
+        def found(table: Any, columns: Sequence[Any], key: Sequence[str], *conditions: Any) -> list[tuple]:
+            wanted = table_of(connection, "wanted", dict.fromkeys(key, String), sorted({values[-len(key):] for values in keys}))
+            statement = select(*(table.c[name] for name in key), *columns).join_from(table, wanted, matches(table, wanted.c, key)).where(*conditions)
+            return connection.execute(statement.with_for_update(of=table) if lock else statement).all()
 
-        classified = found(select(classifications.c.category).where(matches(classifications, item, PRODUCT_KEY)))
-        reported = found(select(packages.c.package_type).where(packages.c.host_id == host_id, matches(packages, item)))
-        ends = found(select(approvals.c.valid_until).where(approvals.c.host_id == host_id, matches(approvals, item), unexpired(at)))
-        return ApprovalTarget(category=next(iter(classified), None) or reported_category(next(iter(reported), None)),
-                              installed=bool(reported), centrally_allowed=bool(connection.scalar(select(centrally_allowed(item)))),
-                              approved_until=max(ends, default=None))
+        classifications, packages, rules, approvals = (S.software_classifications, S.installed_packages, S.software_preapprovals,
+                                                       S.software_approvals)
+        classified = {tuple(row[:-1]): row[-1] for row in found(classifications, [classifications.c.category], PRODUCT_KEY)}
+        allowed = {tuple(row) for row in found(rules, [], PRODUCT_KEY, rules.c.revoked_at.is_(None))}
+        installed: dict[tuple, list[tuple[str, str]]] = defaultdict(list)
+        for *key, version, package_type in found(packages, [packages.c.version, packages.c.package_type], host_key):
+            installed[tuple(key)].append((version, package_type))
+        ends: dict[tuple, list[str | None]] = defaultdict(list)
+        for *key, until in found(approvals, [approvals.c.valid_until], host_key, unexpired(at)):
+            ends[tuple(key)].append(until)
+        return [ApprovalTarget(
+            category=classified.get(key[1:]) or reported_category(kind for _, kind in installed[key]),
+            versions=tuple(sorted(version for version, _ in installed[key])), centrally_allowed=key[1:] in allowed,
+            approved=bool(ends[key]), approved_until=None if None in ends[key] else max(ends[key], default=None)) for key in keys]
 
-    def _check_approval(self, connection: Connection, approval: Mapping[str, Any], at: str) -> None:
+    def _check_approvals(self, connection: Connection, approvals: Sequence[Mapping[str, Any]], at: str) -> None:
         """승인을 결정한 뒤 저장하기 전에 분류·설치·지금 승인이 바뀌지 않았는지 행을 잠그고 다시 본다."""
-        target = self._approval_target(connection, approval, approval["host_id"], at, lock=True)
-        if target.category != "business_app" or not target.installed:
-            raise ConflictError("exact installed business application changed")
-        if approval["valid_from"] != (target.approved_until or at):
-            raise ConflictError("exact software approval already exists")
+        if len({tuple(approval[key] for key in ("host_id", *PRODUCT_KEY)) for approval in approvals}) != len(approvals):
+            raise ConflictError("software approval already exists")
+        for approval, target in zip(approvals, self._approval_targets(connection, approvals, at, lock=True)):
+            if target.category != "business_app" or not target.installed:
+                raise ConflictError("installed business application changed")
+            if target.approved and target.approved_until is None or approval["valid_from"] != (target.approved_until or at):
+                raise ConflictError("software approval already exists")

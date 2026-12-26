@@ -129,16 +129,22 @@ def test_the_verdict_opens_the_vulnerabilities_behind_it(site, make_page, who):
     assert "&product_arch=&" in page.url                                        # 아키텍처가 없는 제품이라고 적어야 같은 이름의 다른 것이 섞이지 않는다
 
 
-def test_a_requester_is_not_led_to_screens_that_do_not_open(site, make_page):
+def test_the_assigned_follow_a_software_to_their_own_hosts(site, make_page):
+    """담당자에게는 소프트웨어 목록이 없지만, 맡은 서버의 소프트웨어가 어느 버전으로 어디에 있는지는 열어 볼 수 있다."""
     page = make_page(site.kim)
+
+    def follow_openssl():
+        page.locator("#host-software").get_by_role("link", name="openssl", exact=True).first.click()
+        settle(page)
+        expect(page.locator("#app h1")).to_contain_text("openssl")
+        expect(page.locator("#app .error")).to_have_count(0)
+
     open_route(page, site.base, "#/hosts/mixed?section=software")
-    expect(row(page, "openssl")).to_have_count(1)
-    assert page.locator('#app a[href^="#/software"]').count() == 0
+    follow_openssl()
     page.route("**/software-summary", lambda route: route.fulfill(status=503, json={"detail": "잠시 뒤 다시 시도하세요."}))
     open_route(page, site.base, "#/hosts/mixed?section=software&again=1")      # 요약을 읽지 못하면 기본 목록이 나온다
     expect(page.get_by_role("alert")).to_contain_text("잠시 뒤 다시 시도하세요.")
-    expect(page.locator("#host-software")).to_contain_text("openssl")
-    assert page.locator('#app a[href^="#/software"]').count() == 0
+    follow_openssl()
 
 
 def test_a_host_with_more_than_a_thousand_packages_has_readable_counts(site, make_page, route):

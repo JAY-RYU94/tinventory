@@ -1,16 +1,17 @@
 import { ActionFormDialog, EditorDialog, FormField } from "./form-controls";
 import { hostOptions } from "./host-groups";
-import { PRODUCT_CATEGORIES, productLabel } from "./labels";
+import { number, PRODUCT_CATEGORIES, productLabel } from "./labels";
 import { Lazy } from "./lazy";
 import { timeEl } from "./time";
 import { SortableGrid } from "./ui-table";
 
 const preapprovalFields = [
   ["name", "패키지명", 512, "예: corp-tool"], ["source", "출처", 64, "예: dpkg"],
-  ["arch", "아키텍처", 32, "미기록이면 비워 두세요"], ["version", "버전", 256, "예: 1.2.3"],
+  ["arch", "아키텍처", 32, "미기록이면 비워 두세요"],
 ];
 
-export function PreapprovalDialog({ item, opener, onClose, submit, reread }) {
+// lockProduct 는 목록에서 고른 제품이라 고치지 못하게 한다. 그 행에는 host_count 가 있어야 한다.
+export function PreapprovalDialog({ item, lockProduct, opener, onClose, submit, reread }) {
   return <ActionFormDialog title="중앙 사전 허용 등록" opener={opener} onClose={onClose} reread={reread} label="사전 허용 등록"
     submit={(data) => {
       const rule = Object.fromEntries([...data].map(([key, value]) => [key, value.trim()]));
@@ -18,9 +19,11 @@ export function PreapprovalDialog({ item, opener, onClose, submit, reread }) {
       if (blank.length) throw new Error(`빈칸만 적은 칸이 있습니다: ${blank.join(", ")}`);
       return submit(rule);
     }}>
-    <p className="full">네 값이 모두 일치하는 설치 항목을 모든 호스트에서 허용합니다. 이후 수집되는 호스트에도 적용됩니다.</p>
+    {lockProduct && <strong className="full">{item.product_name || item.name} · 현재 설치된 호스트 {number(item.host_count)}대</strong>}
+    <p className="full">패키지명·출처·아키텍처가 같은 제품의 모든 버전을 모든 호스트에서 허용합니다. 버전 정책과 CVE 영향은 별도로 표시됩니다.</p>
     {preapprovalFields.map(([key, label, max, placeholder]) => <FormField key={key} label={label}>
-      <input type="text" name={key} required={key !== "arch"} maxLength={max} defaultValue={item[key] || ""} placeholder={placeholder} />
+      <input type="text" name={key} readOnly={lockProduct} required={!lockProduct && key !== "arch"} maxLength={max}
+        defaultValue={item[key] || ""} placeholder={lockProduct ? "미기록" : placeholder} />
     </FormField>)}
   </ActionFormDialog>;
 }
@@ -68,12 +71,12 @@ export function HostRequestChoices({ product, load, opener, onClose }) {
   return <EditorDialog title="호스트별 사용 승인 요청" className="host-request-chooser-dialog" opener={opener} onClose={onClose}>
     {(close) => <div className="host-request-chooser">
       <Lazy what="설치된 호스트를" load={load}>{(hosts) => {
-        if (!hosts.length) return <p>버전이 확인된 설치가 없어 신청할 수 없습니다. 승인은 버전마다 합니다.</p>;
+        if (!hosts.length) return <p>요청 범위에 이 제품이 설치된 호스트가 없습니다. 관리자가 호스트 범위를 지정했는지 확인하세요.</p>;
         const names = new Map(hostOptions(hosts)); // 이름이 같은 호스트에는 ID 가 붙는다
         return <>
-          <p>{product.product_name || product.name}의 승인 요청은 호스트 한 대씩 제출합니다. 대상 호스트에서 설치 버전을 선택하세요.</p>
-          <ul>{hosts.map(({ host_id, asset_no, href, versions }) => <li key={host_id}>
-            <a href={href}>{names.get(host_id)}</a><span className="muted"> · {asset_no || "자산 미등록"} · 설치 버전 {versions}</span>
+          <p>{product.product_name || product.name}을 사용할 호스트를 선택하세요. 한 번 승인하면 같은 제품의 모든 버전에 적용됩니다.</p>
+          <ul className="host-request-choice-list">{hosts.map(({ host_id, asset_no, href, versions }) => <li key={host_id} className="host-request-choice">
+            <a className="host-request-choice-link" href={href}>{names.get(host_id)}</a><span className="muted"> · {asset_no || "자산 미등록"} · 설치 버전 {versions}</span>
           </li>)}</ul>
         </>;
       }}</Lazy>

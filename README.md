@@ -33,9 +33,9 @@ make demo        # http://127.0.0.1:8000, 다른 포트는 make demo DEMO_PORT=8
 
 `make demo`는 실행할 때마다 새 임시 DB에 가상 호스트 30대와 승인 테스트 계정을 만들고, 이번 실행에서만 쓸 비밀번호와 조회 토큰을 터미널에 보여 줍니다. 끝내면 DB도 지워집니다.
 
-1. `demo-request`로 로그인하고 **SW 사용 승인 → 호스트에서 신청**에서 `design-ws-01.demo`를 선택합니다. **DBeaver Community**와 **draw.io Desktop**을 묶거나 따로 신청할 수 있습니다.
-2. `demo-policy`로 로그인하고 **검토 대기**에서 시드에 들어 있는 **Notepad++** 요청(`SWB-000001`)이나 방금 접수한 요청을 열어 배정하고 승인합니다.
-3. **업무용 앱 → 중앙 허용 목록**에서 **7-Zip**을 확인합니다. 같은 버전이 설치된 두 Windows 호스트에서 자동 허용됩니다.
+1. `demo-request`로 로그인하고 **SW 사용 신청 → 호스트에서 신청**에서 `design-ws-01.demo`를 선택합니다. **DBeaver Community**와 **draw.io Desktop**을 묶거나 따로 신청할 수 있습니다. **SW 목록에서 신청**을 누르면 여러 서버의 소프트웨어를 한 번에 신청합니다.
+2. `demo-policy`로 로그인하고 **SW 사용 승인 → 검토 대기**에서 시드에 들어 있는 **Notepad++** 요청(`SWB-000001`)이나 방금 접수한 요청을 열어 배정하고 승인합니다.
+3. **소프트웨어 → 중앙 허용 목록**에서 **7-Zip**을 확인합니다. 이 제품이 설치된 두 Windows 호스트에서 자동 허용됩니다.
 
 데이터만 만들려면 `python scripts/seed_demo.py --db sqlite:///approval-demo.db --approval-demo`로 빈 SQLite DB를 지정합니다.
 
@@ -239,7 +239,7 @@ Windows Server 2016·2019, 도메인에 가입한 서버, FIPS 정책을 켠 서
 | 컨테이너 | 쿠버네티스 클러스터, 쓰는 이미지, 컨테이너 |
 | 네트워크 | 서버마다의 IP·MAC, 열린 포트와 노출 범위, IP 충돌. 관리자는 IP 대역에 지역명을 붙일 수 있다 |
 | 업무용 앱 | 제품 분류, 승인 없이 쓰는 소프트웨어, 곧 끝나는 승인, 중앙 허용 목록 |
-| SW 사용 승인 | 서버마다 소프트웨어를 묶어 신청하고, 관리자가 검토·승인·반려한다. 관리자는 내 담당만 모아 볼 수 있다 |
+| SW 사용 승인 | 서버마다 또는 소프트웨어 목록에서 묶어 신청하고, 관리자가 검토·승인·반려한다. **내 검토**에는 본인에게 배정된 신청만 모인다 |
 | 취약점 | CVE 마다 영향받는 제품·버전·서버와 담당자, 판정의 근거 |
 | 변경 이력 | 설치·제거·버전·커널·IP·포트의 변경. 유형·서버·기간으로 찾는다 |
 | AI 리포트 | 조치할 일을 정리한 보고서와 그 근거로 쓴 수. 마크다운으로 저장하거나 인쇄한다 |
@@ -390,21 +390,40 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 **신청과 승인**
 
-1. 승인 요청 화면에서 **호스트에서 신청**을 누르고 호스트와 설치된 업무용 SW를 고른다. 요청 권한 계정은 관리자가 지정한 호스트에서만, 관리자는 모든 호스트에서 신청할 수 있다. 여러 SW를 한 신청서로 묶거나 SW별로 나눌 수 있고, 사유는 한 번만 적는다.
-2. 신청은 호스트 한 대·제품 버전 하나마다 따로 기록된다. 하나라도 신청할 수 없으면 모두 접수하지 않고 어느 것 때문인지 알려 준다.
-3. 관리자는 항목별로 또는 한꺼번에 담당 배정·보완 요청·승인·반려한다. 담당을 배정한 뒤에 승인할 수 있다. 한꺼번에 처리할 때 하나라도 안 되면 모두 취소된다. 승인은 개인 관리자 계정으로만 할 수 있다.
-4. 신청한 뒤 설치 버전이나 분류가 바뀌었으면 승인할 수 없다. 보완 요청을 받은 신청자는 내용을 고쳐 재제출한다.
+승인은 **서버 한 대의 제품**(같은 출처·이름·아키텍처)에 걸리고 그 제품의 모든 버전에 적용된다. 한 서버에 여러 버전이 있어도 한 번만 신청하고, 버전을 올려도 다시 신청하지 않는다. 신청에 적힌 버전은 신청할 때 무엇이 설치되어 있었는지 알려 주는 참고 값이다. 쓰면 안 되는 버전은 아래의 버전 정책으로 가려낸다.
 
-- **갱신**: 만료 30일 전부터 신청할 수 있다. 승인하면 지금 승인이 끝나는 시각에 이어서 시작하므로 비는 기간도 겹치는 기간도 없다. 지금 승인을 취소하면 이어질 갱신도 함께 취소된다.
+1. **SW 사용 승인**(담당자에게는 **SW 사용 신청**)에서 신청하는 방법은 둘이다. 담당자는 할당된 서버만, 관리자는 모든 서버를 신청할 수 있다.
+   - **호스트에서 신청**: 서버 하나를 고르고 설치된 업무용 SW를 고른다. 여러 SW를 한 신청서로 묶거나 SW별로 나눌 수 있다.
+   - **SW 목록에서 신청**: 소프트웨어마다 설치된 서버를 펼쳐 고르고 사유를 한 번만 적어 최대 5,000건을 함께 신청한다. **전체 추가**는 지금 검색에 걸린 것 가운데 승인된 것, 중앙에서 허용한 것, 본인이 신청해 진행 중인 것을 빼고 담는다. 신청서는 서버마다 나뉘고 한 신청서에는 100개까지 들어간다.
+2. 신청은 서버 한 대의 제품 하나마다 따로 기록된다. 하나라도 신청할 수 없으면 모두 접수하지 않고 어느 것 때문인지 알려 준다.
+3. 관리자는 항목별로 또는 한꺼번에 담당 배정·보완 요청·승인·반려한다. 담당을 배정한 뒤에 승인할 수 있다. 한꺼번에 처리할 때 하나라도 안 되면 모두 취소된다. 승인은 개인 관리자 계정으로만 할 수 있다. **내 검토** 탭에는 본인에게 배정된 신청만 모인다.
+4. 승인할 때 유효 기한을 정하거나 **무기한 승인**을 고른다. 무기한 승인도 취소할 수 있다. 처리 기한은 검토를 끝낼 날이고 승인의 만료일과 상관없다.
+5. 신청한 뒤 그 서버에서 제품이 없어졌거나 분류가 업무용 앱이 아니면 승인할 수 없다. 보완 요청을 받은 신청자는 내용을 고쳐 재제출한다.
+
+- **갱신**: 만료 30일 전부터 신청할 수 있다. 승인하면 지금 승인이 끝나는 시각에 이어서 시작하므로 비는 기간도 겹치는 기간도 없다. 승인을 취소하면 그 서버에서 같은 제품을 허용하는 다른 승인과 이어질 갱신도 함께 취소된다.
+- **중앙 허용**: 관리자가 **소프트웨어 → 업무용 앱**의 제품 행에서 **중앙 허용 등록**을 누르면 그 제품이 모든 서버에서 허용된다. 신청할 필요가 없고, **중앙 허용 목록**에서 해제한다.
+- **예전에 버전마다 받은 승인**: 만료일은 그대로이고 적용 범위만 제품 전체로 넓어진다. 여러 버전으로 등록한 중앙 허용도 한 줄로 보이고 해제할 때 함께 해제된다.
 - **본인 승인**: 기본은 허용이고 이력과 감사 기록에 "본인 승인"으로 남는다. `SWINV_ALLOW_SELF_APPROVAL=false` 로 두면 신청한 관리자는 스스로 승인할 수 없다. 이때는 관리자 개인 계정이 둘 이상 있어야 한다. 관리자는 계정을 더 만들 수 있고 중앙 사전 허용은 혼자 정할 수 있으므로 한 사람의 승인을 모두 막지는 못한다. 그런 일도 감사 기록에 남는다.
 - **빠진 것 찾기**: `GET /v1/software-approvals/unapproved` 는 승인도 사전 허용도 없이 설치된 업무용 앱과 분류하지 않은 제품을 모든 서버에서 모아 보여 주고, `GET /v1/software-approvals/expiring` 은 30일 안에 끝나는 승인을 보여 준다. 개요에도 개수가 나온다.
 - 이름이 같아도 수집 출처가 다르면 다른 소프트웨어다(예: OS 패키지 `redis` 와 npm 라이브러리 `redis`). 버전 비교도 한 출처 안에서만 한다.
 
-승인은 그 서버의 **정확한 버전**에만 붙는다. 버전을 올리면 다시 신청한다. 서버 상세의 소프트웨어 탭에 보이는 승인 상태는 다음과 같고, 신청의 진행 상태와는 따로 표시한다(보완 요청 중이어도 지금 승인은 그대로다).
+**버전 정책**
+
+관리자가 **소프트웨어 → 업무용 앱 → 버전 정책**에서 제품마다 계열별 최소 버전과 제한 버전을 쉼표나 줄바꿈으로 적는다. 두 칸을 모두 비우면 제한하지 않는다. 승인·CVE 판정과는 별개라, 승인해도 위반 표시는 남고 위반이어도 승인은 그대로다. 위반한 설치는 서버 상세의 **소프트웨어 → 버전 위반**에서 본다.
+
+| 최소 버전 | 제한 버전 | 맞는 버전 | 위반 |
+|---|---|---|---|
+| 3.13.14, 3.14.9 | 3.15.1 | 3.13.14, 3.14.10, 3.15.0 | 3.12.99, 3.13.13, 3.14.8, 3.15.1 |
+
+- 최소 버전은 주·부 버전이 같은 계열마다 하나씩 적는다. 적은 것 가운데 가장 높은 계열보다 높으면 맞는 버전이고, 적지 않은 그 아래 계열은 위반이다.
+- 제한 버전은 설치된 버전과 글자까지 같을 때 걸리고, 최소 버전보다 먼저 본다.
+- 숫자와 점으로 되어 있지 않은 버전(`1:8.9p1-3ubuntu0.10` 등)은 최소 버전과 견줄 수 없어 **버전 확인 필요**로 표시한다.
+
+서버 상세의 소프트웨어 탭에 보이는 승인 상태는 다음과 같고, 신청의 진행 상태와는 따로 표시한다(보완 요청 중이어도 지금 승인은 그대로다).
 
 | 승인 상태 | 뜻 |
 |---|---|
-| 승인됨 `active` | 지금 유효한 승인이 있거나 관리자가 사전에 허용한 버전이다 |
+| 승인됨 `active` | 지금 유효한 승인이 있거나 관리자가 중앙에서 허용한 제품이다 |
 | 미승인 `not_active` | 업무용 앱인데 유효한 승인이 없다(신청한 적 없음, 만료, 취소) |
 | 분류 확인 필요 `classification_required` | 업무용 앱인지 아직 정하지 않았다 |
 | 대상 제외 `not_required` | OS 패키지나 개발 의존성이다 |
@@ -643,24 +662,27 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/software-catalog?q=&source=&host=&sort=&direction=&page=` | 소프트웨어 목록과 서버·버전 수, 고를 수 있는 출처 |
-| GET | `/v1/software-versions?name=&source=&host=` , `/v1/software-installations?name=&version=&source=&host=&q=&sort=&direction=&page=` | 한 소프트웨어의 버전 / 설치한 서버 |
+| GET | `/v1/software-catalog?q=&source=&package_type=&host=&sort=&direction=&page=` | 소프트웨어 목록과 서버·버전 수. `package_type` 은 `application`·`os`·`library`. `source_count` 는 같은 이름이 있는 출처의 수 |
+| GET | `/v1/software-versions?name=&source=&package_type=&host=` , `/v1/software-installations?name=&version=&source=&package_type=&host=&q=&sort=&direction=&page=` | 한 소프트웨어의 버전 / 설치한 서버. 버전 정책이 있으면 `version_status` 를 함께 준다 |
 | GET | `/v1/software?q=&source=&host=&limit=` , `/v1/software/{name}?source=&host=&version=&below=&format=csv` | 이름별 집계 / 설치한 서버(`version` 은 정확히, `below` 는 그 버전 미만. 출처가 하나로 정해져야 한다) |
 | GET | `/v1/software-hosts?q=&source=&host=` | 서버별 설치 항목 수 |
-| GET | `/v1/hosts/{id}/software-summary` | 한 서버의 버전별 분류·승인·CVE 영향. 요청자 가능 |
+| GET | `/v1/hosts/{id}/software-summary` | 한 서버의 설치마다 분류·승인·버전 정책·CVE 영향. 요청자 가능 |
 
 ### 사용 승인
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/software-products?q=&category=&sort=&direction=&page=` | 제품과 분류의 목록 |
+| GET | `/v1/software-products?q=&category=&sort=&direction=&page=` | 제품과 분류의 목록. 중앙 허용 여부와 버전 정책을 함께 준다 |
 | GET, PUT | `/v1/software-products/classification?source=&name=&arch=` | 관리자가 저장한 분류(없으면 `null`) / 분류 저장(로그인한 관리자) |
 | GET | `/v1/software-classification-history?source=&name=&arch=` | 분류를 바꾼 이력 |
-| GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch,version}], purpose}` 로 신청. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
+| PUT | `/v1/software-products/version-policy` | 제품의 버전 정책. `{source, name, arch, minimum_versions, blocked_versions, expected_revision}`. 두 목록을 비우면 제한하지 않는다(로그인한 관리자) |
+| GET, POST | `/v1/software-request-batches?scope=&status=&host=&q=&security_impact=&assigned_to_me=&sort=&direction=&page=` | 서버별 신청 큐(`q` 는 `SW-` 번호도 찾는다) / `{host_id, items:[{source,name,arch}], purpose}` 로 신청. 승인은 제품의 모든 버전에 걸린다. `mode: "individual"` 이면 항목마다 신청서를 따로 만든다. 요청자·관리자 |
 | GET, POST | `/v1/software-request-batches/{id}` , `/v1/software-request-batches/{id}/actions` | 상세 / 고른 항목의 배정·보완·승인·반려·철회·승인 취소. 요청자·관리자, 승인 결정은 로그인한 관리자만 |
+| GET | `/v1/software-request-batches/installations` | 신청할 수 있는 모든 서버의 설치와 승인·버전 정책 상태. 요청자·관리자 |
+| POST | `/v1/software-request-batches/bulk` | 여러 서버의 설치를 한 번에 신청. `{items:[{host_id,source,name,arch}], purpose}`, 5,000건까지. 하나라도 받을 수 없으면 아무것도 접수하지 않는다. 요청자·관리자 |
 | GET, POST | `/v1/software-requests?status=&scope=&pending=&assigned_to_me=&overdue=&sort=&direction=&page=` | 항목별 신청 목록 / 여러 서버에 한 번에 신청(서버마다 하나씩 생긴다). 요청자·관리자 |
 | GET, POST | `/v1/software-requests/{id}` , `/v1/software-requests/{id}/actions` | 상세 / 처리. 요청자·관리자 |
-| GET, POST, DELETE | `/v1/software-preapprovals?q=&sort=&direction=&page=` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록(요청자 가능) / 정확한 버전 등록·해제(로그인한 관리자) |
+| GET, POST, DELETE | `/v1/software-preapprovals?q=&sort=&direction=&page=` , `/v1/software-preapprovals/{id}` | 중앙 사전 허용 목록 / 제품 등록·해제(로그인한 관리자). 등록한 제품은 모든 버전이 모든 서버에서 허용된다 |
 | GET | `/v1/software-approvals/unapproved?category=&source=&host=&q=&sort=&direction=&page=&format=csv` , `/v1/software-approvals/unapproved/hosts` | 승인 없이 쓰는 소프트웨어 / 그 서버 |
 | GET | `/v1/software-approvals/expiring?days=&host=&q=&sort=&direction=&page=&format=csv` | 곧 끝나는 승인. 요청자 가능 |
 | GET, PUT | `/v1/software-request-scopes/{user_id}` | 요청자에게 지정한 서버(관리자) / 바꾸기(로그인한 관리자) |
@@ -680,7 +702,7 @@ docker compose exec -T server python -m swinventory.server sync-feeds      # 하
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | GET | `/v1/network/ips?host=&q=&tag=&conflicts=&format=csv` , `/v1/network/ip-conflicts` | IP·MAC 목록(`internal` 은 서버 안에서만 쓰는 주소) / 서로 다른 서버가 쓰는 같은 IP |
-| GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수 / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
+| GET | `/v1/network/ports?host=&proto=&exposure=&tag=` , `/v1/network/port-hosts?host=&proto=&exposure=&notable=&tag=&q=` , `/v1/network/listening?host=&proto=&port=&exposure=&notable=&tag=&q=&format=csv` | 포트별 요약 / 서버마다 열린 포트의 수와 주의 포트의 이름(`notable_ports`) / 서버별 열린 포트. `exposure`: any·specific·loopback·exposed(루프백 제외) |
 | GET, PUT | `/v1/network/ip-ranges` | 지역별 IP 대역 / 전체 교체(관리자) |
 | GET | `/v1/containers?host=&cluster=&namespace=&image=&runtime=&state=&active=&q=&format=csv` , `/v1/container-hosts`(같은 조건) | 컨테이너 목록 / 서버마다의 컨테이너 수. `image` 는 이미지 하나(`저장소`, `저장소:태그`)를 정확히 고른다. 이름의 일부로 찾을 때는 `q` |
 | GET | `/v1/images?q=&active=` , `/v1/images/{repo}?cluster=&active=` | 이미지 목록 / 태그 분포와 쓰는 컨테이너 |

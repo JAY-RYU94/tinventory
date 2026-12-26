@@ -40,7 +40,7 @@ def fleet(shared_repo):
                  PackageRecord("pypi", "requests", "2.32", "", package_type="library"), sources=("dpkg", "pypi"))
     for name in ("CorpDraw", "CorpMail"):
         site.classify(name)
-    assert site.post("alice", "/v1/software-preapprovals", product("CorpDraw", "3.0")).status_code == 201
+    site.preapprove(product("CorpDraw"))
     site.install("win1", app("Slack", "4.0"), app("Zoom", "6.0"), sources=("registry",))
     site.install("win2", app("Slack", "4.0"), app("Zoom", "6.1"), sources=("registry",))
     site.allow_hosts("kim", "app1", "app2", "app3")
@@ -51,24 +51,22 @@ def fleet(shared_repo):
     return site
 
 
-def versions(page):
-    return [(row["name"], row["version"], row["category"], row["host_count"]) for row in page["items"]]
-
-
-def test_unapproved_software_is_listed_by_version_with_its_number_of_servers(fleet):
+def test_unapproved_software_is_listed_once_for_all_its_versions(fleet):
+    """승인은 제품에 걸린다. 버전마다 한 줄이면 한 번이면 될 신청을 여러 번 하라는 뜻이 된다."""
     page = fleet.get("read", UNAPPROVED)
-    assert versions(page) == [("CorpDesk", "1.0", "business_app", 1), ("CorpNotes", "2.0", "business_app", 2),
-                              ("Slack", "4.0", "needs_review", 2), ("Zoom", "6.0", "needs_review", 1), ("Zoom", "6.1", "needs_review", 1)]
-    assert page["total"] == 5
-    assert page["items"][0] == {**DESK, "category": "business_app", "product_name": "CorpDesk", "publisher": "Example", "host_count": 1}
+    assert [(row["name"], row["category"], row["version_count"], row["host_count"]) for row in page["items"]] == [
+        ("CorpDesk", "business_app", 1, 1), ("CorpNotes", "business_app", 1, 2), ("Slack", "needs_review", 1, 2), ("Zoom", "needs_review", 2, 2)]
+    assert page["total"] == 4
+    assert page["items"][0] == {"source": "dpkg", "name": "CorpDesk", "arch": "amd64", "category": "business_app", "product_name": "CorpDesk",
+                                "publisher": "Example", "version": "1.0", "version_count": 1, "host_count": 1}
 
 
 @pytest.mark.parametrize("params, names", [
-    ({"category": "business_app"}, ["CorpDesk", "CorpNotes"]), ({"category": "needs_review"}, ["Slack", "Zoom", "Zoom"]),
-    ({"source": "registry"}, ["Slack", "Zoom", "Zoom"]), ({"host": "app1"}, ["CorpNotes"]), ({"q": "corp"}, ["CorpDesk", "CorpNotes"]),
+    ({"category": "business_app"}, ["CorpDesk", "CorpNotes"]), ({"category": "needs_review"}, ["Slack", "Zoom"]),
+    ({"source": "registry"}, ["Slack", "Zoom"]), ({"host": "app1"}, ["CorpNotes"]), ({"q": "corp"}, ["CorpDesk", "CorpNotes"]),
     ({"q": "example"}, ["CorpDesk", "CorpNotes"]), ({"q": "100%"}, []),
-    ({"sort": "name", "direction": "desc"}, ["Zoom", "Zoom", "Slack", "CorpNotes", "CorpDesk"]),
-    ({"sort": "hosts", "direction": "desc"}, ["CorpNotes", "Slack", "CorpDesk", "Zoom", "Zoom"]),
+    ({"sort": "name", "direction": "desc"}, ["Zoom", "Slack", "CorpNotes", "CorpDesk"]),
+    ({"sort": "hosts", "direction": "desc"}, ["CorpNotes", "Slack", "Zoom", "CorpDesk"]),
 ], ids=lambda value: " ".join(map(str, value.values())) if isinstance(value, dict) else "")
 def test_unapproved_software_can_be_filtered_and_sorted(fleet, params, names):
     page = fleet.get("read", UNAPPROVED, **params)
@@ -89,17 +87,17 @@ def test_only_categories_that_need_an_approval_can_be_chosen(fleet):
 
 def test_pages_keep_the_total_even_past_the_end(fleet):
     pages = [fleet.get("read", UNAPPROVED, page=number, page_size=3) for number in (1, 2, 3)]
-    assert [[row["name"] for row in page["items"]] for page in pages] == [["CorpDesk", "CorpNotes", "Slack"], ["Zoom", "Zoom"], []]
-    assert [page["total"] for page in pages] == [5, 5, 5]
-    assert len(table(fleet, UNAPPROVED, page_size=1)) == 5, "CSV 는 쪽으로 나누지 않는다"
+    assert [[row["name"] for row in page["items"]] for page in pages] == [["CorpDesk", "CorpNotes", "Slack"], ["Zoom"], []]
+    assert [page["total"] for page in pages] == [4, 4, 4]
+    assert len(table(fleet, UNAPPROVED, page_size=1)) == 4, "CSV 는 쪽으로 나누지 않는다"
 
 
 def test_servers_using_unapproved_software_are_listed_with_their_owners(fleet):
-    page = fleet.get("read", HOSTS, **product("CorpDesk"))
+    page = fleet.get("read", HOSTS, source="dpkg", name="CorpDesk", arch="amd64")
     assert page["total"] == 1
     row = page["items"][0]
-    assert {key: row[key] for key in ("host_id", "hostname", "name", "version", "category", "asset_no", "primary_owner", "secondary_owner")} == {
-        "host_id": "app2", "hostname": "app2.example", "name": "CorpDesk", "version": "1.0", "category": "business_app",
+    assert {key: row[key] for key in ("host_id", "hostname", "name", "versions", "category", "asset_no", "primary_owner", "secondary_owner")} == {
+        "host_id": "app2", "hostname": "app2.example", "name": "CorpDesk", "versions": ["1.0"], "category": "business_app",
         "asset_no": "IT-0002", "primary_owner": "홍길동", "secondary_owner": "김부관"}
     assert [(row["host_id"], row["name"], row["asset_no"], row["primary_owner"]) for row in table(fleet, HOSTS, host="app2")] == [
         ("app2", "CorpDesk", "IT-0002", "홍길동"), ("app2", "CorpNotes", "IT-0002", "홍길동")]
@@ -108,7 +106,7 @@ def test_servers_using_unapproved_software_are_listed_with_their_owners(fleet):
 @pytest.mark.parametrize("params, installed", [
     ({"category": "business_app"}, ["app1 CorpNotes", "app2 CorpDesk", "app2 CorpNotes"]),
     ({"category": "needs_review", "sort": "name"}, ["win1 Slack", "win2 Slack", "win1 Zoom", "win2 Zoom"]),
-    ({"name": "Slack", "direction": "desc"}, ["win2 Slack", "win1 Slack"]), ({"name": "Zoom", "version": "6.1"}, ["win2 Zoom"]),
+    ({"name": "Slack", "direction": "desc"}, ["win2 Slack", "win1 Slack"]), ({"name": "Zoom"}, ["win1 Zoom", "win2 Zoom"]),
     ({"q": "win1.example"}, ["win1 Slack", "win1 Zoom"]), ({"host": "app1"}, ["app1 CorpNotes"]), ({"source": "pypi"}, []),
 ], ids=lambda value: " ".join(map(str, value.values())) if isinstance(value, dict) else "")
 def test_servers_using_unapproved_software_can_be_filtered_and_sorted(fleet, params, installed):
@@ -121,21 +119,21 @@ def test_the_lists_agree_with_the_software_shown_on_every_server(fleet):
     for host_id in ("app1", "app2", "app3", "win1", "win2"):
         shown = {(row["source"], row["name"], row["arch"], row["version"]) for row in fleet.get("read", f"/v1/hosts/{host_id}/software-summary")["items"]
                  if row["approval_status"] in ("not_active", "classification_required")}
-        listed = {(row["source"], row["name"], row["arch"], row["version"]) for row in fleet.get("read", HOSTS, host=host_id)["items"]}
+        listed = {(row["source"], row["name"], row["arch"], version) for row in fleet.get("read", HOSTS, host=host_id)["items"] for version in row["versions"]}
         assert listed == shown, host_id
     assert sum(row["host_count"] for row in fleet.get("read", UNAPPROVED)["items"]) == fleet.get("read", HOSTS)["total"]
 
 
 def test_the_overview_counts_software_and_servers(fleet):
     assert fleet.get("read", "/v1/overview")["software_approvals"] == {
-        "unapproved": {"software": 2, "hosts": 2}, "unclassified": {"software": 3, "hosts": 2}, "expiring": {"approvals": 1, "within_days": 30}}
+        "unapproved": {"software": 2, "hosts": 2}, "unclassified": {"software": 2, "hosts": 2}, "expiring": {"approvals": 1, "within_days": 30}}
 
 
-def test_an_approval_covers_only_that_server_product_and_version(repo, clock):
+def test_an_approval_covers_every_version_of_that_product_on_that_server_only(repo, clock):
     site = office(repo, clock)
     until = site.approved("kim", "app1", DESK, days=20)["approval_until"]
-    others = [product("CorpDesk", "1.1"), product("CorpDesk", arch="arm64"), product("CorpDesk", source="rpm")]
-    site.install("app1", *(PackageRecord(i["source"], i["name"], i["version"], i["arch"]) for i in (DESK, *others)), sources=("dpkg", "rpm"))
+    newer, others = product("CorpDesk", "1.1"), [product("CorpDesk", arch="arm64"), product("CorpDesk", source="rpm")]
+    site.install("app1", *(PackageRecord(i["source"], i["name"], i["version"], i["arch"]) for i in (DESK, newer, *others)), sources=("dpkg", "rpm"))
     site.classify("CorpDesk", arch="arm64")
     site.classify("CorpDesk", source="rpm")
 
@@ -143,7 +141,8 @@ def test_an_approval_covers_only_that_server_product_and_version(repo, clock):
         items = site.get("alice", f"/v1/hosts/{host_id}/software-summary")["items"]
         return {tuple(row[key] for key in DESK): (row["approval_status"], row["approval_until"]) for row in items if row["name"] == "CorpDesk"}
 
-    assert shown("app1") == {tuple(DESK.values()): ("active", until), **{tuple(item.values()): ("not_active", None) for item in others}}
+    assert shown("app1") == {**{tuple(item.values()): ("active", until) for item in (DESK, newer)},
+                             **{tuple(item.values()): ("not_active", None) for item in others}}
     assert shown("app2") == {tuple(DESK.values()): ("not_active", None)}
     assert site.submit("kim", "app1", *others).status_code == site.submit("kim", "app2", DESK).status_code == 201, "승인한 것이 아니므로 새로 신청한다"
 
@@ -210,24 +209,29 @@ def _uninstall(site):
     site.install("app1", dpkg("CorpNotes", "2.0"))
 
 
-def _upgrade(site):
-    site.install("app1", dpkg("CorpDesk", "1.1"), dpkg("CorpNotes", "2.0"))
-
-
 def _reclassify(site):
     site.classify("CorpDesk", "os_package")
 
 
 def _allow_centrally(site):
-    assert site.post("alice", "/v1/software-preapprovals", DESK).status_code == 201
+    site.preapprove(DESK)
 
 
-@pytest.mark.parametrize("change", [_uninstall, _upgrade, _reclassify, _allow_centrally])
+@pytest.mark.parametrize("change", [_uninstall, _reclassify, _allow_centrally])
 def test_approvals_that_are_no_longer_needed_are_not_listed(site, change):
     site.approved("kim", "app1", DESK, days=10)
     assert expiring(site) == [("app1", "CorpDesk")]
     change(site)
     assert expiring(site) == [] and site.get("read", "/v1/overview")["software_approvals"]["expiring"]["approvals"] == 0
+
+
+def test_an_approval_still_ends_after_the_software_was_updated(site):
+    """승인은 버전을 올려도 이어진다. 목록에서 빠지면 끝나는 것을 모른다."""
+    site.approved("kim", "app1", DESK, days=10)
+    site.install("app1", dpkg("CorpDesk", "1.10"), dpkg("CorpDesk", "1.9"), dpkg("CorpNotes", "2.0"))
+    (row,) = site.get("alice", EXPIRING)["items"]
+    assert (row["host_id"], row["name"], row["versions"]) == ("app1", "CorpDesk", ["1.9", "1.10"])
+    assert [row["host_id"] for row in site.get("alice", HOSTS, name="CorpDesk")["items"]] == ["app2"]
 
 
 def test_request_details_are_limited_to_people_who_may_see_them(site):

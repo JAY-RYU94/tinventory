@@ -172,7 +172,7 @@ def test_the_route_refuses_an_enrollment_token_by_itself(make_app, monkeypatch):
 
 
 @pytest.mark.parametrize("path, headers, limit", [
-    ("/v1/ingest", ING, INGEST_LIMIT), ("/v1/assets/import", AD, 8 * MIB), ("/v1/enroll", ING, MIB), ("/v1/settings/ai", AD, MIB),
+    ("/v1/ingest", ING, INGEST_LIMIT), ("/v1/assets/import", AD, 8 * MIB), ("/v1/software-request-batches/bulk", AD, 4 * MIB), ("/v1/enroll", ING, MIB), ("/v1/settings/ai", AD, MIB),
     ("/mcp", RD, 256 * KIB), ("/mcp/", RD, 256 * KIB), ("/v1/auth/login", {}, 64 * KIB), ("/", {}, 64 * KIB),
 ])
 def test_every_path_has_a_body_limit(app, path, headers, limit):

@@ -311,6 +311,15 @@ Index("uq_active_software_preapproval", software_preapprovals.c.source, software
       sqlite_where=software_preapprovals.c.revoked_at.is_(None),
       postgresql_where=software_preapprovals.c.revoked_at.is_(None))
 
+software_version_policies = Table("software_version_policies", metadata,
+    Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
+    Column("arch", String(32), nullable=False),
+    Column("minimum_versions", Text, nullable=False), Column("blocked_versions", Text, nullable=False),
+    Column("updated_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("updated_at", _TS, nullable=False), Column("revision", Integer, nullable=False),
+    PrimaryKeyConstraint("source", "name", "arch"),
+)
+
 software_classifications = Table("software_classifications", metadata,
     Column("source", String(64), nullable=False), Column("name", String(512), nullable=False),
     Column("arch", String(32), nullable=False), Column("category", String(32), nullable=False),
@@ -409,12 +418,13 @@ software_approvals = Table("software_approvals", metadata,
     Column("arch", String(32), nullable=False), Column("version", String(256), nullable=False),
     Column("host_id", String(128), nullable=False),
     Column("state", String(16), nullable=False), Column("valid_from", _TS, nullable=False),
-    Column("valid_until", _TS, nullable=False), Column("decided_by", String(32), ForeignKey("users.id"), nullable=False),
+    Column("valid_until", _TS, nullable=True), Column("decided_by", String(32), ForeignKey("users.id"), nullable=False),
     Column("reason", EncryptedText, nullable=False), Column("ended_at", _TS, nullable=True),
     Column("end_reason", EncryptedText, nullable=False, default=""),
 )
 Index("ix_software_approval_scope", software_approvals.c.source, software_approvals.c.name,
       software_approvals.c.arch, software_approvals.c.version, software_approvals.c.host_id, software_approvals.c.state)
+Index("ix_software_approvals_host", software_approvals.c.host_id, software_approvals.c.source, software_approvals.c.name, software_approvals.c.arch)
 
 # 취약점 원자료, CISA KEV 기준일, 신선도 상태, 제품별 판정을 인벤토리와 분리해 보관한다. cve_id 에는 CVE 가 없는 공지의 번호도 들어간다.
 vulnerability_cves = Table("vulnerability_cves", metadata,

@@ -1,11 +1,14 @@
 """업무용 애플리케이션 분류와 조직 내 사용 승인 요청 API."""
 from __future__ import annotations
 
+from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
+from itertools import batched
 from typing import Callable, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from swinventory.server.accounts import Accounts
@@ -16,12 +19,15 @@ from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
 from swinventory.server.impact import IMPACTS
 from swinventory.server.inventory import Inventory
+from swinventory.server.opsview import FeedSection
+from swinventory.server.repo.approval import NewBatch as BatchToSubmit
 from swinventory.server.repo.approval import PreapprovalSort, ProductSort, SoftwareApprovalRepository
 from swinventory.server.repo.base import ADMIN_TOKEN_ACTOR_ID, ConflictError, DeadlockError, retry_once_on
 from swinventory.server.repo.software import Direction
 from swinventory.server.services.approval import (ADMIN_ACTIONS, ActionName, ApprovalAccess, ApprovalError, DecisionConflict,
-                                                 InvalidRequest, OutOfScope, RequestNotFound, SoftwareApprovalService)
+                                                 InvalidRequest, OutOfScope, RequestNotFound, SoftwareApprovalService, with_renewals)
 from swinventory.server.timeutil import normalize_ts
+from swinventory.server.version_policy import minimums_by_series
 
 _CATEGORIES = {"business_app", "os_package", "development_dependency", "needs_review"}
 _STATUSES = {"submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn"}
@@ -56,7 +62,7 @@ class NewRequest(Input):
     source: str = Field(max_length=64)
     name: str = Field(max_length=512)
     arch: str = Field(max_length=32)
-    version: str = Field(max_length=256)
+    version: str = Field(default="", max_length=256)
     purpose: str = Field(max_length=2000)
     host_ids: list[str] = Field(min_length=1, max_length=100)
 
@@ -68,7 +74,7 @@ class NewRequest(Input):
             raise ValueError("제어문자를 사용할 수 없습니다.")
         return value
 
-    @field_validator("source", "name", "version")
+    @field_validator("source", "name")
     @classmethod
     def require_nonblank(cls, value: str) -> str:
         if not value:
@@ -86,8 +92,8 @@ class NewRequest(Input):
 
     @model_validator(mode="after")
     def enforce_lengths_after_strip(self):
-        if len(self.source) < 1 or len(self.name) < 1 or len(self.version) < 1:
-            raise ValueError("제품 식별값과 버전을 확인하세요.")
+        if len(self.source) < 1 or len(self.name) < 1:
+            raise ValueError("제품 식별값을 확인하세요.")
         if len(self.purpose) < 5:
             raise ValueError("요청 사유는 5자 이상 입력하세요.")
         return self
@@ -99,6 +105,7 @@ class ActionInput(Input):
     assignee_id: str | None = Field(default=None, max_length=32)
     due_at: str | None = Field(default=None, max_length=64)
     approval_until: str | None = Field(default=None, max_length=64)
+    indefinite: bool = Field(default=False, strict=True)
     purpose: str | None = Field(default=None, max_length=2000)
 
     @field_validator("reason", "purpose")
@@ -112,6 +119,12 @@ class ActionInput(Input):
         return value
 
     @model_validator(mode="after")
+    def only_one_period(self):
+        if self.indefinite and (self.action != "approve" or self.approval_until is not None):
+            raise ValueError("무기한은 승인 시 유효 기한을 비우고 선택하세요.")
+        return self
+
+    @model_validator(mode="after")
     def enforce_resubmission_lengths(self):
         if self.purpose is not None and len(self.purpose) < 5:
             raise ValueError("요청 사유는 5자 이상 입력하세요.")
@@ -122,13 +135,12 @@ class RequestAction(ActionInput):
     expected_revision: DbInt
 
 
-class BatchItem(Input):
+class ProductKey(Input):
     source: str = Field(max_length=64)
     name: str = Field(max_length=512)
     arch: str = Field(max_length=32)
-    version: str = Field(max_length=256)
 
-    @field_validator("source", "name", "arch", "version")
+    @field_validator("source", "name", "arch")
     @classmethod
     def clean_product_text(cls, value: str) -> str:
         value = value.strip()
@@ -136,12 +148,39 @@ class BatchItem(Input):
             raise ValueError("제어문자를 사용할 수 없습니다.")
         return value
 
-    @field_validator("source", "name", "version")
+    @field_validator("source", "name")
     @classmethod
     def nonblank_key(cls, value: str) -> str:
         if not value:
             raise ValueError("제품 식별값을 확인하세요.")
         return value
+
+
+class BatchItem(ProductKey):
+    version: str = Field(default="", max_length=256, description="신청한 사람이 본 설치 버전. 보내면 지금도 그 버전이 설치되어 있는지 확인한다")
+
+    @field_validator("version")
+    @classmethod
+    def seen_version(cls, value: str) -> str:
+        if not value.strip() or has_control(value.strip()):
+            raise ValueError("설치 버전을 확인하세요.")
+        return value.strip()
+
+
+class VersionPolicy(ProductKey):
+    minimum_versions: list[str] = Field(max_length=100)
+    blocked_versions: list[str] = Field(max_length=1000)
+    expected_revision: DbInt | None = None
+
+    @model_validator(mode="after")  # 칸마다 검사하면 화면의 문구 앞에 칸의 영어 이름이 붙는다
+    def check_versions(self):
+        for field in ("minimum_versions", "blocked_versions"):
+            versions = [version.strip() for version in getattr(self, field)]
+            if any(not version or len(version) > 256 or has_control(version) for version in versions) or len(versions) != len(set(versions)):
+                raise ValueError("비어 있거나 중복된 버전을 확인하세요.")
+            setattr(self, field, versions)
+        minimums_by_series(self.minimum_versions)
+        return self
 
 
 class RequestBatchItem(BatchItem):
@@ -187,9 +226,43 @@ class NewBatch(Input):
     def unique_items(self):
         if self.mode == "grouped" and any(item.purpose is not None for item in self.items):
             raise ValueError("묶음 요청에는 공통 사유를 입력하세요.")
-        keys = [(item.source, item.name, item.arch, item.version) for item in self.items]
+        keys = [(item.source, item.name, item.arch) for item in self.items]
         if len(set(keys)) != len(keys):
             raise ValueError("중복 소프트웨어 항목이 있습니다.")
+        return self
+
+
+class SelectedInstallation(BatchItem):
+    host_id: str = Field(max_length=128)
+
+    @field_validator("host_id")
+    @classmethod
+    def clean_host_id(cls, value: str) -> str:
+        value = value.strip()
+        if not value or has_control(value):
+            raise ValueError("호스트를 확인하세요.")
+        return value
+
+
+class BulkRequest(Input):
+    purpose: str = Field(max_length=2000)
+    items: list[SelectedInstallation] = Field(min_length=1, max_length=5000)
+
+    @field_validator("purpose")
+    @classmethod
+    def clean_purpose(cls, value: str) -> str:
+        value = value.strip()
+        if has_control(value):
+            raise ValueError("제어문자를 사용할 수 없습니다.")
+        if len(value) < 5:
+            raise ValueError("요청 사유는 5자 이상 입력하세요.")
+        return value
+
+    @model_validator(mode="after")
+    def unique_items(self):
+        keys = {(item.host_id, item.source, item.name, item.arch) for item in self.items}
+        if len(keys) != len(self.items):
+            raise ValueError("같은 서버의 설치 항목이 중복되었습니다.")
         return self
 
 
@@ -237,16 +310,16 @@ def _request_actor(accounts: Accounts, authorization: str | None) -> dict:
 
 def _conflict_message(error: ConflictError) -> str:
     message = str(error)
-    if message == "exact installed business application changed":
-        return "승인하려면 제품을 업무용 앱으로 분류하고, 같은 버전이 호스트에 설치되어 있어야 합니다."
-    if message == "exact software approval already exists":
+    if message == "installed business application changed":
+        return "승인하려면 제품을 업무용 앱으로 분류하고, 해당 소프트웨어가 호스트에 설치되어 있어야 합니다."
+    if message == "software approval already exists":
         return "유효한 승인이 이미 있습니다."
     if message == "batch approval scope changed":
         return "요청 항목의 호스트 범위가 바뀌어 처리할 수 없습니다."
     return "요청이 변경되었습니다. 새로고침 후 다시 시도하세요."
 
 
-def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: Access, clock: Callable[[], datetime],
+def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: Access, clock: Callable[[], datetime], feeds: FeedSection,
                  *, allow_self_approval: bool) -> APIRouter:
     router = APIRouter(prefix="/v1")
     read, admin = [Depends(access.read)], [Depends(access.admin)]
@@ -298,10 +371,15 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
             host.update({key: view[key] for key in ("asset_id", "asset_no", "primary_owner", "secondary_owner")})
         return batch
 
+    def with_feeds(answer: dict, seen: Inventory) -> dict:
+        """취약점 자료가 멈췄으면 걸린 것이 없다는 말을 믿을 수 없어, 영향을 보이는 답에 자료의 상태를 함께 싣는다."""
+        section = feeds.within(seen) if seen.narrowed else feeds
+        return {**answer, "vulnerability_feeds": section.build(clock())["feeds"]}
+
     def describe_batch(batch: dict, seen: Inventory, authorization: str | None, now: str) -> dict:
         viewer = approval_access(authorization)
-        batch["items"] = [service.describe(item, viewer, now) for item in batch["items"]]
-        return enrich_batch(batch, seen.assets.book())
+        batch["items"] = service.describe_all(batch["items"], viewer, now)
+        return with_feeds(enrich_batch(batch, seen.assets.book()), seen)
 
     def visible(found: dict | None, role: str, authorization: str | None) -> dict:
         """담당자는 본인의 신청만 본다. 남의 것과 할당이 풀린 서버의 것은 없는 것과 같다."""
@@ -362,12 +440,14 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     @router.post("/software-preapprovals", status_code=201, dependencies=admin)
-    def register_preapproval(body: BatchItem, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+    def register_preapproval(body: ProductKey, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """제품의 모든 버전을 모든 서버에서 허용한다."""
+        product = body.model_dump()
         try:
             with accounts.admin(_bearer(authorization)):
                 actor = _actor(accounts, authorization, "admin")
-                rule_id = repo.register_software_preapproval(body.model_dump(), actor["user_id"], normalize_ts(clock()))
-                record("preapproval.create", "preapproval", rule_id, after=body.model_dump())
+                rule_id = repo.register_software_preapproval(product, actor["user_id"], normalize_ts(clock()))
+                record("preapproval.create", "preapproval", rule_id, after=product)
             return {"id": rule_id}
         except ConflictError:
             raise HTTPException(409, "이미 중앙 허용 목록에 등록된 소프트웨어입니다.") from None
@@ -403,6 +483,28 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
             raise HTTPException(404, "설치 인벤토리에서 소프트웨어를 찾을 수 없습니다.") from None
         except ConflictError:
             raise HTTPException(409, "분류가 다른 관리자로부터 변경되었습니다. 최신 값을 다시 불러오세요.") from None
+
+    @router.put("/software-products/version-policy", dependencies=admin)
+    def set_version_policy(body: VersionPolicy, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """제품의 버전 정책을 바꾼다. 두 목록을 모두 비우면 제한하지 않는다.
+        expected_revision 에는 목록에서 읽은 version_policy.revision 을 보내고, 정책이 없던 제품이면 비운다."""
+        product = body.model_dump(include={"source", "name", "arch"})
+        values = {"minimum_versions": body.minimum_versions, "blocked_versions": body.blocked_versions}
+        try:
+            with accounts.admin(_bearer(authorization)):
+                actor = _actor(accounts, authorization, "admin")
+                previous = repo.software_version_policy(product)
+                if previous and previous["revision"] != body.expected_revision and values.items() <= previous.items():
+                    return {**product, **previous}    # 답만 잃고 다시 보낸 것이다
+                saved = repo.set_software_version_policy(product, **values, actor_id=actor["user_id"], at=normalize_ts(clock()),
+                                                          expected_revision=body.expected_revision)
+                record("software.version_policy", "software", f"{body.source}/{body.name}/{body.arch}",
+                       before={key: previous[key] for key in values} if previous else {}, after=values)
+                return {**product, **saved}
+        except KeyError:
+            raise HTTPException(404, "설치된 제품을 찾을 수 없습니다.") from None
+        except ConflictError:
+            raise HTTPException(409, "버전 정책이 변경되었습니다. 목록을 새로고침한 뒤 다시 설정하세요.") from None
 
     @router.get("/software-request-scopes/me", dependencies=approver)
     def my_scope(authorization: str | None = Header(None)):
@@ -458,7 +560,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
         at = normalize_ts(clock())
         product = body.model_dump(include={"source", "name", "arch", "version"})
         with submission(authorization, at) as actor_id:
-            batch_ids = [service.submit(host_id, [product], body.purpose, actor_id, at, record) for host_id in body.host_ids]
+            batch_ids = service.submit([BatchToSubmit(host_id, (product,), body.purpose) for host_id in body.host_ids], actor_id, at, record)
         viewer = approval_access(authorization)
         return {"requests": [service.describe(item, viewer, at) for batch_id in batch_ids
                              for item in repo.get_software_request_batch(batch_id)["items"]]}
@@ -471,13 +573,32 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
         items = [item.model_dump(exclude={"purpose"}) for item in body.items]
         if body.mode == "individual":
             with submission(authorization, at) as actor_id:
-                batch_ids = [service.submit(body.host_id, [item], selected.purpose or body.purpose, actor_id, at, record)
-                             for selected, item in zip(body.items, items)]
+                batch_ids = service.submit([BatchToSubmit(body.host_id, (item,), selected.purpose or body.purpose)
+                                            for selected, item in zip(body.items, items)], actor_id, at, record)
             return {"host_id": body.host_id, "batches": [{**item, "id": batch_id, "batch_no": f"SWB-{batch_id:06d}"}
                                                          for item, batch_id in zip(items, batch_ids)]}
         with submission(authorization, at) as actor_id:
-            batch_id = service.submit(body.host_id, items, body.purpose, actor_id, at, record)
+            [batch_id] = service.submit([BatchToSubmit(body.host_id, tuple(items), body.purpose)], actor_id, at, record)
         return describe_batch(seen.repo.get_software_request_batch(batch_id), seen, authorization, at)
+
+    @router.get("/software-request-batches/installations", dependencies=approver)
+    def requestable_installations(authorization: str | None = Header(None), seen: Inventory = Depends(access.inventory)):
+        """볼 수 있는 모든 서버에서 신청할 수 있는 분류의 설치. 다른 사람의 신청은 알려 주지 않는다."""
+        at, actor_id = normalize_ts(clock()), _request_actor(accounts, authorization)["user_id"]
+        return JSONResponse({"items": with_renewals(seen.repo.software_request_installations(at, actor_id), at)})
+
+    @router.post("/software-request-batches/bulk", status_code=201, dependencies=approver)
+    @retry_once_on(DeadlockError)
+    def create_bulk_requests(body: BulkRequest, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
+        """여러 서버의 설치를 한 번에 신청한다. 서버마다 100개씩 묶고, 하나라도 받을 수 없으면 아무것도 접수하지 않는다."""
+        at, by_host = normalize_ts(clock()), defaultdict(list)
+        for item in body.items:
+            by_host[item.host_id].append(item.model_dump(exclude={"host_id"}))
+        batches = [BatchToSubmit(host_id, group, body.purpose) for host_id, items in sorted(by_host.items()) for group in batched(items, 100)]
+        with submission(authorization, at) as actor_id:
+            batch_ids = service.submit(batches, actor_id, at, record)
+        return JSONResponse({"batches": [{"host_id": batch.host_id, "id": batch_id, "batch_no": f"SWB-{batch_id:06d}", "item_count": len(batch.products)}
+                                         for batch, batch_id in zip(batches, batch_ids)]}, 201)
 
     @router.get("/software-request-batches")
     def request_batches(role: str = Depends(approval_role), authorization: str | None = Header(None), seen: Inventory = Depends(access.inventory),
@@ -513,7 +634,7 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
         book = seen.assets.book()
         for item in items:
             enrich_batch(item, book)
-        return {"items": items, "total": total, "page": page, "page_size": page_size}
+        return with_feeds({"items": items, "total": total, "page": page, "page_size": page_size}, seen)
 
     @router.get("/software-request-batches/{batch_id}")
     def request_batch_detail(batch_id: DbInt, role: str = Depends(approval_role), seen: Inventory = Depends(access.inventory),

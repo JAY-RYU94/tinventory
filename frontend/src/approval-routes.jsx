@@ -1,18 +1,20 @@
 import { ApiError } from "./api-client";
 import { requestHostPredicate, SubmitAccessNote } from "./approval-actions";
 import { BatchDetail, RequestDetail } from "./approval-detail";
-import { ApprovalQueue, queueColumns, requestStatuses, securityImpacts } from "./approval-queue";
+import { ApprovalQueue, queueColumns, queueTitle, requestStatuses, securityImpacts } from "./approval-queue";
 import { HostPicker } from "./host-picker";
 import { currentReturn, enc, hashOf, optionFrom, pageNumber, returnHash } from "./navigation";
 import { sortFrom } from "./server-sort";
 import { api, canSubmitSoftware, isAdminSession, session } from "./session";
+import { loadInstallations, SoftwareRequestPicker } from "./software-request-picker";
 
 export async function viewSoftwareRequests(rest, q) {
   if (rest[0] === "new") {
-    if (canSubmitSoftware()) return viewRequestHosts();
+    const bySoftware = q.get("view") === "software";
+    if (canSubmitSoftware()) return bySoftware ? viewRequestSoftware() : viewRequestHosts();
     return <div className="list-workspace">
-      <a className="back-link" href="#/business-apps">← 업무용 앱</a>
-      <div className="page-heading"><h1>호스트에서 신청</h1></div>
+      {session.assigned ? backToRequests() : <a className="back-link" href="#/business-apps">← 업무용 앱</a>}
+      <div className="page-heading"><h1>{bySoftware ? "SW 목록에서 신청" : "호스트에서 신청"}</h1></div>
       <SubmitAccessNote />
     </div>;
   }
@@ -24,12 +26,16 @@ export async function viewSoftwareRequests(rest, q) {
   return viewSoftwareRequestBatches(q);
 }
 
+const backToRequests = () => <a href="#/sw-requests" className="back-link">← {queueTitle()}</a>;
+
+const viewRequestSoftware = async () => <SoftwareRequestPicker documentTitle="SW 목록에서 신청" initial={await loadInstallations()} back={backToRequests()} />;
+
 async function viewRequestHosts() {
   const [hosts, scope] = await Promise.all([api("/v1/hosts"), api("/v1/software-request-scopes/me")]);
   const permitted = requestHostPredicate(scope);
   const scopedHosts = hosts.filter((host) => permitted(host.host_id));
   return <div className="list-workspace">
-    <a href="#/sw-requests" className="back-link">← 호스트별 승인 요청</a>
+    {backToRequests()}
     <HostPicker title="신청할 호스트 선택" searchLabel="신청할 호스트 검색" hosts={scopedHosts}
       emptyMessage={scope.all_hosts ? "등록된 호스트가 없습니다." : "신청 권한이 지정된 호스트가 없습니다. 관리자에게 호스트 범위를 요청하세요."}
       href={(host) => hashOf(`#/hosts/${enc(host.host_id)}`, { section: "software", software_filter: "requestable" })} />
@@ -38,17 +44,15 @@ async function viewRequestHosts() {
 }
 
 function viewSoftwareRequestBatches(q) {
-  const { role } = session;
-  const allowedScopes = role === "admin"
-    ? ["pending", "all", "overdue"] : ["all", "pending"];
-  const defaultScope = role === "admin" ? "pending" : "all";
-  const chosenScope = q.get("scope") || defaultScope;
+  // 공용 관리자 토큰에는 담당한 것이 없어 물으면 거절된다.
+  const allowedScopes = session.role === "admin" ? ["pending", "all", ...(isAdminSession() ? ["assigned"] : []), "overdue"] : ["all", "pending"];
+  const chosenScope = q.get("scope");
   const status = optionFrom(q, "status", requestStatuses);
-  const scope = allowedScopes.includes(chosenScope) ? chosenScope : defaultScope;
+  const scope = allowedScopes.includes(chosenScope) ? chosenScope : allowedScopes[0];
   const href = (row) => `#/sw-requests/batches/${enc(row.id)}?return=${enc(currentReturn())}`;
   const initialFilters = {
-    q: q.get("q") || "", host: q.get("host") || "", status, security: optionFrom(q, "security_impact", securityImpacts),
-    scope: scope === "pending" && status ? "all" : scope, assigned: isAdminSession() && q.has("assigned"),
+    q: q.get("q") || "", host: q.get("host") || "", status, security: session.assigned ? "" : optionFrom(q, "security_impact", securityImpacts),
+    scope: scope === "pending" && status ? "all" : scope,
     ...sortFrom(q, queueColumns(href)), page: pageNumber(q),
   };
   return <ApprovalQueue initialFilters={initialFilters} allowedScopes={allowedScopes} href={href} />;

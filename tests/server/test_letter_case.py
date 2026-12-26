@@ -18,7 +18,7 @@ def site(shared_repo):
         snapshot = make_snapshot(host_id=host_id, hostname=name, at=site.clock.now, packages=[dpkg(name, "1.0")])
         assert site.post("ingest", "/v1/ingest", snapshot.to_dict()).status_code == 200
         assert site.client.put(f"/v1/hosts/{host_id}/tags", headers=site.headers("admin"), json={"owner": name}).status_code == 200
-        assert site.post("alice", "/v1/software-preapprovals", product("free-" + name)).status_code == 201
+        site.preapprove(product("free-" + name))
         site.classify(name)
     shared_repo.upsert_nvd_vulnerabilities([{**_nvd(f"CVE-2026-{number}"), "description": name} for number, name in enumerate(NAMES)], site.after())
     site.allow_hosts("kim", *servers)

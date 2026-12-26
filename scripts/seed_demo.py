@@ -248,7 +248,7 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
                 product = {field: item[field] for field in ("source", "name", "arch")}
                 send("PUT", "software-products/classification", {**product, "category": "business_app",
                      "product_name": item["name"], "publisher": publisher, "evidence": "승인 흐름 검증용 가상 설치 목록"}, admin)
-            send("POST", "software-preapprovals", items[0], admin)
+            send("POST", "software-preapprovals", {field: items[0][field] for field in ("source", "name", "arch")}, admin)
             send("PUT", f"software-request-scopes/{requester_id}", {"host_ids": [hosts[0][0]]}, admin)
             send("POST", "software-request-batches", {"host_id": hosts[0][0], "items": [items[-1]],
                  "purpose": "디자인 문서와 로그를 편집하는 데 사용합니다."}, requester)

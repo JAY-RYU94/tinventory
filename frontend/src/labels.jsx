@@ -65,7 +65,7 @@ export const AUDIT_ACTION = {
   "asset.create": ["자산 등록"], "asset.update": ["자산 변경"], "asset.delete": ["자산 삭제"], "cluster.rename": ["클러스터 이름 변경"],
   "settings.kernel_policy": ["커널 하한선 변경"], "settings.ai": ["AI 연결 변경"], "settings.ip_ranges": ["IP 대역 변경"], "secrets.rotate": ["암호화 키 교체"],
   "report.create": ["AI 리포트 생성"], "report.delete": ["AI 리포트 삭제"],
-  "software.classify": ["소프트웨어 분류 변경"], "preapproval.create": ["중앙 허용 등록"], "preapproval.revoke": ["중앙 허용 해제"],
+  "software.classify": ["소프트웨어 분류 변경"], "software.version_policy": ["버전 정책 변경"], "preapproval.create": ["중앙 허용 등록"], "preapproval.revoke": ["중앙 허용 해제"],
   "request.create": ["사용 승인 신청"], "request.assign": ["승인 담당 배정"], "request.request_changes": ["보완 요청"], "request.resubmit": ["보완 후 재제출"],
   "request.approve": ["사용 승인"], "request.reject": ["사용 반려"], "request.withdraw": ["요청 철회"], "request.revoke_approval": ["사용 승인 취소"],
   "vulnerability.sync": ["취약점 자료 동기화"], "vulnerability.match": ["취약점 판정 변경"], "vulnerability.match.revert": ["취약점 판정 되돌리기"],
@@ -78,9 +78,9 @@ export const AUDIT_TARGET = {
 // 한 기록의 항목은 여기 적은 차례로 보인다. 무엇이 바뀌었는지 먼저 알려 주는 것이 앞이다.
 export const AUDIT_FIELD = {
   name: ["이름"], version: ["버전"], username: ["사용자 ID"], role: ["권한"], active: ["계정 활성"], password: ["비밀번호"], ended: ["끝낸 로그인"], recovery_codes_left: ["남은 복구 코드"],
-  status: ["상태"], reason: ["처리 사유"], assignee: ["담당자"], due_at: ["처리 기한"], approval_from: ["승인 시작"], approval_until: ["승인 끝"], self_approved: ["본인 신청을 승인"],
+  status: ["상태"], reason: ["처리 사유"], assignee: ["담당자"], due_at: ["처리 기한"], approval_from: ["승인 시작"], approval_until: ["승인 끝"], indefinite: ["무기한"], self_approved: ["본인 신청을 승인"],
   affected_versions: ["영향받는 버전"], unaffected_versions: ["영향받지 않는 버전"], conditions: ["조건"],
-  category: ["분류"], product_name: ["제품명"], publisher: ["게시자"], evidence: ["근거"], match_source: ["판정한 쪽"], items: ["소프트웨어"], purpose: ["요청 사유"],
+  category: ["분류"], minimum_versions: ["최소 버전"], blocked_versions: ["제한 버전"], product_name: ["제품명"], publisher: ["게시자"], evidence: ["근거"], match_source: ["판정한 쪽"], items: ["소프트웨어"], purpose: ["요청 사유"],
   asset_no: ["자산번호"], kind: ["구분"], serial: ["시리얼"], hostname: ["호스트명"], domain: ["도메인"], ip: ["IP"], os_name: ["OS"], parent_asset_id: ["상위 자산 ID"],
   host_id: ["호스트 ID"], host_ids: ["호스트 ID"], primary_owner: ["담당자(정)"], secondary_owner: ["담당자(부)"], note: ["비고"], first_seen: ["첫 수집"], last_seen: ["마지막 통신"],
   expires_at: ["만료"], enrolled_with: ["등록에 쓴 토큰"], source: ["출처"], arch: ["아키텍처"],
@@ -90,6 +90,13 @@ export const AUDIT_FIELD = {
   reencrypted: ["다시 암호화한 값"], unreadable: ["읽지 못한 값"], created_at: ["생성"],
 };
 const AUDIT_ACTOR = { session: ["로그인"], api: ["API 토큰"], static: ["환경변수 토큰"], system: ["서버 안에서 실행"] };
+
+const VERSION_STATUS = {
+  blocked: ["버전 위반 · 제한 버전", "err"], below_minimum: ["버전 위반 · 하한 미달", "err"], unsupported_series: ["버전 위반 · 미허용 계열", "err"],
+  unknown: ["버전 확인 필요", "warn"], compliant: ["버전 준수", "ok"],
+};
+// 정책이 없거나(값이 없다) 비운(unrestricted) 제품이면 undefined 다.
+export const versionStatus = (row) => VERSION_STATUS[row.version_status];
 
 // 표에 없는 값은 모른다고 적는다.
 const entryOf = (labels, value) => (Object.hasOwn(labels, value) ? labels[value] : [value ? `알 수 없음(${value})` : "알 수 없음", ""]);

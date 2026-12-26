@@ -281,6 +281,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
 /* SW 목록에서 제품·버전을 선택하고 필요한 서버만 조정한다. */
 .sw-picker .sw-picker-table { min-width: 620px; }
 .sw-picker-table .grid-cell:first-child { width: 34%; }
+.sw-picker-table .grid-cell:nth-child(4) { min-width: 10.5em; }
 .sw-picker-table .grid-cell:last-child { width: 110px; }
 .sw-picker-hosts { list-style: none; padding: 0; margin: 0; }
 .sw-picker-hosts li, .sw-picker-hosts label, .sw-picker-actions {
@@ -302,7 +303,7 @@ th.grid-value { background: var(--sidebar-bg); font-weight: 500; }
   .sw-picker .sw-picker-table { min-width: 0; table-layout: fixed; }
   .sw-picker-table .sw-picker-wide { display: none; }
   .sw-picker-table .grid-cell:first-child { width: 52%; }
-  .sw-picker-table .grid-cell:nth-child(4), .sw-picker-table .grid-cell:last-child { width: 24%; }
+  .sw-picker-table .grid-cell:nth-child(4), .sw-picker-table .grid-cell:last-child { width: 24%; min-width: 0; }
   .sw-picker-table .grid-cell { white-space: normal; overflow-wrap: anywhere; }
   .sw-picker-table .grid-cell:last-child button { padding-inline: 6px; }
   .sw-picker-table .expanded-detail-content { padding: 4px; }

@@ -86,9 +86,9 @@ def test_a_renewal_is_requested_and_approved_from_the_current_expiry(office, mak
     expect(field).to_have_value((until + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M"))
     decision.get_by_role("button", name="승인", exact=True).click()
     expect(decision).to_have_count(0)
-    expect(admin.locator(".batch-item-table")).to_contain_text(f"{until + timedelta(days=30):%Y-%m-%d %H:%M}까지")
+    expect(admin.locator(".batch-item-table")).to_contain_text(f"승인됨 · {until + timedelta(days=30):%Y-%m-%d %H:%M}")
     admin.get_by_role("link", name=request["request_no"]).click()
-    expect(admin.get_by_role("region", name="승인 기록").locator("tbody")).to_contain_text("시작 전")
+    expect(admin.get_by_role("region", name="유효 승인 범위").locator("tbody")).to_contain_text("시작 전")
     shared = open_page(office, make_page, "admin", f"#/sw-requests/{request['id']}")                            # 시작하기 전에도 취소할 수 있다
     expect(shared.get_by_text("승인 처리는 관리자 개인 계정으로 로그인한 뒤 할 수 있습니다.")).to_be_visible()
     assert page.problems == admin.problems == []

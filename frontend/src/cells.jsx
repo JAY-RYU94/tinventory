@@ -11,9 +11,9 @@ export const link = (text, hash, cls) => (opens(hash) ? <a href={hash} className
 // 그린 뒤에 검색어 입력으로 주소가 바뀌었을 수 있으므로 돌아올 주소는 누르는 순간의 화면으로 다시 적는다.
 const detailLink = (path, text, cls) => (opens(path) ? <a href={withReturn(path)} className={cls} data-focus-key={path}
   onClick={({ currentTarget }) => { markPlace(currentTarget, path); currentTarget.href = withReturn(path); }}>{text}</a> : <span className={cls}>{text}</span>);
-// section 은 상세에서 먼저 열 탭이다. 보던 목록과 같은 내용의 탭을 연다.
-export const hostLink = (row, { section, cls = "" } = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
-  : detailLink(hashOf(`#/hosts/${enc(row.host_id)}`, { section }), row.hostname || row.host_id, `long-name ${cls}`.trim()));
+// section 은 상세에서 먼저 열 탭이다. 보던 목록과 같은 내용의 탭을 연다. software_q 는 소프트웨어 탭의 검색어다.
+export const hostLink = (row, { section, software_q, cls = "" } = {}) => (row.deleted ? <>{row.hostname || row.host_id} <span className="muted">(삭제됨)</span></>
+  : detailLink(hashOf(`#/hosts/${enc(row.host_id)}`, { section, software_q }), row.hostname || row.host_id, `long-name ${cls}`.trim()));
 export const hostColumn = (section) => ({ title: "호스트", sort: (row) => row.hostname, render: (row) => hostLink(row, { section }) });
 // 이미지 화면은 종료된 컨테이너를 빼고 연다. 종료된 컨테이너가 있는 곳에서 가는 링크는 all 을 실어야 그 컨테이너가 보인다.
 export const imageLink = (text, repo, scope) => link(text, hashOf(`#/containers/images/${enc(repo)}`, scope));

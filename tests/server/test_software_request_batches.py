@@ -65,6 +65,10 @@ def _batch_body(host_id="host-a", items=None):
     ], "purpose": "고객 문서 작성과 내부 업무에 사용합니다."}
 
 
+def _product(item):
+    return {key: item[key] for key in ("source", "name", "arch")}
+
+
 def _setup(client):
     _seed(client)
     admin_user = _user(client, "batch-admin", "admin")
@@ -103,7 +107,7 @@ def test_admin_personal_submission_uses_own_identity_on_any_host(client):
     assert withdrawn.status_code == 200, withdrawn.text
     assert {item["status"] for item in withdrawn.json()["items"]} == {"withdrawn"}
 
-    preapproved = client.post("/v1/software-preapprovals", headers=admin, json=body["items"][0])
+    preapproved = client.post("/v1/software-preapprovals", headers=admin, json=_product(body["items"][0]))
     assert preapproved.status_code == 201
     assert client.post(endpoint, headers=admin, json=body).status_code == 409
     single = {**body["items"][1], "host_ids": ["host-b"], "purpose": body["purpose"]}
@@ -118,8 +122,7 @@ def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(cl
     denied = client.post("/v1/software-request-batches", headers=requester, json={**body, "host_id": "host-b"})
     assert denied.status_code == 403
     # A central permission granted after selection conflicts on the second insert.
-    rule = {k: v for k, v in body["items"][1].items() if k != "purpose"}
-    granted = client.post("/v1/software-preapprovals", headers=admin, json=rule)
+    granted = client.post("/v1/software-preapprovals", headers=admin, json=_product(body["items"][1]))
     assert granted.status_code == 201
     result = client.post("/v1/software-request-batches", headers=requester, json=body)
     assert result.status_code == 409
@@ -137,10 +140,10 @@ def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(cl
         assert detail["purpose"] == item.get("purpose", body["purpose"])
 
 
-def test_central_preapproval_applies_to_exact_installs_without_requests(client):
+def test_central_preapproval_covers_all_versions_of_same_product_without_requests(client):
     _user(client, "policy-admin", "admin")
     admin = _login(client, "policy-admin")
-    rule = _batch_body()["items"][0]
+    rule = _product(_batch_body()["items"][0])
     endpoint = "/v1/software-preapprovals"
     for headers in (RD, AD):
         assert client.post(endpoint, headers=headers, json=rule).status_code == 403
@@ -160,7 +163,8 @@ def test_central_preapproval_applies_to_exact_installs_without_requests(client):
         allowed = [row for row in summary(host_id) if row["approval_status"] == "active"]
         assert len(allowed) == 1 and allowed[0]["centrally_allowed"]
         assert allowed[0]["name"] == rule["name"]
-    assert all(not row["centrally_allowed"] for row in summary("other"))
+    other = {(row["source"], row["version"], row["arch"]): row["centrally_allowed"] for row in summary("other")}
+    assert other == {("dpkg", "1.2.4", "amd64"): True, ("rpm", "1.2.3", "amd64"): False, ("dpkg", "1.2.3", "arm64"): False}
     assert client.get("/v1/software-requests", headers=admin).json()["total"] == 0
     rule_id = registered.json()["id"]
     assert client.delete(f"{endpoint}/{rule_id}", headers=RD).status_code == 403

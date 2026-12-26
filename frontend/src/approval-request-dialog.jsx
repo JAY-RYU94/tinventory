@@ -1,10 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { EditorDialog } from "./form-controls";
-import { impactBadge, number, requestActionLabel } from "./labels";
+import { requestActionLabel } from "./labels";
 import { session } from "./session";
 import { timeEl, utcTime } from "./time";
 
-const REASON_LENGTH = 5; // 서버가 받는 가장 짧은 사유
+export const REASON_LENGTH = 5; // 서버가 받는 가장 짧은 사유
 
 export function ApprovalRequestDialog({
   items, hostName, assetNo, submit, onAccepted, onClose, opener, receiptLink, queueLink,
@@ -27,7 +27,7 @@ export function ApprovalRequestDialog({
     // 접어 둔 칸의 잘못은 브라우저가 가리키지 못해 제출을 눌러도 아무 일이 없다. 그래서 여기서 알린다.
     const short = items.find((_row, index) => reasons[index] && reasons[index].length < REASON_LENGTH);
     if (short) {
-      setError(`${short.product_name || short.name} ${short.version}의 개별 사유는 ${REASON_LENGTH}자 이상 적거나 비워 두세요. 앞뒤 빈칸은 세지 않습니다.`);
+      setError(`${short.product_name || short.name}의 개별 사유는 ${REASON_LENGTH}자 이상 적거나 비워 두세요. 앞뒤 빈칸은 세지 않습니다.`);
       return;
     }
     setBusy(true);
@@ -37,7 +37,7 @@ export function ApprovalRequestDialog({
         mode,
         purpose: String(data.get("purpose")).trim(),
         items: items.map((row, index) => ({
-          source: row.source, name: row.name, arch: row.arch || "", version: row.version, ...(reasons[index] && { purpose: reasons[index] }),
+          source: row.source, name: row.name, arch: row.arch || "", ...(reasons[index] && { purpose: reasons[index] }),
         })),
       });
       if (!opener.isConnected) return;
@@ -59,16 +59,17 @@ export function ApprovalRequestDialog({
     {(close) => receipts ? <div ref={receipt}>
       <p>{hostName}에서 신청한 소프트웨어입니다.</p>
       <ul className="batch-request-summary">{receipts.map((item) => <li key={item.id}>
-        <a href={receiptLink(item)}>{item.batch_no}</a> · {item.name} {item.version}
+        <a href={receiptLink(item)}>{item.batch_no}</a> · {item.name}
       </li>)}</ul>
       <div className="dialog-actions"><a className="button-link" href={queueLink}>이 호스트의 신청 목록 보기</a></div>
     </div> : <form className="form batch-request-form" onSubmit={submitForm}>
-      <div className="batch-request-host"><strong>{hostName}</strong> · {assetNo || "자산 미등록"}</div>
+      <div className="batch-request-host"><strong>{hostName}</strong> · {assetNo || "자산 미등록"}
+        <p className="hint">제품 단위로 신청합니다. 설치 버전이 바뀌어도 사용 승인은 유지됩니다.</p>
+      </div>
       <div className="full"><ul className="batch-request-summary">{items.map((row, index) => <li key={index}>
-        <strong>{row.product_name || row.name}</strong> · {row.version}
+        <strong>{row.product_name || row.name}</strong>
         <span className="muted"> · {row.source}{row.arch && ` · ${row.arch}`}</span>
         {row.approval_until && <span> · 갱신 · 지금 승인은 {timeEl(row.approval_until)}까지</span>}
-        {" "}{impactBadge(row.impact_status)}{row.impact_cve_count > 0 && ` CVE ${number(row.impact_cve_count)}건`}
       </li>)}</ul></div>
       {items.length > 1 && <fieldset className="request-modes full"><legend>신청 방식</legend>
         {[["grouped", "묶어서 신청", "신청 번호 1개"], ["individual", "SW별로 신청", `신청 번호 ${items.length}개`]].map(([value, label, hint]) =>
@@ -85,9 +86,9 @@ export function ApprovalRequestDialog({
       <details className="item-reasons full" hidden={mode !== "individual"}>
         <summary>SW별 사유 입력 (선택)</summary>
         {items.map((row, index) => <label key={index}>
-          {row.product_name || row.name} · {row.version}
+          {[row.product_name || row.name, row.version].filter(Boolean).join(" · ")}
           <textarea rows={2} maxLength={2000} name={`purpose-${index}`}
-            aria-label={`${row.product_name || row.name} ${row.version} 개별 사유`} disabled={mode !== "individual"}
+            aria-label={[row.product_name || row.name, row.version, "개별 사유"].filter(Boolean).join(" ")} disabled={mode !== "individual"}
             placeholder="비워 두면 공통 요청 사유를 사용합니다." />
         </label>)}
       </details>
@@ -144,6 +145,7 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
   const assignee = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [indefinite, setIndefinite] = useState(false);
   const oneItem = items.length === 1;
   const label = requestActionLabel(action);
   const reason = reasonLabels[action];
@@ -158,6 +160,7 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
     const payload = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [
       key, key === "due_at" || key === "approval_until" ? utcTime(value) : String(value).trim(),
     ]));
+    if (action === "approve" && indefinite) payload.indefinite = true; // 기한 칸은 이때 화면에 없어 함께 가지 않는다
     setBusy(true);
     setError("");
     try { await submit(payload); }
@@ -167,7 +170,7 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
   return <EditorDialog title={label} className="batch-action-dialog" opener={opener} busy={busy} onClose={() => onClose(error)}>
     {(close) => <form className="form batch-action-form" onSubmit={onSubmit}>
       <p className="batch-action-targets">{items.length}개 소프트웨어 요청 · {items.map((item) =>
-        `${item.product_name || item.name} ${item.version || ""}`).join(" · ")}</p>
+        [item.product_name || item.name, item.version].filter(Boolean).join(" ")).join(" · ")}</p>
       {action === "assign" && <>
         <label htmlFor={`${id}-assignee`}>담당자</label>
         <div className="batch-assignee-field">
@@ -190,11 +193,16 @@ export function ApprovalActionDialog({ action, admins, items, purpose, opener, s
         <div><textarea id={`${id}-reason`} name="reason" required={action !== "withdraw"} maxLength={2000} rows={3}
           placeholder={action !== "approve" ? `${reason}를 구체적으로 입력하세요.` : undefined} /></div>
       </>}
-      {action === "approve" && <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
-        initial={commonValue(items, "approval_until")} days={[30, 90]} from={current} busy={busy}
-        hint={!current ? "선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다."
-          : ends.every((end) => end === current) ? <>지금 승인은 {timeEl(current)}에 끝납니다. 갱신은 그때부터 이어집니다.</>
-            : <>지금 승인은 늦어도 {timeEl(current)}에 끝나고, 갱신은 저마다 끝나는 때부터 이어집니다. 새로 승인하는 것은 바로 쓸 수 있습니다.</>} />}
+      {action === "approve" && <>
+        <label className="full grid-toggle"><input type="checkbox" checked={indefinite} disabled={busy}
+          onChange={(event) => setIndefinite(event.target.checked)} />무기한 승인</label>
+        {indefinite ? <p className="hint full">관리자가 승인을 취소할 때까지 유효합니다.</p>
+          : <DeadlineField id={`${id}-until`} label="승인 유효 기한" name="approval_until"
+            initial={commonValue(items, "approval_until")} days={[30, 90]} from={current} busy={busy}
+            hint={!current ? "선택한 기한까지 이 호스트에서 사용할 수 있습니다. 날짜와 시각을 직접 수정할 수 있습니다."
+              : ends.every((end) => end === current) ? <>지금 승인은 {timeEl(current)}에 끝납니다. 갱신은 그때부터 이어집니다.</>
+                : <>지금 승인은 늦어도 {timeEl(current)}에 끝나고, 갱신은 저마다 끝나는 때부터 이어집니다. 새로 승인하는 것은 바로 쓸 수 있습니다.</>} />}
+      </>}
       {action === "resubmit" && <>
         <label htmlFor={`${id}-purpose`}>요청 사유</label>
         <div><textarea id={`${id}-purpose`} name="purpose" required minLength={REASON_LENGTH} maxLength={2000} rows={3}

@@ -69,7 +69,7 @@ def world(client, repo, service):
     token = client.post("/v1/tokens", headers=admin, json={"name": "old", "role": "read", "user_id": people["viewer"]["id"]}).json()
     asset = client.post("/v1/assets", headers=admin, json={"asset_no": "P-1", "kind": "physical"}).json()
     spare = client.post("/v1/assets", headers=admin, json={"asset_no": "P-2", "kind": "physical"}).json()
-    rule = client.post("/v1/software-preapprovals", headers=admin, json={"source": "dpkg", "name": "old-app", "arch": "amd64", "version": "1"}).json()
+    rule = client.post("/v1/software-preapprovals", headers=admin, json={"source": "dpkg", "name": "old-app", "arch": "amd64"}).json()
     single = client.post("/v1/software-requests", headers=admin, json={"source": "dpkg", "name": "corp-app", "arch": "amd64", "version": "1.0",
         "purpose": "업무에 필요합니다", "host_ids": ["h1"]})
     assert single.status_code == 201, single.text
@@ -82,6 +82,7 @@ def world(client, repo, service):
 def _scenarios(w) -> dict[tuple[str, str], Call]:
     ids = {name: user["id"] for name, user in w["people"].items()}
     app_item = {"source": "dpkg", "name": "bash", "arch": "amd64", "version": "5.2"}
+    bash = {key: app_item[key] for key in ("source", "name", "arch")}
     return {
         ("POST", "/v1/auth/password"): Call("/v1/auth/password", {"current_password": PASSWORD, "new_password": "another-long-password"}, "user.password_change", ids["admin-a"]),
         ("DELETE", "/v1/auth/sessions"): Call("/v1/auth/sessions", None, "user.sessions_end", ids["admin-a"]),
@@ -106,15 +107,18 @@ def _scenarios(w) -> dict[tuple[str, str], Call]:
         ("DELETE", "/v1/assets/{asset_id}"): Call(f"/v1/assets/{w['spare']['id']}", None, "asset.delete", str(w["spare"]["id"])),
         ("POST", "/v1/assets/import"): Call("/v1/assets/import", {"mode": "upsert", "rows": [{"asset_no": "P-10", "kind": "physical"}]}, "asset.create"),
         ("DELETE", "/v1/reports/{report_id}"): Call(f"/v1/reports/{w['report']}", None, "report.delete", str(w["report"])),
-        ("POST", "/v1/software-preapprovals"): Call("/v1/software-preapprovals", {**app_item, "name": "new-app"}, "preapproval.create"),
+        ("POST", "/v1/software-preapprovals"): Call("/v1/software-preapprovals", {**bash, "name": "new-app"}, "preapproval.create"),
         ("DELETE", "/v1/software-preapprovals/{rule_id}"): Call(f"/v1/software-preapprovals/{w['rule']['id']}", None, "preapproval.revoke", str(w["rule"]["id"])),
-        ("PUT", "/v1/software-products/classification"): Call("/v1/software-products/classification", {**{k: v for k, v in app_item.items() if k != "version"}, "category": "business_app",
+        ("PUT", "/v1/software-products/classification"): Call("/v1/software-products/classification", {**bash, "category": "business_app",
             "product_name": "Bash", "publisher": "GNU", "evidence": "업무용으로 확인", "expected_revision": None}, "software.classify", "dpkg/bash/amd64"),
+        ("PUT", "/v1/software-products/version-policy"): Call("/v1/software-products/version-policy", {**bash, "minimum_versions": ["5.2"], "blocked_versions": []},
+            "software.version_policy", "dpkg/bash/amd64"),
         ("PUT", "/v1/software-request-scopes/{user_id}"): Call(f"/v1/software-request-scopes/{ids['asker']}", {"host_ids": ["h1"]}, "request_scope.update", ids["asker"]),
         ("POST", "/v1/software-requests"): Call("/v1/software-requests", {**app_item, "purpose": "업무에 필요합니다", "host_ids": ["h1"]}, "request.create"),
         ("POST", "/v1/software-requests/{request_id}/actions"): Call(f"/v1/software-requests/{w['single']['id']}/actions",
             {"action": "withdraw", "expected_revision": w["single"]["revision"]}, "request.withdraw", str(w["single"]["id"])),
         ("POST", "/v1/software-request-batches"): Call("/v1/software-request-batches", {"host_id": "h1", "purpose": "업무에 필요합니다", "items": [app_item]}, "request.create"),
+        ("POST", "/v1/software-request-batches/bulk"): Call("/v1/software-request-batches/bulk", {"purpose": "업무에 필요합니다", "items": [{**app_item, "host_id": "h1"}]}, "request.create"),
         ("POST", "/v1/software-request-batches/{batch_id}/actions"): Call("", None, "request.withdraw"),
         ("PUT", "/v1/vulnerabilities/matches"): Call("/v1/vulnerabilities/matches", {"cve_id": "CVE-2026-0001", "source": "dpkg", "name": "bash", "arch": "amd64", "status": "needs_review",
             "evidence": "공지를 확인하는 중", "conditions": "", "affected_versions": [], "expected_revision": None}, "vulnerability.match", "CVE-2026-0001 dpkg/bash/amd64"),
