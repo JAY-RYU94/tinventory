@@ -686,6 +686,25 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 
 # --------------------------------------------------------------------------- E. 드릴다운
 
+@pytest.mark.parametrize("width", [1440, 390, 320])
+def test_both_owners_stay_inside_the_row_of_their_server(site, make_page, width):
+    page = make_page(width=width, scheme="dark")
+    open_route(page, site.base, "#/software/openssl?source=dpkg&version=3.0.2", expand_inventory=False)
+    rows = page.locator(".server-group > summary")
+    assert rows.count() >= 2
+    for row in rows.all():
+        assert row.locator(".asset-owner-label").all_inner_texts() == ["정", "부"]
+        assert row.evaluate("""(row) => {
+          const box = row.getBoundingClientRect();
+          return [...row.querySelectorAll(".asset-owner-line, .row-preview, .server-name")].map((cell) => cell.getBoundingClientRect())
+            .every(({ height, top, bottom }) => height > 0 && top >= box.top && bottom <= box.bottom);
+        }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    rows.first.click()
+    expect(page.locator(".server-group[open] table")).to_be_visible()
+    assert page.problems == []
+
+
 def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/software/openssl?source=dpkg")
