@@ -372,6 +372,27 @@ def test_servers_left_assigned_to_someone_who_changed_role_are_released(empty_en
     assert {name: list(repo.get_software_request_scope(name)) for name in ("담당자", "담당자였던 사람")} == {"담당자": ["담당자"], "담당자였던 사람": []}
 
 
+def test_times_written_by_a_clock_that_ran_ahead_become_the_time_of_arrival(empty_engines):
+    """예전에는 모은 시각을 보낸 서버의 시계 그대로 적었다. 1년 앞선 시계로 적힌 서버는 멈춰도 1년 동안 정상으로 보인다."""
+    from swinventory.server.repo.sql import SqlInventoryRepository
+
+    engine, _ = empty_engines
+    _first_deployed(engine)
+    ahead, behind = "2030-01-01T00:00:00.000000Z", "2020-01-01T00:00:00.000000Z"
+    with engine.begin() as c:
+        for name, collected in (("앞섬", ahead), ("늦게 도착함", behind)):
+            c.execute(text("INSERT INTO hosts (host_id, hostname, os_family, os_name, os_version, agent_version, first_seen, last_seen, last_snapshot_at, last_errors) "
+                           "VALUES (:name, 'web', 'debian', 'Ubuntu', '22.04', '', :at, :at, :collected, '{}')"), {"name": name, "at": NOW, "collected": collected})
+            for source, succeeded in (("kernel", collected), ("os", None)):
+                c.execute(text("INSERT INTO host_source_freshness (host_id, source, last_success_at, last_attempt_at, state, last_error) "
+                               "VALUES (:name, :source, :succeeded, :collected, 'ok', '')"), {"name": name, "source": source, "succeeded": succeeded, "collected": collected})
+    repo = SqlInventoryRepository(engine)
+    for name, expected in (("앞섬", NOW), ("늦게 도착함", behind)):
+        assert repo.get_host(name).last_snapshot_at == expected
+        assert [(row["source"], row["last_success_at"], row["last_attempt_at"]) for row in repo.source_freshness(name)] == [
+            ("kernel", expected, expected), ("os", None, expected)]
+
+
 def test_starting_twice_on_the_test_database_changes_nothing(repo):
     from swinventory.server.repo.sql import SqlInventoryRepository
 
