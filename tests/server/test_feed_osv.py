@@ -11,7 +11,7 @@ from swinventory.server.feeds.fetcher import FeedError
 from swinventory.server.feeds.kev import KevFeed
 from swinventory.server.feeds.nvd import NvdFeed
 from swinventory.server.feeds.osv import OsvDisabled, OsvFeed
-from swinventory.server.repo import schema as S
+from swinventory.server.repo import schema as S, sql_vulnerability
 from tests.server.feed_fakes import FakeTimer, FakeWeb, unavailable
 
 
@@ -964,6 +964,20 @@ def test_the_same_package_on_more_servers_is_not_more_work(repo, install):
     for n in range(3):
         install(f"h{n}", "Debian:12", deb("openssl", "3.0.11-1"))
     assert len(repo.vulnerability_mapping_inputs()) == 1
+
+
+@pytest.mark.parametrize("system, package, asked", [
+    ("Debian:12", lambda version: npm("lodash", version), lambda version: ("npm", "lodash", version)),
+    ("Debian:12", lambda version: deb(f"linux-image-{version}", version, of="linux", source_version=version), lambda version: ("Debian:12", "linux", version)),
+    ("AlmaLinux:8", lambda version: PackageRecord("rpm", "kernel-core", version, "x86_64", "kernel", "1"), lambda version: ("AlmaLinux:8", "kernel-core", version)),
+], ids=["라이브러리", "소스 이름으로 묻는 배포판", "바이너리 이름으로 묻는 배포판"])
+def test_versions_made_up_by_one_server_are_not_asked(osv, install, sync, monkeypatch, system, package, asked):
+    """받는 답은 버전 수 × 공지 수로 는다. 서버 한 대를 빼앗은 사람이 버전을 지어내 보내도 메모리가 차지 않아야 한다."""
+    monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
+    install("taken", system, *map(package, "5678"), npm("left-pad", "1"))
+    install("honest", system, *map(package, "123"))
+    assert sync().state == "ok"
+    assert osv.queried - {("AlmaLinux:8", "kernel", "1")} == {*map(asked, "123"), ("npm", "left-pad", "1")}
 
 
 def test_unsupported_distributions_are_not_asked(repo, osv, install, sync):

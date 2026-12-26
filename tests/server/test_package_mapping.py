@@ -10,6 +10,7 @@ from swinventory.agent.runtime.command import CommandResult
 from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.feeds.osv import OsvFeed
 from swinventory.server.feeds.windows import WindowsFeed
+from swinventory.server.repo import sql_vulnerability
 from swinventory.server.timeutil import normalize_ts
 from tests.fakes import FakeCommandRunner
 from tests.server.conftest import make_snapshot
@@ -309,6 +310,15 @@ def test_a_program_name_cannot_stall_the_server(repo, place, judge):
     begun = perf_counter()
     judge([])
     assert perf_counter() - begun < 2
+
+
+def test_programs_made_up_by_one_server_are_not_judged(repo, place, judge, monkeypatch):
+    """판정은 프로그램 수 × 취약점 수로 는다. 같은 프로그램의 이름을 조금씩 다르게 적을 수 있어 이름이 아니라 서버가 보낸 것 전체를 센다."""
+    monkeypatch.setattr(sql_vulnerability, "_MOST_PROGRAMS", 3)
+    for host, version, languages in (("taken", "1.1", ("de", "en", "ja", "ko")), ("honest", "1.2", ("en", "ja", "ko"))):
+        place(WINDOWS, *(registry(f"Example CorpDesk (x64 {language})", version) for language in languages), host=host, running="10.0.22631.1")
+    judge([{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2")]}]}])
+    assert {(row["host_id"], row["impact_status"]) for row in rows(repo)} == {("honest", "confirmed"), ("taken", "pending")}
 
 
 @pytest.mark.parametrize("environment, status", [
