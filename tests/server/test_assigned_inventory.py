@@ -258,7 +258,8 @@ def test_what_an_administrator_wrote_stays_with_administrators(company, affected
     answer = _clean(company.raw("kim", "vulnerabilities/" + CVE), "상세")
     match, text = answer.json()["matches"][0], answer.text
     assert (match["match_source"], match["affected_versions"], match["not_affected_versions"]) == (judged_by, ["1"], [])
-    assert "결제망" not in text and "alice" not in text and company.ids["alice"] not in text
+    assert "결제망" not in text and "alice" not in text and company.ids["alice"] not in text and match["edit_count"] is None
+    assert bool(match["evidence"]) is (judged_by == "osv"), "공지와 대조한 근거까지 비우면 왜 걸렸는지 알 수 없다"
     products = company.raw("kim", "software-products").text
     assert "제품과 사용 범위를 확인했습니다." not in products and company.ids["alice"] not in products
 

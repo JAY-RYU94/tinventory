@@ -94,7 +94,7 @@ class Company(ApprovalSite):
         super().__init__(repo, clock)
         self._answers: dict = {}
         repo.upsert_nvd_vulnerabilities([_nvd("CVE-2026-1000"), _nvd("CVE-2026-2000"), _nvd("CVE-2026-3000")], AT)
-        repo.record_vulnerability_feed("osv", "failed", AT, AT, error=_REFUSED, records=314)
+        repo.record_vulnerability_feed("osv", "failed", AT, AT, error=_REFUSED, data_version="cursor-9b1d", records=314)
         self._judge({("openssl", "3"): {"CVE-2026-1000": "confirmed"}, ("curl", "7"): {"CVE-2026-2000": "needs_review"}})
         self._report(MINE, "web-mine", [dpkg("openssl", "3"), dpkg("curl", "7"), dpkg("CorpDesk", "1.0"), _npm("lodash", "4")])
         self._report(MINE, "web-mine", [dpkg("openssl", "3"), dpkg("curl", "7"), dpkg("CorpDesk", "1.0"), dpkg("CorpNotes", "2.0"), _npm("lodash", "4")])
@@ -210,6 +210,9 @@ def test_a_stopped_feed_is_shown_without_its_reason(seen, who):
     before, _ = seen
     [feed] = json.loads(before[who]["/v1/overview"][2])["feeds"]
     assert (feed["source"], feed["problem"], feed["last_error"]) == ("osv", "failed", "")
+    for url in ("/v1/vulnerability-feeds", "/v1/vulnerabilities"):
+        [feed] = json.loads(before[who][url][2])["feeds"]
+        assert (feed["problem"], feed["last_error"], feed["records"], feed["data_version"]) == ("failed", "", None, ""), url
     assert not [url for url, answer in before[who].items() if _REFUSED in answer[2]]
     assert _REFUSED in before["everything"]["/v1/overview"][2]
 
