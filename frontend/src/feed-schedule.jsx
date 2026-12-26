@@ -43,9 +43,7 @@ export function FeedSchedule({ initial, load, save, onRun }) {
   const [failure, setFailure] = useState(initial.error);
   const [message, setMessage] = useState({});
   const values = { ...(edit?.from || saved), ...edit?.values };
-  const fixed = saved?.fixed_hours != null;
-  const editable = save && !fixed;
-  const disabled = !editable || busy;
+  const disabled = !save || busy;
 
   usePolling(async () => {
     try {
@@ -90,7 +88,7 @@ export function FeedSchedule({ initial, load, save, onRun }) {
 
   return <form className="feed-schedule" aria-label="자동 동기화 일정" onSubmit={submit}>
     {failure && <div className="error" role="alert">동기화 일정을 불러오지 못했습니다. {failure}</div>}
-    {saved && <>
+    {saved && (saved.fixed_hours != null ? <FixedByServer hours={saved.fixed_hours} /> : <>
       <div className="schedule-fields">
         <label className="schedule-toggle"><input type="checkbox" checked={values.enabled} disabled={disabled}
           onChange={(event) => change({ enabled: event.target.checked })} />매일 자동 동기화</label>
@@ -101,11 +99,11 @@ export function FeedSchedule({ initial, load, save, onRun }) {
         <label>실패 시 재시도<select value={values.retries} disabled={disabled} onChange={(event) => change({ retries: Number(event.target.value) })}>
           {[0, 1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count ? `10분 간격 · ${count}회` : "재시도 안 함"}</option>)}
         </select></label>
-        {editable && <button type="submit" disabled={busy || !edit}>{busy ? "저장 중…" : "일정 저장"}</button>}
+        {save && <button type="submit" disabled={busy || !edit}>{busy ? "저장 중…" : "일정 저장"}</button>}
       </div>
       <span className="result-ok" role="status">{message.success}</span>
       {message.error && <div className="result-err" role="alert">{message.error}</div>}
-      {fixed ? <FixedByServer hours={saved.fixed_hours} /> : <Summary saved={saved} />}
-    </>}
+      <Summary saved={saved} />
+    </>)}
   </form>;
 }
