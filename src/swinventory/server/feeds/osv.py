@@ -42,6 +42,7 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         self._client = OsvClient(web, timer)
         self._exclude = [pattern.casefold() for pattern in exclude]
         self._questions: dict[Product, Question] = {}
+        self._unnamed: set[Product] = set()             # 소스 이름을 물었다가 거절당한 제품
         self._listed: dict[Query, tuple[str, ...]] = {}  # 답을 받은 질의 → 걸린 공지. 거절당한 질의는 없다
         self._issued: dict[Query, tuple[str, ...]] = {}  # 스트림을 가려야 하는 패키지 → 그 공지 전부
         self._modified: dict[str, str] = {}             # 조회에 나온 공지 → 수정 시각
@@ -68,9 +69,11 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         unknown = sorted(product for product, packages in products.items() if lacks_source(product, packages) and not hidden(product))
         for release, group in groupby(unknown, key=itemgetter(0)):
             asked = list(group)
+            self._unnamed.update(asked)
             with self._tolerating(release):
                 sources = self._client.ubuntu_sources(release, sorted({name for _, _, name, *_ in asked}))
                 products.update({product: {(source, product[3]) for source in sources.get(product[2], ())} for product in asked})
+                self._unnamed.difference_update(asked)
         return {product: Question() if hidden(product) else question(product, packages, self._started[:10]) for product, packages in products.items()}
 
     def _excluded(self, names: Iterable[str]) -> bool:
@@ -143,7 +146,7 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         saved = self._repo.osv_advisories(self._read, "withdrawn", "aliases", "upstream", "severity", "severity_label", "module")
         advisories = {row["id"]: Advisory.read(row) for row in saved}
         found = set().union(*self._listed.values())
-        unanswered = {product[:3] for product, asked in self._questions.items() if not asked.queries <= self._listed.keys()}
+        unanswered = {product[:3] for product, asked in self._questions.items() if product in self._unnamed or not asked.queries <= self._listed.keys()}
         with self._repo.transaction():
             self._repo.fill_vulnerabilities(self._vulnerabilities({advisory_id: advisories[advisory_id] for advisory_id in found if advisory_id in advisories}))
             records = self._repo.replace_assessments(self.source, assess(self._questions, self._listed, self._issued, advisories), self._started, unanswered)

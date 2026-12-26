@@ -150,6 +150,7 @@ class FakeOsv:
         self.broken: dict[str, FeedError] = {}
         self.unknown: set[str] = set()                              # OSV 가 모르는 생태계. 하나라도 있으면 요청 전체를 거절한다
         self.query_error: FeedError | None = None
+        self.source_error: FeedError | None = None                  # 우분투의 소스 이름 조회만 실패한다. 공지 조회와 주소가 다르다
 
     def put(self, advisory_id: str, *installed: tuple[str, str, str], fixed: Iterable[tuple[str, str, str | None]] = (), **fields: Any) -> None:
         """공지를 더하고, 영향받는 (생태계, 패키지, 버전)이나 고친 버전들을 적는다. 고친 버전이 없으면 None 이다."""
@@ -174,6 +175,8 @@ class FakeOsv:
         self.bodies.append(payload)
         if "binary_names" in payload:
             assert len(payload["binary_names"]) <= 1000
+            if self.source_error is not None:
+                raise self.source_error
             return {"results": [{"source_names": self.sources[name]} if name in self.sources else {} for name in payload["binary_names"]]}
         if self.query_error is not None:
             raise self.query_error

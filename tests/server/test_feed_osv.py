@@ -905,6 +905,23 @@ def test_a_refused_release_keeps_its_old_judgements(repo, osv, install, sync):
     assert on_tab(repo, "h1") == {"openssl": ("confirmed", 1), **dict.fromkeys(("curl", "zlib", "nginx"), ("no_observed_match", 0))}
 
 
+def test_a_refused_source_lookup_keeps_the_old_judgements(repo, osv, install, sync):
+    """소스를 보내지 않은 옛 에이전트의 설치는 소스 이름부터 물어야 공지를 찾는다. 그 조회만 거절당한 날에도 확정한 취약점이 사라지면 안 된다."""
+    release, unnamed = "Ubuntu:22.04:LTS", PackageRecord("dpkg", "libssl3", "3.0.2-0", "amd64")
+    osv.sources["libssl3"] = ["openssl"]
+    osv.put("UBUNTU-CVE-2024-1000", (release, "openssl", "3.0.2-0"), (release, "bash", "5.1-6"), upstream=["CVE-2024-1000"])
+    install("old", release, unnamed)
+    install("new", release, deb("bash", "5.1-6"))
+    sync()
+    osv.source_error = FeedError("거절", status=404)
+    install("old", release, unnamed, PackageRecord("dpkg", "libcurl4", "7.81-1", "amd64"))
+    install("new", release, deb("bash", "5.1-7"))
+    result = sync()
+    assert result.state == "partial" and release in result.error
+    assert on_hosts(repo, "CVE-2024-1000") == {"old": "confirmed"}
+    assert on_tab(repo, "old") == {"libssl3": ("confirmed", 1), "libcurl4": ("not_assessed", 0)} and on_tab(repo, "new") == {"bash": ("no_observed_match", 0)}
+
+
 def test_a_product_waits_while_one_of_its_advisories_cannot_be_read(repo, osv, install, sync):
     query = ("Debian:12", "openssl", "3.0.11-1")
     install("h1", "Debian:12", deb("openssl", "3.0.11-1"))
