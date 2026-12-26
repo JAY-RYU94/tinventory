@@ -75,7 +75,7 @@ class ProductKey(BaseModel):
 
 
 class ProductMatch(ProductKey):
-    """affected_versions 와 not_affected_versions 에 없는 버전은 자동 판정을 따른다."""
+    """자동 판정이 영향을 확인한 버전을 affected_versions 에서 빼면 영향이 없다고 정한 것이다. 그 밖에 두 목록에 없는 버전은 자동 판정을 따른다."""
 
     status: Literal["affected_confirmed", "needs_review", "not_affected"]
     evidence: Text = Field(min_length=8, max_length=2000)
