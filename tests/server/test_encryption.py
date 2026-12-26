@@ -48,6 +48,17 @@ def start(empty_engines):
         engine.dispose()
 
 
+@pytest.fixture
+def leaves_what_it_deletes():
+    """우분투의 SQLite 처럼 지운 값을 스스로 덮어쓰는 판도 있다. 거기서도 파일에 남은 평문을 보게 끈다."""
+    def off(connection, _):
+        connection.execute("PRAGMA secure_delete = OFF")
+
+    event.listen(Engine, "connect", off)
+    yield
+    event.remove(Engine, "connect", off)
+
+
 def _stored(engine) -> dict[str, list[str]]:
     """암호화한 열마다 DB 에 실제로 적혀 있는 값."""
     found = {}
@@ -161,12 +172,26 @@ def test_a_converted_file_keeps_no_plaintext(tmp_path):
     assert not [word for word in (b"SN-SECRET-1", b"Secret-A-1", b"secret-owner", b"10.77.0.5") if word in path.read_bytes()]
 
 
-def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_start(tmp_path, caplog):
+def test_plaintext_left_by_a_version_that_did_not_rewrite_the_file_is_erased(tmp_path, monkeypatch, leaves_what_it_deletes):
+    """c9cdf51 의 서버는 암호화만 하고 파일은 다시 쓰지 않았다. 그 DB 에서 더 암호화할 값이 없어도(자산대장만 쓴 서버) 남은 평문을 지운다."""
+    path = tmp_path / "old.db"
+    old = SqlInventoryRepository.from_url(f"sqlite:///{path}")
+    old.create_assets([_asset(f"A-{n}", note="secret-path " * 20) for n in range(100)], AT)    # 하나면 암호문이 그 자리를 덮어쓴다
+    old.close()
+    with monkeypatch.context() as main:
+        main.setattr(SqlInventoryRepository, "_forget_plaintext", lambda self: None)
+        SqlInventoryRepository.from_url(f"sqlite:///{path}", box=DATA_BOX).close()
+    with sqlite3.connect(path) as c:
+        c.execute("PRAGMA user_version = 0")
+        c.execute("UPDATE data_protection_state SET columns = '[]'")
+    assert b"secret-path" in path.read_bytes()
+    SqlInventoryRepository.from_url(f"sqlite:///{path}", box=DATA_BOX).close()
+    assert b"secret-path" not in path.read_bytes()
+
+
+def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_start(tmp_path, caplog, leaves_what_it_deletes):
     """파일을 다시 쓰려면 DB 만큼의 자리가 더 있어야 한다. 자리가 없다고 멈추면 이미 암호화한 서버가 뜨지 않는다. 그 사이에 죽은 것과도 같다."""
     path = tmp_path / "old.db"
-
-    def leaves_what_it_deletes(connection, _):
-        connection.execute("PRAGMA secure_delete = OFF")    # 우분투의 SQLite 처럼 지운 값을 스스로 덮어쓰는 판도 있다
 
     def full(conn, cursor, statement, *_):
         if statement == "VACUUM":
@@ -178,7 +203,6 @@ def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_st
         repo.close()
         return seen, b"secret-path" in path.read_bytes(), "DB 파일을 다시 쓰지 못했습니다" in caplog.text
 
-    event.listen(Engine, "connect", leaves_what_it_deletes)
     event.listen(Engine, "before_cursor_execute", full)
     try:
         old = SqlInventoryRepository.from_url(f"sqlite:///{path}")
@@ -191,7 +215,6 @@ def test_a_file_that_could_not_be_rewritten_is_told_and_rewritten_at_the_next_st
         assert opened() == (before, True, True), "그대로면 띄울 때마다 알린다"
     finally:
         event.remove(Engine, "before_cursor_execute", full)
-        event.remove(Engine, "connect", leaves_what_it_deletes)
     caplog.clear()
     assert opened() == (before, False, False)
     written = path.stat().st_mtime_ns

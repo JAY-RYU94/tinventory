@@ -76,7 +76,7 @@ def settle(conn: Connection, *, convert: bool = True) -> None:
         set_asset_keys(conn, keys, key_check)
     values = {"key_check": key_check, "columns": json.dumps(sorted(name_of(c) for _, columns in ENCRYPTED for c in columns))}
     conn.execute(update(t).values(values) if state else t.insert().values(id=1, **values))
-    if changed and conn.dialect.name == "sqlite":
+    if (changed or state) and conn.dialect.name == "sqlite":    # state: 앞선 버전이 암호화만 하고 파일을 다시 쓰지 않았을 수 있다
         conn.exec_driver_sql("PRAGMA user_version = 1")  # 파일의 빈 자리에 평문이 남았다. 이 표시도 변환과 함께 저장되고 forget_plaintext 가 지운다
 
 
