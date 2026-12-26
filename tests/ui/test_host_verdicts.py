@@ -102,6 +102,16 @@ def test_the_vulnerability_screens_count_what_the_software_tab_counts(site, make
     assert sorted(notes.all_inner_texts()) == sorted(expected) and len(expected) == 4
 
 
+@pytest.mark.parametrize("screen", ["#/cves?host=mixed", "#/assets/{asset}?tab=cves"], ids=["list", "asset"])
+def test_one_server_under_several_verdicts_is_explained(site, make_page, screen):
+    """판정은 설치마다 하므로 서버 한 대가 여러 열에 든다. 까닭이 없으면 서버가 더 있는 것으로 읽힌다."""
+    page = make_page()
+    open_route(page, site.base, screen.format(asset=site.asset))
+    counts = page.locator(".vulnerability-table > tbody > tr").filter(has_text=CVE).get_by_role("link", name="1대", exact=True)
+    assert counts.count() > 1
+    expect(page.locator(".table-note")).to_have_text(re.compile("여러 제품이 설치된 호스트는 .*중복"))
+
+
 def test_a_host_with_every_answer_has_nothing_to_explain(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/hosts/other?section=software")

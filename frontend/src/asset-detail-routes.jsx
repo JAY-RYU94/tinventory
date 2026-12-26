@@ -178,7 +178,10 @@ async function cvesTab(hostId, base, state) {
       <button type="button" className="link table-filter-reset" onClick={() => { resetSearch({ impact: "" }); searchRef.current.focus(); }}>초기화</button>
       {result.total !== null && <span className="table-toolbar-result" role="status">전체 {number(result.total)}건</span>}
     </>}
-    before={(result) => <UnjudgedNotes rows={result.unjudged} />} after={<ImpactLegend />} />;
+    before={(result) => <UnjudgedNotes rows={result.unjudged} />} after={<>
+      <p className="table-note">판정별 호스트 수는 설치 제품 매핑 기준입니다. 여러 제품이 설치된 호스트는 상태 간 중복될 수 있습니다.</p>
+      <ImpactLegend />
+    </>} />;
 }
 
 function networkTab(hostDetail) {
