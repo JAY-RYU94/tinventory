@@ -131,6 +131,11 @@ def test_other_dpkg_failure_is_a_real_failure():
     assert not res.ok and "corrupted" in res.error
 
 
+def test_a_meta_package_with_a_number_is_not_an_installed_kernel():
+    packages = "linux-image-6.1.0-0.deb11.21-amd64\t6.1.90-1~deb11u1\tii \nlinux-image-6.1-amd64\t6.1.90-1~deb11u1\tii \n"
+    assert kernel_result("6.1.0-0.deb11.21-amd64", CommandResult(0, packages)).value.installed == ("6.1.0-0.deb11.21-amd64",)
+
+
 def test_empty_uname_is_a_failure():
     assert not kernel_result("", CommandResult(1)).ok
 

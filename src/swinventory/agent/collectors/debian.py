@@ -21,7 +21,6 @@ _INSTALLED_STATES = frozenset("iUFWt")
 
 _FOLDED = re.compile(r"\n[ \t]+")  # 긴 필드는 공백으로 시작하는 다음 줄에 이어 적는다
 _BUILT_FROM = re.compile(r"(linux(?:-[a-z0-9.+-]+)?)\s*\(=\s*([^\s()]+)\)")
-_DEBUG_SYMBOLS = ("-dbg", "-dbgsym")
 _KERNEL_NUMBERS = re.compile(r"\d[^-]*(?:-\d[^-]*)*-?")
 # Debian 은 uname -v 끝에 실행 중인 커널의 패키지 버전을 적는다: #1 SMP PREEMPT_DYNAMIC Debian 6.1.38-1 (2023-07-14)
 _RUNNING_VERSION = re.compile(r"(\S+) \(\d{4}-\d\d-\d\d\)\s*$")
@@ -73,5 +72,5 @@ class DebianKernel(LinuxKernelCollector):
     def _parse_packages(self, output: str) -> Iterator[InstalledKernel]:
         for name, version, status in tabbed_rows(output, 3):
             release = kernel_release("dpkg", name, version, "")
-            if release and _is_installed(status) and not name.endswith(_DEBUG_SYMBOLS):
+            if release and _is_installed(status):
                 yield InstalledKernel(release, _KERNEL_NUMBERS.sub("", release, count=1), version)
