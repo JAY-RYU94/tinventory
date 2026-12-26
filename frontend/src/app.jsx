@@ -11,7 +11,7 @@ import { focusTitle, rememberFocus, restoreFocus, resumePlace } from "./focus";
 import { viewHosts } from "./host-routes";
 import { viewKernels } from "./kernel-routes";
 import { screenName } from "./menu";
-import { parseHash } from "./navigation";
+import { parseHash, returnHash } from "./navigation";
 import { viewNetwork } from "./network-routes";
 import { viewOverview } from "./overview-routes";
 import { viewReports } from "./report-routes";
@@ -89,6 +89,8 @@ async function render() {
     updateWorkspace(identity());
     document.title = documentTitle(name);
     if (segments[0] === name && !canOpenScreen(path)) { location.replace("#/overview"); return; } // 담당자에게 없는 화면이다
+    const from = returnHash(query);
+    if (from && !canOpenScreen(from.slice(2).split("?")[0])) query.delete("return"); // 다른 사람이 보낸 주소에 적힌, 담당자에게 없는 화면이다
     const node = await VIEWS[name](segments.slice(1), query, () => mine === generation);
     if (mine === generation && node) {
       updateWorkspace({ view: { element: node } });

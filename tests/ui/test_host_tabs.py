@@ -397,6 +397,17 @@ def test_the_assigned_see_their_server_without_the_controls_of_an_administrator(
         assert dead == [], section
 
 
+def test_the_assigned_go_back_only_to_a_screen_they_have(fleet, make_page):
+    """다른 사람이 보낸 주소에는 그 사람이 보던 화면이 돌아갈 곳으로 적혀 있다. 담당자에게 없는 화면이면 눌렀을 때 내 현황으로 튕긴다."""
+    page = make_page(fleet.requester("busy"))
+    open_route(page, fleet.base, "#/hosts/busy?return=%23%2Fcves%3Fimpact%3Dconfirmed")
+    expect(back_link(page)).to_have_attribute("href", "#/cves?impact=confirmed")
+    open_route(page, fleet.base, "#/hosts/busy?return=%23%2Fassets%3Fq%3Ddesk")
+    expect(back_link(page)).to_have_text("← 내 서버")
+    back_link(page).click()
+    expect(page).to_have_url(re.compile("#/hosts$"))
+
+
 def test_the_assigned_are_not_told_whether_the_server_of_another_exists(fleet, make_page):
     page = make_page(fleet.requester("busy"))
     for host in ("plain", "no-such-host"):
