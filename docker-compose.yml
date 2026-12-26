@@ -76,7 +76,7 @@ services:
       SWINV_ALLOW_SELF_APPROVAL: ${SWINV_ALLOW_SELF_APPROVAL:-}
       SWINV_API_DOCS_ENABLED: ${SWINV_API_DOCS_ENABLED:-}
     volumes:
-      - appdata:/data                                  # 암호화 키 보존(컨테이너를 재생성해도 유지)
+      - appdata:/data                                  # 암호화 키. 잃으면 DB 의 자산대장·이력·리포트를 읽지 못한다. 백업은 DB 백업과 따로 둔다
     ports:
       # 기본은 로컬만. 사내망에 열려면 SWINV_BIND=0.0.0.0 — 이때는 반드시 TLS 종단(리버스 프록시) 뒤에 둔다.
       - "${SWINV_BIND:-127.0.0.1}:${SWINV_PORT:-8000}:8000"

@@ -35,7 +35,7 @@ RUN pip install --no-deps --no-build-isolation . \
  && mkdir -p /data && chown swinv /data
 COPY --from=winagent /out/ /opt/swinventory/agents/
 USER swinv
-# /data 에는 암호화 키(secret.key)가 생긴다. 볼륨을 잃으면 모든 에이전트를 다시 등록하고 AI 키와 다중 인증도 다시 넣어야 한다.
+# /data 에는 암호화 키(secret.key)가 생긴다. 볼륨을 잃으면 DB 의 자산대장·이력·리포트를 읽지 못하고 모든 에이전트를 다시 등록해야 한다.
 VOLUME /data
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
