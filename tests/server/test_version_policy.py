@@ -35,6 +35,12 @@ def test_a_version_is_judged_by_the_floor_of_its_series(version, expected):
     assert version_status(version, **{"minimums": POLICY["minimum_versions"], "blocked": POLICY["blocked_versions"]}) == expected
 
 
+def test_a_version_written_without_its_last_zeros_is_the_same_version():
+    """출시한 곳은 3.14.0 이라 하고 설치 목록에는 3.14 로 적히기도 한다. 글자 수대로 견주면 하한에 꼭 맞는 설치가 위반이 된다."""
+    assert [version_status(version, ["3.14.0"], []) for version in ("3.14", "3.14.0", "3.14.0.0", "3.13.9")] == ["compliant"] * 3 + ["unsupported_series"]
+    assert [version_status(version, ["8.0.0"], []) for version in ("8", "7")] == ["compliant", "unsupported_series"]
+
+
 def test_only_the_blocked_versions_matter_without_a_minimum():
     assert [version_status(version, [], ["1.0-1"]) for version in ("1.0-1", "1.0-2", "0.1", "")] == ["blocked", "compliant", "compliant", "unknown"]
     assert version_status("1.0", [], []) == "unrestricted"
