@@ -121,8 +121,11 @@ input[type=search] { padding-inline: 12px; }
 .attention-panel strong { font-weight: 600; }
 .attention-panel .table-wrap > .scroll.tall { max-height: none; }
 .overview-events a.long-name { max-width: 11.5em; }
-.overview-events td.event-subject { min-width: 7em; }
-.overview-events td.event-change { min-width: 8em; }
+/* 넓은 화면에서는 표가 옆으로 밀리지 않게 두 칸을 줄인다. 좁은 화면에서는 어차피 밀어 보므로 다른 이력 표와 같게 둔다. */
+@media (min-width: 1200px) {
+  .overview-events td.event-subject { min-width: 7em; }
+  .overview-events td.event-change { min-width: 8em; }
+}
 .refusal-text { min-width: 13em; overflow-wrap: anywhere; }
 .collection-profile { padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--sidebar-bg); }
 .collection-profile .section-heading > span { font-size: 12px; }

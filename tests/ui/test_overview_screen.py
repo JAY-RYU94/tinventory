@@ -597,6 +597,25 @@ def test_nothing_on_the_desktop_overview_hides_behind_an_inner_scrollbar(trouble
     assert hidden == [[0, 0], [0, 0]]
 
 
+@pytest.mark.parametrize("width", [390, 768, 1024])
+def test_a_kernel_change_stays_readable_where_the_table_scrolls_anyway(trouble, make_page, width):
+    """좁은 화면에서는 표를 옆으로 민다. 그런데도 변경 칸을 좁혀 두면 커널 하나가 여섯 줄이 된다. 변경 이력 화면에서는 세 줄이다."""
+    def kernel_changed(route):
+        overview = route.fetch().json()
+        overview["recent_events"][0] |= {"event_type": "kernel_changed", "subject_type": "kernel", "subject_key": "running",
+                                         "old_value": "5.14.0-362.8.1.el9_3.x86_64", "new_value": "5.14.0-503.14.1.el9_5.x86_64"}
+        route.fulfill(json=overview)
+
+    page = make_page(ADMIN, width=width)
+    page.route("**/v1/overview", kernel_changed)
+    open_route(page, trouble.base, "#/overview")
+    change = page.locator(".overview-events tbody tr").first.locator("td").last
+    expect(change).to_have_text("5.14.0-362.8.1.el9_3.x86_64 → 5.14.0-503.14.1.el9_5.x86_64")
+    lines = change.evaluate("""cell => { const text = document.createRange(); text.selectNodeContents(cell);
+        return new Set([...text.getClientRects()].map((line) => Math.round(line.top))).size; }""")
+    assert lines <= 3
+
+
 @pytest.mark.parametrize("font", ["sans-serif", "DejaVu Sans"])
 @pytest.mark.parametrize("width", [1360, 1280])
 def test_ordinary_host_names_are_not_cut_in_two(site, make_page, width, font):
