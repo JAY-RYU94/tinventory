@@ -109,7 +109,7 @@ async function viewProducts(q) {
     search={{ label: "업무용 앱 검색", placeholder: "패키지 이름 검색" }}
     filters={(criteria, go) => <GridSelect label="분류" ariaLabel="업무용 앱 분류" value={criteria.category}
       options={allCategories} onChange={(category) => go({ category, page: 1 })} />}
-    options={{ rowKey: (row) => JSON.stringify([row.source, row.name, row.arch]) }}
+    options={{ rowKey: (row) => JSON.stringify([row.source, row.name, row.arch, row.package_type]) }} // 서버마다 유형을 다르게 보고한 제품은 유형마다 한 행이다
     emptyMessage="검색 결과가 없습니다."
     after={<>
       <p className="hint">OS 패키지와 개발 의존성은 인벤토리 조회와 CVE 분석에 포함됩니다.</p>

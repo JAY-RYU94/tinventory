@@ -88,6 +88,20 @@ def test_a_version_policy_marks_the_servers_that_break_it(office, make_page):
     assert_usable(page, refused=True)
 
 
+def test_sorting_leaves_no_extra_row_of_a_product_reported_with_two_types(office, make_page):
+    """서버마다 유형을 다르게 보고한 제품은 유형마다 한 행이다. 두 행을 같은 것으로 알면 순서를 바꿀 때마다 앞의 행이 하나씩 남았다."""
+    office.install("win3", PackageRecord("win_registry", "mixed", "1.0", "x64", package_type="os"), sources=("win_registry",))
+    page = make_page(token=token(office, "read"))
+    open_route(page, office.base, APPS)
+    shown = page.locator("main table tbody tr").locator("td:nth-child(3)")
+    app, dependency, unknown, system = "업무용 앱", "개발 라이브러리·의존성", "분류 확인 필요", "OS 패키지"
+    expect(shown).to_have_text([app, app, dependency, unknown, system, unknown])          # CorpDesk, CorpNotes, mixed 셋, Runtime
+    for column, expected in (("분류", [app, app, dependency, unknown, unknown, system]), ("분류", [system, unknown, unknown, dependency, app, app]),
+                             ("제품", [app, app, dependency, unknown, system, unknown])):
+        page.locator("thead").get_by_role("button", name=f"{column} 정렬").click()
+        expect(shown).to_have_text(expected)
+
+
 def test_a_long_policy_leaves_the_row_two_lines_high(office, make_page):
     policy = {**product("Runtime", source="win_registry", arch="x64"), "minimum_versions": [], "blocked_versions": [f"3.14.{number}" for number in range(300)],
               "expected_revision": None}
