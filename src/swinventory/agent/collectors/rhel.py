@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Iterator
 
 from swinventory.agent.collectors.kernel import InstalledKernel, LinuxKernelCollector
@@ -32,8 +33,9 @@ class RpmSoftware(SoftwareCollector):
         rows = [(name, version.removeprefix("0:"), arch, *_source(source_rpm))
                 for name, version, arch, source_rpm in tabbed_rows(raw, 4) if name != "gpg-pubkey"]
         # 소스 rpm 의 파일 이름에는 epoch 이 없어 버전이 소스와 같은 패키지에서 얻는다. 하위 패키지는 epoch 을 따로 갖기도 하므로
-        # (httpd 는 없고 mod_ssl 은 1) 소스와 이름이 같은 패키지를 먼저, 그것이 없으면 epoch 이 있는 쪽을 따른다.
-        by_trust = sorted(rows, key=lambda row: (row[0] == row[3], ":" in row[1]))
+        # (httpd 는 없고 mod_ssl 은 1) 소스와 이름이 같은 패키지를 먼저, 그것이 없으면 더 많은 쪽을, 같은 수이면 epoch 이 있는 쪽을 따른다.
+        shared = Counter((source_name, version) for _, version, _, source_name, _ in rows)
+        by_trust = sorted(rows, key=lambda row: (row[0] == row[3], shared[row[3], row[1]], ":" in row[1]))
         with_epoch = {(source_name, version.rpartition(":")[2]): version for _, version, _, source_name, _ in by_trust}
         # 같은 (name, arch) 의 다중 버전(kernel-core 등)을 합치지 않고 그대로 보존한다.
         return [PackageRecord(self.source, name, version, arch, source_name, with_epoch.get((source_name, source_version), source_version),

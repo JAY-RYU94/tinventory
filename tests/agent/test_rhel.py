@@ -67,6 +67,8 @@ def test_rpm_source_version_keeps_the_epoch():
                  id="하위 패키지에만 epoch 이 있다"),
     pytest.param([("httpd-core", "2.4.53-7.el9"), ("httpd", "1:2.4.53-7.el9")], "1:2.4.53-7.el9", id="소스와 이름이 같은 패키지에 있다"),
     pytest.param([("httpd-libs", "1:2.4.53-7.el9"), ("httpd-doc", "2.4.53-7.el9")], "1:2.4.53-7.el9", id="이름이 같은 패키지가 없다"),
+    pytest.param([("mod_ssl", "1:2.4.53-7.el9"), ("httpd-core", "2.4.53-7.el9"), ("httpd-tools", "2.4.53-7.el9")], "2.4.53-7.el9",
+                 id="이름이 같은 패키지가 없고 하나만 epoch 을 따로 갖는다"),
 ])
 def test_rpm_source_epoch_follows_the_package_named_like_the_source(installed, version):
     """mod_ssl 의 epoch 을 소스의 것으로 보면 httpd 공지의 어떤 수정 버전보다도 새 버전이 되어 취약점이 모두 빠진다."""
