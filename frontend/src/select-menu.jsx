@@ -114,13 +114,15 @@ export function SelectMenu({ label, ariaLabel = label, options, value, onChange,
           autoComplete="off" placeholder={`${label} 검색`} value={query}
           onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); }} onKeyDown={pressed} />
       </label>}
-      <div className="grid-select-options" role="listbox" id={`${id}-options`} aria-label={`${ariaLabel} 선택지`}>
+      {/* 초점은 늘 검색칸이나 단추에 있다. 스크롤이 생긴 상자가 초점을 받으면(Tab, 막대 누르기) 글쇠가 듣지 않거나 목록이 닫힌다 */}
+      <div className="grid-select-options" role="listbox" id={`${id}-options`} aria-label={`${ariaLabel} 선택지`}
+        tabIndex={-1} onMouseDown={(event) => event.preventDefault()}>
         {listed.map(({ option, index }) => {
           const [key, name, unavailable] = option;
           const isSelected = String(key) === String(value);
           return <div id={`${id}-option-${index}`} key={`${String(key)}-${index}`} role="option"
             aria-selected={isSelected} aria-disabled={unavailable || undefined} data-active={active?.index === index || undefined}
-            className="grid-select-option" onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
+            className="grid-select-option" onClick={() => choose(option)}>
             <span>{name}</span>{isSelected && <span className="grid-select-check" aria-hidden="true">✓</span>}
           </div>;
         })}

@@ -1147,6 +1147,24 @@ def test_the_choices_of_an_asset_are_made_with_the_keyboard_and_a_search(site, m
     assert page.problems == []
 
 
+def test_a_long_dropdown_is_left_with_tab_and_scrolled_with_the_mouse(site, make_page):
+    """선택지가 많으면 스크롤이 생기고, 브라우저는 스크롤되는 상자에 Tab 을 세운다. 거기서는 글쇠가 듣지 않아 고르지도 닫지도 못한다."""
+    page = make_page(height=500)
+    open_route(page, site.base, "#/events")
+    trigger, choices = grid_trigger(page, "표 정렬 기준"), page.get_by_role("listbox", name="표 정렬 기준 선택지")
+    trigger.click()
+    assert choices.evaluate("(box) => box.scrollHeight > box.clientHeight")
+    page.keyboard.press("Tab")
+    expect(choices).to_be_hidden()
+    expect(grid_trigger(page, "이벤트 유형")).to_be_focused()
+    trigger.click()
+    first = choices.get_by_role("option").first.bounding_box()
+    page.mouse.click(first["x"] + 5, first["y"] + first["height"] + 1)    # 선택지 사이의 틈. 스크롤 막대를 잡을 때와 같이 상자가 누른 것을 받는다
+    expect(page.get_by_role("combobox", name="표 정렬 기준 검색")).to_be_focused()
+    expect(choices).to_be_visible()
+    assert page.problems == []
+
+
 def test_register_from_host_requires_an_explicit_kind_validates_inline_and_returns_to_the_host(site, make_page):
     page = make_page()
     host = site.unknown_kind_host
