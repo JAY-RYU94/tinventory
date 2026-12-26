@@ -126,6 +126,8 @@ class NvdFeed(DownloadFeed[dict[str, Any], Page]):
         if type(start) is not int or type(total) is not int or min(start, total) < 0 or not isinstance(items, list):
             raise FeedError("NVD 의 응답 형식이 달라 읽지 못했습니다. 서버를 최신 버전으로 올려야 할 수 있습니다.",
                             detail=f"startIndex={start!r} totalResults={total!r} vulnerabilities={type(items).__name__}")
+        if not total and self._cursor.until is None:  # 수정된 것이 없는 구간은 있어도 전체 목록이 빌 수는 없다
+            raise FeedError("NVD 가 빈 목록을 보내 반영하지 않았습니다. 잠시 뒤 다시 실행하세요. 이어서 받습니다.")
         return Page(start, total, clean_date(payload.get("timestamp")), [_row(item) for item in items])
 
     def _store(self, page: Page) -> None:

@@ -158,8 +158,8 @@ def test_cves_modified_again_while_reading_do_not_hide_their_neighbours(repo, cl
 
 
 def test_a_gap_longer_than_the_nvd_limit_is_split(repo, clock, nvd, sync):
+    numbers = fill(nvd, 1, modified=clock())
     sync()
-    numbers = []
     for n in range(8):
         clock.advance(days=50)
         numbers += fill(nvd, 1, modified=clock(), start=2000 + n)
@@ -306,6 +306,16 @@ def test_an_unreadable_page_is_not_stored(repo, clock, web, nvd, sync, change):
     result = sync()
     assert result.state == "failed" and "응답" in result.error
     assert repo.vulnerability_detail("CVE-2026-1000") is None and status(repo)["data_version"] == ""
+
+
+@pytest.mark.parametrize("number", [1, 3])
+def test_an_empty_answer_is_not_the_end_of_the_first_download(repo, clock, nvd, sync, number):
+    """NVD 가 비어 있을 수는 없다. 다 받은 것으로 치면 그 뒤로는 수정분만 받아 나머지 CVE 를 영영 받지 못하고, Windows 는 걸린 것이 없는 것으로 보인다."""
+    numbers = fill(nvd, 950, modified=clock() - timedelta(days=5))
+    answer = nvd.answer
+    nvd.answer = lambda params, headers: {**answer(params, headers), **({"totalResults": 0, "vulnerabilities": []} if len(nvd.requests) == number else {})}
+    assert sync().state == "failed" and status(repo)["last_success_at"] is None and "빈 목록" in status(repo)["last_error"]
+    assert sync().state == "ok" and missing(repo, numbers) == []
 
 
 def test_odd_optional_fields_do_not_block_the_rest(repo, clock, nvd, sync):
