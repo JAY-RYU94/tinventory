@@ -665,6 +665,22 @@ def test_only_the_handled_items_leave_the_selection(desk, make_page):
     expect(page.get_by_role("heading", level=1)).to_be_focused()                # 누른 일괄 단추가 사라졌다
 
 
+def test_what_suits_only_some_of_the_chosen_requests_cannot_be_pressed(desk, make_page):
+    """하나에만 되는 처리를 켜 두면 눌러서 사유까지 적은 뒤에 모두 거절된다. 끝난 요청은 '모두 선택'에도 들지 않는다."""
+    finished, returned, waiting = [item["id"] for item in desk.get("alice", f"/v1/software-request-batches/{desk.hostile}")["items"]]
+    for request_id, action in ((finished, "reject"), (returned, "request_changes")):
+        assert desk.act("alice", request_id, action, reason="업무를 구체적으로 적어 주세요.").status_code == 200
+    page = opened(desk, make_page, "alice", f"#/sw-requests/batches/{desk.hostile}")
+    box = lambda request_id: page.locator(f'.batch-item-selection[data-request-id="{request_id}"]')
+    expect(box(finished)).to_be_disabled()
+    page.get_by_role("button", name="현재 처리할 수 있는 요청 모두 선택").click()
+    expect(page.locator(".batch-selection-count").first).to_have_text("선택 2개")
+    expect(page.get_by_role("button", name="선택한 요청 반려")).to_be_enabled()
+    expect(page.get_by_role("button", name="선택한 요청 보완 요청")).to_be_disabled()   # 하나는 이미 보완을 기다린다
+    box(returned).uncheck()
+    expect(page.get_by_role("button", name="선택한 요청 보완 요청")).to_be_enabled()
+
+
 def scopes(page):
     return page.get_by_role("navigation", name="승인 요청 범위").get_by_role("link")
 
