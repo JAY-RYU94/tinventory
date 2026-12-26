@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { badge } from "./labels";
+import { useLatest } from "./latest";
 import { usePolling } from "./polling";
 import { errMsg } from "./session";
 import { fmtInZone } from "./time";
@@ -36,6 +37,7 @@ const FixedByServer = ({ hours }) => <p className="hint">서버의 환경변수 
 export function FeedSchedule({ initial, load, save, onRun }) {
   const zones = useId();
   const [saved, setSaved] = useState(initial.value); // 서버의 지금 일정과 실행 상태
+  const show = useLatest(setSaved);
   const [edit, setEdit] = useState(null); // 고치는 중이면 { from: 고치기 시작할 때의 일정, values: 고친 칸 }
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(initial.error);
@@ -47,8 +49,7 @@ export function FeedSchedule({ initial, load, save, onRun }) {
 
   usePolling(async () => {
     try {
-      const latest = await load();
-      setSaved(latest);
+      const latest = await show(load());
       setFailure("");
       if (latest.state === "running" || latest.state !== saved?.state || latest.last_attempt_at !== saved?.last_attempt_at) onRun();
     } catch (error) { setFailure(errMsg(error)); }
@@ -58,21 +59,19 @@ export function FeedSchedule({ initial, load, save, onRun }) {
     setEdit({ from: edit?.from || saved, values: { ...edit?.values, ...patch } });
     setMessage({});
   }
-  function keep(latest) {
-    setSaved(latest);
+  function finish(success) {
     setEdit(null);
     setFailure("");
+    setMessage({ success });
   }
   // 그사이 다른 관리자가 바꾼 일정에 여기서 고친 칸만 다시 얹는다.
   async function catchUp() {
-    const latest = await load();
+    const latest = await show(load());
     const mine = settingsOf({ ...latest, ...edit.values });
     if (Object.entries(mine).every(([key, value]) => latest[key] === value)) { // 저장한 뒤 답만 잃었다
-      keep(latest);
-      setMessage({ success: "이미 저장돼 있습니다." });
+      finish("이미 저장돼 있습니다.");
       return;
     }
-    setSaved(latest);
     setEdit({ from: latest, values: edit.values });
     setMessage({ error: "저장하지 않았습니다. 그사이 다른 관리자가 바꾼 일정에 여기서 고친 것을 합쳤습니다. 확인하고 다시 저장하세요." });
   }
@@ -81,8 +80,8 @@ export function FeedSchedule({ initial, load, save, onRun }) {
     setBusy(true);
     setMessage({});
     try {
-      keep(await save({ ...settingsOf(values), expected_revision: values.revision }));
-      setMessage({ success: "일정을 저장했습니다." });
+      await show(save({ ...settingsOf(values), expected_revision: values.revision }));
+      finish("일정을 저장했습니다.");
     } catch (error) {
       if (error.code === "setting_changed") await catchUp().catch((again) => setMessage({ error: errMsg(again) }));
       else setMessage({ error: error.status === 422 ? "실행 시각과 시간대를 확인하세요. 예시 시간대는 Asia/Seoul입니다." : errMsg(error) });

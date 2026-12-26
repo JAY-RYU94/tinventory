@@ -1,7 +1,7 @@
 """설정의 자동 동기화 일정을 실제 서버에 저장하고 다시 읽는다. 상태마다의 표시는 test_feed_schedule_screen.py 가 본다."""
 import pytest
 
-from tests.ui.browser import fresh_url, open_route  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import fresh_url, held_answer, open_and_stop_timers, open_route  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -86,6 +86,22 @@ def test_a_save_that_met_another_admins_keeps_both_changes(launch, make_page):
     expect(form(page)).to_contain_text("일정을 저장했습니다.")
     now = call(base, PATH)
     assert (now["time"], now["retries"]) == ("04:30", 5)
+
+
+def test_a_slow_answer_does_not_bring_back_the_schedule_of_before_the_save(launch, make_page):
+    """되풀이해 묻던 것의 답이 저장한 뒤에 오면, 방금 바꾼 일정이 예전 것으로 돌아가 저장되지 않은 것처럼 보였다."""
+    base, admin = launch()
+    page = make_page(admin)
+    open_and_stop_timers(page, base, ROUTE)
+    with held_answer(page, f"**{PATH}") as arrive:
+        page.clock.run_for(60_000)
+    page.clock.resume()
+    form(page).get_by_label("실행 시각").fill("05:45")
+    form(page).get_by_role("button", name="일정 저장").click()
+    expect(form(page)).to_contain_text("일정을 저장했습니다.")
+    arrive()
+    expect(form(page).get_by_label("실행 시각")).to_have_value("05:45")
+    expect(form(page).locator(".schedule-summary dl")).to_contain_text("05:45")
 
 
 def test_a_time_zone_the_server_refuses_is_explained(launch, make_page):
