@@ -122,10 +122,11 @@ class Run:
         """다음 때를 지금부터 다시 구한 상태. 기다리던 재시도는 그만둔다."""
         return replace(self, next_run_at=plan.next_daily(now), state="failed" if self.state == "retry_wait" else self.state)
 
-    def is_out_of_reach(self, plan: Plan, now: datetime) -> bool:
-        """앞서 있던 시계가 남긴 때인가. 바른 시계로는 다음다음 때보다 뒤일 수 없다. 그대로 두면 그날까지 아무도 시작하지 않는다."""
+    def is_adrift(self, plan: Plan, now: datetime) -> bool:
+        """다음 때가 틀렸는가. 그대로 두면 아무도 시작하지 않는다. 바른 시계로는 다음다음 때보다 뒤일 수 없으니 그런 것은 앞서 있던 시계가
+        남긴 것이고, 켜져 있는데 비어 있으면 일정을 읽지 못하던 동안 정한 것이다."""
         latest = plan.next_daily(now + timedelta(days=1))
-        return None not in (latest, self.next_run_at) and self.next_run_at > latest
+        return latest is not None and (self.next_run_at is None or self.next_run_at > latest)
 
 
 class DailySync(Planned):
@@ -135,7 +136,7 @@ class DailySync(Planned):
 
     def __init__(self, repo: InventoryRepository, clock: Callable[[], datetime], sync: FeedSyncJob):
         self._repo, self._clock, self.job, self.plans = repo, clock, sync, PlanStore(repo, clock)
-        self._corrected: str | None = None  # 앞선 시계가 남겼다고 보고 마지막으로 고친 때
+        self._corrected: str | None = ""  # 틀렸다고 보고 마지막으로 고친 때. 아직 없으면 빈 글자다
 
     # ---- 때를 보고 시작하기
 
@@ -143,7 +144,7 @@ class DailySync(Planned):
         plan, run = self.plans.load(), _parse(self._repo.get_setting(self.KEY))
         if run is None:  # 처음 떴다. 첫 실행은 다음에 오는 때다
             self._update(lambda found: found or Run(next_run_at=plan.next_daily(now)))
-        elif run.is_out_of_reach(plan, now):
+        elif run.is_adrift(plan, now):
             if run.next_run_at != self._corrected:  # 시계가 며칠 다른 서버가 함께 떠 있으면 서로 고치며 쉬지 않고 돌게 된다. 같은 때는 한 번만 고친다
                 self._corrected = run.next_run_at
                 self._update(lambda found: run.restarted(plan, now) if found == run else None)

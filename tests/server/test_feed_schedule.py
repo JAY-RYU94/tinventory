@@ -243,6 +243,18 @@ def test_a_plan_that_can_no_longer_be_read_only_stops_the_schedule(server, world
     assert world.runs == [] and one.view()["enabled"] is False
 
 
+def test_a_plan_that_can_be_read_again_gets_its_time_back(server, world, clock, repo):
+    """시간대 자료가 없는 이미지로 처음 떴다가 고친 서버가, 켜져 있다고 보이면서 다음 때 없이 영영 돌지 않으면 안 된다."""
+    repo.replace_setting(PlanStore.key, None, broken := "{", "2026-11-05T00:00:00.000000Z")
+    server().tick()
+    repo.replace_setting(PlanStore.key, broken, Plan().model_dump_json(), "2026-11-05T00:00:00.000000Z")
+    one = server()
+    one.tick()
+    assert one.view()["next_run_at"] == "2026-11-05T18:00:00.000000Z"
+    clock.advance(hours=18), one.tick()
+    assert len(world.runs) == 1
+
+
 def test_the_value_c9cdf51_stored_is_read(server, clock, repo):
     repo.replace_setting(PlanStore.key, None, json.dumps({"enabled": True, "time": "05:45", "timezone": "UTC", "retries": 1, "revision": 4, "next_run_at": "2026-11-05T05:45:00.000000Z",
                                                 "last_attempt_at": None, "last_success_at": None, "state": "idle", "retries_used": 0, "failed_sources": []}), "2026-11-05T00:00:00.000000Z")
