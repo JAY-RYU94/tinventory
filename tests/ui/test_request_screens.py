@@ -702,6 +702,17 @@ def test_a_reviewer_has_a_list_of_their_own_work(office, make_page):
     expect(queue(page)).to_have_count(2)                                        # 초기화는 고른 목록을 바꾸지 않는다
 
 
+def test_the_requests_of_one_host_are_the_only_ones_listed(office, make_page):
+    """서버 화면에서 넘어온 주소다. 조건 표시만 있고 거르지 않으면 다른 서버의 신청을 이 서버의 것으로 읽는다."""
+    page = opened(office, make_page, "alice", "#/sw-requests?scope=all&host=app2")
+    expect(page.get_by_text("호스트: app2.example")).to_be_visible()
+    expect(queue(page)).to_have_count(2)
+    expect(queue(page).filter(has_text="app2.example")).to_have_count(2)
+    page.get_by_role("button", name="호스트 필터 해제").click()
+    expect(queue(page)).to_have_count(6)
+    expect(page.get_by_role("searchbox", name="승인 요청 검색")).to_be_focused()         # 누른 단추는 사라졌다
+
+
 def test_the_order_is_of_all_results_except_for_what_only_this_page_knows(office, make_page):
     """화살표가 가리키는 차례가 서버가 준 차례와 다르면, 여러 쪽일 때 처음 것이 아니라 끝의 것부터 보인다."""
     page = opened(office, make_page, "alice", "#/sw-requests?scope=all")
