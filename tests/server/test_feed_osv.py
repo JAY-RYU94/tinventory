@@ -586,6 +586,16 @@ def test_an_unsupported_release_is_not_shown_as_safe(repo, osv, install, sync, c
     assert repo.vulnerability_overview()["unassessed_host_count"] == (expected == "not_assessed")
 
 
+def test_a_backport_does_not_make_its_release_assessed(repo, osv, install, sync, clock):
+    """백포트는 다음 릴리스의 공지로 판정한다. 그것 하나 때문에 지원이 끝난 릴리스의 서버가 모두 판정한 것으로 보이면 안 된다."""
+    clock.now = datetime.fromisoformat("2026-09-01T12:00:00+00:00")
+    install("h1", "Debian:11", deb("openssl", "1.1.1-1"))
+    install("h2", "Debian:11", deb("curl", "7.74-1"), deb("golang-1.19", "1.19.8-2~bpo11+1"))
+    sync()
+    assert on_tab(repo, "h2") == {"curl": ("not_assessed", 0), "golang-1.19": ("no_observed_match", 0)}
+    assert repo.vulnerability_overview()["unassessed_host_count"] == 2
+
+
 @pytest.mark.parametrize("package, asked", [
     (deb("golang-1.23", "1.23.8-1~bpo12+1"), ("golang-1.23", "1.23.8-1")),
     (deb("linux-image-6.12.9-amd64", "6.12.9-1~bpo12+1", of="linux-signed-amd64", source_version="6.12.9+1~bpo12+1"), ("linux", "6.12.9-1")),
