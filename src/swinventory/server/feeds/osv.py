@@ -59,7 +59,10 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         yield from self._download(self._listed, report)
         # 걸린 공지를 읽어야 그중 rpm 모듈의 공지를 안다.
         modular = {row["id"] for row in self._repo.osv_advisories(self._read, "module") if row["module"]}
-        self._issued = self._ask({everything(query) for query in from_modules(self._listed, modular)})
+        mixed = set(from_modules(self._listed, modular))
+        self._issued = self._ask({everything(query) for query in mixed})
+        # 스트림을 가리지 못한 답은 받지 못한 것으로 친다. 그대로 쓰면 다른 스트림의 공지로 확정한다.
+        self._listed = {query: found for query, found in self._listed.items() if query not in mixed or everything(query) in self._issued}
         yield from self._download(self._issued, report)
 
     def _plan(self) -> dict[Product, Question]:

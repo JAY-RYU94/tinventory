@@ -646,6 +646,24 @@ def test_an_advisory_for_another_stream_does_not_make_a_patched_server_affected(
     assert "ALSA-3 (nodejs:20 스트림), ALSA-4 (nodejs:22 스트림)" in evidence
 
 
+def test_advisories_are_not_used_until_their_streams_can_be_told_apart(repo, osv, install, sync, streams, monkeypatch):
+    """스트림은 그 패키지의 공지를 모두 받아야 가린다. 그 조회만 거절당한 날에 걸린 공지를 그대로 쓰면 다른 스트림의 공지로 확정한다."""
+    install("h1", "AlmaLinux:8", rpm("nodejs", built("20.2.0", 200), of="nodejs"))
+    sync()
+    assert on_tab(repo, "h1") == {"nodejs": ("needs_review", 1)}
+    answer = osv.answer
+
+    def refuse(payload):
+        if any(query["version"] == "0~0" for query in payload["queries"]):
+            raise FeedError("거절", status=400)
+        return answer(payload)
+
+    monkeypatch.setattr(osv, "answer", refuse)
+    install("h2", "AlmaLinux:8", rpm("nodejs-nodemon", built("3.0.1", 100), of="nodejs-nodemon"))
+    assert sync().state == "partial"
+    assert on_tab(repo, "h1") == {"nodejs": ("needs_review", 1)} and on_tab(repo, "h2") == {"nodejs-nodemon": ("not_assessed", 0)}
+
+
 def test_a_companion_package_is_judged_by_the_stream_it_was_built_in(repo, osv, install, sync, streams):
     """함께 빌드한 패키지는 모듈의 모든 공지에 실린다. 다른 스트림의 공지에 실렸다는 것은 그 패키지에 대해 알려 주는 것이 없다."""
     for host_id, version in (("old22", built("3.0.1", 150)), ("new20", built("3.0.1", 100)), ("unlisted", built("3.0.1", 90))):
