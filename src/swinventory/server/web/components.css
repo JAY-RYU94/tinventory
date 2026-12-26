@@ -63,6 +63,7 @@ dl.kv + .toolbar { margin: 12px 0 0; }
 dl.kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 dl.kv dt { color: var(--muted); }
 dl.kv dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+dl.kv a.nobreak { white-space: normal; } /* 표와 달리 옆으로 밀 수 없다. 자리보다 긴 자산번호는 줄을 바꾼다 */
 .form { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 10px 14px; align-items: center; max-width: 760px; }
 .form label { color: var(--muted); }
 .form input[type=text], .form input[type=password], .form input[type=number], .form select { width: 100%; }
@@ -569,6 +570,7 @@ td.asset-owners { width: 12em; min-width: 12em; max-width: 12em; }
   }
   .drilldown-installations li > div { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
   .drilldown-installations li > span { color: var(--muted); }
+  :is(.drilldown-installations, .installation-impact-table) a.nobreak { white-space: normal; }
   .installation-impact-table > tbody > tr > :nth-child(n+3) { grid-column: 1 / -1; }
   .installation-impact-table .grid-value:nth-child(6)::before { content: "마지막 수집"; color: var(--muted); }
 }

@@ -15,6 +15,7 @@ from tests.ui.fleet import UBUNTU, running_fleet
 from tests.ui.site import ING, RD
 
 LONG = " ".join(["취약점 설명이 아주 깁니다."] * 40)
+ASSET_NO = "P-" + "8" * 62        # 대장이 받는 한도까지 긴 자산번호
 FOUND = 52              # 탭이 한 번에 보여 주는 50건보다 많다
 AFFECTED = f"영향 확인·확인 필요 ({FOUND})"
 
@@ -50,7 +51,7 @@ def fleet(tmp_path_factory):
         for now in (old, datetime.now(timezone.utc)):       # 같은 스냅샷만 다시 보낸다: 통신은 되지만 자료는 사흘 전의 것이다
             fleet.clock.now = now
             fleet.call("/v1/ingest", "POST", make_snapshot(host_id="stuck", hostname="stuck", at=old).to_dict(), token=ING)
-        fleet.asset = fleet.call("/v1/assets", "POST", {"asset_no": "P-1", "kind": "physical", "host_id": "busy", "primary_owner": "김담당"})["id"]
+        fleet.asset = fleet.call("/v1/assets", "POST", {"asset_no": ASSET_NO, "kind": "physical", "host_id": "busy", "primary_owner": "김담당"})["id"]
         fleet.call("/v1/hosts/busy/tags", "PUT", {"team": "infra"})
 
         known = [f"CVE-2026-{number}" for number in range(1000, 1000 + FOUND)]
@@ -103,6 +104,18 @@ def test_every_tab_can_be_read_at_any_width(fleet, make_page, scheme, width):
             open_route(page, fleet.base, f"#/hosts/{host}?section={section}")
             assert_usable(page)
             assert spilled_cells(page) == [], (host, section)
+
+
+def test_a_long_asset_number_stays_inside_the_cards_of_a_phone(fleet, make_page):
+    """좁은 화면의 카드는 옆으로 밀 수 없다. 자산번호가 줄을 바꾸지 않으면 카드가 모두 넓어져 판정과 링크가 화면 밖으로 나간다."""
+    page = make_page(width=390)
+    for route in ("#/cves/CVE-2026-1000", "#/cves"):
+        open_route(page, fleet.base, route)
+        if route == "#/cves":
+            page.get_by_role("button", name="CVE-2026-1000", exact=True).click()
+        expect(page.locator("#app").get_by_role("link", name=ASSET_NO, exact=True).last).to_be_visible()
+        assert spilled_cells(page) == [], route
+        assert_usable(page)
 
 
 def test_moving_between_the_tabs_keeps_the_list_to_go_back_to(fleet, make_page):
