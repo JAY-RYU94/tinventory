@@ -15,6 +15,10 @@ class ConflictError(RepositoryError):
     """동시 요청이 같은 행을 먼저 만들었다(유니크 제약 위반). 트랜잭션은 롤백된 상태다."""
 
 
+class HostHasRequestsError(ConflictError):
+    """신청 범위나 신청·승인 이력이 있는 호스트라 지우지 않았다. 지우면 유효한 승인이 끝나고 처리 중인 신청이 닫힌다."""
+
+
 class InvalidDataError(RepositoryError):
     """DB 가 값을 받아들이지 않는다(길이·형식·범위). 같은 값으로 다시 시도해도 소용없다."""
 

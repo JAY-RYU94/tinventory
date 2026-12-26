@@ -5,9 +5,10 @@ import threading
 from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterable, Iterator
+from copy import copy
+from typing import Collection, Iterable, Iterator, Self
 
-from sqlalchemy import Connection, Engine, select, text, update
+from sqlalchemy import ColumnElement, Connection, Engine, select, text, true, update
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.db_errors import translated
@@ -17,14 +18,30 @@ from swinventory.server.repo.sql_query import one_of
 class SqlMethods(ABC):
     """연결 하나와 재진입 가능한 트랜잭션을 제공한다. 영역별 클래스는 이것과 자기 계약을 상속한다."""
 
+    _visible: frozenset[str] | None = None  # 볼 수 있는 서버. None 이면 모두다
+
     def __init__(self, engine: Engine):
         self._engine = engine
         self._auth_thread_lock = threading.RLock()
         self._tx: ContextVar[Connection | None] = ContextVar(f"inventory_tx_{id(self)}", default=None)
         self._unlimited: ContextVar[bool] = ContextVar(f"inventory_unlimited_{id(self)}", default=False)
 
+    def visible_to(self, host_ids: Collection[str]) -> Self:
+        view = copy(self)  # 연결과 진행 중인 트랜잭션은 함께 쓴다
+        view._visible = frozenset(host_ids)
+        return view
+
+    def _seen(self, host_id: ColumnElement[str]) -> ColumnElement[bool]:
+        """볼 수 있는 서버의 행인가. 서버에 딸린 표를 여러 서버에 걸쳐 읽는 쿼리는 모두 이 조건을 단다."""
+        return true() if self._visible is None else one_of(host_id, self._visible)
+
+    def _refuse_narrowed(self) -> None:
+        if self._visible is not None:
+            raise RuntimeError("범위를 좁힌 저장소로는 자료를 바꿀 수 없다")
+
     @contextmanager
     def transaction(self) -> Iterator[None]:
+        self._refuse_narrowed()
         if self._tx.get() is not None:
             yield
             return
@@ -38,6 +55,8 @@ class SqlMethods(ABC):
 
     @contextmanager
     def _conn(self, write: bool = False) -> Iterator[Connection]:
+        if write:
+            self._refuse_narrowed()
         active = self._tx.get()
         if active is not None:
             yield active

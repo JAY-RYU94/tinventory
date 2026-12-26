@@ -28,13 +28,6 @@ def _linked_asset_rows(assets: list[LinkedAsset], dialect: str):
                     for field in fields)).subquery("linked_assets")
 
 
-def _installed(q: str, source: str | None, host: str | None) -> list[Any]:
-    """설치 항목을 이름·출처·서버로 거르는 조건."""
-    p = S.installed_packages
-    conditions = [found_in(q, p.c.name)] if q else []
-    return conditions + [column == value for column, value in ((p.c.source, source), (p.c.host_id, host)) if value is not None]
-
-
 _HOST_COUNT = func.count(distinct(S.installed_packages.c.host_id)).label("host_count")
 _VERSION_COUNT = func.count(distinct(S.installed_packages.c.version)).label("version_count")
 
@@ -52,9 +45,15 @@ def _newest_first(versions: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]
 
 
 class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
+    def _installed(self, q: str, source: str | None, host: str | None) -> list[Any]:
+        """볼 수 있는 서버의 설치 항목을 이름·출처·서버로 거르는 조건."""
+        p = S.installed_packages
+        return [self._seen(p.c.host_id), *([found_in(q, p.c.name)] if q else []),
+                *(column == value for column, value in ((p.c.source, source), (p.c.host_id, host)) if value is not None)]
+
     def software_search(self, q: str, limit: int, *, source: str | None, host: str | None) -> list[dict[str, Any]]:
         p = S.installed_packages
-        stmt = _software(_HOST_COUNT, _VERSION_COUNT).where(*_installed(q, source, host)).order_by(p.c.name, p.c.source).limit(limit)
+        stmt = _software(_HOST_COUNT, _VERSION_COUNT).where(*self._installed(q, source, host)).order_by(p.c.name, p.c.source).limit(limit)
         with self._conn() as c:
             return [dict(r) for r in c.execute(stmt).mappings()]
 
@@ -63,11 +62,11 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
         p = S.installed_packages
         key = {"name": func.lower(p.c.name), "source": p.c.source, "versions": _VERSION_COUNT, "hosts": _HOST_COUNT}[sort]
         order = [key.desc() if direction == "desc" else key.asc(), func.lower(p.c.name), p.c.name, p.c.source]
-        names = _software().where(*_installed(q, None, host)).subquery()
+        names = _software().where(*self._installed(q, None, host)).subquery()
         # 한 쪽에 나올 소프트웨어를 먼저 고르고 그것만 센다. 전체를 세면 서버 1,000대에서 몇 배 느리다.
-        page = _software().where(*_installed(q, source, host)).order_by(*order).offset(offset).limit(limit).subquery()
+        page = _software().where(*self._installed(q, source, host)).order_by(*order).offset(offset).limit(limit).subquery()
         counted = (_software(_HOST_COUNT, _VERSION_COUNT).join(page, and_(page.c.name == p.c.name, page.c.source == p.c.source))
-                   .where(*_installed("", None, host)).order_by(*order))
+                   .where(*self._installed("", None, host)).order_by(*order))
         with self._conn() as c:
             sources = {row.source: row.names for row in c.execute(
                 select(names.c.source, func.count().label("names")).group_by(names.c.source).order_by(names.c.source))}
@@ -77,7 +76,7 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
     def software_versions(self, name: str, *, source: str | None, host: str | None) -> list[dict[str, Any]]:
         p = S.installed_packages
         stmt = (select(p.c.source, p.c.version, func.count(distinct(p.c.host_id)).label("host_count"))
-                .where(p.c.name == name, *_installed("", source, host)).group_by(p.c.source, p.c.version))
+                .where(p.c.name == name, *self._installed("", source, host)).group_by(p.c.source, p.c.version))
         with self._conn() as c:
             return _newest_first(c.execute(stmt).mappings())
 
@@ -85,7 +84,7 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
                                sort: InstallationSort, direction: Direction, offset: int, limit: int,
                                linked_assets: list[LinkedAsset]) -> tuple[int, int, list[dict[str, Any]]]:
         p, h = S.installed_packages, S.hosts
-        match = [p.c.name == name, p.c.version == version, *_installed("", source, host)]
+        match = [p.c.name == name, p.c.version == version, *self._installed("", source, host)]
         from_clause = p.join(h, h.c.host_id == p.c.host_id)
         sort_keys = {"hostname": h.c.hostname, "arch": p.c.arch, "source": p.c.source,
                      "asset_no": literal(None), "owners": literal(None)}
@@ -112,7 +111,7 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
     def software_hosts(self, q: str, *, source: str | None, host: str | None) -> list[dict[str, Any]]:
         p, h = S.installed_packages, S.hosts
         # 서버마다 센 뒤에 이름을 붙인다. 먼저 붙이면 PostgreSQL 이 설치마다 이름을 비교해 열 배 느리다.
-        counted = (select(p.c.host_id, func.count().label("package_count")).where(*_installed(q, source, host))
+        counted = (select(p.c.host_id, func.count().label("package_count")).where(*self._installed(q, source, host))
                    .group_by(p.c.host_id).subquery("counted"))
         stmt = (select(counted.c.host_id, h.c.hostname, counted.c.package_count)
                 .select_from(counted.join(h, h.c.host_id == counted.c.host_id)).order_by(h.c.hostname, counted.c.host_id))
@@ -124,7 +123,7 @@ class SqlSoftwareMethods(SqlMethods, SoftwareInventoryRepository):
         with self._conn() as c:
             installed = c.execute(
                 select(p.c.host_id, h.c.hostname, p.c.version, p.c.arch, p.c.source)
-                .select_from(p.join(h, h.c.host_id == p.c.host_id)).where(p.c.name == name, *_installed("", source, None))
+                .select_from(p.join(h, h.c.host_id == p.c.host_id)).where(p.c.name == name, *self._installed("", source, None))
                 .order_by(p.c.host_id, p.c.source, p.c.version)).mappings().all()
         if not installed:
             return None

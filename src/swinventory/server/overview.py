@@ -7,7 +7,7 @@ from typing import Any, Callable, Sequence
 
 from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server import containerview
-from swinventory.server.assets import AssetService
+from swinventory.server.inventory import Inventory
 from swinventory.server.netview import annotate_port, ip_conflicts
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo.base import InventoryRepository
@@ -19,11 +19,21 @@ class OverviewSection(ABC):
     def build(self, now: datetime) -> dict[str, Any]:
         """응답에 더할 항목. 다른 조각과 키가 겹치면 안 된다."""
 
+    def within(self, seen: Inventory) -> OverviewSection | None:
+        """할당된 서버만 보는 담당자에게 보일 조각. 서버로 좁힐 수 없는 조각은 보이지 않는다."""
+        return None
+
 
 class Overview:
     def __init__(self, sections: Sequence[OverviewSection], clock: Callable[[], datetime]):
         self._sections = sections
         self._clock = clock
+
+    def within(self, seen: Inventory) -> Overview:
+        """호출자가 볼 수 있는 개요."""
+        if not seen.narrowed:
+            return self
+        return Overview([part for section in self._sections if (part := section.within(seen)) is not None], self._clock)
 
     def build(self) -> dict[str, Any]:
         now, data = self._clock(), {}
@@ -44,20 +54,26 @@ class VulnerabilitySection(OverviewSection):
     def build(self, now: datetime) -> dict[str, Any]:
         return {"vulnerability_summary": self._repo.vulnerability_overview()}
 
+    def within(self, seen: Inventory) -> OverviewSection:
+        return VulnerabilitySection(seen.repo)
+
 
 class InventorySection(OverviewSection):
     """호스트·커널 집계와 자산·컨테이너·네트워크 요약."""
 
-    def __init__(self, repo: InventoryRepository, assets: AssetService, load_policy: Callable[[], KernelPolicy], stale_after_hours: float):
-        self._repo = repo
-        self._assets = assets
+    def __init__(self, seen: Inventory, load_policy: Callable[[], KernelPolicy], stale_after_hours: float):
+        self._seen = seen
         self._load_policy = load_policy
         self._stale_after_hours = stale_after_hours
 
+    def within(self, seen: Inventory) -> OverviewSection:
+        return InventorySection(seen, self._load_policy, self._stale_after_hours)
+
     def build(self, now: datetime) -> dict[str, Any]:
-        repo, policy, book = self._repo, self._load_policy(), self._assets.book()
+        repo, assets, policy = self._seen.repo, self._seen.assets, self._load_policy()
+        book = assets.book()
         data = repo.overview(normalize_ts(now - timedelta(hours=self._stale_after_hours)))
-        self._assets.annotate(data["recent_events"], book)
+        assets.annotate(data["recent_events"], book)
         ports = [annotate_port(row) for row in repo.list_ports(ports=NOTABLE_PORTS)]
         kernels = [policy.evaluate(host).compliant for host in repo.kernel_hosts()] if policy.active else []
         return {

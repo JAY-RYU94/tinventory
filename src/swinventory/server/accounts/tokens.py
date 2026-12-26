@@ -22,8 +22,8 @@ ENV_TOKEN = "env"  # DB 에 행이 없는 환경변수 토큰을 가리키는 �
 SESSION_HOURS = 8
 SESSION_KEPT = timedelta(days=30)  # 끝난 로그인의 접속 주소와 브라우저를 남겨 두는 기간
 USE_RECORD_INTERVAL = {"api": timedelta(minutes=30), "session": timedelta(minutes=5)}  # 마지막 사용 시각을 다시 적는 간격
-# 사용자의 역할마다 그 사람의 토큰이 가질 수 있는 역할. 요청자는 지정된 서버만 보므로 조회 토큰을 가질 수 없다
-ROLES_WITHIN = {"admin": {"admin", "read"}, "read": {"read"}, "request": {"request"}}
+# 사용자의 역할마다 그 사람의 토큰이 가질 수 있는 역할. 담당자의 조회 토큰은 본인처럼 할당된 서버만 본다
+ROLES_WITHIN = {"admin": {"admin", "read"}, "read": {"read"}, "request": {"request", "read"}}
 
 log = logging.getLogger("swinventory.server")
 
@@ -37,9 +37,11 @@ class TokenStatus(StrEnum):
 
 
 def roles_of(principal: dict[str, Any]) -> set[str]:
-    """요청자에게는 조회 역할이 없다. 지정된 호스트로 응답을 거르는 라우트만 요청자를 받는다(auth.HostScope)."""
+    """담당자(request)에게는 조회 역할(read) 대신 assigned 가 있다. 할당된 서버로 답을 좁히는 라우트(auth.Access.inventory)만 이 역할을 받는다."""
     if principal["role"] == "admin":
         return {"admin", "request", "read"} if principal["kind"] == "session" else {"admin", "read"}
+    if principal["user_role"] == "request" and principal["role"] != "ingest":
+        return {"request", "assigned"} if principal["role"] == "request" else {"assigned"}
     return {principal["role"]}
 
 

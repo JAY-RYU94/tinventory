@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Collection, Iterator, Literal, Mapping
+from typing import Any, Iterator, Literal, Mapping
 
 from swinventory.server.repo.software import Direction
 
@@ -38,7 +38,7 @@ class ApprovalStatusRepository(ABC):
         """그 소프트웨어가 설치된 서버. product 는 정확히 같아야 하는 제품 열이다."""
 
     @abstractmethod
-    def expiring_approvals(self, at: str, until: str, *, host_ids: Collection[str] | None, host: str | None, q: str,
+    def expiring_approvals(self, at: str, until: str, *, host: str | None, q: str,
                            requester_id: str | None, include_request_state: bool, sort: ExpiringSort, direction: Direction) -> Rows:
         """until 까지 끝나고 갱신을 승인하지 않은 승인. 지금도 설치돼 있고 승인이 필요한 것만 본다."""
 

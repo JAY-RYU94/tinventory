@@ -310,7 +310,7 @@ def test_the_lists_hold_what_is_needed_to_act(client, collect, clock, repo, link
     whole = lambda *items: {"count": len(items), "items": [*items], "truncated": False}  # noqa: E731
     assert {name: value for name, value in facts.items() if name.endswith(("_hosts", "_cves", "_conflicts", "_ports"))} == {
         "error_hosts": whole({**old, "collectors": whole({"collector": "software.dpkg", "reason": "CommandError: database locked"})}),
-        "stale_hosts": whole({**gone, "last_seen": at_first}),
+        "stale_hosts": whole({**gone, "last_snapshot_at": at_first, "last_seen": at_first}),
         "partial_hosts": whole({**old, "collectors": whole({"collector": "hardware", "reason": "항목 1개를 건너뜀"})}),
         "outdated_hosts": whole({**old, "collectors": whole({"source": "network.interfaces", "last_success_at": at_first},
                                                             {"source": "software.dpkg", "last_success_at": at_first})}),

@@ -1,0 +1,237 @@
+"""담당자(request)의 조회 범위. main 의 tests/server/test_assigned_inventory.py 를 우리 자료와 도구로 옮기고, 우리 쪽에서 더 지켜야 할 것을 더했다."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from swinventory.common.models import PackageRecord
+from swinventory.server.impact import Assessment, Finding
+from tests.server.access import bearer
+from tests.server.approvals import ApprovalSite, product
+from tests.server.conftest import SYSTEMS, ctr, dpkg, hw, iface, k8s, make_snapshot, port
+from tests.server.test_v4_read_projections import _nvd
+
+CVE, OTHER = "CVE-2026-1000", "CVE-2026-2000"
+AT = "2026-11-05T00:00:00.000000Z"
+HIDDEN = ("private-host", "secret-app", "asset-private-host", "10.9.9.9")
+GLOBAL_ONLY = ("network/ip-ranges", "reports", "reports/facts", "enrollment", "enrollment/hosts", "settings/kernel-policy", "software-preapprovals",
+               "software-products/classification?source=dpkg&name=sample&arch=amd64", "software-classification-history?source=dpkg&name=sample&arch=amd64")
+ADMIN_ONLY = ("users", "tokens", "audit", "settings/ai", "ingest/refused")
+
+
+class Company(ApprovalSite):
+    """kim 은 mine 하나를 맡는다. private-host 는 이름·주소·자산이 다른 남의 서버다."""
+
+    def __init__(self, repo, clock):
+        super().__init__(repo, clock)
+        repo.upsert_nvd_vulnerabilities([_nvd(CVE), _nvd(OTHER)], AT)
+        ubuntu = "Ubuntu:22.04"  # make_snapshot 이 보내는 OS 의 생태계 이름. 틀리면 모두 pending 이 되어 시험이 비어 버린다
+        repo.replace_assessments("osv", [
+            Assessment([(ubuntu, "dpkg", "sample", "1")], {CVE: Finding("confirmed", ("USN-1",))}, "no_observed_match"),
+            Assessment([(ubuntu, "dpkg", "sample", "2")], {CVE: Finding("confirmed", ("USN-1",))}, "no_observed_match"),
+            Assessment([(ubuntu, "dpkg", "secret-app", "2")], {CVE: Finding("confirmed", ("USN-1",)), OTHER: Finding("confirmed", ("USN-2",))}, "no_observed_match")], AT)
+        for host, version, address, extra in (("mine", "1", "10.0.0.1/24", ()), ("private-host", "2", "10.9.9.9/24", (dpkg("secret-app", "2"),))):
+            clock.advance(minutes=1)
+            snapshot = make_snapshot(host_id=host, hostname=host, at=clock.now, packages=[dpkg("sample", version), *extra], interfaces=[iface(addresses=(address,))],
+                                     ports=[port("tcp", 8080)], containers=[ctr("app", f"example/{host}:1", pod=host, namespace=host)], k8s=k8s(),
+                                     hardware=hw(serial=f"SN-{host}"), kernel="5.15-91")
+            assert self.client.post("/v1/ingest", headers=self.headers("ingest"), json=snapshot.to_dict()).status_code == 200
+            made = self.client.post("/v1/assets", headers=self.headers("admin"), json={"asset_no": f"asset-{host}", "kind": "physical", "host_id": host, "hostname": host})
+            assert made.status_code == 201, made.text
+        self.allow_hosts("kim", "mine")
+
+    def raw(self, who, path):
+        return self.client.get(f"/v1/{path}", headers=who if isinstance(who, dict) else self.headers(who))
+
+    def token(self, role="read"):
+        made = self.post("alice", "/v1/tokens", {"user_id": self.ids["kim"], "role": role, "name": "inventory-view"})
+        assert made.status_code == 201, made.text
+        return bearer(made.json()["access_token"])
+
+
+@pytest.fixture
+def company(repo, clock):
+    return Company(repo, clock)
+
+
+def _clean(answer, path):
+    assert answer.status_code == 200, (path, answer.status_code, answer.text[:200])
+    assert not [word for word in HIDDEN if word in answer.text], path
+    return answer
+
+
+def test_the_assigned_sees_own_servers_everywhere(company):
+    def get(path):
+        return _clean(company.raw("kim", path), path)
+
+    overview = get("overview").json()
+    assert overview["host_count"] == 1 and overview["containers"]["running_container_count"] == 1
+    assert [host["host_id"] for host in get("hosts").json()] == ["mine"] and get("hosts?q=private").json() == []
+    assert get("network/ip-conflicts").json() == [] and get("network/ports").json()[0]["host_count"] == 1
+    assert get("events?host=private-host").json() == []
+    assert get("software-installations?name=sample&version=2").json()["total"] == 0
+    assert [(row["name"], row["host_count"], row["version_count"]) for row in get("software-catalog").json()["items"]] == [("sample", 1, 1)]
+    assert [(row["name"], row["host_count"], row["version_count"]) for row in get("software-products").json()["items"]] == [("sample", 1, 1)]
+    for path in ("hosts/mine", "hosts/mine/software-summary", "software/sample", "software-hosts", "software?limit=10", "assets", "assets/summary", "software-versions?name=sample",
+                 "vulnerability-products", "vulnerability-feeds", "events?page=1", "network/ips", "network/port-hosts", "network/listening", "containers", "container-hosts", "images",
+                 "k8s/clusters", "kernels", "kernels/hosts", "software-requests", "software-request-batches", "software-request-scopes/me", "software-approvals/expiring"):
+        get(path)
+    for path in ("hosts", "kernels/hosts", "assets", "events", "network/ips", "network/listening", "containers"):
+        assert "text/csv" in get(path + "?format=csv").headers["content-type"]
+    for path in ("hosts/private-host", "hosts/private-host/software-summary", "software/secret-app", "images/example/private-host", "assets/2"):
+        assert company.raw("kim", path).status_code == 404, path
+
+
+def test_vulnerabilities_without_choosing_a_server(company):
+    listed = _clean(company.raw("kim", "vulnerabilities"), "목록").json()
+    assert [(item["cve_id"], item["impact_status"], item["host_count"]) for item in listed["items"]] == [(CVE, "confirmed", 1)]
+    assert company.raw("kim", "vulnerabilities?host=private-host").json()["total"] == 0
+    assert company.raw("kim", "vulnerabilities?q=secret-app").json()["total"] == 0
+    match, = _clean(company.raw("kim", "vulnerabilities/" + CVE), "상세").json()["matches"]
+    assert match["affected_versions"] == ["1"] and [row["host_id"] for row in match["observed_installations"]] == ["mine"]
+
+
+def test_a_number_that_is_not_on_an_own_server_is_not_found(company):
+    assert company.raw("kim", "vulnerabilities/" + OTHER).status_code == 404
+
+
+@pytest.mark.parametrize("path", GLOBAL_ONLY)
+def test_what_covers_every_server_is_closed(company, path):
+    for who in ("kim", company.token()):
+        answer = company.raw(who, path)
+        assert (answer.status_code, answer.json()["detail"]) == (403, "전체 조회 권한이 필요합니다."), path
+
+
+@pytest.mark.parametrize("path", ADMIN_ONLY)
+def test_administration_is_closed(company, path):
+    assert (company.raw("kim", path).status_code, company.raw("kim", path).json()["detail"]) == (403, "insufficient role")
+
+
+def test_overview_has_no_operations(company):
+    assert not {"jobs", "tokens", "refused_agent_count", "software_approvals"} & company.raw("kim", "overview").json().keys()
+
+
+def test_nothing_is_left_after_the_last_server_is_taken_away(company):
+    company.allow_hosts("kim")
+    assert company.raw("kim", "hosts").json() == []
+    assert company.raw("kim", "overview").json()["host_count"] == company.raw("kim", "vulnerabilities").json()["total"] == 0
+    assert len(company.raw("kim", "hosts?format=csv").text.splitlines()) == 1
+    assert company.raw("kim", "hosts/mine").status_code == company.raw("kim", "vulnerabilities/" + CVE).status_code == 404
+    for who in ("read", "admin"):
+        assert company.raw(who, "overview").json()["host_count"] == 2
+
+
+def test_a_read_token_follows_its_owner(company):
+    token = company.token()
+    assert company.raw(token, "whoami").json()["role"] == "read" and company.raw(token, "auth/me").json()["assigned_only"] is True
+    assert [host["host_id"] for host in company.raw(token, "hosts").json()] == ["mine"]
+    assert company.raw(token, "hosts/private-host/software-summary").status_code == 404
+    summary = company.raw(token, "hosts/mine/software-summary")
+    assert summary.status_code == 200 and "request_status" not in summary.text
+    assert company.raw(token, "reports").status_code == company.raw(token, "software-requests").status_code == 403
+    refused = company.post("alice", "/v1/tokens", {"user_id": company.ids["kim"], "role": "request", "name": "x"})
+    assert refused.status_code == 422, "신청 권한은 토큰으로 내주지 않는다(낮2-28)"
+    company.allow_hosts("kim")
+    assert company.raw(token, "hosts").json() == []
+
+
+def test_a_token_dies_with_the_role(company):
+    token = company.token()
+    changed = company.client.patch(f"/v1/users/{company.ids['kim']}", headers=company.headers("alice"), json={"role": "read"})
+    assert changed.status_code == 200 and company.raw(token, "hosts").status_code == 401
+    assert not company.repo.get_software_request_scope(company.ids["kim"]), "되돌렸을 때 아무도 다시 할당하지 않은 서버가 보이면 안 된다"
+
+
+def test_unassigning_hides_old_requests_but_deleting_the_server_does_not(company):
+    company.install("gone", dpkg("sample", "1"))
+    company.allow_hosts("kim", "mine", "gone")
+    company.classify("sample")
+    mine, gone = (company.submit("kim", host, product("sample", "1")).json() for host in ("mine", "gone"))
+    company.allow_hosts("kim", "gone")
+    item = mine["items"][0]
+    for collection, key in (("software-request-batches", mine["id"]), ("software-requests", item["id"])):
+        assert [row["id"] for row in company.raw("kim", collection).json()["items"]] == [gone["id"] if "batches" in collection else gone["items"][0]["id"]]
+        assert company.raw("kim", f"{collection}/{key}").status_code == 404 and company.raw("alice", f"{collection}/{key}").status_code == 200
+    withdrawn = company.post("kim", f"/v1/software-requests/{item['id']}/actions", {"action": "withdraw", "expected_revision": item["revision"]})
+    assert withdrawn.status_code == 404
+    whole = company.post("kim", f"/v1/software-request-batches/{mine['id']}/actions",
+                         {"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]})
+    assert whole.status_code == 404, whole.text
+    assert company.client.delete("/v1/hosts/gone?close_requests=true", headers=company.headers("admin")).status_code == 200
+    kept = company.raw("kim", f"software-request-batches/{gone['id']}")
+    assert kept.status_code == 200 and kept.json()["items"][0]["status"] == "withdrawn"
+
+
+def test_mcp_gives_what_rest_gives(company):
+    from tests.server.test_integrations import call
+    with company.client as client:
+        mine = call(client, "inventory_hosts", headers=company.headers("kim"))["structuredContent"]
+        assert mine["total"] == 1 and mine["items"][0]["host_id"] == "mine"
+        assert call(client, "inventory_overview", headers=company.headers("read"))["structuredContent"]["host_count"] == 2
+        for tool in ("inventory_software", "inventory_ips", "inventory_containers"):
+            assert call(client, tool, {"host": "private-host"}, headers=company.headers("kim"))["structuredContent"]["total"] == 0
+        assert call(client, "inventory_hosts", headers=company.token())["structuredContent"]["total"] == 1
+
+
+def test_equipment_of_others_is_not_named(company):
+    """내 서버의 상위 장비가 남의 서버에 연결된 자산이면 이름도 번호도 주지 않는다."""
+    assets = {row["asset"]["asset_no"]: row["asset"] for row in company.raw("read", "assets").json() if row["asset"]}
+    mine, theirs = assets["asset-mine"], assets["asset-private-host"]
+    body = {key: mine[key] for key in ("asset_no", "hostname", "host_id")} | {"kind": "virtual", "parent_asset_id": theirs["id"], "expected_revision": mine["revision"]}
+    saved = company.client.put(f"/v1/assets/{mine['id']}", headers=company.headers("admin"), json=body)
+    assert saved.status_code == 200, saved.text
+    for path in ("hosts/mine", "hosts", "assets", f"assets/{mine['id']}", "k8s/clusters", "network/ips"):
+        _clean(company.raw("kim", path), path)
+    assert company.raw("read", "hosts/mine").json()["asset"]["parent_asset_no"] == "asset-private-host"
+
+
+def test_an_ambiguous_asset_is_linked_for_nobody(company):
+    """이름이 같은 서버가 둘이면 관리자에게도 연결되지 않는다. 범위를 먼저 좁히면 담당자에게만 남의 자산이 이어진다."""
+    for host in ("twin-a", "twin-b"):
+        company.clock.advance(minutes=1)
+        snapshot = make_snapshot(host_id=host, hostname="web-01", at=company.clock.now, packages=[dpkg("sample", "1")])
+        assert company.client.post("/v1/ingest", headers=company.headers("ingest"), json=snapshot.to_dict()).status_code == 200
+    made = company.client.post("/v1/assets", headers=company.headers("admin"),
+                               json={"asset_no": "asset-web-01", "kind": "physical", "hostname": "web-01", "primary_owner": "다른 팀"})
+    assert made.status_code == 201, made.text
+    company.allow_hosts("kim", "twin-a")
+    for path in ("hosts/twin-a", "assets", "hosts"):
+        assert "asset-web-01" not in company.raw("kim", path).text, path
+    assert company.raw("read", "hosts/twin-a").json()["asset"]["asset_no"] is None
+
+
+def test_what_an_administrator_wrote_stays_with_administrators(company):
+    shown = next(match for match in company.raw("alice", "vulnerabilities/" + CVE).json()["matches"] if match["name"] == "sample")
+    saved = company.client.put("/v1/vulnerabilities/matches", headers=company.headers("alice"), json={
+        "cve_id": CVE, "source": "dpkg", "name": "sample", "arch": "amd64", "status": "affected_confirmed", "affected_versions": ["1", "2"], "unaffected_versions": [],
+        "evidence": "private-host 에서 재현", "conditions": "결제망 안쪽", "expected_revision": shown["revision"]})
+    assert saved.status_code == 200, saved.text
+    company.classify("sample")
+    text = _clean(company.raw("kim", "vulnerabilities/" + CVE), "상세").text
+    assert "결제망" not in text and "alice" not in text and company.ids["alice"] not in text
+    products = company.raw("kim", "software-products").text
+    assert "제품과 사용 범위를 확인했습니다." not in products and company.ids["alice"] not in products
+
+
+def test_what_could_not_be_judged_is_told(company):
+    """판정하지 못한 것이 있으면 0건이 안전하다는 뜻이 아니다(3-7). 다른 서버의 것은 그 수에 들지 않는다."""
+    company.clock.advance(minutes=1)
+    snapshot = make_snapshot(host_id="rhel", hostname="rhel", at=company.clock.now, packages=[PackageRecord("rpm", "bash", "5.1-1", "x86_64")], sources=("rpm",))
+    snapshot = replace(snapshot, os=SYSTEMS["RHEL"])
+    assert company.client.post("/v1/ingest", headers=company.headers("ingest"), json=snapshot.to_dict()).status_code == 200
+    company.allow_hosts("kim", "rhel")
+    for who in ("kim", company.token()):
+        listed = company.raw(who, "vulnerabilities").json()
+        assert listed["total"] == 0 and [(row["source"], row["unassessed_reason"], row["software_count"]) for row in listed["unjudged"]] == [("rpm", "unsupported", 1)], "목록만 보면 안전한 것으로 읽힌다"
+        summary = company.raw(who, "overview").json()["vulnerability_summary"]
+        assert summary["confirmed_cve_count"] == 0 and summary["unassessed_host_count"] == 1
+        assert [system["os_name"] for system in summary["unassessed_systems"]] == [SYSTEMS["RHEL"].name]
+
+
+def test_reboot_filter(company):
+    for value in ("true", "false", "unknown"):
+        rows = company.raw("kim", f"hosts?reboot_required={value}").json()
+        want = {"true": True, "false": False, "unknown": None}[value]
+        assert [row["host_id"] for row in rows] == [row["host_id"] for row in company.raw("kim", "hosts").json() if row["reboot_required"] is want]
+    assert company.raw("kim", "hosts?reboot_required=zzz").status_code == 422

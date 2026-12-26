@@ -7,19 +7,19 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from functools import cache, cached_property, reduce
 from operator import or_
 from typing import Any, NamedTuple
 
-from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select,
+from sqlalchemy import (ColumnElement, Connection, FromClause, Integer, Row, Select, String, Subquery, and_, case, cast, func, literal, select, true,
                         union, union_all)
 
 from swinventory.common.versioning import version_key
 from swinventory.server.impact import (CONFIRMED, IMPACTS, NEEDS_REVIEW, NO_MATCH, NOT_AFFECTED, NOT_ASSESSED, OS_SOURCES, PENDING, WINDOWS_SOURCE,
                                        WITHOUT_FINDING, Unassessed, ecosystem)
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.sql_query import table_of
+from swinventory.server.repo.sql_query import one_of, table_of
 
 _LOOKUP, _FINDING = S.vulnerability_lookups, S.vulnerability_findings
 _PERSON, _DECIDED = S.vulnerability_product_matches, S.vulnerability_match_versions  # 사람의 판정과 그 판정이 정한 버전
@@ -36,7 +36,7 @@ _KEY = ("source", "name", "arch", "version", "os_name", "os_version")
 def _installations() -> tuple[Subquery, Subquery]:
     """현재 설치. 패키지와, 제품 하나로 다루는 Windows 자체다."""
     p, h, k = S.installed_packages, S.hosts, S.host_kernel_state
-    server = h.c.host_id, h.c.hostname, h.c.last_seen, h.c.os_name, h.c.os_version
+    server = h.c.host_id, h.c.hostname, h.c.last_snapshot_at, h.c.os_name, h.c.os_version
     packages = select(*server, p.c.source, p.c.name, p.c.arch, p.c.version).join_from(p, h, h.c.host_id == p.c.host_id)
     windows = (select(*server, literal(WINDOWS_SOURCE).label("source"), h.c.os_name.label("name"), literal("").label("arch"), k.c.running.label("version"))
                .join_from(h, k, k.c.host_id == h.c.host_id).where(func.lower(h.c.os_family) == "windows", h.c.os_name != "", k.c.running != ""))
@@ -55,9 +55,14 @@ class Scope:
     name: str | None = None
     arch: str | None = None
     version: str | None = None
+    visible: frozenset[str] | None = None  # 볼 수 있는 서버
 
     def matches(self, installed: FromClause) -> list[ColumnElement[bool]]:
-        return [installed.c[field.name] == value for field in fields(self) if (value := getattr(self, field.name)) is not None]
+        return [self.shows(installed.c.host_id), *(installed.c[column] == value for column in ("host_id", "source", "name", "arch", "version")
+                                                   if (value := getattr(self, column)) is not None)]
+
+    def shows(self, host_id: ColumnElement[str]) -> ColumnElement[bool]:
+        return true() if self.visible is None else one_of(host_id, self.visible)
 
 
 class _Answer(NamedTuple):
@@ -167,7 +172,7 @@ class Impacts:
     def _hosts(self) -> list[Row]:
         """이름 순서의 서버. 여기서의 자리가 서버 집합의 비트 번호다."""
         h = S.hosts
-        rows = self._conn.execute(select(h.c.host_id, h.c.hostname, h.c.os_name, h.c.os_version))
+        rows = self._conn.execute(select(h.c.host_id, h.c.hostname, h.c.os_name, h.c.os_version).where(self._scope.shows(h.c.host_id)))
         return sorted(rows, key=lambda row: (row.hostname, row.host_id))
 
     def names(self) -> set[_Name]:
@@ -387,18 +392,18 @@ class Impacts:
         """취약점 하나에 연결된 현재 설치와 그 판정. 서버 이름, 버전 순서다."""
         names = self._linked_names([cve_id])
         answers, installed = self._answers(names), []
-        for stmt in self._installed("host_id", "hostname", "last_seen", *_KEY, names=names):
-            for host_id, hostname, last_seen, *key in self._conn.execute(stmt):
-                installed.append((hostname, host_id, key[3], last_seen, _variant(*key)))
+        for stmt in self._installed("host_id", "hostname", "last_snapshot_at", *_KEY, names=names):
+            for host_id, hostname, last_snapshot_at, *key in self._conn.execute(stmt):
+                installed.append((hostname, host_id, key[3], last_snapshot_at, _variant(*key)))
         judged = {variant: ranks for _, variant, *ranks in self._judged([cve_id], {row[-1] for row in installed}, answers)}
         grounds = dict(self._conn.execute(select(_FINDING.c.finding_set, _FINDING.c.grounds).where(_FINDING.c.cve_id == cve_id)).all())
         rows = []
-        for hostname, host_id, version, last_seen, variant in sorted(installed):
+        for hostname, host_id, version, last_snapshot_at, variant in sorted(installed):
             if variant in judged:
                 (rank, feed_rank), answer, (source, name, arch, _, place) = judged[variant], answers.of(variant), variant
-                rows.append({"host_id": host_id, "hostname": hostname, "last_seen": last_seen, "source": source, "name": name, "arch": arch, "version": version,
-                             "ecosystem": place, "rank": rank, "feed_rank": feed_rank, "grounds": grounds.get(answer.finding_set), "checked_at": answer.checked_at,
-                             "unassessed_reason": self._unassessed(rank, variant, answer)})
+                rows.append({"host_id": host_id, "hostname": hostname, "last_snapshot_at": last_snapshot_at,
+                             "source": source, "name": name, "arch": arch, "version": version, "ecosystem": place, "rank": rank, "feed_rank": feed_rank,
+                             "grounds": grounds.get(answer.finding_set), "checked_at": answer.checked_at, "unassessed_reason": self._unassessed(rank, variant, answer)})
         return rows
 
     # ---- 서버 단위
@@ -431,7 +436,8 @@ class Impacts:
         않은 배포판이다. 걸린 것이 몇 개 있어도 걸리지 않은 것을 믿을 수 없으면 판정한 것이 아니다."""
         h, l = S.hosts, _LOOKUP
         answered = set(self._conn.scalars(select(l.c.ecosystem).distinct().where(l.c.otherwise != IMPACTS[NOT_ASSESSED])))
-        systems = self._conn.execute(select(h.c.os_name, h.c.os_version, func.count()).group_by(h.c.os_name, h.c.os_version))
+        systems = self._conn.execute(select(h.c.os_name, h.c.os_version, func.count()).where(self._scope.shows(h.c.host_id))
+                                     .group_by(h.c.os_name, h.c.os_version))
         rows = [{"os_name": name, "os_version": version, "host_count": number} for name, version, number in systems
                 if answered.isdisjoint(ecosystem(source, name, version) for source in OS_SOURCES)]
         return sorted(rows, key=lambda row: (-row["host_count"], row["os_name"], row["os_version"]))

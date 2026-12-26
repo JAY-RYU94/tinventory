@@ -458,4 +458,6 @@ def test_pruning_and_deleting_everything_keeps_the_history(client, repo, world):
     before = _entries(client)["total"]
     late = "2099-01-01T00:00:00.000000Z"
     repo.prune(late, snapshots_before=late, events_before=late, hosts_before=late)
+    for host in repo.list_hosts():          # 신청 이력이 있는 서버는 정리가 남긴다
+        repo.delete_host(host["host_id"], late, close_requests=True)
     assert repo.list_hosts() == [] and _entries(client)["total"] == before

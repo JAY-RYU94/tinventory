@@ -124,7 +124,7 @@ def test_other_changes_keep_the_assigned_hosts(client, repo, people, pending_req
 
 
 def test_open_requests_survive_a_role_change(client, people, pending_request):
-    """신청은 그대로 남아 관리자가 처리할 수 있고, 되돌리면 본인이 이어서 처리한다."""
+    """신청은 그대로 남아 관리자가 처리할 수 있고, 되돌리고 서버를 다시 할당하면 본인이 이어서 처리한다."""
     path = f"/v1/software-request-batches/{pending_request['id']}"
     change(client, people["asker"], role="read")
     assert client.get(path, headers=session(client, "asker")).status_code == 403, "조회 역할은 승인 업무를 볼 수 없다"
@@ -132,8 +132,11 @@ def test_open_requests_survive_a_role_change(client, people, pending_request):
     assert [batch["id"] for batch in waiting["items"]] == [pending_request["id"]]
 
     change(client, people["asker"], role="request")
-    back, (item,) = session(client, "asker"), pending_request["items"]
-    withdrawn = client.post(f"{path}/actions", headers=back, json={"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]})
+    back, admin, (item,) = session(client, "asker"), session(client, "admin-a"), pending_request["items"]
+    action = {"action": "withdraw", "items": [{"request_id": item["id"], "expected_revision": item["revision"]}]}
+    assert client.post(f"{path}/actions", headers=back, json=action).status_code == 404, "역할을 바꿀 때 할당이 비워졌다"
+    assert client.put(f"/v1/software-request-scopes/{people['asker']}", headers=admin, json={"host_ids": ["h1"]}).status_code == 200
+    withdrawn = client.post(f"{path}/actions", headers=back, json=action)
     assert withdrawn.status_code == 200 and withdrawn.json()["items"][0]["status"] == "withdrawn"
 
 
@@ -199,7 +202,7 @@ def test_people_and_deployment_credentials_can_manage_accounts(client, people, c
     assert issue(client, headers, "read", people["viewer"]).status_code == 201
 
 
-@pytest.mark.parametrize("role, owner, state", [("admin", "admin-a", {"role": "read"}), ("read", "viewer", {"role": "request"}), ("read", "viewer", {"active": False})])
+@pytest.mark.parametrize("role, owner, state", [("admin", "admin-a", {"role": "read"}), ("read", "viewer", {"active": False})])
 def test_a_token_is_worth_no_more_than_its_owner_is_now(client, repo, people, role, owner, state):
     issued = issue(client, ADMIN, role, people[owner]).json()
     repo.update_user(people[owner], state)
@@ -208,7 +211,18 @@ def test_a_token_is_worth_no_more_than_its_owner_is_now(client, repo, people, ro
     assert listed["status"] == "계정 변경으로 무효"
 
 
-# --- 요청자와 API 토큰 -------------------------------------------------------
+# --- 담당자와 API 토큰 -------------------------------------------------------
+
+def test_a_read_token_sees_what_its_owner_is_assigned_now(client, repo, people, pending_request):
+    """조회 토큰의 범위는 토큰이 아니라 지금의 주인에게서 온다. 역할을 바꾸는 API 는 토큰을 끊으므로 DB 를 직접 고쳐 남은 토큰을 만든다."""
+    def hosts(token):
+        return [host["host_id"] for host in client.get("/v1/hosts", headers=token).json()]
+
+    asker, viewer = (bearer(issue(client, ADMIN, "read", people[name]).json()["access_token"]) for name in ("asker", "viewer"))
+    assert (hosts(asker), hosts(viewer)) == (["h1"], ["h1", "h2"])
+    repo.update_user(people["viewer"], {"role": "request"})
+    assert hosts(viewer) == [] and client.get("/v1/reports", headers=viewer).status_code == 403
+
 
 @pytest.mark.parametrize("owner", ["asker", "admin-a", None])
 def test_requester_tokens_cannot_be_issued(client, people, owner):
@@ -219,9 +233,9 @@ def test_requester_tokens_cannot_be_issued(client, people, owner):
     assert role["enum"] == ["ingest", "read", "admin"]
 
 
-def test_a_requester_cannot_hold_a_token_that_sees_every_host(client, people):
-    refused = issue(client, ADMIN, "read", people["asker"])
-    assert refused.status_code == 422 and "요청자" in refused.json()["detail"]
+def test_a_token_is_issued_only_within_the_role_of_its_owner(client, people):
+    refused = issue(client, ADMIN, "admin", people["asker"])
+    assert (refused.status_code, refused.json()["detail"]) == (422, "활성 사용자를 고르고 그 사용자의 권한 안에서 발급하세요.")
 
 
 def test_requester_tokens_issued_earlier_are_marked_in_the_list(client, repo, people):

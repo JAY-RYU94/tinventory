@@ -248,7 +248,7 @@ def _overlap(site, monkeypatch, step, first, second):
 
 def _deletion(site):
     headers = site.headers("alice")
-    return lambda: site.client.delete("/v1/hosts/app1", headers=headers).status_code
+    return lambda: site.client.delete("/v1/hosts/app1", headers=headers, params={"close_requests": True}).status_code
 
 
 @postgres_only

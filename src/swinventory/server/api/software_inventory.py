@@ -11,7 +11,8 @@ from swinventory.server.api.params import FORMAT, SOURCE
 from swinventory.server.assets import AssetService
 from swinventory.server.assetview import AssetBook
 from swinventory.server.auth import Access
-from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset, SoftwareInventoryRepository
+from swinventory.server.inventory import Inventory
+from swinventory.server.repo.software import CatalogSort, Direction, InstallationSort, LinkedAsset
 
 
 class CatalogItem(BaseModel):
@@ -66,62 +67,64 @@ def annotate_hosts(assets: AssetService, rows: list[dict], book: AssetBook | Non
         row["secondary_owner"] = owners["secondary_owner"]
 
 
-def build_router(repo: SoftwareInventoryRepository, access: Access, assets: AssetService) -> APIRouter:
+def build_router(access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    read = [Depends(access.read)]
 
-    @router.get("/software-catalog", dependencies=read, response_model=CatalogPage)
+    @router.get("/software-catalog", response_model=CatalogPage)
     def software_catalog(q: str = Query("", max_length=200), source: str | None = SOURCE, host: str | None = Query(None, max_length=128),
                          sort: CatalogSort = "name", direction: Direction = "asc",
-                         page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200)) -> dict:
+                         page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200),
+                         seen: Inventory = Depends(access.inventory)) -> dict:
         """출처와 이름으로 묶은 소프트웨어 목록."""
-        total, sources, rows = repo.software_catalog(q.strip(), source=source, host=host, sort=sort, direction=direction,
+        total, sources, rows = seen.repo.software_catalog(q.strip(), source=source, host=host, sort=sort, direction=direction,
                                                      offset=(page - 1) * page_size, limit=page_size)
         return {"items": rows, "total": total, "sources": sources, "page": page, "page_size": page_size}
 
-    @router.get("/software-versions", dependencies=read, response_model=list[VersionItem])
+    @router.get("/software-versions", response_model=list[VersionItem])
     def software_versions(name: str = Query(min_length=1, max_length=512), source: str | None = SOURCE,
-                          host: str | None = Query(None, max_length=128)) -> list[dict]:
-        return repo.software_versions(name, source=source, host=host)
+                          host: str | None = Query(None, max_length=128), seen: Inventory = Depends(access.inventory)) -> list[dict]:
+        return seen.repo.software_versions(name, source=source, host=host)
 
-    @router.get("/software-installations", dependencies=read, response_model=InstallationPage)
+    @router.get("/software-installations", response_model=InstallationPage)
     def software_installations(name: str = Query(min_length=1, max_length=512), version: str = Query(max_length=256),
                                source: str | None = SOURCE, host: str | None = Query(None, max_length=128), q: str = Query("", max_length=200),
                                sort: InstallationSort = "hostname", direction: Direction = "asc",
-                               page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200)) -> dict:
+                               page: int = Query(1, ge=1, le=2_147_483_647), page_size: int = Query(50, ge=1, le=200),
+                               seen: Inventory = Depends(access.inventory)) -> dict:
         term = q.strip()
-        book = assets.book() if term or sort in {"asset_no", "owners"} else None
+        book = seen.assets.book() if term or sort in {"asset_no", "owners"} else None
         linked: list[LinkedAsset] = []
         if book:
             linked = [{"host_id": host_id, "asset_no": asset["asset_no"].lower(),
                        "primary_owner": (asset.get("primary_owner") or "").lower(),
                        "secondary_owner": (asset.get("secondary_owner") or "").lower()}
                       for host_id, asset in book.linked_assets()]
-        total, host_count, rows = repo.software_installations(
+        total, host_count, rows = seen.repo.software_installations(
             name, version, source=source, host=host, q=term, sort=sort, direction=direction,
             offset=(page - 1) * page_size, limit=page_size, linked_assets=linked)
-        annotate_hosts(assets, rows, book)
+        annotate_hosts(seen.assets, rows, book)
         return {"items": rows, "total": total, "host_count": host_count, "page": page, "page_size": page_size}
 
-    @router.get("/software", dependencies=read)
+    @router.get("/software")
     def software(q: str = Query("", max_length=200), source: str | None = SOURCE, host: str | None = Query(None, max_length=128),
-                 limit: int = Query(100, ge=1, le=10000)) -> list[dict]:
-        return repo.software_search(q.strip(), limit, source=source, host=host)
+                 limit: int = Query(100, ge=1, le=10000), seen: Inventory = Depends(access.inventory)) -> list[dict]:
+        return seen.repo.software_search(q.strip(), limit, source=source, host=host)
 
-    @router.get("/software-hosts", dependencies=read)
+    @router.get("/software-hosts")
     def software_hosts(q: str = Query("", max_length=200), source: str | None = SOURCE,
-                       host: str | None = Query(None, max_length=128)) -> list[dict]:
-        return assets.annotate(repo.software_hosts(q.strip(), source=source, host=host))
+                       host: str | None = Query(None, max_length=128), seen: Inventory = Depends(access.inventory)) -> list[dict]:
+        return seen.assets.annotate(seen.repo.software_hosts(q.strip(), source=source, host=host))
 
-    @router.get("/software/{name:path}", dependencies=read, response_model=None)
+    @router.get("/software/{name:path}", response_model=None)
     def software_detail(name: str, version: str | None = Query(None, max_length=256, description="이 버전을 가진 호스트만(정확히 일치)"),
                         below: str | None = Query(None, max_length=256, description="이 버전보다 낮은 호스트만(숫자·문자 토큰 비교, 같은 버전은 제외). "
                                                                                     "1: 같은 epoch 은 적지 않아도 된다. "
                                                                                     "이름이 같은 소프트웨어가 여러 출처에 있으면 source 도 필요하다"),
-                        source: str | None = SOURCE, host: str | None = Query(None, max_length=128), fmt: str = FORMAT) -> Response | dict:
+                        source: str | None = SOURCE, host: str | None = Query(None, max_length=128), fmt: str = FORMAT,
+                        seen: Inventory = Depends(access.inventory)) -> Response | dict:
         """version·below 는 hosts 만 거른다 — versions(분포)는 선택한 source·host 범위 전체다(미선택 시 모든 출처·서버). 한 호스트에 여러 버전이 공존하면
         버전(행) 단위로 거르고, 일치하는 행이 없어도 패키지가 있으면 200(빈 hosts)이다. 404 는 패키지가 아예 없을 때만."""
-        detail = repo.software_detail(name, source=source, host=host)
+        detail = seen.repo.software_detail(name, source=source, host=host)
         if detail is None:
             raise HTTPException(404, "이 이름으로 설치된 소프트웨어를 찾을 수 없습니다. 목록에서 다시 고르세요.")
         version, below = version or None, below or None   # 빈 값은 필터가 아니다
@@ -132,7 +135,7 @@ def build_router(repo: SoftwareInventoryRepository, access: Access, assets: Asse
                 if (version is None or row["version"] == version) and (below is None or compare_versions(row["version"], below) < 0)}
         detail["hosts"] = [h for h in detail["hosts"] if h["version"] in kept]
         detail["filter"] = {"source": source, "version": version, "below": below}
-        annotate_hosts(assets, detail["hosts"])
+        annotate_hosts(seen.assets, detail["hosts"])
         if fmt == "csv":
             return csv_response(detail["hosts"], ["host_id", "hostname", "version", "arch", "source", "asset_no", "kind", "domain",
                                                   "primary_owner", "secondary_owner"],

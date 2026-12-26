@@ -61,8 +61,8 @@ def ingest(client, clock, *packages):
     return client.post("/v1/ingest", headers=INGEST, json=make_snapshot(at=clock(), packages=packages).to_dict()).status_code
 
 
-def delete_host(client):
-    return client.delete("/v1/hosts/h1", headers=ADMIN).status_code
+def delete_host(client, **asked):
+    return client.delete("/v1/hosts/h1", headers=ADMIN, params=asked).status_code
 
 
 def save_tags(client, **tags):
@@ -212,7 +212,7 @@ def test_an_approval_sees_what_the_overlapping_report_changed(repo, client, cloc
 @pytest.mark.parametrize("prepare", [batch_in_review, request_in_review])
 def test_a_host_deleted_while_its_request_is_approved(repo, client, clock, approver, requester, prepare):
     approve = prepare(client, clock, approver, requester)
-    assert overlap(repo, approve, lambda: delete_host(client), hold_before="UPDATE software_requests") == (200, 200)
+    assert overlap(repo, approve, lambda: delete_host(client, close_requests=True), hold_before="UPDATE software_requests") == (200, 200)
     details = [ok(client.get(f"/v1/software-requests/{item['id']}", headers=approver["headers"])) for item in requests(client, approver)]
     approvals = [approval["state"] for detail in details for approval in detail["approvals"]]
     assert approvals and set(approvals) == {"revoked"}, "삭제가 방금 난 승인도 거둔다"
@@ -221,9 +221,17 @@ def test_a_host_deleted_while_its_request_is_approved(repo, client, clock, appro
 @postgres_only
 @pytest.mark.parametrize("submit", [request_use, request_one])
 def test_a_host_deleted_while_its_use_is_requested(repo, client, approver, requester, submit):
-    assert overlap(repo, lambda: submit(client, requester).status_code, lambda: delete_host(client),
+    assert overlap(repo, lambda: submit(client, requester).status_code, lambda: delete_host(client, close_requests=True),
                    hold_before="INSERT INTO software_requests") == (201, 200)
     assert {item["status"] for item in requests(client, approver)} == {"withdrawn"}, "없는 호스트의 신청이 열린 채 남지 않는다"
+
+
+@postgres_only
+def test_a_request_that_is_being_saved_protects_its_host(repo, client, approver):
+    """신청이 있는지는 접수가 끝나기를 기다린 뒤에 본다. 관리자의 신청이라 앞서 할당된 것이 없다."""
+    assert overlap(repo, lambda: request_one(client, approver).status_code, lambda: delete_host(client),
+                   hold_before="INSERT INTO software_requests") == (201, 409)
+    assert repo.get_host("h1") is not None
 
 
 @postgres_only
@@ -241,7 +249,7 @@ def test_the_later_tags_win(repo, client):
 
 @postgres_only
 def test_a_host_deleted_while_it_is_given_to_a_requester(repo, client, approver, requester):
-    assert overlap(repo, lambda: give(client, approver, requester), lambda: delete_host(client),
+    assert overlap(repo, lambda: give(client, approver, requester), lambda: delete_host(client, close_requests=True),
                    hold_before="INSERT INTO software_request_host_scopes") == (200, 200)
     assert repo.get_software_request_scope(requester["id"]) == []
 

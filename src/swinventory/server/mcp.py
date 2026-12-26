@@ -21,13 +21,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from swinventory.server.auth import VIEWERS
+
 # 경로에 사용자 문자열을 보간하지 않는다. 계정·토큰·설정·설치 명령은 공개하지 않는다.
 _READS = (
     ('inventory_overview', '/v1/overview', '전체 인벤토리와 조치 필요 현황'),
     ('inventory_hosts', '/v1/hosts', '서버 목록. q, IP, 상태, 태그로 검색'),
     ('inventory_kernels', '/v1/kernels/hosts', '서버별 커널·재부팅·하한선 준수 현황'),
     ('inventory_software', '/v1/software-hosts', '서버 소유 소프트웨어. host는 서버 ID, q는 이름 검색'),
-    ('inventory_ips', '/v1/network/ips', '서버별 IP·MAC. 충돌은 전체 서버 기준으로 판정'),
+    ('inventory_ips', '/v1/network/ips', '서버별 IP·MAC. 충돌은 볼 수 있는 서버 전체를 기준으로 판정'),
     ('inventory_ip_conflicts', '/v1/network/ip-conflicts', '서로 다른 서버의 중복 IP'),
     ('inventory_ports', '/v1/network/listening', '서버별 리슨 포트. 노출은 방화벽을 모르는 후보 판정'),
     ('inventory_port_summary', '/v1/network/ports', '포트별 서버 수와 노출 후보 수'),
@@ -146,7 +148,7 @@ def install_mcp(app, auth, public_url: str | None) -> None:
     class Endpoint:
         async def __call__(self, scope, receive, send):
             request = Request(scope)
-            await run_in_threadpool(auth.check, request, 'read')
+            await run_in_threadpool(auth.check, request, *VIEWERS)  # 도구가 같은 토큰으로 REST 를 부르므로 할당된 서버로 좁히는 것도 REST 가 한다
             origin = request.headers.get('origin')
             expected = urlsplit(public_url or str(request.base_url))
             if origin is not None:

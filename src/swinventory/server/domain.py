@@ -22,8 +22,10 @@ def software_sources(collector: str) -> tuple[str, ...]:
 
 
 def host_status(host: Mapping[str, Any], stale_before: str) -> Literal["ok", "error", "stale"]:
-    """stale(수집이 끊김) > error(마지막 수집에 실패한 수집기가 있음) > ok."""
-    if host["last_seen"] < stale_before:
+    """stale(수집이 끊김) > error(마지막 수집에 실패한 수집기가 있음) > ok.
+
+    보이는 자료를 모은 때로 판정한다. 통신은 되는데 새 자료가 없는 서버도 끊긴 것이다."""
+    if host["last_snapshot_at"] < stale_before:
         return "stale"
     return "error" if host["last_errors"] else "ok"
 

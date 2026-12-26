@@ -230,7 +230,7 @@ class BodyRule:
     """한 경로가 받는 본문의 상한과, 그 본문을 보낼 수 있는 역할."""
 
     limit: int
-    roles: tuple[str, ...] | None = ("ingest", "read", "request", "admin")  # None 이면 토큰 없이도 받는다
+    roles: tuple[str, ...] | None = ("ingest", "read", "assigned", "request", "admin")  # None 이면 토큰 없이도 받는다
     seconds: float = 120.0  # 이 시간 안에 모두 도착해야 한다
     from_agent: bool = False  # 수집을 보낼 수 있는 토큰만, 토큰마다 몫을 정해 받는다. 깨진 문자는 라우트가 고친다
 

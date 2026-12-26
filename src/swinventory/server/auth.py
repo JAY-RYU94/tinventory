@@ -12,7 +12,11 @@ from swinventory.server.accounts.limits import TokenGuesses, too_many
 from swinventory.server.accounts.tokens import TokenStatus, roles_of, was_issued
 from swinventory.server.audit import Actor, AuditTrail, Recorder
 from swinventory.server.errors import CodedError
+from swinventory.server.inventory import Inventory
 from swinventory.server.repo.errors import ADMIN_TOKEN_ACTOR_ID
+
+
+VIEWERS = ("read", "assigned")  # 인벤토리를 볼 수 있는 역할. assigned 는 할당된 서버만 본다(담당자)
 
 
 def client_address(request: Request) -> str:
@@ -57,19 +61,6 @@ class ApiSettings:
 
 
 @dataclass(frozen=True)
-class HostScope:
-    """호출자가 볼 수 있는 호스트. host_ids 가 None 이면 제한이 없다."""
-
-    host_ids: frozenset[str] | None = None
-
-    def allows(self, host_id: str) -> bool:
-        return self.host_ids is None or host_id in self.host_ids
-
-    def filter(self, rows: Iterable[dict[str, Any]], key: str = "host_id") -> list[dict[str, Any]]:
-        return [row for row in rows if self.allows(row[key])]
-
-
-@dataclass(frozen=True)
 class Sender:
     """요청에 든 토큰이 누구의 것인가. 거절한 토큰도 발급한 것이면 안다. 접근 로그와 거절 기록이 쓴다."""
 
@@ -103,11 +94,16 @@ class Caller:
 
     @property
     def top_role(self) -> str:
-        return next((role for role in ("admin", "request", "read") if role in self.roles), "ingest")
+        return next((role for role in ("admin", "request", "read") if role in self.roles), "read" if self.assigned_only else "ingest")
 
     @property
     def kind(self) -> str:
         return self.principal["kind"] if self.principal else "static"
+
+    @property
+    def assigned_only(self) -> bool:
+        """할당된 서버만 볼 수 있는가(담당자)."""
+        return "assigned" in self.roles
 
     def refuse(self, *kinds: str) -> None:
         if self.kind in kinds:
@@ -135,7 +131,8 @@ class Collector:
 class Access:
     """라우터가 받는 인증 의존성 묶음. 라우트는 이 중 하나로 권한을 선언한다."""
 
-    read: Callable[..., Caller]            # 조회 역할. 요청자는 막힌다(호스트 범위를 적용하지 않는 조회이므로)
+    inventory: Callable[..., Inventory]    # 볼 수 있는 서버로 좁힌 저장소와 대장. 서버에 딸린 것을 읽는 라우트는 이것으로만 읽는다
+    read: Callable[..., Caller]            # 전체 조회. 서버로 좁힐 수 없는 조회에 쓴다(담당자는 막힌다)
     admin: Callable[..., Caller]
     personal_admin: Callable[..., Caller]  # 관리자 본인. 발급한 API 토큰은 막힌다
     signed_in: Callable[..., Caller]       # 수집 토큰을 뺀 모든 호출자
@@ -144,7 +141,6 @@ class Access:
     changing_password: Callable[..., Caller]  # personal 에 더해, 비밀번호를 바꿔야 하는 로그인도 받는다
     setting_up_mfa: Callable[..., Caller]  # personal 에 더해, 다중 인증을 켜야 하는 로그인도 받는다
     caller_role: Callable[..., str]        # "admin" | "request" | "read"
-    host_scope: Callable[..., HostScope]   # 조회 역할은 전체, 요청자는 지정된 호스트. 받은 값으로 응답을 걸러야 한다
     ingest: Callable[..., Collector]       # 수집 토큰. 묶인 호스트와 보낸 곳을 돌려준다
     enrollment: Callable[..., Collector]   # 등록과 토큰 확인. 수집을 보낼 수 없는 공용(등록) 토큰도 받는다
     audited: Callable[..., Recorder]       # 변경 라우트가 감사 기록을 남길 때 쓴다
@@ -220,7 +216,7 @@ class Authenticator:
     @staticmethod
     def _allow(caller: Caller, roles: Iterable[str], tolerates: Collection[str] = ()) -> Caller:
         if caller.roles.isdisjoint(roles):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient role")
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "전체 조회 권한이 필요합니다." if caller.assigned_only and "read" in roles else "insufficient role")
         if caller.pending and caller.pending not in tolerates:
             raise CodedError(status.HTTP_403_FORBIDDEN, caller.pending, PENDING[caller.pending])
         return caller
@@ -229,13 +225,13 @@ class Authenticator:
         """요청마다 한 번만 확인한다. 본문이 있으면 BodyGateMiddleware 가 이미 확인했고, FastAPI 는 같은 요청의 의존성 결과를 재사용한다."""
         return getattr(request.state, "caller", None) or self.identify(request, authorization)
 
-    def access(self, trail: AuditTrail) -> Access:
-        return Access(read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
-                      signed_in=self.require("read", "request"),
-                      entering=self.require("read", "request", tolerates=PENDING),
+    def access(self, trail: AuditTrail, inventory: Inventory) -> Access:
+        return Access(inventory=self.inventory(inventory), read=self.require("read"), admin=self.require("admin"), personal_admin=self.personal_admin(),
+                      signed_in=self.require(*VIEWERS),
+                      entering=self.require(*VIEWERS, tolerates=PENDING),
                       personal=self.personal(), changing_password=self.personal(tolerates=(CHANGE_PASSWORD,)),
                       setting_up_mfa=self.personal(tolerates=(SET_UP_MFA,)),
-                      caller_role=self.caller_role(), host_scope=self.host_scope(),
+                      caller_role=self.caller_role(),
                       ingest=self.collector(reporting=True), enrollment=self.collector(reporting=False),
                       audited=self.recorder(trail))
 
@@ -256,7 +252,7 @@ class Authenticator:
 
     def personal(self, tolerates: Collection[str] = ()) -> Callable[..., Caller]:
         def dependency(caller: Caller = Depends(self._caller)) -> Caller:
-            self._allow(caller, ("read", "request"), tolerates).refuse("api", "static")
+            self._allow(caller, VIEWERS, tolerates).refuse("api", "static")
             return caller
 
         dependency.required_role = "read"
@@ -265,16 +261,16 @@ class Authenticator:
     def caller_role(self) -> Callable[..., str]:
         """호출자의 가장 높은 역할. 화면이 관리자 전용 버튼을 보일지 정하는 안내일 뿐이다(차단은 각 라우트의 require 가 한다)."""
         def dependency(caller: Caller = Depends(self._caller)) -> str:
-            return self._allow(caller, ("read", "request")).top_role
+            return self._allow(caller, VIEWERS).top_role
 
         dependency.required_role = "read"
         return dependency
 
-    def host_scope(self) -> Callable[..., HostScope]:
-        def dependency(caller: Caller = Depends(self._caller)) -> HostScope:
-            if "read" in self._allow(caller, ("read", "request")).roles:
-                return HostScope()
-            return HostScope(frozenset(self.accounts.repo.get_software_request_scope(caller.principal["user_id"])))
+    def inventory(self, whole: Inventory) -> Callable[..., Inventory]:
+        def dependency(caller: Caller = Depends(self._caller)) -> Inventory:
+            if not self._allow(caller, VIEWERS).assigned_only:
+                return whole
+            return whole.visible_to(self.accounts.repo.get_software_request_scope(caller.principal["user_id"]))
 
         dependency.required_role = "read"
         return dependency

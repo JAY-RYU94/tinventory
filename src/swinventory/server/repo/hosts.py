@@ -15,15 +15,17 @@ class HostRepository(ABC):
         """태그를 전부 바꾸고 이전 태그를 돌려준다. 호스트가 없으면 None."""
 
     @abstractmethod
-    def delete_host(self, host_id: str, at: str) -> bool:
+    def delete_host(self, host_id: str, at: str, *, close_requests: bool = False) -> bool:
         """폐기된 호스트와 딸린 행을 모두 지운다. 없으면 False.
 
-        신청·승인 이력은 남긴다. 유효한 승인은 끝내고, 그 호스트만 대상인 진행 중 신청은 닫는다."""
+        신청 범위나 신청·승인 이력이 있으면 HostHasRequestsError 를 던진다. close_requests 를 주면 유효한 승인을 끝내고
+        처리 중인 신청을 닫은 뒤 지운다. 이력은 남는다."""
 
     @abstractmethod
     def prune(self, at: str, *, snapshots_before: str | None = None, events_before: str | None = None,
               hosts_before: str | None = None) -> dict[str, int]:
         """보존 기간을 넘긴 행을 지운다. 인자가 None 인 항목은 건드리지 않는다. 지운 건수를 돌려준다. at 은 지금 시각이다.
+        신청 범위나 신청·승인 이력이 있는 호스트는 지우지 않으며, 그런 것이 있을 때만 hosts_skipped 로 그 수를 알린다.
 
         오래됨은 보낸 서버의 시계가 아니라 이 서버가 받은 시각으로 정한다. 그동안 수집이 막히지 않게 나눠서 커밋하므로
         트랜잭션 안에서 부르지 않는다. 도중에 실패하면 그때까지 지운 것은 지워진 채다."""
@@ -72,20 +74,17 @@ class HostRepository(ABC):
     @abstractmethod
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
                     since: str | None = None, limit: int = 100, offset: int = 0, *, until: str | None = None,
-                    host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
-                    direction: Direction = "desc") -> list[dict[str, Any]]:
-        """since 부터 until 전까지. host_ids 를 주면 그 호스트의 이력만 본다(빈 목록이면 결과도 없다).
-        정렬은 전체에 걸고, 같은 값끼리는 최근 것이 먼저다."""
+                    sort: EventSort = "occurred_at", direction: Direction = "desc") -> list[dict[str, Any]]:
+        """since 부터 until 전까지. 정렬은 전체에 걸고, 같은 값끼리는 최근 것이 먼저다."""
 
     @abstractmethod
     def every_event(self, host_id: str | None = None, event_type: str | None = None, since: str | None = None, *,
-                    until: str | None = None, host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
-                    direction: Direction = "desc") -> Iterator[dict[str, Any]]:
+                    until: str | None = None, sort: EventSort = "occurred_at", direction: Direction = "desc") -> Iterator[dict[str, Any]]:
         """list_events 와 같은 조건과 순서의 모든 행. 계속 쌓이는 표라 조금씩 읽는다."""
 
     @abstractmethod
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
-                     since: str | None = None, *, until: str | None = None, host_ids: Collection[str] | None = None) -> int: ...
+                     since: str | None = None, *, until: str | None = None) -> int: ...
 
     @abstractmethod
     def package_version_spread(self, min_versions: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
@@ -112,5 +111,6 @@ class HostRepository(ABC):
     @abstractmethod
     def port_hosts(self, tags: dict[str, str] | None = None, *, host_id: str | None = None, exposure: str | None = None,
                    notable: bool = False, ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
-        """조건에 맞는 리슨 포트가 있는 호스트와 그 수: host_id, hostname, port_count, exposed_count(루프백이 아닌 것), notable_count(주의 포트).
+        """조건에 맞는 리슨 포트가 있는 호스트와 그 수: host_id, hostname, port_count, exposed_count(루프백이 아닌 것), notable_count(주의 포트),
+        notable_ports(주의 포트의 proto·port. 여러 주소로 연 포트도 하나).
         조건의 뜻은 port_summary·list_ports 와 같다."""

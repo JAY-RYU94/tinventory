@@ -268,12 +268,20 @@ def test_servers_are_counted_by_the_rows_that_the_same_question_lists(ask):
     for where in [*conditions, {"host": "e"}, {"tag": "team:infra"}, {"host": "a", "tag": "team:infra", "q": "ssh"}, {"host": "b", "tag": "team:infra"}]:
         expected = {}
         for r in ask("listening", **where):
-            _, ports, exposed, risky = expected.get(r["host_id"], ("", 0, 0, 0))
-            expected[r["host_id"]] = (r["hostname"], ports + 1, exposed + (r["exposure"] != "loopback"), risky + r["notable"])
+            _, ports, exposed, risky, named = expected.get(r["host_id"], ("", 0, 0, 0, set()))
+            expected[r["host_id"]] = (r["hostname"], ports + 1, exposed + (r["exposure"] != "loopback"), risky + r["notable"],
+                                      named | {(r["port"], r["proto"], r["service"])} if r["notable"] else named)
         found = ask("port-hosts", **where)
-        assert {r["host_id"]: (r["hostname"], r["port_count"], r["exposed_count"], r["notable_count"]) for r in found} == expected, where
+        assert {r["host_id"]: (r["hostname"], r["port_count"], r["exposed_count"], r["notable_count"],
+                               {(p["port"], p["proto"], p["service"]) for p in r["notable_ports"]}) for r in found} == expected, where
         assert [r["hostname"] for r in found] == sorted(r["hostname"] for r in found)
     assert ask("port-hosts", q=" SSH TCP ") == ask("port-hosts", proto="tcp", q="ssh") != []
+
+
+def test_a_port_to_watch_is_named_once_however_many_addresses_open_it(ask):
+    """IPv4 와 IPv6 로 함께 연 포트를 줄마다 적으면 접힌 줄이 'redis/6379, redis/6379' 가 되어 다른 포트를 밀어낸다."""
+    named = {r["host_id"]: (r["notable_count"], [(p["service"], p["proto"], p["port"]) for p in r["notable_ports"]]) for r in ask("port-hosts")}
+    assert named["e"] == (3, [("redis", "tcp", 6379)]) and named["b"][1] == [("snmp", "udp", 161), ("postgresql", "tcp", 5432)]
 
 
 def test_listening_filters_and_csv(client):

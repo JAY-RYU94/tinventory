@@ -1,5 +1,7 @@
-"""호스트 삭제와 보존 기간 정리: 딸린 행은 모두 지우고, 신청·승인 이력은 남긴다."""
+"""호스트 삭제와 보존 기간 정리: 딸린 행은 모두 지우고, 신청·승인 이력은 남긴다. 신청이나 승인이 걸린 호스트는 묻지 않고 지우지 않는다."""
 from __future__ import annotations
+
+import json
 
 import pytest
 from sqlalchemy import Boolean, Integer, func, insert, select
@@ -11,6 +13,7 @@ from tests.server.test_api import AD, ING
 from tests.server.test_software_request_batches import _batch_body, _setup, _user, client  # noqa: F401 - client 는 fixture 다
 
 DELETED = "대상 서버가 삭제되었습니다."
+LINKED = {"detail": "SW 신청 범위 또는 신청·승인 이력이 연결된 호스트는 삭제할 수 없습니다.", "code": "host_has_requests"}
 
 
 def _references(table, target) -> list:
@@ -43,7 +46,10 @@ def test_deletion_covers_every_table_that_references_hosts(client, repo, table):
             known = {"hosts": host_id, "users": user["id"], "snapshots": c.execute(select(func.min(S.snapshots.c.id)).where(S.snapshots.c.host_id == host_id)).scalar()}
             if table is not S.snapshots:
                 c.execute(insert(table).values(**_row(table, known)))
-    assert client.delete("/v1/hosts/h1", headers=AD).status_code == 200
+    if table in (S.software_request_host_scopes, S.software_request_hosts, S.software_approvals):
+        refused = client.delete("/v1/hosts/h1", headers=AD)
+        assert (refused.status_code, refused.json()) == (409, LINKED)
+    assert client.delete("/v1/hosts/h1?close_requests=true", headers=AD).status_code == 200
     with repo._engine.connect() as c:
         column = _references(table, S.hosts)[0]
         assert c.execute(select(column).distinct()).scalars().all() == ["h2"], "지운 호스트의 행만 사라진다"
@@ -81,9 +87,34 @@ def requested(client):  # noqa: F811
             "together": {request["hosts"][0]["host_id"]: request["id"] for request in shared.json()["requests"]}}
 
 
+def _close_and_delete(client, headers, host_id="host-a"):  # noqa: F811
+    done = client.delete(f"/v1/hosts/{host_id}", headers=headers, params={"close_requests": True})
+    assert done.status_code == 200, done.text
+
+
+@pytest.mark.parametrize("asked", ["", "?close_requests=false"])
+def test_a_host_with_requests_is_not_deleted_by_mistake(client, requested, repo, asked):  # noqa: F811
+    """승인된 소프트웨어가 있는 서버를 잘못 고르면, 다시 수집돼도 승인은 돌아오지 않는다."""
+    admin = requested["admin"]
+    before = client.get(f"/v1/software-request-batches/{requested['batch']}", headers=admin).json()
+    refused = client.delete(f"/v1/hosts/host-a{asked}", headers=admin)
+    assert (refused.status_code, refused.json()) == (409, LINKED)
+    assert client.get("/v1/hosts/host-a", headers=admin).status_code == 200
+    assert client.get(f"/v1/software-request-batches/{requested['batch']}", headers=admin).json() == before
+    assert not [row for row in client.get("/v1/audit", headers=admin).json()["items"] if row["action"] == "host.delete"], "하지 않은 일을 남기지 않는다"
+    assert client.get(f"/v1/software-request-scopes/{requested['requester']['id']}", headers=admin).json()["host_ids"] == ["host-a", "host-b"]
+
+
+def test_a_host_only_given_to_a_requester_is_also_asked_about(client):  # noqa: F811
+    _, requester, admin, _ = _setup(client)
+    assert client.get(f"/v1/software-request-scopes/{requester['id']}", headers=admin).json()["host_ids"] == ["host-a"]
+    assert client.delete("/v1/hosts/host-a", headers=admin).json() == LINKED
+    assert client.delete("/v1/hosts/host-b", headers=admin).status_code == 200, "신청도 할당도 없는 서버는 바로 지운다"
+
+
 def test_deleting_a_host_closes_its_requests_and_keeps_the_history(client, requested):  # noqa: F811
     admin = requested["admin"]
-    assert client.delete("/v1/hosts/host-a", headers=admin).status_code == 200
+    _close_and_delete(client, admin)
 
     batch = client.get(f"/v1/software-request-batches/{requested['batch']}", headers=admin).json()
     assert batch["host"].items() >= {"host_id": "host-a", "hostname": "host-a.example", "last_seen": None, "deleted": True}.items()
@@ -104,7 +135,7 @@ def test_deleting_a_host_closes_its_requests_and_keeps_the_history(client, reque
 
 def test_request_made_together_continues_for_the_remaining_hosts(client, requested):  # noqa: F811
     admin = requested["admin"]
-    assert client.delete("/v1/hosts/host-a", headers=admin).status_code == 200
+    _close_and_delete(client, admin)
     closed, item = (client.get(f"/v1/software-requests/{requested['together'][host_id]}", headers=admin).json() for host_id in ("host-a", "host-b"))
     assert closed["status"] == "withdrawn" and closed["history"][-1]["detail"] == {"host_ids": ["host-a"]}
     assert item["status"] == "submitted" and [h["host_id"] for h in item["hosts"]] == ["host-b"]
@@ -119,7 +150,7 @@ def test_request_made_together_continues_for_the_remaining_hosts(client, request
 def test_a_host_registered_again_does_not_get_its_old_approval_back(client, requested):  # noqa: F811
     from tests.server.test_software_request_batches import _seed
 
-    client.delete("/v1/hosts/host-a", headers=requested["admin"])
+    _close_and_delete(client, requested["admin"])
     _seed(client)
     summary = client.get("/v1/hosts/host-a/software-summary", headers=requested["admin"]).json()["items"]
     assert {row["name"]: row["approval_status"] for row in summary}["CorpDesk"] == "not_active"
@@ -127,17 +158,21 @@ def test_a_host_registered_again_does_not_get_its_old_approval_back(client, requ
     assert batch["host"]["deleted"] is False
 
 
-def test_prune_removes_silent_hosts_that_have_requests(client, requested, repo, clock, capsys):  # noqa: F811
+def test_prune_leaves_the_silent_hosts_that_have_requests_and_says_so(client, requested, repo, clock, capsys):  # noqa: F811
+    """사람이 확인하지 않은 채 승인을 끝내지 않는다. 남긴 것이 있어도 나머지는 끝까지 정리한다."""
+    for host_id in ("host-0", "host-aa", "host-z"):   # 남기는 호스트의 앞과 사이와 뒤
+        client.post("/v1/ingest", headers=ING, json=make_snapshot(host_id=host_id, hostname=host_id).to_dict())
     clock.advance(days=200)
     assert main(["prune", "--host-days", "100"], repo=repo, now=clock) == 0
-    assert '"hosts": 2' in capsys.readouterr().out and repo.list_hosts() == []
+    assert json.loads(capsys.readouterr().out).items() >= {"hosts": 3, "hosts_skipped": 2}.items()
+    assert [host["host_id"] for host in repo.list_hosts()] == ["host-a", "host-b"]
     with repo._engine.connect() as c:
-        assert c.execute(select(S.software_requests.c.status).order_by(S.software_requests.c.id)).scalars().all() == ["approved", "withdrawn", "withdrawn", "withdrawn"]
+        assert c.execute(select(S.software_requests.c.status).order_by(S.software_requests.c.id)).scalars().all() == ["approved", "submitted", "submitted", "submitted"]
 
 
 def test_expired_approvals_stay_expired(client, requested, repo, clock):  # noqa: F811
     clock.advance(days=400)
     with repo.transaction():
-        repo.delete_host("host-a", "2027-12-10T00:00:00.000000Z")
+        repo.delete_host("host-a", "2027-12-10T00:00:00.000000Z", close_requests=True)
     with repo._engine.connect() as c:
         assert c.execute(select(S.software_approvals.c.state, S.software_approvals.c.ended_at)).all() == [("active", None)]

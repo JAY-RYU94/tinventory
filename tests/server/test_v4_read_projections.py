@@ -99,7 +99,7 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     assert observed["impact_status"] == "pending"
     assert observed["asset_no"] == "ASSET-A"
     assert (observed["primary_owner"], observed["secondary_owner"]) == ("Mina", "Jin")
-    assert observed["last_seen"] is not None
+    assert observed["last_snapshot_at"] is not None
 
 
 def test_host_software_summary_keeps_approval_request_and_classification_distinct(repo, clock):
@@ -218,6 +218,7 @@ def test_request_queue_pending_first_filters_and_request_number_search(repo, clo
         repo.update_software_request_batch(batch_id, [{"request_id": request_id, "expected_revision": revision, "action": action,
             "values": values, "reason": "보완 필요", "detail": {}, "approvals": [], "revoke_approvals": False}], admin_user["id"], at)
 
+    repo.replace_software_request_scope(requester["id"], ["queue-host"], admin_user["id"], at)
     # The only pending row is deliberately the oldest, after it 50 needs_changes rows are inserted.
     batch_id = repo.create_software_request_batch("queue-host", [
         {"source": "dpkg", "name": f"queue-app-{index:02d}", "arch": "amd64", "version": "1"} for index in range(51)],

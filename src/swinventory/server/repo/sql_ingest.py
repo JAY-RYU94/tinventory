@@ -37,7 +37,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
 
     def get_host(self, host_id: str) -> HostRecord | None:
         with self._conn() as c:
-            row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()
+            row = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id, self._seen(S.hosts.c.host_id))).mappings().first()
         if row is None:
             return None
         return HostRecord(**{**row, "last_errors": json.loads(row["last_errors"]), "last_warnings": json.loads(row["last_warnings"]),
@@ -106,7 +106,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         h, t = S.hosts, S.host_source_freshness
         with self._conn() as c:
             rows = as_dicts(c.execute(select(t.c.host_id, t.c.source, t.c.last_success_at).join_from(t, h, h.c.host_id == t.c.host_id)
-                                      .where(h.c.last_seen >= before, _HAS_VALUE, t.c.last_success_at < before)))
+                                      .where(h.c.last_snapshot_at >= before, _HAS_VALUE, t.c.last_success_at < before)))
         return sorted(rows, key=itemgetter("host_id", "source"))
 
     def synced_sources(self, host_id: str) -> set[str]:
@@ -239,8 +239,9 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         return HardwareInfo.from_dict(dict(row)) if row else None
 
     def list_hardware(self) -> dict[str, HardwareInfo]:
+        t = S.host_hardware
         with self._conn() as c:
-            return {r["host_id"]: HardwareInfo.from_dict(dict(r)) for r in c.execute(select(S.host_hardware)).mappings()}
+            return {r["host_id"]: HardwareInfo.from_dict(dict(r)) for r in c.execute(select(t).where(self._seen(t.c.host_id))).mappings()}
 
     def get_containers(self, host_id: str) -> list[ContainerRecord]:
         t = S.host_containers
@@ -272,7 +273,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
 
     def list_containers(self, host_id: str | None = None) -> list[dict[str, Any]]:
         t, h = S.host_containers, S.hosts
-        stmt = select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id))
+        stmt = select(t, h.c.hostname).select_from(t.join(h, h.c.host_id == t.c.host_id)).where(self._seen(t.c.host_id))
         if host_id is not None:
             stmt = stmt.where(t.c.host_id == host_id)
         with self._conn() as c:
@@ -282,7 +283,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         t, h = S.host_k8s, S.hosts
         with self._conn() as c:
             rows = c.execute(select(t.c.host_id, h.c.hostname, t.c.cluster_id, t.c.api_server, t.c.version, t.c.runtime)
-                             .select_from(t.join(h, h.c.host_id == t.c.host_id)).order_by(h.c.hostname)).mappings().all()
+                             .select_from(t.join(h, h.c.host_id == t.c.host_id)).where(self._seen(t.c.host_id)).order_by(h.c.hostname)).mappings().all()
         return [dict(r) for r in rows]
 
     def add_events(self, host_id: str, snapshot_id: int | None, occurred_at: str,

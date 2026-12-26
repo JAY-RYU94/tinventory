@@ -398,7 +398,7 @@ def test_a_request_outlives_its_server(client, admin, install, known, answers):
         return {row["name"]: (row["security_impact"]["status"], row["security_impact"]["cve_count"]) for row in rows}
 
     assert shown() == {"openssl": ("confirmed", 1), "left-pad": ("confirmed", 1)}
-    assert client.delete("/v1/hosts/h1", headers=admin).status_code == 200
+    assert client.delete("/v1/hosts/h1", headers=admin, params={"close_requests": True}).status_code == 200
     assert shown() == {"openssl": ("not_assessed", 0), "left-pad": ("confirmed", 1)}
 
 
@@ -534,12 +534,12 @@ def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, re
                                       for match in response.json().get("matches", ())]
 
     assert detail(asker, "CVE-2026-1000") == (200, [(["3"], ["mine"])]) and detail(READ, "CVE-2026-1000") == (200, [(["2", "3"], ["mine", "other"])])
-    assert detail(asker, "CVE-2026-2000") == (200, []) and detail(READ, "CVE-2026-2000") == (200, [(["8"], ["mine", "other"])])
-    assert detail(asker, "MAL-2026-1") == (404, []), "NVD 에 없는 번호는 어느 서버에서 걸려야 생긴다"
+    assert detail(asker, "CVE-2026-2000") == (404, []) and detail(READ, "CVE-2026-2000") == (200, [(["8"], ["mine", "other"])])
+    assert detail(asker, "MAL-2026-1") == (404, []), "담당자의 목록에 없는 번호는 상세도 없다"
 
 
 def test_an_empty_list_tells_what_could_not_be_judged(client, repo, asker, install, known, answers):
-    """걸린 것이 없다는 목록만으로는 판정하지 못한 서버와 깨끗한 서버가 구분되지 않는다. 요청자는 그것을 알려 주는 개요도 볼 수 없다."""
+    """걸린 것이 없다는 목록만으로는 판정하지 못한 서버와 깨끗한 서버가 구분되지 않는다."""
     repo.record_vulnerability_feed("osv", "ok", AT, AT)
     install("mine", "RHEL", *(PackageRecord("rpm", name, "3", "x86_64") for name in ("bash", "curl")), PackageRecord("npm", "lodash", "4"), PackageRecord("npm", "ms", "2"))
     install("other", "Amazon", PackageRecord("rpm", "curl", "3", "x86_64"))
@@ -557,6 +557,7 @@ def test_an_empty_list_tells_what_could_not_be_judged(client, repo, asker, insta
         assert unjudged(headers, host="mine", product_source="npm", product_name="lodash") == []
     assert unjudged(READ, product_source="rpm", product_name="curl") == [{**unsupported, "software_count": 1}]
     assert unjudged(READ) is None, "전체는 개요가 서버와 소프트웨어 수로 알린다"
+    assert unjudged(asker) == unjudged(READ, host="mine"), "담당자의 목록은 서버를 고르지 않아도 좁혀진 목록이다"
 
 
 @pytest.mark.parametrize("windows, reason", [(None, "not_synced"), ("ok", "not_asked")])
@@ -590,12 +591,24 @@ def test_a_requester_cannot_tell_which_products_and_versions_others_have(client,
     assert (found(asker, host="mine", q="curl"), found(asker, host="mine", q="OpenSSL"), found(READ, q="curl")) == (0, 1, 1)
 
 
-def test_a_requester_is_not_given_the_totals_of_the_feeds(client, repo, asker, known):
+def test_a_server_is_judged_the_same_whoever_looks(client, asker, install, known, answers):
+    """아직 묻지 않은 새 버전에는 다른 서버의 버전에 걸린 것이 '재판정 대기'로 붙는다. 담당자에게만 빼면 할 일이 없는 서버로 보인다."""
+    install("other", "Debian:12", dpkg("openssl", "2"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "2"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    for headers in (asker, READ):
+        [row] = client.get("/v1/vulnerabilities", headers=headers, params={"host": "mine"}).json()["items"]
+        assert (row["cve_id"], row["impact_status"], row["host_count"]) == ("CVE-2026-1000", "pending", 1)
+    assert client.get("/v1/vulnerabilities", headers=asker).json()["items"] == [row], "다른 서버의 판정과 수는 섞이지 않는다"
+
+
+def test_a_requester_is_not_given_the_totals_of_the_feeds(client, repo, asker, known, answers):
     """모든 서버에서 찾은 수와, 다른 서버의 배포판이 적힌 오류다."""
     refused = "OSV 가 다음 항목의 조회를 거절해 판정하지 못했습니다: Debian:99."
     known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
     repo.record_vulnerability_feed("osv", "partial", AT, AT, error=refused, records=314)
-    for path, key in (("/v1/vulnerabilities?host=mine", "feeds"), ("/v1/vulnerabilities/CVE-2026-1000", "feed_status")):
+    for path, key in (("/v1/vulnerabilities?host=mine", "feeds"), ("/v1/vulnerabilities/CVE-2026-1000", "feed_status"), ("/v1/vulnerability-feeds", "feeds")):
         for headers, expected in ((asker, (None, "")), (READ, (314, refused))):
             [feed] = client.get(path, headers=headers).json()[key]
             assert (feed["source"], feed["state"], feed["last_success_at"], feed["records"], feed["last_error"]) == ("osv", "partial", AT, *expected)

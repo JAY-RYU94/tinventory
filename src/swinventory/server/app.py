@@ -45,12 +45,12 @@ from swinventory.server.api import software_requests as software_requests_api
 from swinventory.server.api import tokens as tokens_api
 from swinventory.server.api import vulnerabilities as vulnerabilities_api
 from swinventory.server.api import whoami as whoami_api
-from swinventory.server.assets import AssetService
 from swinventory.server.audit import AuditTrail
 from swinventory.server.auth import ApiSettings, Authenticator
 from swinventory.server.enrollment import HostEnrollment
 from swinventory.server.errors import CodedError, coded_error_handler
 from swinventory.server.feeds.sync import FeedSyncJob
+from swinventory.server.inventory import Inventory
 from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.logs import AccessLog
 from swinventory.server.mcp import install_mcp
@@ -205,32 +205,31 @@ def create_app(repo: InventoryRepository, settings: ApiSettings,
             raise HTTPException(503, "unhealthy") from None
         return {"status": "ok"}
 
-    access = auth.access(AuditTrail(repo, clock))
+    whole = Inventory.of(repo)
+    access = auth.access(AuditTrail(repo, clock), whole)
     include_router(ingest_api.build_router(IngestService(repo, clock), access))
     include_router(refusals_api.build_router(repo, refused, access))
     include_router(whoami_api.build_router(access))
     include_router(accounts_api.build_router(accounts, access))
     token_directory = TokenDirectory(accounts.tokens)
     include_router(tokens_api.build_router(accounts, token_directory, access, settings.require_scoped_ingest))
-    asset_service = AssetService(repo)
     summaries = [VulnerabilitySection(repo), ApprovalSection(repo), TokenSection(token_directory), RefusedSection(refused), JobSection(jobs, schedules),
                  FeedSection(repo)]
-    overview = Overview([InventorySection(repo, asset_service, policy_store.load, settings.stale_after_hours), *summaries], clock)
+    overview = Overview([InventorySection(whole, policy_store.load, settings.stale_after_hours), *summaries], clock)
     reports = ReportService(repo, ai_store, ReportFacts(repo, policy_store.load, summaries, clock, settings.stale_after_hours), llm_factory, clock)
     include_router(metrics_api.build_router(FleetMetrics(overview, clock), requests, access))
-    include_router(software_inventory_api.build_router(repo, access, asset_service))
-    include_router(containers_api.build_router(repo, asset_service, access, clock))
-    include_router(assets_api.build_router(asset_service, AssetLedgerService(repo, clock), access))
+    include_router(software_inventory_api.build_router(access))
+    include_router(containers_api.build_router(repo, access, clock))
+    include_router(assets_api.build_router(AssetLedgerService(repo, clock), access))
     catalog = AgentCatalog(agent_dir if agent_dir is not None else env.get("SWINV_AGENT_DIR"))
     include_router(enroll_api.build_router(catalog, HostEnrollment(accounts), settings, access))
-    include_router(network_api.build_router(repo, access, asset_service, clock))
+    include_router(network_api.build_router(repo, access, clock))
     include_router(settings_api.build_router(repo, access, policy_store, ai_store, reports))
     include_router(reports_api.build_router(repo, access, reports))
-    include_router(software_requests_api.build_router(repo, accounts, asset_service, access, clock,
-                                                      allow_self_approval=settings.allow_self_approval))
+    include_router(software_requests_api.build_router(repo, accounts, access, clock, allow_self_approval=settings.allow_self_approval))
     # '/' 가 든 host_id 도 여는 호스트 상세의 경로는 /v1/hosts/{host_id}/software-summary 에도 맞는다. 그 라우트보다 뒤에 둔다
-    include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, asset_service, overview))
-    include_router(software_approvals_api.build_router(repo, access, asset_service, clock))
+    include_router(read_api.build_router(repo, access, clock, settings.stale_after_hours, policy_store.load, overview))
+    include_router(software_approvals_api.build_router(access, clock))
     include_router(audit_api.build_router(repo, access))
     include_router(vulnerabilities_api.build_router(repo, accounts, jobs, feed_sync or FeedSyncJob(repo, clock, settings), schedules, access, clock))
     install_mcp(app, auth, settings.public_url)

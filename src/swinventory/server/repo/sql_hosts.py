@@ -15,7 +15,7 @@ from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.common.versioning import version_key
 from swinventory.server.netview import is_internal
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.errors import DeadlockError, retry_once_on
+from swinventory.server.repo.errors import DeadlockError, HostHasRequestsError, retry_once_on
 from swinventory.server.repo.hosts import EventSort, HostRepository
 from swinventory.server.repo.software import Direction
 from swinventory.server.repo.sql_base import SqlMethods
@@ -41,11 +41,11 @@ class SqlHostMethods(SqlMethods, HostRepository):
                                                 for k, v in tags.items()])
         return previous
 
-    def delete_host(self, host_id: str, at: str) -> bool:
-        return self._remove_host(host_id, at)
+    def delete_host(self, host_id: str, at: str, *, close_requests: bool = False) -> bool:
+        return self._remove_host(host_id, at, close_requests=close_requests)
 
     @retry_once_on(DeadlockError)
-    def _remove_host(self, host_id: str, at: str, *, silent_since: str | None = None) -> bool:
+    def _remove_host(self, host_id: str, at: str, *, close_requests: bool = False, silent_since: str | None = None) -> bool:
         """silent_since 를 주면 그 뒤에 보고한 호스트는 지우지 않는다."""
         h = S.hosts
         with self.transaction(), self._conn(write=True) as c:
@@ -53,7 +53,10 @@ class SqlHostMethods(SqlMethods, HostRepository):
             host = c.execute(select(h.c.hostname, h.c.last_seen).where(h.c.host_id == host_id)).first()
             if host is None or (silent_since and host.last_seen >= silent_since):
                 return False
-            self.close_host_requests(host_id, at)
+            if close_requests:
+                self.close_host_requests(host_id, at)
+            elif self.host_has_requests(host_id):  # 잠근 뒤에 본다. 접수하던 신청이 있으면 여기까지 오기 전에 끝난다
+                raise HostHasRequestsError(f"requests are linked to the host: {host_id}")
             for table, column in _OWNED_BY_HOST:
                 c.execute(delete(table).where(column == host_id))
             c.execute(delete(h).where(h.c.host_id == host_id))
@@ -68,7 +71,10 @@ class SqlHostMethods(SqlMethods, HostRepository):
             with self._conn() as c:
                 silent = list(c.scalars(select(h.c.host_id).where(h.c.last_seen < hosts_before)))
             for host_id in silent:
-                out["hosts"] += self._remove_host(host_id, at, silent_since=hosts_before)
+                try:
+                    out["hosts"] += self._remove_host(host_id, at, silent_since=hosts_before)
+                except HostHasRequestsError:
+                    out["hosts_skipped"] = out.get("hosts_skipped", 0) + 1
                 sleep(_PRUNE_PAUSE_SECONDS)
         if events_before:
             out["events"] = self._delete_older(S.change_events.c.occurred_at, events_before)
@@ -128,11 +134,10 @@ class SqlHostMethods(SqlMethods, HostRepository):
         d["identity_conflict"] = json.loads(d["identity_conflict"] or "null")
         return d
 
-    @staticmethod
-    def _tag_filters(host_col: Any, tags: dict[str, str] | None) -> list[Any]:
+    def _host_filters(self, host_col: Any, tags: dict[str, str] | None = None) -> list[Any]:
+        """볼 수 있는 서버이고 태그가 모두 맞는가."""
         t = S.host_tags
-        return [exists().where(and_(t.c.host_id == host_col, t.c.key == k, t.c.value == v))
-                for k, v in (tags or {}).items()]
+        return [self._seen(host_col), *(exists().where(and_(t.c.host_id == host_col, t.c.key == k, t.c.value == v)) for k, v in (tags or {}).items())]
 
     def hostnames(self, host_ids: Collection[str]) -> dict[str, str]:
         with self._conn() as c:
@@ -141,15 +146,13 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def list_hosts(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         h, k = S.hosts, S.host_kernel_state
         stmt = (select(h, k.c.running, k.c.latest_installed, k.c.reboot_required)
-                .select_from(h.outerjoin(k, k.c.host_id == h.c.host_id)).order_by(h.c.host_id))
-        for cond in self._tag_filters(h.c.host_id, tags):
-            stmt = stmt.where(cond)
+                .select_from(h.outerjoin(k, k.c.host_id == h.c.host_id)).where(*self._host_filters(h.c.host_id, tags)).order_by(h.c.host_id))
         with self._conn() as c:
             rows = c.execute(stmt).mappings().all()
             tags = self._tags_for(c, [r["host_id"] for r in rows])
             a = S.host_addresses
             internal: dict[str, dict[str, bool]] = defaultdict(dict)  # 호스트의 IP → 서버 안에서만 쓰는 장치에만 있는가
-            for r in c.execute(select(a.c.host_id, a.c.ip, a.c.interface)):
+            for r in c.execute(select(a.c.host_id, a.c.ip, a.c.interface).where(self._seen(a.c.host_id))):
                 internal[r.host_id][r.ip] = internal[r.host_id].get(r.ip, True) and is_internal(r.interface)
         out = []
         for r in rows:
@@ -165,15 +168,15 @@ class SqlHostMethods(SqlMethods, HostRepository):
         h, a = S.hosts, S.host_addresses
         ips: dict[str, set[str]] = defaultdict(set)
         with self._conn() as c:
-            hosts = c.execute(select(h.c.host_id, h.c.hostname).order_by(h.c.host_id)).all()
-            for host_id, ip, interface in c.execute(select(a.c.host_id, a.c.ip, a.c.interface)):
+            hosts = c.execute(select(h.c.host_id, h.c.hostname).where(self._seen(h.c.host_id)).order_by(h.c.host_id)).all()
+            for host_id, ip, interface in c.execute(select(a.c.host_id, a.c.ip, a.c.interface).where(self._seen(a.c.host_id))):
                 if not is_internal(interface):
                     ips[host_id].add(ip)
         return [{"host_id": host_id, "hostname": hostname, "ips": ips.get(host_id, set())} for host_id, hostname in hosts]
 
     def host_detail(self, host_id: str) -> dict[str, Any] | None:
         with self._conn() as c:
-            host = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id)).mappings().first()
+            host = c.execute(select(S.hosts).where(S.hosts.c.host_id == host_id, self._seen(S.hosts.c.host_id))).mappings().first()
             if host is None:
                 return None
             ks = c.execute(select(S.host_kernel_state).where(S.host_kernel_state.c.host_id == host_id)).mappings().first()
@@ -214,11 +217,10 @@ class SqlHostMethods(SqlMethods, HostRepository):
         h, k = S.hosts, S.host_kernel_state
         with self._conn() as c:
             total, skewed, conflicted = c.execute(
-                select(func.count(), func.count(h.c.clock_skew_seconds), func.count(h.c.identity_conflict)).select_from(h)).one()
-            healthy = c.execute(select(func.count()).select_from(h).where(and_(
-                h.c.last_errors == "{}", h.c.last_seen >= stale_before))).scalar_one()
-            stale = c.execute(select(func.count()).select_from(h).where(h.c.last_seen < stale_before)).scalar_one()
-            reboot, undecided = (c.execute(select(func.count()).select_from(k).where(k.c.reboot_required.is_(state))).scalar_one()
+                select(func.count(), func.count(h.c.clock_skew_seconds), func.count(h.c.identity_conflict)).select_from(h).where(self._seen(h.c.host_id))).one()
+            healthy, stale = (c.execute(select(func.count()).select_from(h).where(self._seen(h.c.host_id), *state)).scalar_one()
+                              for state in ([h.c.last_errors == "{}", h.c.last_snapshot_at >= stale_before], [h.c.last_snapshot_at < stale_before]))
+            reboot, undecided = (c.execute(select(func.count()).select_from(k).where(self._seen(k.c.host_id), k.c.reboot_required.is_(state))).scalar_one()
                                  for state in (True, None))
         return {
             "host_count": total, "healthy_count": healthy,
@@ -233,7 +235,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def kernel_distribution(self) -> list[dict[str, Any]]:
         k = S.host_kernel_state
         with self._conn() as c:
-            rows = c.execute(select(k.c.running, func.count().label("n")).group_by(k.c.running)).all()
+            rows = c.execute(select(k.c.running, func.count().label("n")).where(self._seen(k.c.host_id)).group_by(k.c.running)).all()
         return [{"version": r.running, "host_count": r.n}
                 for r in sorted(rows, key=lambda r: (-r.n, r.running))]
 
@@ -242,23 +244,19 @@ class SqlHostMethods(SqlMethods, HostRepository):
         h, k = S.hosts, S.host_kernel_state
         q = (select(h.c.host_id, h.c.hostname, h.c.os_family, h.c.os_name, h.c.os_version,
                     k.c.running, k.c.latest_installed, k.c.reboot_required)
-             .select_from(h.join(k, k.c.host_id == h.c.host_id)).order_by(h.c.host_id))
+             .select_from(h.join(k, k.c.host_id == h.c.host_id)).where(*self._host_filters(h.c.host_id, tags)).order_by(h.c.host_id))
         if reboot_required is not None:
             q = q.where(k.c.reboot_required.is_(None if reboot_required == "unknown" else reboot_required))
         if running is not None:
             q = q.where(k.c.running == running)
-        for cond in self._tag_filters(h.c.host_id, tags):
-            q = q.where(cond)
         with self._conn() as c:
             rows = c.execute(q).mappings().all()
             host_tags = self._tags_for(c, [r["host_id"] for r in rows])
         return [{**r, "tags": host_tags.get(r["host_id"], {})} for r in rows]
 
-    @staticmethod
-    def _event_filters(host_id: str | None, event_type: str | None, since: str | None, until: str | None,
-                       host_ids: Collection[str] | None) -> list[Any]:
+    def _event_filters(self, host_id: str | None, event_type: str | None, since: str | None, until: str | None) -> list[Any]:
         e = S.change_events
-        where = []
+        where = [self._seen(e.c.host_id)]
         if host_id:
             where.append(e.c.host_id == host_id)
         if event_type:
@@ -267,50 +265,46 @@ class SqlHostMethods(SqlMethods, HostRepository):
             where.append(e.c.occurred_at >= since)
         if until:
             where.append(e.c.occurred_at < until)
-        if host_ids is not None:
-            where.append(one_of(e.c.host_id, host_ids))
         return where
 
-    @classmethod
-    def _events(cls, host_id: str | None, event_type: str | None, since: str | None, until: str | None, host_ids: Collection[str] | None,
+    def _events(self, host_id: str | None, event_type: str | None, since: str | None, until: str | None,
                 sort: EventSort, direction: Direction) -> Select:
         e, h = S.change_events, S.hosts
         turn = asc if direction == "asc" else desc
         order = ([turn(e.c.occurred_at), turn(e.c.id)] if sort == "occurred_at" else
                  [turn(h.c.hostname if sort == "hostname" else e.c[sort]), e.c.occurred_at.desc(), e.c.id.desc()])
         return (select(e, h.c.hostname).select_from(e.join(h, h.c.host_id == e.c.host_id))
-                .where(*cls._event_filters(host_id, event_type, since, until, host_ids)).order_by(*order))
+                .where(*self._event_filters(host_id, event_type, since, until)).order_by(*order))
 
     def list_events(self, host_id: str | None = None, event_type: str | None = None,
                     since: str | None = None, limit: int = 100, offset: int = 0, *, until: str | None = None,
-                    host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
-                    direction: Direction = "desc") -> list[dict[str, Any]]:
-        stmt = self._events(host_id, event_type, since, until, host_ids, sort, direction).limit(limit).offset(offset)
+                    sort: EventSort = "occurred_at", direction: Direction = "desc") -> list[dict[str, Any]]:
+        stmt = self._events(host_id, event_type, since, until, sort, direction).limit(limit).offset(offset)
         with self._conn() as c:
             return [{**row, "detail": json.loads(row["detail"])} for row in c.execute(stmt).mappings()]
 
     def every_event(self, host_id: str | None = None, event_type: str | None = None, since: str | None = None, *,
-                    until: str | None = None, host_ids: Collection[str] | None = None, sort: EventSort = "occurred_at",
-                    direction: Direction = "desc") -> Iterator[dict[str, Any]]:
+                    until: str | None = None, sort: EventSort = "occurred_at", direction: Direction = "desc") -> Iterator[dict[str, Any]]:
         with self._conn() as c:
-            for row in read_all(c, self._events(host_id, event_type, since, until, host_ids, sort, direction)):
+            for row in read_all(c, self._events(host_id, event_type, since, until, sort, direction)):
                 yield {**row, "detail": json.loads(row["detail"])}
 
     def count_events(self, host_id: str | None = None, event_type: str | None = None,
-                     since: str | None = None, *, until: str | None = None, host_ids: Collection[str] | None = None) -> int:
-        stmt = select(func.count()).select_from(S.change_events).where(*self._event_filters(host_id, event_type, since, until, host_ids))
+                     since: str | None = None, *, until: str | None = None) -> int:
+        stmt = select(func.count()).select_from(S.change_events).where(*self._event_filters(host_id, event_type, since, until))
         with self._conn() as c:
             return int(c.execute(stmt).scalar_one())
 
     def package_version_spread(self, min_versions: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         p = S.installed_packages
-        found = select(p.c.source, p.c.name, p.c.version).distinct().subquery("found")
+        found = select(p.c.source, p.c.name, p.c.version).where(self._seen(p.c.host_id)).distinct().subquery("found")
         versions = func.count()
         shown = (select(found.c.source, found.c.name, versions.label("version_count"), func.count().over().label("total"))
                  .group_by(found.c.source, found.c.name).having(versions >= min_versions)
                  .order_by(versions.desc(), found.c.name, found.c.source).limit(limit).subquery("shown"))
         # 서버는 고른 것만 센다. 모든 패키지의 서버와 버전을 한꺼번에 세면 설치를 모두 정렬해야 한다.
-        hosts = select(func.count(distinct(p.c.host_id))).where(p.c.source == shown.c.source, p.c.name == shown.c.name).scalar_subquery()
+        hosts = (select(func.count(distinct(p.c.host_id))).where(self._seen(p.c.host_id), p.c.source == shown.c.source, p.c.name == shown.c.name)
+                 .scalar_subquery())
         stmt = (select(shown.c.source, shown.c.name, shown.c.version_count, hosts.label("host_count"), shown.c.total)
                 .order_by(shown.c.version_count.desc(), shown.c.name, shown.c.source))
         with self._conn() as c:
@@ -320,16 +314,14 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def count_events_by_type(self, since: str) -> dict[str, int]:
         e = S.change_events
         with self._conn() as c:
-            rows = c.execute(select(e.c.event_type, func.count()).where(e.c.occurred_at >= since).group_by(e.c.event_type))
+            rows = c.execute(select(e.c.event_type, func.count()).where(self._seen(e.c.host_id), e.c.occurred_at >= since).group_by(e.c.event_type))
             return {r[0]: r[1] for r in rows}
 
     def list_ips(self, tags: dict[str, str] | None = None) -> list[dict[str, Any]]:
         a, i, h = S.host_addresses, S.host_interfaces, S.hosts
         stmt = (select(a.c.host_id, h.c.hostname, a.c.interface, i.c.mac, i.c.state, a.c.address, a.c.ip, a.c.family)
-                .select_from(a.join(h, h.c.host_id == a.c.host_id)
-                             .join(i, and_(i.c.host_id == a.c.host_id, i.c.name == a.c.interface))))
-        for cond in self._tag_filters(h.c.host_id, tags):
-            stmt = stmt.where(cond)
+                .select_from(a.join(h, h.c.host_id == a.c.host_id).join(i, and_(i.c.host_id == a.c.host_id, i.c.name == a.c.interface)))
+                .where(*self._host_filters(h.c.host_id, tags)))
         with self._conn() as c:
             rows = as_dicts(c.execute(stmt))
         return sorted(rows, key=lambda r: (r["family"], ip_sort_key(r["ip"])[1], r["hostname"], r["host_id"]))
@@ -338,7 +330,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
                    ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
         p, h = S.host_ports, S.hosts
         stmt = (select(p.c.host_id, h.c.hostname, p.c.proto, p.c.port, p.c.bind).select_from(p.join(h, h.c.host_id == p.c.host_id))
-                .where(*self._tag_filters(h.c.host_id, tags)))
+                .where(*self._host_filters(h.c.host_id, tags)))
         if host_id is not None:
             stmt = stmt.where(p.c.host_id == host_id)
         if ports is not None:
@@ -364,7 +356,7 @@ class SqlHostMethods(SqlMethods, HostRepository):
             loopback, within = self._port_reach(c, exposure)
             # 먼저 호스트마다 한 줄로 묶는다. 기본키의 순서를 따라가므로 정렬이 없다. count(distinct) 는 PostgreSQL 이 모든 행을 정렬한다
             rows = (select(p.c.proto, p.c.port, func.max(case((loopback, 0), else_=1)).label("exposed"))
-                    .where(within, *self._tag_filters(p.c.host_id, tags)).group_by(p.c.host_id, p.c.proto, p.c.port))
+                    .where(within, *self._host_filters(p.c.host_id, tags)).group_by(p.c.host_id, p.c.proto, p.c.port))
             hosts = (rows if host_id is None else rows.where(p.c.host_id == host_id)).subquery()
             return as_dicts(c.execute(select(hosts.c.proto, hosts.c.port, func.count().label("host_count"), func.sum(hosts.c.exposed).label("exposed_count"))
                                       .group_by(hosts.c.proto, hosts.c.port)))
@@ -372,18 +364,25 @@ class SqlHostMethods(SqlMethods, HostRepository):
     def port_hosts(self, tags: dict[str, str] | None = None, *, host_id: str | None = None, exposure: str | None = None,
                    notable: bool = False, ports: Collection[tuple[str, int]] | None = None) -> list[dict[str, Any]]:
         p, h = S.host_ports, S.hosts
-        with self._conn() as c:
+        with self._snapshot() as c:
             loopback, within = self._port_reach(c, exposure)
             risky = and_(~loopback, tuple_(p.c.proto, p.c.port).in_(list(NOTABLE_PORTS)))
-            counted = (select(p.c.host_id, func.count().label("port_count"), func.sum(case((loopback, 0), else_=1)).label("exposed_count"),
-                              # 주의 포트만 고르면 모두 센 것과 같다. SQLAlchemy 2.0 은 여러 열의 IN 하나를 한 문장의 두 곳에 쓰지 못한다
-                              (func.count() if notable else func.sum(case((risky, 1), else_=0))).label("notable_count"))
-                       .where(within, risky if notable else true(), *self._tag_filters(p.c.host_id, tags)).group_by(p.c.host_id))
-            if host_id is not None:
-                counted = counted.where(p.c.host_id == host_id)
-            if ports is not None:
-                wanted = table_of(c, "wanted", {"proto": String, "port": Integer}, ports)
-                counted = counted.join(wanted, and_(wanted.c.proto == p.c.proto, wanted.c.port == p.c.port))
-            hosts = counted.subquery()
+            def asked(*columns: ColumnElement[Any]) -> Select[Any]:
+                query = select(*columns).select_from(p).where(within, *self._host_filters(p.c.host_id, tags))
+                if host_id is not None:
+                    query = query.where(p.c.host_id == host_id)
+                if ports is not None:
+                    wanted = table_of(c, "wanted", {"proto": String, "port": Integer}, ports)
+                    query = query.join(wanted, and_(wanted.c.proto == p.c.proto, wanted.c.port == p.c.port))
+                return query
+
+            counted = asked(p.c.host_id, func.count().label("port_count"), func.sum(case((loopback, 0), else_=1)).label("exposed_count"),
+                            # 주의 포트만 고르면 모두 센 것과 같다. SQLAlchemy 2.0 은 여러 열의 IN 하나를 한 문장의 두 곳에 쓰지 못한다
+                            (func.count() if notable else func.sum(case((risky, 1), else_=0))).label("notable_count"))
+            hosts = (counted.where(risky) if notable else counted).group_by(p.c.host_id).subquery()
             rows = as_dicts(c.execute(select(hosts, h.c.hostname).join(h, h.c.host_id == hosts.c.host_id)))
-        return sorted(rows, key=lambda r: (r["hostname"], r["host_id"]))
+            named: dict[str, list[tuple[int, str]]] = defaultdict(list)
+            for host, proto, port in c.execute(asked(p.c.host_id, p.c.proto, p.c.port).where(risky).distinct()):
+                named[host].append((port, proto))
+        return sorted(({**row, "notable_ports": [{"proto": proto, "port": port} for port, proto in sorted(named[row["host_id"]])]} for row in rows),
+                      key=lambda r: (r["hostname"], r["host_id"]))

@@ -13,10 +13,10 @@ from pydantic_core import PydanticCustomError
 from swinventory.server.accounts import Accounts
 from swinventory.server.api.models import has_control
 from swinventory.server.api.params import DbInt
-from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
-from swinventory.server.auth import Access, HostScope
+from swinventory.server.auth import Access
 from swinventory.server.impact import MAX_ID_LENGTH, VULNERABILITY_ID, Impact
+from swinventory.server.inventory import Inventory
 from swinventory.server.jobs import Job, JobRunner
 from swinventory.server.repo.base import ConflictError, InventoryRepository
 from swinventory.server.repo.software import Direction
@@ -94,16 +94,16 @@ def _bearer(authorization: str | None) -> str:
 def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner, feed_sync: Job, schedules: Sequence[Schedule],
                  access: Access, clock: Callable) -> APIRouter:
     router = APIRouter(prefix="/v1")
-    read, admin = [Depends(access.read)], [Depends(access.admin)]
+    admin = [Depends(access.admin)]
     sync_every_hours = next((schedule.every // timedelta(hours=1) for schedule in schedules if schedule.job.name == feed_sync.name), None)
 
     def last_sync() -> dict[str, Any] | None:
         return next((row for row in jobs.status() if row["name"] == feed_sync.name), None)
 
-    def feeds(scope: HostScope) -> list[dict[str, Any]]:
-        """피드별 마지막 결과. 요청자에게는 모든 서버에서 찾은 수와, 다른 서버의 배포판이 적히기도 하는 오류를 뺀다."""
+    def feeds(seen: Inventory) -> list[dict[str, Any]]:
+        """피드별 마지막 결과. 담당자에게는 모든 서버에서 찾은 수와, 다른 서버의 배포판이 적히기도 하는 오류를 뺀다."""
         rows = repo.vulnerability_feed_status()
-        return rows if scope.host_ids is None else [{**row, "records": None, "last_error": ""} for row in rows]
+        return [{**row, "records": None, "last_error": "", "data_version": ""} for row in rows] if seen.narrowed else rows
 
     @contextmanager
     def personal_admin(authorization: str | None) -> Iterator[str]:
@@ -129,17 +129,17 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
                before={key: before[key] for key in _AUDITED}, after={key: after[key] for key in _AUDITED})
         return after
 
-    @router.get("/vulnerability-feeds", dependencies=read)
-    def feeds_status():
+    @router.get("/vulnerability-feeds")
+    def feeds_status(seen: Inventory = Depends(access.inventory)):
         """피드별 마지막 결과(feeds)와 마지막 동기화 실행(job). 실행 중이면 job.detail.feeds 에 피드별 진행 상황이 있다.
 
         sync_every_hours 는 자동 동기화의 간격이다. 꺼져 있으면 null 이다."""
-        return {"feeds": repo.vulnerability_feed_status(), "job": last_sync(), "sync_every_hours": sync_every_hours}
+        return {"feeds": feeds(seen), "job": None if seen.narrowed else last_sync(), "sync_every_hours": sync_every_hours}
 
-    @router.get("/vulnerability-products", dependencies=read)
-    def vulnerability_products(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200)):
+    @router.get("/vulnerability-products")
+    def vulnerability_products(q: str = Query("", max_length=200), limit: int = Query(100, ge=1, le=200), seen: Inventory = Depends(access.inventory)):
         """판정을 더할 수 있는 설치 제품과 그 버전(versions). 이름이 정확히 같은 것이 먼저 나오고, total 이 items 보다 많으면 검색어를 좁혀야 한다."""
-        total, items = repo.vulnerability_product_search(q.strip(), limit)
+        total, items = seen.repo.vulnerability_product_search(q.strip(), limit)
         return {"items": items, "total": total}
 
     @router.post("/vulnerabilities/sync", dependencies=admin, status_code=202)
@@ -162,36 +162,35 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
                         product_version: str | None = Query(None, max_length=256),
                         sort: VulnerabilitySort = "priority", direction: Direction = "desc",
                         page: DbInt = 1, page_size: int = Query(50, ge=1, le=200),
-                        scope: HostScope = Depends(access.host_scope)):
+                        seen: Inventory = Depends(access.inventory)):
         """기본(affected)은 할 일이 남은 취약점(confirmed·needs_review·pending)이다. all 은 설치와 관계없는 것까지 모두 돌려준다.
 
-        요청자는 지정된 호스트 하나를 host 로 골라야 하고(전체 집계에는 다른 호스트의 수가 섞인다), 그 호스트에서 걸렸거나 사람이 판정한 것만 본다.
+        담당자는 할당된 서버에서 걸렸거나 사람이 판정한 것만 본다.
         호스트나 제품으로 좁히면 그 범위에서 판정하지 못한 소프트웨어를 까닭마다 센 unjudged 가 함께 온다. 목록이 비어 있어도 이것이 있으면 안전하다는
         뜻이 아니다. 좁히지 않으면 null 이다.
         """
-        if scope.host_ids is not None and (host is None or not scope.allows(host)):
-            raise HTTPException(403, "본인에게 지정된 호스트의 취약점만 볼 수 있습니다. 호스트(host)를 확인하세요.")
         installed = {"host_id": host, "product_source": product_source, "product_name": product_name, "product_arch": product_arch,
                      "product_version": product_version}
-        with repo.snapshot():
-            total, items = repo.list_vulnerabilities(
-                q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact, found_only=scope.host_ids is not None,
+        with seen.repo.snapshot():
+            total, items = seen.repo.list_vulnerabilities(
+                q=q.strip(), kev_only=kev, impact_status=None if impact == "all" else impact,
                 sort=sort, direction=direction, offset=(page - 1) * page_size, limit=page_size, **installed)
-            unjudged = repo.unjudged_software(**installed) if any(value is not None for value in installed.values()) else None
-        return {"items": items, "total": total, "page": page, "page_size": page_size, "unjudged": unjudged, "feeds": feeds(scope)}
+            asked = seen.narrowed or any(value is not None for value in installed.values())
+            unjudged = seen.repo.unjudged_software(**installed) if asked else None
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "unjudged": unjudged, "feeds": feeds(seen)}
 
     @router.get("/vulnerabilities/{cve_id}")
-    def vulnerability(cve_id: Annotated[str, AfterValidator(_vulnerability_id)], scope: HostScope = Depends(access.host_scope)):
-        """요청자에게는 지정된 호스트에서 걸렸거나 사람이 판정한 제품과 그 설치만 보인다."""
-        row = repo.vulnerability_detail(cve_id, scope.host_ids)
+    def vulnerability(cve_id: Annotated[str, AfterValidator(_vulnerability_id)], seen: Inventory = Depends(access.inventory)):
+        """담당자에게는 할당된 서버에서 걸렸거나 사람이 판정한 제품과 그 설치만 보인다."""
+        row = seen.repo.vulnerability_detail(cve_id)
         if row is None:
             raise HTTPException(404, _NOT_FOUND["vulnerability"])
-        book = AssetService(repo).book()
+        book = seen.assets.book()
         for match in row["matches"]:
             for installation in match["observed_installations"]:
                 asset = book.host_view(installation["host_id"])
                 installation.update({key: asset[key] for key in _OWNERSHIP})
-        return JSONResponse({**row, "feed_status": feeds(scope)})  # 커널 취약점은 설치가 수만 줄이다
+        return JSONResponse({**row, "feed_status": feeds(seen)})  # 커널 취약점은 설치가 수만 줄이다
 
     @router.put("/vulnerabilities/matches", dependencies=admin)
     def set_match(body: ProductMatch, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):

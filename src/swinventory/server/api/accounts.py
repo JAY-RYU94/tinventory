@@ -89,12 +89,14 @@ def build_router(accounts: Accounts, access: Access) -> APIRouter:
 
     @router.get("/auth/me")
     def me(caller: Caller = Depends(access.entering)):
-        """pending 은 이 로그인이 먼저 끝내야 하는 일의 code. 남아 있으면 그 일을 끝내는 요청 외에는 같은 code 의 403 을 받는다."""
+        """pending 은 이 로그인이 먼저 끝내야 하는 일의 code. 남아 있으면 그 일을 끝내는 요청 외에는 같은 code 의 403 을 받는다.
+        assigned_only 는 할당된 서버만 볼 수 있다는 뜻이다."""
         p = caller.principal
         if p:
-            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"], "pending": caller.pending,
+            return {"username": p["username"], "kind": p["kind"], "user_id": p["user_id"], "assigned_only": caller.assigned_only, "pending": caller.pending,
                     "mfa": accounts.mfa_state(p["user_id"]) if caller.kind == "session" else None}
-        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None, "pending": None, "mfa": None}
+        return {"username": None, "kind": "legacy", "user_id": ADMIN_TOKEN_ACTOR_ID if "admin" in caller.roles else None,
+                "assigned_only": False, "pending": None, "mfa": None}
 
     @router.post("/auth/logout")
     def logout(revoke: bool = Query(False, description="발급한 API 토큰으로 접속했으면 그 토큰을 회수한다"),

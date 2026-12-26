@@ -114,7 +114,7 @@ class Accounts(OwnAccount):
         return public_user(after)
 
     def _empty_scope(self, user_id: str, actor_id: str, record: Recorder) -> None:
-        """요청자가 아니게 된 사람의 서버 범위를 비운다. 남겨 두면 나중에 요청자로 되돌릴 때 아무도 다시 지정하지 않은 서버가 보인다."""
+        """담당자가 아니게 된 사람의 서버 할당을 비운다. 남겨 두면 나중에 담당자로 되돌릴 때 아무도 다시 할당하지 않은 서버가 보인다."""
         assigned = self.repo.get_software_request_scope(user_id)
         if assigned:
             if actor_id == ADMIN_TOKEN_ACTOR_ID:
@@ -148,7 +148,7 @@ class Accounts(OwnAccount):
         if role == "ingest" and user_id:
             raise HTTPException(422, "수집 토큰은 사용자 없이 발급하세요.")
         if role != "ingest" and (not user or not user["active"] or role not in ROLES_WITHIN[user["role"]]):
-            raise HTTPException(422, "활성 사용자를 고르고 그 사용자의 권한 안에서 발급하세요. 요청자에게는 API 토큰을 발급할 수 없습니다.")
+            raise HTTPException(422, "활성 사용자를 고르고 그 사용자의 권한 안에서 발급하세요.")
         if hours is None and host_id is None:
             hours = DEFAULT_TOKEN_HOURS
         issued = self.tokens.issue(user, role, "api", name, hours, host_id)

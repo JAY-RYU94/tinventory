@@ -12,9 +12,9 @@ from swinventory.server.api.csvutil import csv_response, unguarded
 from swinventory.server.api.params import FORMAT, DbInt
 from swinventory.server.assetcsv import EXPORT_COLUMNS, MAX_ROWS, Mode, export_row
 from swinventory.server.assetledger import AssetConflict, AssetIn, AssetNotFound, InvalidAsset, LedgerError
-from swinventory.server.assets import AssetService
 from swinventory.server.audit import Recorder
 from swinventory.server.auth import Access
+from swinventory.server.inventory import Inventory
 from swinventory.server.services.assets import AssetLedgerService
 
 _HTTP_STATUS = {InvalidAsset: 422, AssetConflict: 409, AssetNotFound: 404}
@@ -64,15 +64,15 @@ def _ledger_errors() -> Iterator[None]:
         raise HTTPException(_HTTP_STATUS[type(exc)], str(exc)) from None
 
 
-def build_router(service: AssetService, ledger: AssetLedgerService, access: Access) -> APIRouter:
+def build_router(ledger: AssetLedgerService, access: Access) -> APIRouter:
     router = APIRouter(prefix="/v1/assets")
-    read, admin = [Depends(access.read)], [Depends(access.admin)]
+    admin = [Depends(access.admin)]
 
-    @router.get("", dependencies=read, response_model=None)
+    @router.get("", response_model=None)
     def list_(kind: str | None = _KIND, status: str | None = _STATUS, q: str | None = Query(None, max_length=200),
-              fmt: str = FORMAT) -> Response:
+              fmt: str = FORMAT, seen: Inventory = Depends(access.inventory)) -> Response:
         needle = (q or "").strip().lower()
-        book = service.book()
+        book = seen.assets.book()
         rows = [r for r in book.rows()
                 if (kind is None or r["kind"] == kind) and _status_matches(r, status) and (not needle or _matches(r, needle))]
         rows.sort(key=lambda r: (r["status"] == "unregistered", (r["asset"] or {}).get("asset_no", "").casefold(), r["hostname"].casefold()))
@@ -80,9 +80,9 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
             return csv_response([export_row(r, book.collected(r["host_id"]) if r["host_id"] else {}) for r in rows], EXPORT_COLUMNS, "assets.csv")
         return JSONResponse(rows)
 
-    @router.get("/summary", dependencies=read)
-    def summary() -> dict:
-        return service.book().summary()
+    @router.get("/summary")
+    def summary(seen: Inventory = Depends(access.inventory)) -> dict:
+        return seen.assets.book().summary()
 
     @router.post("/import", dependencies=admin)
     def import_csv(body: AssetCsvImportIn, record: Recorder = Depends(access.audited)) -> dict[str, Any]:
@@ -93,9 +93,9 @@ def build_router(service: AssetService, ledger: AssetLedgerService, access: Acce
         with _ledger_errors():
             return ledger.preview_import(rows, body.mode) if body.dry_run else ledger.import_rows(rows, body.mode, record)
 
-    @router.get("/{asset_id}", dependencies=read)
-    def detail(asset_id: DbInt) -> dict:
-        rows = service.book().rows()
+    @router.get("/{asset_id}")
+    def detail(asset_id: DbInt, seen: Inventory = Depends(access.inventory)) -> dict:
+        rows = seen.assets.book().rows()
         found = next((r for r in rows if r["asset"] and r["asset"]["id"] == asset_id), None)
         if found is None:
             raise HTTPException(404, str(AssetNotFound()))

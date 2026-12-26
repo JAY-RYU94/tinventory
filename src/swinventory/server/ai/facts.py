@@ -109,7 +109,7 @@ class ReportFacts:
             "host_count": len(hosts), "healthy_count": sum(host["status"] == "ok" for host in hosts),
             "error_hosts": listed([host for host in hosts if host["status"] == "error"],
                                   lambda host: {**_server(host), "collectors": _reasons(host["last_errors"])}),
-            "stale_hosts": listed([host for host in hosts if host["status"] == "stale"], lambda host: _server(host, "last_seen")),
+            "stale_hosts": listed([host for host in hosts if host["status"] == "stale"], lambda host: _server(host, "last_snapshot_at", "last_seen")),
             "partial_hosts": listed([host for host in hosts if host["warnings"]],
                                     lambda host: {**_server(host), "collectors": _reasons(host["warnings"])}),
             "outdated_hosts": listed([host for host in hosts if host["host_id"] in outdated], lambda host: {
@@ -171,7 +171,7 @@ class ReportFacts:
         missing_count, missing = self._repo.unapproved_software(
             at, category="business_app", source=None, **anywhere, sort="hosts", direction="desc").page(0, SHOWN)
         ending_count, ending = self._repo.expiring_approvals(
-            at, until, host_ids=None, **anywhere, requester_id=None, include_request_state=False, sort="until", direction="asc").page(0, SHOWN)
+            at, until, **anywhere, requester_id=None, include_request_state=False, sort="until", direction="asc").page(0, SHOWN)
         return {"unapproved_software": listed(missing, _columns("source", "name", "version", "host_count"), total=missing_count),
                 "expiring_approvals": listed(ending, _columns("hostname", "source", "name", "version", "approval_until"), total=ending_count)}
 

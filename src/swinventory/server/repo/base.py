@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import ContextManager
+from typing import Collection, ContextManager, Self
 
 from swinventory.server.repo.accounts import AccountRepository
 from swinventory.server.repo.approval import SoftwareApprovalRepository
@@ -10,7 +10,8 @@ from swinventory.server.repo.approval_status import ApprovalStatusRepository
 from swinventory.server.repo.assets import AssetRepository
 from swinventory.server.repo.audit import AuditRepository
 from swinventory.server.repo.errors import (
-    ADMIN_TOKEN_ACTOR_ID, ConflictError, DeadlockError, InvalidDataError, RepositoryBusyError, RepositoryError, retry_once_on)
+    ADMIN_TOKEN_ACTOR_ID, ConflictError, DeadlockError, HostHasRequestsError, InvalidDataError, RepositoryBusyError, RepositoryError,
+    retry_once_on)
 from swinventory.server.repo.hosts import HostRepository
 from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.jobs import JobRepository
@@ -18,8 +19,8 @@ from swinventory.server.repo.settings import SettingRepository
 from swinventory.server.repo.software import SoftwareInventoryRepository
 from swinventory.server.repo.vulnerability import VulnerabilityRepository
 
-__all__ = ["ADMIN_TOKEN_ACTOR_ID", "ConflictError", "DeadlockError", "InvalidDataError", "InventoryRepository", "RepositoryBusyError",
-           "RepositoryError", "retry_once_on"]
+__all__ = ["ADMIN_TOKEN_ACTOR_ID", "ConflictError", "DeadlockError", "HostHasRequestsError", "InvalidDataError", "InventoryRepository",
+           "RepositoryBusyError", "RepositoryError", "retry_once_on"]
 
 
 class InventoryRepository(IngestRepository, HostRepository, SettingRepository, AssetRepository, VulnerabilityRepository,
@@ -34,6 +35,13 @@ class InventoryRepository(IngestRepository, HostRepository, SettingRepository, A
     @abstractmethod
     def snapshot(self) -> ContextManager[None]:
         """안에서 부르는 조회가 모두 한 시점의 자료를 본다. 읽기만 한다."""
+
+    @abstractmethod
+    def visible_to(self, host_ids: Collection[str]) -> Self:
+        """이 서버들만 있는 것처럼 답하는 읽기 전용 저장소. 이름뿐 아니라 수와 순서, 판정에서도 다른 서버가 드러나지 않는다.
+
+        라우트가 답을 거르지 않고 저장소가 범위를 쥔다. 그래야 조금씩 읽어 보내는 CSV 에서도 범위가 풀리지 않는다.
+        서버에 딸리지 않은 자료(설정, 계정, 취약점의 설명, 피드의 상태)는 그대로 답한다."""
 
     @abstractmethod
     def ping(self) -> None:

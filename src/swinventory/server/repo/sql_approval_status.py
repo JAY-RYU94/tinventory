@@ -102,25 +102,6 @@ def _needs_approval(packages: Any) -> Any:
     return and_(effective_category(packages).in_(REQUESTABLE_CATEGORIES), ~centrally_allowed(packages.c))
 
 
-def _unapproved(at: str) -> Select:
-    """서버 화면에 not_active·classification_required 로 나오는 설치."""
-    p = S.installed_packages
-    return (select(p.c.host_id, *_versions(p), *_described(p)).select_from(with_classification(p))
-            .where(_needs_approval(p), ~approved(p.c, at)))
-
-
-def _expiring(at: str, until: str) -> Select:
-    p, a = S.installed_packages, S.software_approvals
-    end = func.max(a.c.valid_until)  # 갱신을 승인했으면 그 갱신이 끝나는 시각이다
-    # 설치된 제품을 조인하지 않고 하나씩 찾는다. 조인하면 PostgreSQL 이 한 행만 남는 것으로 어림해 행마다 서버 표를 끝까지 훑는다.
-    installed = select(p.c.package_type).where(p.c.host_id == a.c.host_id, matches(p, a.c)).scalar_subquery()
-    ending = (select(a.c.host_id, *_versions(a), installed.label("package_type"), end.label("approval_until")).where(unexpired(at))
-              .group_by(a.c.host_id, *_versions(a)).having(end <= until).subquery("ending"))
-    return (select(ending.c.host_id, S.hosts.c.hostname, *_versions(ending), *_described(ending), ending.c.approval_until)
-            .select_from(with_classification(ending).join(S.hosts, S.hosts.c.host_id == ending.c.host_id))
-            .where(ending.c.package_type.is_not(None), _needs_approval(ending)))
-
-
 _Complete = Callable[[Connection, Iterable[dict[str, Any]]], Iterable[dict[str, Any]]]
 
 
@@ -159,9 +140,26 @@ def _with_requests(c: Connection, rows: Iterable[dict[str, Any]], requester_id: 
 
 
 class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
+    def _unapproved(self, at: str) -> Select:
+        """서버 화면에 not_active·classification_required 로 나오는 설치."""
+        p = S.installed_packages
+        return (select(p.c.host_id, *_versions(p), *_described(p)).select_from(with_classification(p))
+                .where(self._seen(p.c.host_id), _needs_approval(p), ~approved(p.c, at)))
+
+    def _expiring(self, at: str, until: str) -> Select:
+        p, a = S.installed_packages, S.software_approvals
+        end = func.max(a.c.valid_until)  # 갱신을 승인했으면 그 갱신이 끝나는 시각이다
+        # 설치된 제품을 조인하지 않고 하나씩 찾는다. 조인하면 PostgreSQL 이 한 행만 남는 것으로 어림해 행마다 서버 표를 끝까지 훑는다.
+        installed = select(p.c.package_type).where(p.c.host_id == a.c.host_id, matches(p, a.c)).scalar_subquery()
+        ending = (select(a.c.host_id, *_versions(a), installed.label("package_type"), end.label("approval_until")).where(self._seen(a.c.host_id), unexpired(at))
+                  .group_by(a.c.host_id, *_versions(a)).having(end <= until).subquery("ending"))
+        return (select(ending.c.host_id, S.hosts.c.hostname, *_versions(ending), *_described(ending), ending.c.approval_until)
+                .select_from(with_classification(ending).join(S.hosts, S.hosts.c.host_id == ending.c.host_id))
+                .where(ending.c.package_type.is_not(None), _needs_approval(ending)))
+
     def unapproved_software(self, at: str, *, category: RequestableCategory | None, source: str | None, host: str | None, q: str,
                             sort: UnapprovedSort, direction: Direction) -> Rows:
-        u = _unapproved(at).subquery("unapproved")
+        u = self._unapproved(at).subquery("unapproved")
         software = [*_versions(u), u.c.category, u.c.product_name, u.c.publisher]
         hosts = func.count()
         stmt = select(*software, hosts.label("host_count")).group_by(*software)
@@ -175,7 +173,7 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
 
     def unapproved_installations(self, at: str, *, category: RequestableCategory | None, product: Mapping[str, str], host: str | None, q: str,
                                  sort: UnapprovedHostSort, direction: Direction) -> Rows:
-        u, h = _unapproved(at).subquery("unapproved"), S.hosts
+        u, h = self._unapproved(at).subquery("unapproved"), S.hosts
         stmt = select(u, h.c.hostname).select_from(u.join(h, h.c.host_id == u.c.host_id)).where(*(u.c[key] == value for key, value in product.items()))
         if category is not None:
             stmt = stmt.where(u.c.category == category)
@@ -186,12 +184,10 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         return SqlRows(self._conn, stmt, func.lower({"hostname": h.c.hostname, "name": u.c.name}[sort]), direction,
                         [h.c.hostname, u.c.host_id, func.lower(u.c.name), *_versions(u)])
 
-    def expiring_approvals(self, at: str, until: str, *, host_ids: Collection[str] | None, host: str | None, q: str,
+    def expiring_approvals(self, at: str, until: str, *, host: str | None, q: str,
                            requester_id: str | None, include_request_state: bool, sort: ExpiringSort, direction: Direction) -> Rows:
-        e = _expiring(at, until).subquery("expiring")
+        e = self._expiring(at, until).subquery("expiring")
         stmt = select(e)
-        if host_ids is not None:
-            stmt = stmt.where(one_of(e.c.host_id, host_ids))
         if host is not None:
             stmt = stmt.where(e.c.host_id == host)
         if q:
@@ -203,13 +199,13 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
         return SqlRows(self._snapshot, stmt, key, direction, unique, lambda c, rows: _with_requests(c, rows, requester_id))
 
     def approval_counts(self, at: str, until: str) -> dict[str, Any]:
-        u = _unapproved(at).cte("unapproved")
+        u = self._unapproved(at).cte("unapproved")
         versions = select(u.c.category, *_versions(u)).distinct().subquery()
         software = select(versions.c.category, func.count().label("software")).group_by(versions.c.category).subquery()
         hosts = select(u.c.category, func.count(distinct(u.c.host_id)).label("hosts")).group_by(u.c.category).subquery()
         with self._snapshot() as c:
             found = {row.category: {"software": row.software, "hosts": row.hosts} for row in c.execute(
                 select(software.c.category, software.c.software, hosts.c.hosts).join(hosts, hosts.c.category == software.c.category))}
-            expiring = c.scalar(select(func.count()).select_from(_expiring(at, until).subquery()))
+            expiring = c.scalar(select(func.count()).select_from(self._expiring(at, until).subquery()))
         nothing = {"software": 0, "hosts": 0}
         return {"unapproved": found.get("business_app", nothing), "unclassified": found.get("needs_review", nothing), "expiring": expiring}

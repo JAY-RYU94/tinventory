@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, Sequence
 
 from swinventory.server.accounts.directory import TokenDirectory
+from swinventory.server.inventory import Inventory
 from swinventory.server.jobs import JobRunner
 from swinventory.server.overview import OverviewSection
 from swinventory.server.refusals import RefusedReports
@@ -56,11 +57,17 @@ class JobSection(OverviewSection):
 class FeedSection(OverviewSection):
     """취약점 자료를 마지막으로 다 받은 지 얼마나 됐는가."""
 
-    def __init__(self, repo: VulnerabilityRepository):
+    def __init__(self, repo: VulnerabilityRepository, reasons: bool = True):
         self._repo = repo
+        self._reasons = reasons
+
+    def within(self, seen: Inventory) -> OverviewSection:
+        """담당자도 자료가 멈춘 것은 알아야 0건을 안전하다고 읽지 않는다. 오류에는 다른 서버의 배포판이 적히기도 한다."""
+        return FeedSection(self._repo, reasons=False)
 
     def build(self, now: datetime) -> dict[str, Any]:
-        return {"feeds": [self._judged(row, now) for row in self._repo.vulnerability_feed_status()]}
+        rows = [self._judged(row, now) for row in self._repo.vulnerability_feed_status()]
+        return {"feeds": rows if self._reasons else [{**row, "last_error": ""} for row in rows]}
 
     @staticmethod
     def _judged(row: dict[str, Any], now: datetime) -> dict[str, Any]:

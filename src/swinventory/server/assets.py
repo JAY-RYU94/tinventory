@@ -11,14 +11,17 @@ _LIST_COLUMNS = ("asset_id", "asset_no", "kind", "kind_source", "virt", "domain"
 
 
 class AssetService:
-    def __init__(self, repo: InventoryRepository):
+    def __init__(self, repo: InventoryRepository, visible: frozenset[str] | None = None):
+        """visible 은 볼 수 있는 서버다. 그때도 repo 는 전체를 읽는 것이어야 한다. 연결은 대장과 서버를 모두 보고 정한다."""
         self._repo = repo
+        self._visible = visible
 
     def book(self) -> AssetBook:
         assets, hosts = self._repo.list_assets(), self._repo.host_addresses()
         gone = {a["host_id"] for a in assets if a["host_id"]} - {h["host_id"] for h in hosts}
-        return AssetBook(assets, hosts, self._repo.list_hardware(), {h["host_id"]: h["ips"] for h in hosts},
+        book = AssetBook(assets, hosts, self._repo.list_hardware(), {h["host_id"]: h["ips"] for h in hosts},
                          deleted_hostnames=self._repo.deleted_hostnames(gone) if gone else None)
+        return book if self._visible is None else book.visible_to(self._visible)
 
     def annotate(self, rows: Iterable[dict[str, Any]], book: AssetBook | None = None) -> list[dict[str, Any]]:
         """host_id 를 가진 행에 자산 열을 붙인다. 자산이 없어도 수집된 값(kind 등)이 채워지고 asset_no 만 None 이다."""

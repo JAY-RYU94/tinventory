@@ -109,13 +109,22 @@ def test_a_snapshot_kept_from_before_the_clock_was_set_back_is_only_stored(clien
     assert report("2", skew=-DAY, age=-20 * HOUR, host_id="new") == "baseline", "비교할 이전 상태가 없다"
 
 
-def test_a_repeated_snapshot_still_counts_as_contact(client, clock):
-    body = make_snapshot(at=clock()).to_dict()
-    assert send(client, body, clock().isoformat()) == "baseline"
+def test_contact_without_newer_data_is_still_an_interruption(client, clock, report):
+    """같은 스냅샷만 다시 오면 서버는 살아 있지만 보이는 값은 옛것이다. 통신까지 끊긴 것과는 할 일이 달라 구별한다."""
+    def shown():
+        facts = get(client, "/v1/reports/facts")
+        return (host_of(client)["status"], get(client, "/v1/hosts/h1")["host"]["silent"], get(client, "/v1/overview")["stale_count"],
+                [h["host_id"] for h in get(client, "/v1/hosts?status=stale")], facts["stale_hosts"]["count"], facts["outdated_hosts"]["count"])
+
+    body, fine = make_snapshot(at=clock()).to_dict(), ("ok", False, 0, [], 0, 0)
+    assert send(client, body, clock().isoformat()) == "baseline" and shown() == fine
     clock.advance(hours=4)
-    assert host_of(client)["status"] == "stale"
-    assert send(client, body, clock().isoformat()) == "duplicate"
-    assert host_of(client)["status"] == "ok" and get(client, "/v1/events") == []
+    assert shown() == ("stale", True, 1, ["h1"], 1, 0)
+    assert send(client, body, clock().isoformat()) == "duplicate" and get(client, "/v1/events") == []
+    assert shown() == ("stale", False, 1, ["h1"], 1, 0)
+    host = host_of(client)
+    assert (host["last_seen"], host["last_snapshot_at"]) == (normalize_ts(clock()), normalize_ts(clock() - 4 * HOUR))
+    assert report("2") == "applied" and shown() == fine
 
 
 # --- 보낸 시각을 알리지 않는 에이전트 ---

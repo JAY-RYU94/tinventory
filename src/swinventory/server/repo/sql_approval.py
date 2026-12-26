@@ -6,7 +6,8 @@ import re
 from collections import defaultdict
 from typing import Any, Iterable, Mapping, Sequence
 
-from sqlalchemy import Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, update
+from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true,
+                        update)
 
 from swinventory.server.impact import IMPACTS
 from swinventory.server.repo import schema as S
@@ -39,21 +40,17 @@ def _numbered(needle: str, prefix: str) -> int:
     return int(number[1]) if number and int(number[1]) <= _MAX_ID else -1
 
 
-def _with_spread(c: Connection, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """제품마다 설치된 서버와 버전의 수를 더한다. 중복을 빼고 세려면 설치를 모두 정렬해야 해서, 보여 줄 제품만 센다."""
-    rows, p = list(rows), S.installed_packages
-    listed = table_of(c, "listed", dict.fromkeys(_REPORTED_KEY, String), [[row[key] for key in _REPORTED_KEY] for row in rows])
-    kind = [p.c[key] for key in _REPORTED_KEY]
-    counted = {tuple(found[:-2]): found[-2:] for found in c.execute(
-        select(*kind, func.count(distinct(p.c.host_id)), func.count(distinct(p.c.version)))
-        .select_from(listed.join(p, matches(p, listed.c, _REPORTED_KEY))).group_by(*kind))} if rows else {}
-    for row in rows:
-        row["host_count"], row["version_count"] = counted[tuple(row[key] for key in _REPORTED_KEY)]
-    return rows
-
-
 class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     """인벤토리 저장소의 기존 트랜잭션 안에서 조회하고 쓴다."""
+
+    def _requested(self, host_id: ColumnElement[str]) -> ColumnElement[bool]:
+        """볼 수 있는 서버의 신청인가. 지운 서버의 신청은 낸 사람이 결과를 알 수 있게 남긴다."""
+        known = S.hosts.alias("known_host")  # 바깥 쿼리의 hosts 와 다른 것이다
+        return true() if self._visible is None else or_(self._seen(host_id), ~exists().where(known.c.host_id == host_id))
+
+    def _request_seen(self, request_id: ColumnElement[int]) -> ColumnElement[bool]:
+        target = S.software_request_hosts.alias("requested_host")
+        return true() if self._visible is None else ~exists().where(target.c.request_id == request_id, ~self._requested(target.c.host_id))
 
     def list_software_preapprovals(self, q: str, *, sort: PreapprovalSort, direction: Direction,
                                    offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
@@ -91,7 +88,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                                offset: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         p, m = S.installed_packages, S.software_classifications
         kind = [p.c[key] for key in _REPORTED_KEY]
-        reported = select(*kind, func.count().label("installs")).group_by(*kind)
+        reported = select(*kind, func.count().label("installs")).where(self._seen(p.c.host_id)).group_by(*kind)
         if q:
             reported = reported.where(func.lower(p.c.name).like(f"%{escape_like(q.lower())}%", escape="\\"))
         r = reported.subquery("reported")
@@ -106,7 +103,19 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         shown = func.lower(func.coalesce(func.nullif(m.c.product_name, ""), r.c.name))
         key = {"name": shown, "category": cat, "installs": r.c.installs}[sort]
         return SqlRows(self._snapshot, stmt, key, direction, [shown, r.c.name, r.c.source, r.c.arch, r.c.package_type],
-                       _with_spread).page(offset, limit)
+                       self._with_spread).page(offset, limit)
+
+    def _with_spread(self, c: Connection, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """제품마다 설치된 서버와 버전의 수를 더한다. 중복을 빼고 세려면 설치를 모두 정렬해야 해서, 보여 줄 제품만 센다."""
+        rows, p = list(rows), S.installed_packages
+        listed = table_of(c, "listed", dict.fromkeys(_REPORTED_KEY, String), [[row[key] for key in _REPORTED_KEY] for row in rows])
+        kind = [p.c[key] for key in _REPORTED_KEY]
+        counted = {tuple(found[:-2]): found[-2:] for found in c.execute(
+            select(*kind, func.count(distinct(p.c.host_id)), func.count(distinct(p.c.version)))
+            .select_from(listed.join(p, matches(p, listed.c, _REPORTED_KEY))).where(self._seen(p.c.host_id)).group_by(*kind))} if rows else {}
+        for row in rows:
+            row["host_count"], row["version_count"] = counted[tuple(row[key] for key in _REPORTED_KEY)]
+        return rows
 
     def host_software_summary(self, host_id: str, at: str, *, requester_id: str | None = None,
                               include_request_state: bool = False) -> list[dict[str, Any]]:
@@ -127,7 +136,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             request = shown_requests([host_id], requester_id)
             from_clause = from_clause.outerjoin(request, matches(request, p.c))
             values.extend([request.c.request_status, request.c.request_id, request.c.batch_id])
-        stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id)
+        stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id, self._seen(p.c.host_id))
         with self._snapshot() as conn:
             rows = [dict(row) for row in conn.execute(stmt).mappings()]
             impacts = Impacts(conn).installed_on(host_id, rows)
@@ -256,7 +265,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                        b.c.requester_id, requester.c.username.label("requester_name"),
                        b.c.created_at, b.c.purpose)
                 .select_from(b.join(requester, requester.c.id == b.c.requester_id)
-                    .outerjoin(host, host.c.host_id == b.c.host_id).outerjoin(gone, gone.c.host_id == b.c.host_id)))
+                    .outerjoin(host, host.c.host_id == b.c.host_id).outerjoin(gone, gone.c.host_id == b.c.host_id))
+                .where(self._requested(b.c.host_id)))
         if requester_id:
             stmt = stmt.where(b.c.requester_id == requester_id)
         if host_id:
@@ -345,7 +355,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             row = c.execute(select(b, requester.c.username.label("requester_name"),
                 _hostname(host).label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"))
                 .select_from(b.join(requester, requester.c.id == b.c.requester_id).outerjoin(host, host.c.host_id == b.c.host_id)
-                    .outerjoin(gone, gone.c.host_id == b.c.host_id)).where(b.c.id == batch_id)).mappings().first()
+                    .outerjoin(gone, gone.c.host_id == b.c.host_id)).where(b.c.id == batch_id, self._requested(b.c.host_id))).mappings().first()
             if row is None:
                 return None
             batch = dict(row)
@@ -428,7 +438,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                       .correlate(t).scalar_subquery().label("host_count"))
         stmt = (select(t, u.c.username.label("requester_name"), assignee.c.username.label("assignee_name"),
                        host_count)
-                .select_from(t.join(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id)))
+                .select_from(t.join(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id))
+                .where(self._request_seen(t.c.id)))
         if security_impact or sort == "security":
             with self._snapshot() as c:
                 judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
@@ -491,7 +502,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         t, requester, assignee = S.software_requests, S.users.alias("requester"), S.users.alias("assignee")
         stmt = (select(t, requester.c.username.label("requester_name"), assignee.c.username.label("assignee_name"))
                 .select_from(t.join(requester, t.c.requester_id == requester.c.id)
-                             .outerjoin(assignee, t.c.assignee_id == assignee.c.id)).where(t.c.id == request_id))
+                             .outerjoin(assignee, t.c.assignee_id == assignee.c.id)).where(t.c.id == request_id, self._request_seen(t.c.id)))
         row = c.execute(stmt).mappings().first()
         if row is None:
             return None
@@ -520,6 +531,11 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         with self._conn() as c:
             return c.scalar(select(a.c.request_id).where(a.c.host_id == approval["host_id"], matches(a, approval), a.c.state == "active",
                                                          a.c.valid_from == approval["valid_until"]))
+
+    def host_has_requests(self, host_id: str) -> bool:
+        linked = (S.software_request_host_scopes, S.software_request_hosts, S.software_approvals)
+        with self._conn() as c:
+            return bool(c.scalar(select(or_(*(exists().where(table.c.host_id == host_id) for table in linked)))))
 
     def close_host_requests(self, host_id: str, at: str) -> None:
         t, targets, events, approvals = S.software_requests, S.software_request_hosts, S.software_request_events, S.software_approvals

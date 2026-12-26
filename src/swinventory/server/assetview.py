@@ -10,8 +10,9 @@ from __future__ import annotations
 import ipaddress
 import unicodedata
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass
-from typing import Any, Callable, Hashable, Iterable, Mapping
+from typing import Any, Callable, Collection, Hashable, Iterable, Mapping
 
 from swinventory.common.hardware import domain_of, normalize_serial
 from swinventory.common.models import HardwareInfo
@@ -124,6 +125,19 @@ class AssetBook:
         self._link: dict[int, tuple[str, str]] = {}
         self._of_host: dict[str, int] = {}
         self._resolve()
+
+    def visible_to(self, host_ids: Collection[str]) -> AssetBook:
+        """이 서버와 거기 연결된 자산만 있는 대장. 연결은 이미 전체를 보고 정한 그대로다. 좁힌 뒤에 정하면 이름이 같은 다른 서버의 자산이 이어진다."""
+        view = copy(self)
+        view._hosts = {host_id: host for host_id, host in self._hosts.items() if host_id in host_ids}
+        view._of_host = {host_id: asset_id for host_id, asset_id in self._of_host.items() if host_id in host_ids}
+        view._link = {asset_id: self._link[asset_id] for asset_id in view._of_host.values()}
+        view._assets = [{**asset, "host_id": asset["host_id"] if asset["host_id"] in host_ids else None,
+                         "parent_asset_id": asset["parent_asset_id"] if asset["parent_asset_id"] in view._link else None}
+                        for asset in self._assets if asset["id"] in view._link]
+        view._asset_by_id = {asset["id"]: asset for asset in view._assets}
+        view._unlinked_by_ip = {}
+        return view
 
     # --- 연결 -------------------------------------------------------------
     def _claim(self, asset_id: int, host_id: str, by: str) -> None:

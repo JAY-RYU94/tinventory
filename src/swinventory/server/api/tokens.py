@@ -17,7 +17,7 @@ from swinventory.server.auth import Access, Caller
 
 _SHOWN = ("id", "name", "role", "host_id", "hostname", "user_id", "username", "created_at", "expires_at", "last_used_at", "revoked_at",
           "enrolled", "enrolled_with", "status", "alert", "previous_key")
-_REQUESTER_TOKEN = "요청자 권한의 토큰은 사용 승인 신청에 쓸 수 없습니다. 회수하고 ID·비밀번호로 로그인해서 신청하세요."
+_REQUEST_TOKEN = "신청 권한의 토큰은 사용 승인 신청에 쓸 수 없습니다. 회수하고 ID·비밀번호로 로그인해서 신청하세요."
 
 
 class NewToken(Input):
@@ -29,9 +29,9 @@ class NewToken(Input):
 
     @field_validator("role", mode="before")
     @classmethod
-    def _requesters_sign_in(cls, role: object) -> object:
+    def _requests_need_a_login(cls, role: object) -> object:
         if role == "request":
-            raise HTTPException(422, "요청자 권한의 API 토큰은 발급하지 않습니다. 사용 승인 신청은 ID·비밀번호로 로그인해서 하세요.")
+            raise HTTPException(422, "신청 권한의 API 토큰은 발급하지 않습니다. 사용 승인 신청은 ID·비밀번호로 로그인해서 하세요.")
         return role
 
 
@@ -50,7 +50,7 @@ class Revocation(Input):
 
 
 def _shown(row: dict[str, Any]) -> dict[str, Any]:
-    return {**{key: row[key] for key in _SHOWN}, "notice": _REQUESTER_TOKEN if row["role"] == "request" else None}
+    return {**{key: row[key] for key in _SHOWN}, "notice": _REQUEST_TOKEN if row["role"] == "request" else None}
 
 
 def build_router(accounts: Accounts, directory: TokenDirectory, access: Access, scoped_required: bool) -> APIRouter:
