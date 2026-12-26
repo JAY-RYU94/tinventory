@@ -299,6 +299,20 @@ def test_software_can_be_requested_after_the_scope_is_read_again(tmp_path, make_
         expect(choose).to_be_enabled()
 
 
+@pytest.mark.parametrize("role, offered", [("read", 0), ("admin", 1)])
+def test_a_reader_is_not_offered_what_only_others_may_do(tmp_path, make_page, role, offered):
+    """조회 권한으로는 신청도 사전 허용도 하지 못한다. 칸이 보이면 골라서 신청할 수 있는 것으로 읽는다."""
+    with running_fleet(tmp_path) as fleet:
+        fleet.report("app1", packages=[PackageRecord("dpkg", "CorpDraw", "1.0", package_type="application")])
+        page = make_page(sign_in(fleet.base, "someone", role))
+        open_route(page, fleet.base, "#/hosts/app1?section=software")
+        table = page.get_by_role("region", name="설치 소프트웨어 및 승인·취약점 상태")
+        expect(table.locator("tbody tr")).to_have_count(1)
+        expect(table.get_by_role("columnheader", name="선택")).to_have_count(offered)
+        expect(table.get_by_role("checkbox")).to_have_count(offered)
+        expect(table.get_by_role("button", name="CorpDraw 1.0 중앙 사전 허용")).to_have_count(offered)
+
+
 def test_no_more_software_is_chosen_than_one_request_can_hold(tmp_path, make_page):
     """한 묶음은 100개까지다. 101개를 고르게 두면 사유까지 적은 뒤 제출할 때에야 거절된다."""
     with running_fleet(tmp_path) as fleet:
