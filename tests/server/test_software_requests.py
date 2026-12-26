@@ -153,6 +153,14 @@ def test_scope_requires_admin_session_and_business_app_classification(client):
                       json={"host_ids": ["unregistered"]}).status_code == 422
 
 
+def test_a_scope_that_is_too_large_is_refused_with_the_limit(client):
+    _seed(client)
+    _user(client, "sw-admin", "admin")
+    requester = _user(client, "requester", "request")
+    refused = client.put(f"/v1/software-request-scopes/{requester['id']}", headers=_login(client, "sw-admin"), json={"host_ids": [f"host-{n}" for n in range(1001)]})
+    assert (refused.status_code, refused.json()["detail"]) == (422, "한 사람에게는 서버를 1,000대까지 할당할 수 있습니다.")
+
+
 def test_a_scope_changed_since_it_was_read_is_not_overwritten(client):
     """창을 열어 둔 사이 다른 관리자가 뺀 서버를 되돌리면, 요청자가 그 서버를 다시 보게 된다."""
     _seed(client)

@@ -525,8 +525,10 @@ def build_router(repo: SoftwareApprovalRepository, accounts: Accounts, access: A
     def set_scope(user_id: str, body: dict, authorization: str | None = Header(None), record: Recorder = Depends(access.audited)):
         """host_ids 로 범위를 통째로 바꾼다. 앞서 읽은 범위를 expected_host_ids 로 함께 보내면, 그사이 바뀐 범위는 덮지 않고 409 로 답한다."""
         host_ids, expected = body.get("host_ids"), body.get("expected_host_ids")
-        if not body.keys() <= {"host_ids", "expected_host_ids"} or not isinstance(host_ids, list) or len(host_ids) > 1000:
+        if not body.keys() <= {"host_ids", "expected_host_ids"} or not isinstance(host_ids, list):
             raise HTTPException(422, "host_ids 배열을 입력하세요.")
+        if len(host_ids) > 1000:
+            raise HTTPException(422, "한 사람에게는 서버를 1,000대까지 할당할 수 있습니다.")
         if any(not isinstance(h, str) or not h or len(h) > 128 or has_control(h) for h in host_ids) or len(set(host_ids)) != len(host_ids):
             raise HTTPException(422, "대상 호스트를 확인하세요.")
         if expected is not None and not (isinstance(expected, list) and all(isinstance(h, str) for h in expected)):
