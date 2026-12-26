@@ -37,7 +37,7 @@ def deployed(tmp_path, monkeypatch):
         os.utime(file, (long_ago, long_ago))
     monkeypatch.setattr(server_app, "WEB_DIR", web)
     repo = SqlInventoryRepository.from_url(f"sqlite:///{tmp_path / 'deploy.db'}")
-    with serving(server_app.create_app(repo, server_app.ApiSettings(read_tokens=(RD,)), env={})) as base:
+    with serving(server_app.create_app(repo, server_app.ApiSettings(read_tokens=(RD,)), env={"SWINV_JWT_SECRET": "k" * 40})) as base:
         yield web, base
 
 

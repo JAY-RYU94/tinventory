@@ -42,7 +42,8 @@ class AuditSite:
 def running_audit(root: Path) -> Iterator[AuditSite]:
     (root / "agents").mkdir()
     repo = SqlInventoryRepository.from_url(f"sqlite:///{root / 'audit.db'}")
-    app = create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,), require_scoped_ingest=False), env={}, agent_dir=root / "agents")
+    app = create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,), require_scoped_ingest=False),
+                     env={"SWINV_JWT_SECRET": "k" * 40}, agent_dir=root / "agents")
     with serving(app) as base:
         for number in (1, 2):
             call(base, "/v1/ingest", ING, "POST", host_snapshot(f"web-0{number}", f"web-0{number}.example.com", now(), [PackageRecord("dpkg", "corp-app", "1.0", "amd64")]).to_dict())

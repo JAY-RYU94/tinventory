@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,3 +42,11 @@ def test_a_skipped_test_fails_the_run_only_when_asked(run, workers, options, cod
     result = run(*workers, *options)
     assert result.returncode == code, result.stdout + result.stderr
     assert ("건 있어 실패로 끝냅니다" in result.stdout) == (code == 1)
+
+
+def test_screens_that_cannot_find_their_browser_fail_the_run_on_ci(monkeypatch, tmp_path):
+    """CI 는 브라우저를 받아 두고 돌린다. 그것을 찾지 못했는데 건너뛰거나 다른 브라우저로 바꾸면 아무도 모른다."""
+    from tests.ui.browser import launch_chromium
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(pytest.fail.Exception, match="chrome-not-here"):
+        launch_chromium(SimpleNamespace(chromium=SimpleNamespace(executable_path=str(tmp_path / "chrome-not-here"))))

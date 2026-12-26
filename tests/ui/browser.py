@@ -1,5 +1,6 @@
 """브라우저를 띄우고 화면을 여는 도우미. 로컬과 CI에서 같은 Playwright 테스트를 실행한다."""
 import itertools
+import os
 import re
 import shutil
 import time
@@ -18,6 +19,8 @@ def launch_chromium(playwright, **options):
     browser = playwright.chromium
     if Path(browser.executable_path).is_file():
         return browser.launch(headless=True, **options)
+    if os.environ.get("CI"):  # 건너뛰면 화면을 하나도 보지 않고 통과한다
+        pytest.fail(f"설치한 Chromium 이 없습니다: {browser.executable_path}")
     system_chrome = (
         shutil.which("google-chrome"),
         shutil.which("chromium"),
