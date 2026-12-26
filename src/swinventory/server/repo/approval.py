@@ -144,4 +144,4 @@ class SoftwareApprovalRepository(HostLookup, AccountLookup, ABC):
 
     @abstractmethod
     def close_host_requests(self, host_id: str, at: str) -> None:
-        """삭제하는 호스트의 유효한 승인을 끝내고 진행 중 신청을 닫는다."""
+        """삭제하는 호스트의 유효한 승인을 끝내고 진행 중 신청을 닫는다. 담당자의 할당에서 빠지는 것도 이력에 남긴다."""

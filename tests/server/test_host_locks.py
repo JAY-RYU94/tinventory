@@ -3,6 +3,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from threading import Event
 
 import pytest
@@ -61,16 +62,16 @@ def ingest(client, clock, *packages):
     return client.post("/v1/ingest", headers=INGEST, json=make_snapshot(at=clock(), packages=packages).to_dict()).status_code
 
 
-def delete_host(client, **asked):
-    return client.delete("/v1/hosts/h1", headers=ADMIN, params=asked).status_code
+def delete_host(client, host_id="h1", **asked):
+    return client.delete(f"/v1/hosts/{host_id}", headers=ADMIN, params=asked).status_code
 
 
 def save_tags(client, **tags):
     return client.put("/v1/hosts/h1/tags", headers=ADMIN, json=tags).status_code
 
 
-def give(client, approver, user):
-    return client.put(f"/v1/software-request-scopes/{user['id']}", headers=approver["headers"], json={"host_ids": ["h1"]}).status_code
+def give(client, approver, user, *host_ids):
+    return client.put(f"/v1/software-request-scopes/{user['id']}", headers=approver["headers"], json={"host_ids": host_ids or ["h1"]}).status_code
 
 
 PURPOSE = "고객 문서 작성과 내부 업무에 사용합니다."
@@ -252,6 +253,24 @@ def test_a_host_deleted_while_it_is_given_to_a_requester(repo, client, approver,
     assert overlap(repo, lambda: give(client, approver, requester), lambda: delete_host(client, close_requests=True),
                    hold_before="INSERT INTO software_request_host_scopes") == (200, 200)
     assert repo.get_software_request_scope(requester["id"]) == []
+
+
+@postgres_only
+@pytest.mark.parametrize("change, left", [(lambda client, *_: delete_host(client, "h2", close_requests=True), []),
+                                          (lambda client, *people: give(client, *people, "h2"), ["h2"])], ids=["delete-the-other", "assign-the-other"])
+def test_the_history_of_an_assignment_follows_overlapping_changes(repo, client, clock, approver, requester, change, left):
+    """서로를 보지 못하면 이력의 마지막 줄이 지금 맡은 서버와 달라진다."""
+    IngestService(repo, clock).ingest(make_snapshot(host_id="h2", at=clock()))
+    delete, change = (lambda: delete_host(client, close_requests=True)), partial(change, client, approver, requester)
+    for first, second in ((delete, change), (change, delete)):
+        assert give(client, approver, requester, "h1", "h2") == 200
+        assert overlap(repo, first, second, hold_before="DELETE FROM software_request_host_scopes") == (200, 200)
+        history = ok(client.get(f"/v1/software-request-scopes/{requester['id']}/history", headers=approver["headers"]))
+        assert repo.get_software_request_scope(requester["id"]) == history[0]["new_host_ids"] == left
+        assert [row["old_host_ids"] for row in history[:-1]] == [row["new_host_ids"] for row in history[1:]]
+        for host_id in ("h1", "h2"):
+            clock.advance(hours=1)
+            IngestService(repo, clock).ingest(make_snapshot(host_id=host_id, at=clock()))
 
 
 def test_pruning_spares_a_host_that_just_came_back(repo, clock, tmp_path):

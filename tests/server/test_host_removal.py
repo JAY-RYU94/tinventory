@@ -133,6 +133,18 @@ def test_deleting_a_host_closes_its_requests_and_keeps_the_history(client, reque
     assert client.get(f"/v1/software-request-scopes/{requested['requester']['id']}", headers=admin).json()["host_ids"] == ["host-b"]
 
 
+def test_deleting_a_host_records_whose_assignment_ended(client, requested):  # noqa: F811
+    """남기지 않으면 할당 이력의 마지막 줄이 지금 맡은 서버와 다르고, 누가 맡던 서버인지 알 수 없다."""
+    admin, path = requested["admin"], f"/v1/software-request-scopes/{requested['requester']['id']}"
+    _close_and_delete(client, admin)
+    ended, assigned, *_ = client.get(f"{path}/history", headers=admin).json()
+    assert (ended["actor_name"], ended["old_host_ids"], ended["new_host_ids"]) == ("서버", ["host-a", "host-b"], ["host-b"])
+    assert assigned["new_host_ids"] == ["host-a", "host-b"] and assigned["actor_name"] != "서버"
+    _close_and_delete(client, admin, "host-b")
+    [last, *_] = client.get(f"{path}/history", headers=admin).json()
+    assert (last["old_host_ids"], last["new_host_ids"]) == (["host-b"], [])
+
+
 def test_request_made_together_continues_for_the_remaining_hosts(client, requested):  # noqa: F811
     admin = requested["admin"]
     _close_and_delete(client, admin)

@@ -209,7 +209,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         t, events = S.software_request_host_scopes, S.software_request_scope_events
         with self.transaction(), self._conn(write=True) as c:
             self._lock_hosts(c, host_ids)
-            old = [r[0] for r in c.execute(select(t.c.host_id).where(t.c.user_id == user_id).order_by(t.c.host_id))]
+            old = [r[0] for r in c.execute(select(t.c.host_id).where(t.c.user_id == user_id).order_by(t.c.host_id).with_for_update())]
             c.execute(delete(t).where(t.c.user_id == user_id))
             if host_ids:
                 c.execute(insert(t), [dict(user_id=user_id, host_id=h, granted_by=actor_id, granted_at=at) for h in host_ids])
@@ -220,8 +220,8 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
     def software_request_scope_history(self, user_id: str) -> list[dict[str, Any]]:
         e = S.software_request_scope_events
         actor = S.users.alias("actor")
-        stmt = (select(e, actor.c.username.label("actor_name")).select_from(
-            e.join(actor, actor.c.id == e.c.actor_id)).where(e.c.user_id == user_id).order_by(e.c.id.desc()))
+        stmt = (select(e, func.coalesce(actor.c.username, SERVER_ACTOR).label("actor_name")).select_from(
+            e.outerjoin(actor, actor.c.id == e.c.actor_id)).where(e.c.user_id == user_id).order_by(e.c.id.desc()))
         with self._conn() as c:
             rows = c.execute(stmt).mappings().all()
             return [{**dict(row), "old_host_ids": json.loads(row["old_host_ids"]),
@@ -589,6 +589,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
 
     def close_host_requests(self, host_id: str, at: str) -> None:
         t, targets, events, approvals = S.software_requests, S.software_request_hosts, S.software_request_events, S.software_approvals
+        scopes = S.software_request_host_scopes
         with self.transaction(), self._conn(write=True) as c:
             self._lock_hosts(c, [host_id])  # 저장 중이던 신청과 승인이 끝나기를 기다렸다가 그것까지 닫는다
             opened = c.execute(select(t.c.id, t.c.status, t.c.revision).select_from(t.join(targets, targets.c.request_id == t.c.id))
@@ -601,6 +602,14 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 c.execute(insert(events).values(request_id=row["id"], actor_id=None, action="host_deleted", from_status=row["status"],
                     to_status="withdrawn", reason=HOST_DELETED, detail=json.dumps({"host_ids": [host_id]}),
                     revision=row["revision"] + 1, occurred_at=at))
+            assigned = defaultdict(list)  # 담당자의 할당을 모두 잠근다. 함께 지우는 다른 서버를 보지 못하면 이력의 마지막 줄이 지금 할당과 달라진다
+            holders = select(scopes.c.user_id).where(scopes.c.host_id == host_id)
+            for user_id, assigned_id in c.execute(select(scopes.c.user_id, scopes.c.host_id).where(scopes.c.user_id.in_(holders))
+                                                  .order_by(scopes.c.user_id, scopes.c.host_id).with_for_update()):
+                assigned[user_id].append(assigned_id)
+            for user_id, old in assigned.items():
+                c.execute(insert(S.software_request_scope_events).values(user_id=user_id, actor_id=None, old_host_ids=json.dumps(old),
+                    new_host_ids=json.dumps([other for other in old if other != host_id]), occurred_at=at))
 
     def approval_targets(self, products: Sequence[Mapping[str, Any]], at: str) -> list[ApprovalTarget]:
         with self._snapshot() as connection:

@@ -356,7 +356,7 @@ Index("ix_software_request_scopes_host", software_request_host_scopes.c.host_id)
 software_request_scope_events = Table("software_request_scope_events", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("user_id", String(32), ForeignKey("users.id"), nullable=False),
-    Column("actor_id", String(32), ForeignKey("users.id"), nullable=False),
+    Column("actor_id", String(32), ForeignKey("users.id"), nullable=True),  # 서버를 지워 할당이 끝났으면 NULL
     Column("old_host_ids", EncryptedText, nullable=False), Column("new_host_ids", EncryptedText, nullable=False),
     Column("occurred_at", _TS, nullable=False),
 )
