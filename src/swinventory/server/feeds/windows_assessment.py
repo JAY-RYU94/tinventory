@@ -24,6 +24,7 @@ _ANY = ("*", "-")
 _ARCHITECTURES = ("x64", "x86", "arm64")
 # 빌드 번호로 정해지는 커널 버전. 예전 에이전트는 이 빌드에도 10.0 을 붙여 보낸다.
 _KERNELS = {6002: (6, 0), 6003: (6, 0), 7600: (6, 1), 7601: (6, 1), 9200: (6, 2), 9600: (6, 3)}
+_RELEASES = {10240: "1507"}  # 레지스트리에 릴리스가 없는 Windows 10 의 첫 판. 에이전트는 그 자리에 빌드 번호를 보낸다
 _WINDOWS_11 = 22000
 _LAST_WITHOUT_ARM = 17763  # 1809 까지는 지원이 남은 판(LTSC)이 x86·x64 뿐이다
 
@@ -52,7 +53,7 @@ class System:
     def of(cls, name: str, release: str, version: str) -> System:
         found, build = WINDOWS_NAME.search(name.casefold()), _numbers(version) or ()
         number = build[2] if len(build) > 2 else 0
-        build, release = _KERNELS.get(number, build[:2]) + build[2:], re.sub(r"[^a-z0-9.]+", "", release.casefold())
+        build, release = _KERNELS.get(number, build[:2]) + build[2:], _RELEASES.get(number) or re.sub(r"[^a-z0-9.]+", "", release.casefold())
         if year := found["server"]:
             product, architectures = f"windows_server_{year}", ("x64",)
         else:  # Windows 11 의 레지스트리에는 이름이 Windows 10 으로 적혀 있다

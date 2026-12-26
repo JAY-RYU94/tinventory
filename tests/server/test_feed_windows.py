@@ -148,6 +148,7 @@ def test_conditions_that_cannot_be_checked_are_left_for_a_person(repo, windows, 
     ("Windows 10 Pro", "22H2", "10.0.19045.3000", {TCP_IP, CLFS}, {OFFICE}),              # OFFICE 의 22H2 줄에는 21H2 의 빌드가 적혀 있다
     ("Windows 10 Enterprise LTSC 2021", "21H2", "10.0.19044.4000", {TCP_IP, CLFS}, set()),
     ("Windows 10 Enterprise LTSC 2019", "1809", "10.0.17763.5000", {TCP_IP, CLFS}, set()),
+    ("Windows 10 Enterprise 2015 LTSB", "10240", "10.0.10240.17113", {OFFICE, TCP_IP, CLFS}, set()),  # 1507 의 레지스트리에는 릴리스가 없어 에이전트가 빌드 번호를 보낸다
     ("Windows 10 Enterprise", "22H2", "10.0.22621.3000", {TCP_IP, CLFS}, set()),          # Windows 11 의 레지스트리에는 이 이름이 적혀 있다
     ("Windows 11 Enterprise", "22H2", "10.0.22621.3000", {TCP_IP, CLFS}, set()),
     ("Windows 10 Pro", "23H2", "10.0.22631.3000", {TCP_IP, CLFS}, set()),
