@@ -92,6 +92,7 @@ def test_broken_key_file_is_reported_by_its_path_without_its_content(tmp_path, c
     with pytest.raises(SecretError) as caught:
         SecretBox.from_env({"SWINV_SECRET_FILE": str(path)})
     assert str(path) in str(caught.value) and "not a key" not in str(caught.value)
+    assert "지우지" in str(caught.value) and "DB 가 비어" in str(caught.value), "글자 하나가 깨진 키일 수 있다. 지우면 DB 의 자료를 영영 읽지 못한다"
     assert path.read_bytes() == content, "읽지 못한 키 파일을 새 키로 덮어쓰면 저장된 비밀을 영영 잃는다"
 
 

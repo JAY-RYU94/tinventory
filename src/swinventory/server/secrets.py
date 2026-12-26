@@ -119,7 +119,8 @@ def _file_key(path: Path) -> bytes:
         Fernet(key)
     except ValueError:
         raise SecretError(f"키 파일 {path} 의 내용이 Fernet 키가 아닙니다. 백업해 둔 키 파일로 되돌리세요. "
-                          "백업이 없으면 파일을 지우세요. 새 키가 만들어지지만 저장한 AI 키와 다중 인증, 발급한 토큰은 다시 설정해야 합니다.") from None
+                          "백업이 없어도 이 파일을 지우지 마세요. DB 의 암호화한 자료는 이 키로만 읽을 수 있습니다. "
+                          "처음 설치해서 DB 가 비어 있을 때만 지우고 다시 시작하세요. 새 키를 만듭니다.") from None
     return key
 
 
