@@ -35,7 +35,7 @@ _CPU = {"x64": "x64", "amd64": "x64", "x86_64": "x64", "x86": "x86", "i386": "x8
 _BUILDS = {*_CPU, "32-bit", "64-bit", "32비트", "64비트"}
 _LANGUAGE = re.compile(r"[a-z]{2}(?:-[A-Z]{2})?")
 _OTHER_SYSTEMS = {"linux", "linux_kernel", "android", "macos", "mac_os_x", "iphone_os", "ipados", "ios", "unix"}
-# 앞선 제품의 이름을 그대로 쓰는 프로그램. NVD 는 적어 둔 버전부터 다른 제품으로 적는다
+# 앞선 제품의 이름을 그대로 쓰는 프로그램. NVD 에는 적어 둔 버전부터 다른 제품이다
 _SUCCESSORS = {"microsoft edge": (79, "microsoft edge chromium"), "adobe acrobat": (15, "adobe acrobat dc"), "adobe acrobat reader": (15, "adobe acrobat reader dc")}
 
 
@@ -70,14 +70,22 @@ class Program:
     title: str
     version: str
     arch: str
+    former: str = ""  # 이 제품이 이어받은 앞선 제품의 이름
 
     @classmethod
     def of(cls, name: str, version: str, arch: str) -> Program:
         shown = _without_build(name.strip())
         front, _, last = shown.rpartition(" ")
         title = _title(front if front and _begins(version, last) else shown)
-        since, successor = _SUCCESSORS.get(title, (0, title))
-        return cls(successor if (_numbers(version) or (0,))[0] >= since else title, version.casefold(), _CPU.get(arch.casefold(), ""))
+        former = next((name for name, (since, successor) in _SUCCESSORS.items() if title in (name, successor) and _reaches(version, since)), "")
+        return cls(_SUCCESSORS[former][1] if former else title, version.casefold(), _CPU.get(arch.casefold(), ""), former)
+
+    def called(self, names: Sequence[str], match: Mapping[str, Any], parts: Sequence[str]) -> str:
+        """조건이 이 프로그램을 부르는 이름. NVD 는 새 제품의 취약점을 앞선 이름으로 적기도 하는데, 새 제품의 버전이 함께 적혀 있어야 새 제품의 것이다."""
+        if self.title in names or self.former not in names:
+            return self.title if self.title in names else ""
+        since, _ = _SUCCESSORS[self.former]
+        return self.former if any(_reaches(str(version), since) for version in (parts[5], *map(match.get, _BOUNDS))) else ""
 
 
 @dataclass
@@ -136,7 +144,8 @@ def _installed(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[Program, _Instal
         item.systems[system].add(ecosystem(PROGRAM_SOURCE, row["os_name"], row["os_version"], row["os_build"]) or "")
     by_title: dict[str, list[Program]] = defaultdict(list)
     for program in installed:
-        by_title[program.title].append(program)
+        for title in filter(None, (program.title, program.former)):
+            by_title[title].append(program)
     return installed, by_title
 
 
@@ -256,10 +265,11 @@ def _about_program(program: Program, system: System | None, architecture: str, g
     if parts[2] == "o":
         return _windows(match, parts, system, architecture, False), False
     names = _names(parts[3], parts[4], parts[9]) if parts[2] == "a" and "*" not in parts[3:5] else ()
-    if program.title not in names:
+    title = program.called(names, match, parts)
+    if not title:
         return None, False
-    item.named |= program.title in names[:2]
-    state = _program(match, parts, program, program.title == names[0])
+    item.named |= title in names[:2]
+    state = _program(match, parts, program, title == names[0])
     if match.get("vulnerable") is not True or state is False:
         return state, False
     grounds.add(_note(match))
@@ -347,6 +357,10 @@ def _compared(left: str, right: str) -> int | None:
 def _with_build(version: str, written: str) -> bool:
     """적힌 버전에 빌드 번호가 더 붙은 설치인가(6.0.11 과 6.0.11.2400). 적힌 그 버전인지 그 뒤에 나온 것인지 번호로는 알 수 없다."""
     return _compared(version, written) == 1 and _begins(version, written)
+
+
+def _reaches(version: str, since: int) -> bool:
+    return (_numbers(version) or (0,))[0] >= since
 
 
 def _numbers(version: str) -> Version | None:

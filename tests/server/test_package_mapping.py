@@ -276,6 +276,15 @@ def test_a_row_already_stored_as_windows_itself_does_not_stop_the_feeds(repo, sy
        "needs_review") for name, product in (("Adobe Acrobat (64-bit)", "acrobat_dc"), ("Adobe Acrobat DC (64-bit)", "acrobat_dc"),
                                              ("Adobe Acrobat Reader", "acrobat_reader_dc"), ("Adobe Acrobat Reader DC", "acrobat_reader_dc"))),
     ("Adobe Acrobat", "9.1", "x86", "cpe:2.3:a:adobe:acrobat:*:*:*:*:*:*:*:*", {"versionStartIncluding": "9.0", "versionEndExcluding": "9.2"}, "confirmed"),
+    # NVD 는 새 제품의 취약점을 옛 이름으로 적기도 한다. 새 제품의 버전이 적혀 있어야 새 제품의 것이다
+    ("Microsoft Edge", "127.0.2651.105", "x86", "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", {"versionEndExcluding": "128.0.2739.42"}, "confirmed"),
+    ("Microsoft Edge", "128.0.2739.42", "x86", "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", {"versionEndExcluding": "128.0.2739.42"}, None),
+    ("Microsoft Edge", "128.0.2739.42", "x86", "cpe:2.3:a:microsoft:edge:128.0.2739.42:*:*:*:*:*:*:*", {}, "confirmed"),
+    ("Microsoft Edge", "128.0.2739.42", "x86", "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", {}, None),
+    *((name, "22.003.20310", "x64", "cpe:2.3:a:adobe:acrobat:*:*:*:*:*:*:*:*", {"versionEndExcluding": "26.001.21662"}, "confirmed")
+      for name in ("Adobe Acrobat (64-bit)", "Adobe Acrobat DC (64-bit)")),
+    ("Adobe Acrobat (64-bit)", "25.001.20432", "x64", "cpe:2.3:a:adobe:acrobat:*:*:*:*:*:*:*:*", {"versionStartIncluding": "9.0"}, None),
+    ("Adobe Acrobat Reader", "25.001.20432", "x86", "cpe:2.3:a:adobe:acrobat_reader:*:*:*:*:*:*:*:*", {"versionEndExcluding": "26.001.21662"}, "confirmed"),
     ("7-Zip 24.06 (x64 edition)", "24.06.00.0", "x64", "cpe:2.3:a:7-zip:7-zip:*:*:*:*:*:*:*:*", {"versionEndExcluding": "24.07"}, "needs_review"),
     ("Notepad++ (64-bit x64)", "8.5.6", "x64", r"cpe:2.3:a:notepad-plus-plus:notepad\+\+:*:*:*:*:*:*:*:*", {"versionEndExcluding": "8.5.7"}, "needs_review"),
     ("Git", "2.43.0", "x64", "cpe:2.3:a:jenkins:git:*:*:*:*:*:jenkins:*:*", {"versionEndExcluding": "99"}, "needs_review"),
