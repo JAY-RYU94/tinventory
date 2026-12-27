@@ -6,7 +6,7 @@ import ipaddress
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import CTE, JSON, ColumnElement, Connection, FromClause, Select, String, Table, column, func, literal, or_, select, text
+from sqlalchemy import CTE, JSON, ColumnElement, Connection, FromClause, Select, String, Table, cast, column, func, literal, or_, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.compiler import compiles
@@ -51,10 +51,10 @@ def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]
         arrays = [literal([row[index] for row in listed], postgresql.ARRAY(kind)) for index, kind in enumerate(columns.values())]
         return select(func.unnest(*arrays).table_valued(*(column(label, kind) for label, kind in columns.items()), name=f"{name}_rows")
                       .render_derived()).cte(name)
-    values = func.json_each(literal(listed, JSON)).table_valued(column("value", JSON), name=f"{name}_rows").c.value
-    # LIMIT 이 있으면 SQLite 가 이 표를 쿼리에 펼치지 않는다. 펼치면 견주는 행마다 JSON 을 다시 푼다(MATERIALIZED 는 3.37 이 하위 질의 안에서 지키지 않는다)
-    return select(*((values[index].as_string() if kind is String else values[index].as_integer()).label(label)
-                    for index, (label, kind) in enumerate(columns.items()))).limit(-1).cte(name)
+    values = func.json_each(literal(listed, JSON)).table_valued("value", name=f"{name}_rows").c.value
+    # LIMIT 이 있으면 SQLite 가 이 표를 쿼리에 펼치지 않는다. 펼치면 견주는 행마다 JSON 을 다시 푼다(MATERIALIZED 는 3.37 이 하위 질의 안에서 지키지 않는다).
+    # 열에는 형을 적는다. 형이 없으면 이 표에 임시 색인을 만들지 못해, 견주는 행마다 처음부터 훑는다.
+    return select(*(cast(func.json_extract(values, f"$[{index}]"), kind).label(label) for index, (label, kind) in enumerate(columns.items()))).limit(-1).cte(name)
 
 
 def among(conn: Connection, tables: FromClause, column: ColumnElement[str], found: FromClause) -> tuple[FromClause, ColumnElement[bool]]:

@@ -6,12 +6,12 @@ from datetime import timedelta
 import pytest
 from fastapi import routing
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, literal, select
+from sqlalchemy import Integer, String, cast, exists, func, insert, literal, select
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo import schema as S
-from swinventory.server.repo.sql_query import one_of
+from swinventory.server.repo.sql_query import one_of, table_of
 from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, api_routes, bearer, create_user, session
 from tests.server.conftest import T0, TEST_DB_URL, dpkg, iface, make_snapshot, port
@@ -120,6 +120,21 @@ def test_the_listed_servers_are_found_by_the_index(repo):
         asked = select(installed.name).where(one_of(installed.host_id, ["h1", "h2"])).compile(c)
         steps = [row.detail for row in c.exec_driver_sql(f"EXPLAIN QUERY PLAN {asked}", ('["h1", "h2"]',))]
     assert any(step.startswith("SEARCH installed_packages USING") for step in steps), steps
+
+
+@pytest.mark.parametrize("kind", (String, Integer))
+def test_a_table_made_from_a_list_can_be_indexed(repo, steps_taken, kind):
+    """열에 형이 없으면 SQLite 가 임시 색인을 만들지 못해, 견주는 행마다 목록을 처음부터 훑는다. SQLAlchemy 2.0 은 JSON 에서 꺼낸 값에 형을 적지 않는다."""
+    def work(count):
+        def read():
+            with repo._engine.connect() as c:
+                asked, listed = (table_of(c, name, {"key": kind}, [(kind().python_type(n),) for n in range(count)]) for name in ("asked", "listed"))
+                found = exists(select(listed.c.key).where(listed.c.key == cast(asked.c.key, kind)))
+                assert c.scalar(select(func.count()).select_from(asked).where(found)) == count
+        return steps_taken(read)
+
+    few, many = work(500), work(2000)
+    assert many < 6 * few, (few, many)
 
 
 @pytest.mark.parametrize("values", [[], ["b"], ["한글", "it's", 'quo"te', "back\\slash"], [str(n) for n in range(70_000)]])
