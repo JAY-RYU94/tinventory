@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
-from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true,
+from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true, union,
                         update)
 
 from swinventory.server.impact import IMPACTS
@@ -307,8 +307,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         requester, host, gone = S.users.alias("batch_requester"), S.hosts.alias("batch_host"), S.deleted_hosts
         hostname = _hostname(host)
         child = bi.join(r, r.c.id == bi.c.request_id)
-        child_for_batch = lambda cond: exists(select(bi.c.request_id).select_from(child).where(
-            and_(bi.c.batch_id == b.c.id, cond)).correlate(b))
         stmt = (select(b.c.id, b.c.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
                        b.c.requester_id, requester.c.username.label("requester_name"),
                        b.c.created_at, b.c.purpose)
@@ -336,15 +334,17 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 chosen = select(r.c.id).select_from(child).where(bi.c.batch_id.in_(stmt.with_only_columns(b.c.id)), *child_filters)
                 judged = [(request_id,) for request_id, impact in Impacts(c).requests(chosen).items() if impact.status == security_impact]
                 child_filters.append(r.c.id.in_(select(table_of(c, "judged", {"request_id": Integer}, judged))))
-        if child_filters:
-            stmt = stmt.where(child_for_batch(and_(*child_filters)))
+        # 조건에 맞는 신청이 든 묶음을 한 번에 찾아 견준다. 묶음마다 하위 질의로 찾으면 두 DB 모두 그때마다 judged 를 처음부터 훑기도 한다
         needle = q.strip().lower()
         if needle:
-            pattern = f"%{escape_like(needle)}%"
-            stmt = stmt.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
-                func.lower(requester.c.username).like(pattern, escape="\\"),
-                child_for_batch(and_(*child_filters, or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"),
-                    func.lower(r.c.product_name).like(pattern, escape="\\"))))))
+            pattern, listed = f"%{escape_like(needle)}%", stmt.with_only_columns(b.c.id).correlate(None)
+            stmt = stmt.where(b.c.id.in_(union(
+                listed.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
+                    func.lower(requester.c.username).like(pattern, escape="\\"))),
+                listed.join(bi, bi.c.batch_id == b.c.id).join(r, r.c.id == bi.c.request_id).where(*child_filters, or_(r.c.id == _numbered(needle, "sw"),
+                    func.lower(r.c.name).like(pattern, escape="\\"), func.lower(r.c.product_name).like(pattern, escape="\\"))))))
+        if child_filters:
+            stmt = stmt.where(b.c.id.in_(select(bi.c.batch_id).select_from(child).where(*child_filters)))
 
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
         # 한 번에 모아 센다. 묶음마다 부질의로 세면 SQLite 는 그때마다 같은 상태의 신청을 모두 훑는다.

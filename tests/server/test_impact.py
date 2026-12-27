@@ -896,6 +896,26 @@ def test_a_request_is_judged_without_reading_the_other_servers_that_have_the_pro
     assert rows_handled(lambda: repo.list_software_requests(sort="security"), cpu_tuple_cost="0.01", enable_hashjoin="off", enable_mergejoin="off") < 30 * 600
 
 
+_ALL_BATCHES = dict.fromkeys(("requester_id", "status", "host_id", "overdue_before", "assignee_id", "sort")) | {"scope": "all", "direction": "desc", "offset": 0, "limit": 50}
+
+
+def test_the_judged_requests_are_not_gone_through_again_for_every_batch(repo, requested, rows_handled):
+    """묶음마다 보안 영향이 맞는 신청이 들었는지 하위 질의로 찾으면 그때마다 판정한 신청을 처음부터 훑는다. 신청 4만 건에 1분 반이 걸렸다."""
+    requested([f"h{n}" for n in range(250)], 20)
+    assert rows_handled(lambda: repo.list_software_request_batches(**_ALL_BATCHES, security_impact="not_assessed", q="z")) < 50 * 5000
+
+
+@pytest.mark.parametrize("q", ("", "z"))
+def test_filtering_batches_by_impact_grows_with_the_requests(repo, requested, steps_taken, q):
+    """SQLite 도 묶음마다 하위 질의로 찾으면 판정한 신청을 모두 찾아본다. 신청 4만 5천 건에 10초, 검색까지 하면 28초가 걸렸다."""
+    def work(hosts):
+        requested([f"{hosts}-{n}" for n in range(hosts)], 10)
+        return steps_taken(lambda: repo.list_software_request_batches(**_ALL_BATCHES, security_impact="not_assessed", q=q))
+
+    few, many = work(25), work(75)  # 신청이 네 배가 된다
+    assert many < 6 * few, (few, many)
+
+
 @pytest.mark.parametrize("path", ("software-requests?security_impact=not_assessed", "software-requests?sort=security",
                                   "software-request-batches?security_impact=not_assessed"))
 def test_only_the_requests_that_can_be_shown_are_judged(client, asker, requested, path):

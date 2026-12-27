@@ -96,6 +96,12 @@ def test_a_server_whose_name_looks_like_a_request_number_is_found_too(site):
     assert queued(site, q="sw-000099") == [("sw-000099", 1, "submitted")]
 
 
+def test_a_batch_found_by_its_server_still_has_to_match_the_other_filters(site):
+    site.requested("kim", "app1", DESK)
+    assert queued(site, q="app1.example", status="submitted") == [("app1", 1, "submitted")]
+    assert queued(site, q="app1.example", status="approved") == []
+
+
 def test_a_request_in_progress_is_shown_before_a_newer_finished_one(site):
     def shown(who):
         [row] = [row for row in site.get(who, "/v1/hosts/app1/software-summary")["items"] if row["name"] == "CorpDesk"]
