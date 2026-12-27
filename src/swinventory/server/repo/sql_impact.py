@@ -33,7 +33,8 @@ _WHY = (None, *get_args(Unassessed))
 
 type _Name = tuple[str, str]                    # (source, name)
 type _Product = tuple[str, str, str]            # (source, name, arch)
-type _Variant = tuple[str, str, str, str, str, str]  # (source, name, arch, version, 생태계, origin). 지원하지 않는 배포판이면 생태계가 빈 문자열이다
+# (source, name, arch, version, 생태계, origin). 지원하지 않는 배포판이면 생태계가 빈 문자열이고, 지운 제품의 원본은 알 수 없어 origin 이 None 이다
+type _Variant = tuple[str, str, str, str, str, str | None]
 type _Judgement = tuple[str, _Variant, int, int]  # (취약점, 제품 버전, 판정, 피드만 본 판정)
 
 _BUILT = ("source", "name", "arch", "version", "source_name", "source_version")
@@ -110,10 +111,10 @@ class _Answers:
             if answer := known.get((version, place), {}).get(built) or known.get((version, ANY_WINDOWS), {}).get(built):
                 return answer
         elif answers := known.get((version, place)):
-            # 원본을 모르는 채로 물은 답은 그 버전의 어느 빌드에나 쓰고, 원본을 모르는 설치에는 모든 빌드의 답이 같을 때 그것을 쓴다.
+            # 원본을 모르는 채로 물은 답은 그 버전의 어느 빌드에나 쓴다. 거꾸로 원본을 보내지 않은 설치에 다른 빌드의 답을 쓰지는 않는다(installed_products 와 같다).
             if answer := answers.get(built) or answers.get(""):
                 return answer
-            if not built and len(set(answers.values())) == 1:
+            if built is None and len(set(answers.values())) == 1:
                 return next(iter(answers.values()))
         return _WAITING if place and (source, name) in self._answered else _UNASSESSED
 
@@ -561,8 +562,10 @@ class Impacts:
                              .outerjoin(k, k.c.host_id == h.c.host_id).outerjoin(p, installed)))
         if request_ids is not None:
             stmt = stmt.where(r.c.id.in_(request_ids))
-        requested = [(request_id, _variant(*product, *(value or "" for value in system))) for request_id, *product, source_name, source_version, os_name, os_version, build
-                     in self._conn.execute(stmt) for system in [(source_name, source_version, os_name, os_version, build)]]
+        requested = []
+        for request_id, *product, source_name, source_version, os_name, os_version, build in self._conn.execute(stmt):
+            *known, built = _variant(*product, *(value or "" for value in (source_name, source_version, os_name, os_version, build)))
+            requested.append((request_id, (*known, built or (None if source_name is None else ""))))
         impacts, found = self._product_impacts({variant for _, variant in requested}), {}
         for request_id, variant in requested:
             found[request_id] = _together(found[request_id], impacts[variant]) if request_id in found else impacts[variant]

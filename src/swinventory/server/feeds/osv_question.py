@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Set
 from dataclasses import dataclass
 from typing import Any
@@ -36,17 +35,15 @@ class Question:
 def installed_products(rows: Iterable[Mapping[str, Any]]) -> dict[Product, set[Package]]:
     """판정할 수 있는 제품 버전과, 에이전트가 알려 준 그 소스 패키지. 배포판을 지원하지 않는 설치는 빠진다.
 
-    소스를 보내지 않은 옛 에이전트의 설치에는 같은 배포판의 같은 버전에서 알게 된 소스를 모두 붙인다."""
+    소스를 보내지 않은 옛 에이전트의 설치에 다른 서버가 적은 소스를 붙이지 않는다. 거짓을 적은 서버 한 대가 남의 판정을 바꾼다."""
     products: dict[Product, set[Package]] = {}
-    known: dict[tuple[str, str, str, str], set[Package]] = defaultdict(set)
     for row in rows:
         if found := ecosystem(row["source"], row["os_name"], row["os_version"]):
-            key = found, row["source"], row["name"], row["version"]
-            packages = products.setdefault((*key, origin(row["source"], row["arch"], row["source_name"], row["source_version"])), set())
+            built = origin(row["source"], row["arch"], row["source_name"], row["source_version"])
+            packages = products.setdefault((found, row["source"], row["name"], row["version"], built), set())
             if row["source_name"]:
                 packages.add((row["source_name"], row["source_version"] or row["version"]))
-                known[key] |= packages
-    return {product: packages or known[product[:4]] for product, packages in products.items()}
+    return products
 
 
 def lacks_source(product: Product, packages: Collection[Package]) -> bool:

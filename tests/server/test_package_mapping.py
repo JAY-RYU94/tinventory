@@ -96,14 +96,25 @@ def test_same_binary_different_source_does_not_share_advisories(repo, osv, sync,
     assert total(repo, host_id="right", impact_status="affected") == 0
 
 
-def test_a_source_that_is_not_known_yet_uses_every_known_one(repo, osv, sync, place):
-    """옛 에이전트는 원본을 보내지 않는다. 다른 서버에서 알게 된 원본이 모두 걸려야 확정한다."""
-    for host, source in (("left", "left"), ("right", "right"), ("old", "")):
-        place(DEBIAN, PackageRecord("dpkg", "libsample", "1", "amd64", source, "1" if source else ""), host=host)
-    osv.put(CVE, ("Debian:12", "left", "1")), osv.put(OTHER, ("Debian:12", "left", "1"), ("Debian:12", "right", "1"))
+@pytest.mark.parametrize("system, package, published, told, status", [
+    (DEBIAN, PackageRecord("dpkg", "curl", "1", "amd64"), ("Debian:12", "curl"), "other", "confirmed"),
+    (UBUNTU, PackageRecord("dpkg", "libssl3", "1", "amd64"), ("Ubuntu:24.04:LTS", "openssl"), "other", "confirmed"),
+    (OsInfo("rhel", "Rocky Linux 9.4", "9.4"), PackageRecord("rpm", "openssl-libs", "1", "x86_64"), ("Rocky Linux:9", "kernel"), "kernel", "not_assessed"),
+])
+def test_another_server_does_not_tell_which_source_a_package_came_from(repo, clock, osv, sync, place, system, package, published, told, status):
+    """옛 에이전트는 원본을 보내지 않는다. 다른 서버가 적은 원본으로 판정하면, 거짓을 적은 서버 한 대가 남의 확정을 지우거나 지어낸다."""
+    def seen():
+        [row] = repo.host_software_summary("old", normalize_ts(clock()))
+        return row["impact_status"]
+
+    osv.sources["libssl3"] = ["openssl"]
+    osv.put("UBUNTU-" + CVE, (*published, "1"), upstream=[CVE])
+    place(system, replace(package, source_name=told, source_version="1"), host="other")
     sync()
-    assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"left": "confirmed", "right": "no_observed_match", "old": "needs_review"}
-    assert {row["host_id"]: row["impact_status"] for row in rows(repo, OTHER)} == dict.fromkeys(("left", "right", "old"), "confirmed")
+    place(system, package, host="old")
+    assert seen() in ("pending", "not_assessed"), "아직 묻지 않은 설치에 다른 원본의 답을 쓰지 않는다"
+    sync()
+    assert seen() == status
 
 
 def test_debian_source_and_upstream_record_ignore_related_and_withdrawn(repo, osv, sync, place):

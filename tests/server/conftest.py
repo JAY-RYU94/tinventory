@@ -31,6 +31,7 @@ SYSTEMS = {  # 취약점 공지에 적히는 배포판 이름 → 에이전트�
     "Rocky Linux:9": OsInfo("rhel", "Rocky Linux 9.4 (Blue Onyx)", "9.4"),
     "Rocky Linux:8": OsInfo("rhel", "Rocky Linux 8.10 (Green Obsidian)", "8.10"),
     "AlmaLinux:8": OsInfo("rhel", "AlmaLinux 8.10 (Cerulean Leopard)", "8.10"),
+    "Windows": OsInfo("windows", "Microsoft Windows Server 2022 Standard", "21H2"),
     "RHEL": OsInfo("rhel", "Red Hat Enterprise Linux 9.4 (Plow)", "9.4"),
     "Amazon": OsInfo("rhel", "Amazon Linux 2023", "2023"),
     "Unknown": OsInfo("linux", "Corp Linux", "1.0"),

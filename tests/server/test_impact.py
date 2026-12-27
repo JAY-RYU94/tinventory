@@ -107,9 +107,9 @@ class Rules:
         return "pending" if place[0] and answered else "not_assessed"
 
     def asked(self, place, source, name, version):
-        """그 원본으로 물은 답. 원본을 모르는 채로 물은 답은 어느 원본에나 쓰고, 원본을 모르는 설치에는 모든 원본의 답이 같을 때 쓴다."""
+        """그 원본으로 물은 답. 원본을 모르는 채로 물은 답은 어느 원본에나 쓴다. 지운 제품(None)에는 모든 원본의 답이 같을 때 그것을 쓴다."""
         found = {key[4]: answer for key, answer in self.lookups.items() if key[:4] == (place[0], source, name, version)}
-        same = list(found.values()) if not place[1] and all(answer == next(iter(found.values())) for answer in found.values()) else []
+        same = list(found.values()) if place[1] is None and all(answer == next(iter(found.values())) for answer in found.values()) else []
         return found.get(place[1]) or found.get("") or next(iter(same), None)
 
     def one(self, cve_id, place, source, name, arch, version):
@@ -321,7 +321,7 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
     queue = {row["id"]: row for row in client.get("/v1/software-request-batches", headers=admin, params={"page_size": 200}).json()["items"]}
     single = {row["id"]: row for row in client.get("/v1/software-requests", headers=admin, params={"page_size": 200}).json()["items"]}
     for batch_id, items in requested.items():
-        judged = {item_id: rules.request(*product, now[host_id, *product] or [((place_of[host_id, product[0]], ""), version)])  # 지운 제품의 원본은 알 수 없다
+        judged = {item_id: rules.request(*product, now[host_id, *product] or [((place_of[host_id, product[0]], None), version)])  # 지운 제품의 원본은 알 수 없다
                   for item_id, (host_id, *product, version) in items.items()}
         counts = Counter(status for status, *_ in judged.values())
         assert queue[batch_id]["security_impact_counts"] == {status: counts[status] for status in IMPACTS}
@@ -399,6 +399,20 @@ def test_what_was_not_judged_is_not_hidden_by_what_needs_no_work(client, admin, 
     assert client.put("/v1/vulnerabilities/matches", headers=admin, json={"cve_id": "CVE-2026-2000", **judgement}).status_code == 200
     assert summary(client, "h1")["dpkg", "curl", "amd64", "1"] == ("not_affected", 2)
     assert overview(client)["unassessed_software_count"] == 1
+
+
+def test_a_removed_program_is_judged_by_its_architecture(client, admin, install, known, answers):
+    """지운 제품의 원본 패키지는 알 수 없지만, Windows 프로그램의 답을 가르는 CPU 구조는 신청에 남아 있다."""
+    programs = [PackageRecord("win_registry", "CorpDesk", "1", arch, package_type="application") for arch in ("x64", "x86")]
+    install("h1", "Windows", *programs)
+    known("CVE-2026-1000")
+    answers({("Windows", "win_registry", "CorpDesk", "1", "x64"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Windows", "win_registry", "CorpDesk", "1", "x86"): ({}, "no_observed_match")})
+    items = [{"source": program.source, "name": program.name, "arch": program.arch} for program in programs]
+    assert client.post("/v1/software-request-batches", headers=admin, json={"host_id": "h1", "purpose": "업무에 필요합니다.", "items": items}).status_code == 201
+    install("h1", "Windows", replace(programs[0], name="Other"))
+    judged = {row["arch"]: row["security_impact"] for row in client.get("/v1/software-requests", headers=admin).json()["items"]}
+    assert judged == {"x64": "confirmed", "x86": "no_observed_match"}
 
 
 def test_each_feed_replaces_only_its_own_answers(client, repo, install, known):
