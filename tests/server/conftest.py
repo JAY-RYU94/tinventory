@@ -233,7 +233,7 @@ def analyze(repo) -> None:
                           "vulnerability_lookups, vulnerability_findings"))
 
 
-_HARD_PRESSED = {"work_mem": "64kB", "hash_mem_multiplier": "1", "cpu_tuple_cost": "1",
+_HARD_PRESSED = {"work_mem": "64kB", "hash_mem_multiplier": "1", "cpu_tuple_cost": "1", "max_parallel_workers_per_gather": "2",
                  **dict.fromkeys(("min_parallel_table_scan_size", "min_parallel_index_scan_size", "parallel_setup_cost", "parallel_tuple_cost"), "0")}
 
 
@@ -247,7 +247,9 @@ def rows_handled(repo):
         pytest.skip("PostgreSQL 이 고르는 순서를 본다")
 
     def passed(node) -> int:
-        return node["Actual Rows"] * node["Actual Loops"] + sum(map(passed, node.get("Plans", ())))
+        # 읽고 나서 조건에 걸러진 줄은 따로 적힌다. 빼면 줄마다 처음부터 찾지만 아무것도 맞지 않는 문장이 0줄로 보인다.
+        read = node["Actual Rows"] + sum(count for name, count in node.items() if name.startswith("Rows Removed by"))
+        return read * node["Actual Loops"] + sum(map(passed, node.get("Plans", ())))
 
     def run(read, **settings: str) -> int:
         """settings 는 이 문장에만 쓰는 PostgreSQL 의 설정이다."""
