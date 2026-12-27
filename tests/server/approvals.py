@@ -51,11 +51,11 @@ class ApprovalSite:
         response = self.client.post("/v1/ingest", headers=self.headers("ingest"), json=snapshot.to_dict())
         assert response.status_code == 200, response.text
 
-    def classify(self, name: str, category: str = "business_app", source: str = "dpkg", arch: str = "amd64") -> None:
+    def classify(self, name: str, category: str = "business_app", source: str = "dpkg", arch: str = "amd64", shown: str = "") -> None:
         found = self.get("alice", "/v1/software-products", q=name)["items"]
         revision = next((row["revision"] for row in found if (row["source"], row["name"], row["arch"]) == (source, name, arch)), None)
         response = self.client.put("/v1/software-products/classification", headers=self.headers("alice"), json={
-            "source": source, "name": name, "arch": arch, "category": category, "product_name": name, "publisher": "Example",
+            "source": source, "name": name, "arch": arch, "category": category, "product_name": shown or name, "publisher": "Example",
             "evidence": "제품과 사용 범위를 확인했습니다.", "expected_revision": revision})
         assert response.status_code == 200, response.text
 

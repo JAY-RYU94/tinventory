@@ -31,6 +31,7 @@ def queued(site, **params):
 def test_single_requests_are_in_the_queue_the_search_and_the_overdue_list(site):
     assert single(site, "kim", "app1").status_code == 201
     assert queued(site, scope="all") == queued(site, scope="pending") == [("app1", 1, "submitted")]
+    assert queued(site, scope="assigned") == []
     for term in ("corpdesk", "app1.example", "kim"):
         assert queued(site, q=term) == [("app1", 1, "submitted")], term
     (request,) = site.get("alice", "/v1/software-requests")["items"]
@@ -88,6 +89,15 @@ def test_the_number_given_to_the_requester_finds_the_request(site):
     assert site.act("kim", desk["id"], "withdraw").status_code == 200
     assert site.get("alice", QUEUE, q=desk["request_no"], status="submitted")["total"] == 0, "번호와 상태는 같은 신청에서 본다"
     assert site.get("alice", QUEUE, q=notes["request_no"], status="submitted")["total"] == 1
+
+
+def test_a_request_is_found_by_the_package_and_by_the_product_shown(site):
+    """화면에 보이는 제품 이름은 패키지 이름과 다를 수 있다. 어느 쪽으로 찾아도 그 묶음만 나온다."""
+    site.classify("CorpDesk", shown="업무 편집기 Pro")
+    site.requested("lee", "app1", NOTES)
+    batch = site.submit("kim", "app2", DESK).json()
+    for term in ("corpdesk", "편집기 PRO"):
+        assert [row["id"] for row in site.get("alice", QUEUE, q=term)["items"]] == [batch["id"]], term
 
 
 def test_a_server_whose_name_looks_like_a_request_number_is_found_too(site):
