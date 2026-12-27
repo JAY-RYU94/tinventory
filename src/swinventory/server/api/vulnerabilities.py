@@ -234,9 +234,10 @@ def build_router(repo: InventoryRepository, accounts: Accounts, jobs: JobRunner,
         if fmt == "csv":
             return installations(seen, wanted)
         with seen.repo.snapshot():
-            total, items = seen.repo.list_vulnerabilities(offset=(page - 1) * page_size, limit=page_size, **wanted)
+            # 목록보다 먼저 센다. 목록이 구한 판정은 snapshot 이 끝날 때까지 남아, 그것을 쥔 채로 세면 둘이 쓰는 메모리가 겹친다.
             asked = seen.narrowed or any(value is not None for value in installed.values())
             unjudged = seen.repo.unjudged_software(**installed) if asked else None
+            total, items = seen.repo.list_vulnerabilities(offset=(page - 1) * page_size, limit=page_size, **wanted)
         return {"items": items, "total": total, "page": page, "page_size": page_size, "unjudged": unjudged, "feeds": feeds(seen)}
 
     @router.get("/vulnerabilities/{cve_id}")

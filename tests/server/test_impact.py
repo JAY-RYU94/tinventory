@@ -756,6 +756,15 @@ def watched(repo):
         event.remove(repo._engine, "before_cursor_execute", listen)
 
 
+def peak_memory(read):
+    """read 의 답과, 그동안 쓴 파이썬 메모리의 최대치."""
+    tracemalloc.start()
+    try:
+        return read(), tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
 def test_the_overview_scans_the_installations_once(repo, install, known, answers):
     """설치는 서버 수천 대면 수백만 행이다. 숫자마다 다시 훑으면 첫 화면이 그만큼 늦게 열린다."""
     install("h1", "Debian:12", dpkg("openssl", "1"), dpkg("curl", "1"))
@@ -793,6 +802,21 @@ def test_what_was_not_judged_is_counted_from_the_scan_of_the_list(client, repo, 
         found = client.get("/v1/vulnerabilities", headers=asker).json()
     assert ([row["cve_id"] for row in found["items"]], [row["software_count"] for row in found["unjudged"]]) == (["CVE-2026-1000"], [1])
     assert sum("installed_packages" in statement for statement in statements) == 1
+
+
+def test_the_list_and_what_was_not_judged_do_not_fill_memory_together(client, repo, asker, install, known, answers):
+    """목록이 구한 판정을 모두 쥔 채로 세면 둘이 쓰는 메모리가 겹친다. 서버를 많이 맡은 담당자의 요청 하나가 33MB 대신 53MB 를 쓴다."""
+    names, numbers = [f"app-{n}" for n in range(1000)], [f"CVE-2026-{1000 + n}" for n in range(1000)]
+    install("mine", "Debian:12", *(dpkg(name, "1") for name in names))
+    known(*numbers)
+    answers({("Debian:12", "dpkg", name, "1"): ({cve_id: "confirmed"}, "no_observed_match") for name, cve_id in zip(names, numbers)})
+    mine = repo.visible_to({"mine"})
+    reads = lambda: mine.list_vulnerabilities(impact_status="affected"), mine.unjudged_software, lambda: client.get("/v1/vulnerabilities", headers=asker).json()
+    for read in reads:
+        read()  # 처음 부를 때만 드는 것은 재지 않는다
+    (_, listed), (_, counted), (found, asked) = map(peak_memory, reads)
+    assert (found["total"], found["unjudged"]) == (1000, [])
+    assert asked < 1.3 * max(listed, counted), f"목록 {listed:,}, 세기 {counted:,}, 요청 {asked:,}바이트"
 
 
 def test_a_judgement_is_used_again_only_while_nothing_can_change(repo, install):
@@ -883,12 +907,7 @@ def kernel(install, known, answers):
 def test_packages_with_the_same_answer_share_one_list(repo, kernel, version, status):
     """커널 하나에 취약점이 1만 건 넘게 걸리고 하위 패키지 수십 개가 그 답을 함께 쓴다. 패키지마다 목록을 만들면 서버 한 대의 화면이 수백 MB 를 쓴다."""
     kernel(200, 2000, version)
-    tracemalloc.start()
-    try:
-        rows = repo.host_software_summary("h1", AT)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    rows, peak = peak_memory(lambda: repo.host_software_summary("h1", AT))
     assert [(row["impact_status"], row["impact_cve_count"]) for row in rows] == [(status, 2000)] * 200
     assert peak < 5_000_000, f"{peak:,}바이트"
 
