@@ -844,6 +844,17 @@ def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, re
     assert many < 2 * few, (few, many)
 
 
+def test_a_vulnerability_found_in_several_products_is_listed_once(repo, install, known, answers):
+    """검색에 맞은 제품은 조인으로 견준다. 제품마다 한 줄이면 취약점 하나가 여러 줄로 실리고 전체 수가 부푼다."""
+    known("CVE-2026-1000", "CVE-2026-2000")
+    install("h1", "Debian:12", *(dpkg(name, "1") for name in ("libssl3", "openssl", "ssl-cert")))
+    answers({("Debian:12", "dpkg", "libssl3", "1"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "openssl", "1"): ({"CVE-2026-1000": "confirmed", "CVE-2026-2000": "confirmed"}, "no_observed_match")})
+    judge(repo, ["CVE-2026-1000"], "dpkg", "ssl-cert", "amd64", "1")
+    for looked in (repo.list_vulnerabilities(q="ssl"), repo.list_vulnerabilities(q="ssl", host_id="h1"), repo.visible_to({"h1"}).list_vulnerabilities(q="ssl")):
+        assert (looked[0], [row["cve_id"] for row in looked[1]]) == (2, ["CVE-2026-1000", "CVE-2026-2000"])
+
+
 def test_a_search_does_not_read_the_packages_again_for_every_vulnerability(repo, known, answers, rows_handled):
     """PostgreSQL 은 짧은 검색어가 제품의 다섯에 하나와 맞는다고 어림한다. 그래서 취약점마다 같은 답을 쓰는 제품을 훑으면 금방 하나를 찾는다고 보는데,
     맞는 이름이 없으면 끝까지 훑는다. 하위 패키지를 10만 개 보낸 서버가 있으면 검색 하나에 몇 분이 걸린다."""

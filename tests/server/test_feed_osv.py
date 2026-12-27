@@ -1106,6 +1106,13 @@ def test_the_image_and_the_modules_of_a_kernel_are_counted_once(osv, install, sy
     assert {query for query in osv.queried if query[0] == release} == {(release, "linux", version) for version in versions}
 
 
+def test_the_same_name_from_another_source_is_still_asked(osv, install, sync, monkeypatch):
+    monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
+    install("taken", "Debian:12", *(npm("lodash", version) for version in "5678"), PackageRecord("pypi", "lodash", "1"),
+            *(deb(f"linux-image-{version}", version, of="linux", source_version=version) for version in "5678"), npm("linux", "1"))
+    assert sync().state == "ok" and osv.queried == {("PyPI", "lodash", "1"), ("npm", "linux", "1")}
+
+
 def test_a_debian_package_has_one_version_for_each_architecture(repo, osv, install, sync, monkeypatch):
     """dpkg 는 이름과 CPU 구조마다 한 버전만 설치한다. 소스를 비워 보낸 하위 패키지 수십 개가 저마다 여러 버전이면 소스 하나의 버전이 그만큼 는다."""
     monkeypatch.setattr(sql_vulnerability, "_MOST_BUILDS", 2)
