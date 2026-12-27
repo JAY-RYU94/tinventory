@@ -385,10 +385,21 @@ def test_long_answers_are_read_to_the_last_page(repo, osv, install, sync):
     assert all(len(body["queries"]) == 1 for body in osv.bodies[1:]), "끝난 질의는 다시 묻지 않는다"
 
 
-def test_an_endless_answer_is_given_up(osv, install, sync):
+def test_many_versions_of_a_kernel_are_read_to_the_end(osv, install, sync):
+    """OSV 는 요청 하나의 답을 모두 합쳐 3,000건마다 나눈다. 커널은 공지가 1만 건이 넘어 버전이 수십 가지면 수백 번 이어진다. 여기서 멈추면 OSV 로 하는 판정이 모두 멈춘다."""
+    osv.page_size, osv.batch_size = 2, 3
+    for n in range(30):
+        osv.put(f"DEBIAN-CVE-2024-{1000 + n}", fixed=[("Debian:12", "linux", "6.1.100-1")], upstream=[f"CVE-2024-{1000 + n}"])
+    install("h1", "Debian:12", *(deb(f"linux-image-6.1.0-{n}-amd64", f"6.1.{n}-1", of="linux") for n in range(30)))
+    result = sync()
+    assert (result.state, result.records) == ("ok", 30) and len(osv.bodies) > 200
+
+
+@pytest.mark.parametrize("found", [[], [{"id": f"DEBIAN-CVE-2024-{1000 + n}", "modified": "2026-11-01T00:00:00Z"} for n in range(1000)]], ids=["토큰만", "같은 공지를 되풀이"])
+def test_an_endless_answer_is_given_up(osv, install, sync, found):
     install("h1", "Debian:12", deb("openssl", "3.0.11-1"))
     asked = []
-    osv.answer = lambda payload: asked.append(payload) or {"results": [{"next_page_token": f"page-{len(asked)}"} if len(asked) < 1000 else {}]}
+    osv.answer = lambda payload: asked.append(payload) or {"results": [{"vulns": found, "next_page_token": f"page-{len(asked)}"} if len(asked) < 1000 else {}]}
     assert sync().state == "failed" and len(asked) < 1000
 
 

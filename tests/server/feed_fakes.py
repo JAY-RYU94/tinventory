@@ -139,8 +139,9 @@ def _parts(text: str) -> list[int]:
 class FakeOsv:
     """querybatch 는 번호와 수정 시각만 준다. 상세는 하나씩 받아야 한다. 철회된 공지도 번호를 알면 상세는 받을 수 있다."""
 
-    def __init__(self, *, page_size: int = 1000):
-        self.page_size = page_size
+    def __init__(self, *, page_size: int = 1000, batch_size: int = 3000):
+        self.page_size = page_size              # 질의 하나의 답을 나누는 수
+        self.batch_size = batch_size            # 요청 하나의 답을 모두 합쳐 나누는 수. 넘으면 남은 질의에는 토큰만 준다
         self.advisories: dict[str, dict[str, Any]] = {}
         self.affected: dict[tuple[str, str, str], list[str]] = {}   # (생태계, 패키지, 버전) → 공지 번호
         self.fixed: list[tuple[str, str, str, str | None]] = []     # (공지 번호, 생태계, 패키지, 고친 버전). 그보다 낮은 버전이 모두 걸린다
@@ -183,16 +184,20 @@ class FakeOsv:
         assert 1 <= len(payload["queries"]) <= 1000, "OSV 는 한 요청에 질의 1,000개까지만 받는다"
         if self.unknown & {query["package"]["ecosystem"] for query in payload["queries"]}:
             raise FeedError("api.osv.dev 가 오류를 돌려줬습니다(HTTP 400).", status=400)
-        return {"results": [self._result(query) for query in payload["queries"]]}
+        results, left = [], self.batch_size
+        for query in payload["queries"]:
+            results.append(self._result(query, min(self.page_size, left)))
+            left -= len(results[-1].get("vulns", ()))
+        return {"results": results}
 
-    def _result(self, query: dict[str, Any]) -> dict[str, Any]:
+    def _result(self, query: dict[str, Any], size: int) -> dict[str, Any]:
         asked = (query["package"]["ecosystem"], query["package"]["name"], query["version"])
         # 버전을 비워 물으면 그 패키지의 공지를 모두 돌려준다.
         found = self.affected.get(asked, []) if asked[2] else [i for key, ids in self.affected.items() if key[:2] == asked[:2] for i in ids]
         found = dict.fromkeys([*found, *(i for i, *package, version in self.fixed if package == [*asked[:2]] and (version is None or _order(asked[2]) < _order(version)))])
         listed = [i for i in found if "withdrawn" not in self.advisories[i]]
         start = int(query.get("page_token", "0"))
-        page, following = listed[start:start + self.page_size], start + self.page_size
+        page, following = listed[start:start + size], start + size
         found = {"vulns": [{"id": i, "modified": self.advisories[i]["modified"]} for i in page]} if page else {}
         return {**found, "next_page_token": str(following)} if following < len(listed) else found
 

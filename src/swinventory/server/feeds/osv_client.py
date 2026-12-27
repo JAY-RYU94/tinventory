@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from itertools import batched
 from typing import Any
@@ -15,8 +16,11 @@ QUERY_URL = "https://api.osv.dev/v1/querybatch"
 ADVISORY_URL = "https://api.osv.dev/v1/vulns/"
 UBUNTU_SOURCE_URL = "https://api.osv.dev/v1experimental/ubuntu/binary-to-source"
 
-_BATCH = 1000      # OSV 가 한 요청에 받는 질의의 수
-_MAX_PAGES = 200   # 결과를 끝없이 나눠 보내면 멈춘다. 한 쪽은 공지 1,000건이다
+_BATCH = 1000  # OSV 가 한 요청에 받는 질의의 수
+# 끝나지 않는 답을 가리는 한도. OSV 는 질의 하나에 1,000건, 요청 하나에 모두 합쳐 3,000건마다 답을 나눈다. 커널은 공지가 1만 건이 넘어
+# 버전이 수십 가지면 수백 번 이어지므로 나눈 횟수로는 가리지 못한다.
+_MOST_FOUND = 200_000  # 질의 하나에 받은 공지
+_MOST_EMPTY = 200      # 공지 없이 잇달아 온 토큰
 
 
 class OsvClient:
@@ -37,21 +41,22 @@ class OsvClient:
     def listed(self, queries: Iterable[Query]) -> Iterator[tuple[Query, dict[str, str]]]:
         """질의에 걸린 공지의 번호 → 수정 시각. 결과가 많은 질의는 여러 번에 나눠 나온다."""
         for chunk in batched(queries, _BATCH):
-            waiting = dict.fromkeys(chunk, "")
-            for _ in range(_MAX_PAGES):
+            waiting, received, empty = dict.fromkeys(chunk, ""), Counter[Query](), 0
+            while waiting:
                 answers = self._ask(QUERY_URL, {"queries": [_question(query, token) for query, token in waiting.items()]}, len(waiting))
-                following = {}
+                following, empty = {}, empty + 1
                 for query, answer in zip(waiting, answers):
                     # 같은 번호가 질의마다 되풀이된다. 문자열 하나를 함께 쓴다.
-                    yield query, {sys.intern(clean_text(item.get("id"), 128)): clean_text(item.get("modified"), 64)
-                                  for item in dicts(answer.get("vulns"))}
+                    found = {sys.intern(clean_text(item.get("id"), 128)): clean_text(item.get("modified"), 64) for item in dicts(answer.get("vulns"))}
+                    yield query, found
+                    received[query] += len(found)
+                    if found:
+                        empty = 0
                     if token := answer.get("next_page_token"):  # 공지 없이 토큰만 올 때도 있다
                         following[query] = token
+                if empty > _MOST_EMPTY or max(received.values()) > _MOST_FOUND:
+                    raise _unreadable("답이 끝없이 이어진다")
                 waiting = following
-                if not waiting:
-                    break
-            else:
-                raise _unreadable(f"{_MAX_PAGES}쪽을 넘게 이어진다")
 
     def advisory(self, advisory_id: str) -> dict[str, Any]:
         found = self._advisories.get_json(ADVISORY_URL + quote(advisory_id, safe=""))
