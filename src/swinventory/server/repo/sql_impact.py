@@ -370,14 +370,8 @@ class Impacts:
                 select(_FINDING.c.cve_id, _FINDING.c.finding_set, _FINDING.c.status).where(_FINDING.c.cve_id.in_(chosen))):
             found[cve_id][finding_set] = _RANKS[status]
 
-        @cache
-        def by_feed(ranks: frozenset[tuple[int, int]]) -> list[_Judged]:
-            """사람이 판정하지 않은 취약점은 걸린 답이 같으면 판정도 같다. 커널에는 그런 취약점이 수천 건이다."""
-            return [row for row in verdicts.of(dict(ranks), {}) if row[1] in wanted]
-
         for cve_id in found.keys() | people.keys():
-            ranks = found.get(cve_id, {})
-            yield cve_id, [row for row in verdicts.of(ranks, people[cve_id]) if row[1] in wanted] if cve_id in people else by_feed(frozenset(ranks.items()))
+            yield cve_id, [judged for judged in verdicts.of(found.get(cve_id, {}), people.get(cve_id, {})) if judged[1] in wanted]
 
     # ---- 취약점 단위
 
@@ -394,7 +388,7 @@ class Impacts:
         def read(listed: str) -> dict[int, int]:
             return {int(finding_set): _RANKS[status] for finding_set, _, status in (item.partition(":") for item in listed.split(","))}
 
-        by_feed = cache(lambda listed: counted(read(listed), {}))  # _judged 와 같다. 취약점을 모두 보는 일이라 답의 목록을 글자로 견준다
+        by_feed = cache(lambda listed: counted(read(listed), {}))  # 걸린 답의 목록이 같은 취약점은 서버도 같다. 커널에는 그런 취약점이 수천 건이다
         people = self._people()
         answers = select(_FINDING.c.cve_id, func.aggregate_strings(cast(_FINDING.c.finding_set, String) + ":" + _FINDING.c.status, ",")).group_by(_FINDING.c.cve_id)
         counts = {cve_id: counted(read(listed), people.pop(cve_id)) if cve_id in people else by_feed(listed) for cve_id, listed in self._conn.execute(answers)}

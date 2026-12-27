@@ -256,6 +256,11 @@ def test_every_screen_gives_the_same_answer(client, admin, repo, install, known,
         assert rows == sorted(((cve_id, host_id, *product, one) for cve_id in cves for host_id, place, *product in rules.installed
                                if cve_id in rules.linked(*product[:3]) and (one := rules.one(cve_id, place, *product)) in wanted),
                               key=lambda row: (row[0], row[1], row[3], row[2], *row[4:])), status
+        if rows:  # 엑셀이 열 수 있는 만큼만 내보낸다. 넘으면 몇 줄인지 알려 준다
+            assert next(repo.iter_vulnerability_installations(impact_status=status, limit=len(rows)))
+            with pytest.raises(TooManyRowsError) as refused:
+                next(repo.iter_vulnerability_installations(impact_status=status, limit=len(rows) - 1))
+            assert refused.value.count == len(rows)
     for host_id in hosts:
         on_host = {cve_id: found for cve_id in cves if (found := rules.hosts(cve_id, host=host_id))}
         assert {cve_id: row["impact_status"] for cve_id, row in listed(client, impact="all", host=host_id).items()} == {
@@ -616,6 +621,17 @@ def test_a_requester_sees_only_what_was_found_on_the_assigned_servers(client, re
     assert detail(asker, "CVE-2026-1000") == (200, [(["3"], ["mine"])]) and detail(READ, "CVE-2026-1000") == (200, [(["2", "3"], ["mine", "other"])])
     assert detail(asker, "CVE-2026-2000") == (404, []) and detail(READ, "CVE-2026-2000") == (200, [(["8"], ["mine", "other"])])
     assert detail(asker, "MAL-2026-1") == (404, []), "담당자의 목록에 없는 번호는 상세도 없다"
+
+
+def test_a_requester_sees_every_version_of_a_product_that_was_hit(client, asker, install, known, answers):
+    """걸린 버전 옆에 고친 버전도 설치되어 있으면 함께 보인다. 하나만 보이면 이미 고친 것인지 알 수 없다."""
+    install("mine", "Debian:12", dpkg("openssl", "3"), dpkg("openssl", "9"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"), ("Debian:12", "dpkg", "openssl", "9"): ({}, "no_observed_match")})
+    [row] = client.get("/v1/vulnerabilities", headers=asker).json()["items"]
+    [match] = client.get("/v1/vulnerabilities/CVE-2026-1000", headers=asker).json()["matches"]
+    assert (row["confirmed_host_count"], row["no_observed_match_host_count"]) == (1, 1)
+    assert {found["version"]: found["impact_status"] for found in match["observed_installations"]} == {"3": "confirmed", "9": "no_observed_match"}
 
 
 def test_a_requester_sees_only_the_architecture_that_was_hit(client, asker, install, known, answers):
