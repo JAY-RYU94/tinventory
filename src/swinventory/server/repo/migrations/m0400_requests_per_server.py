@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Connection, MetaData, insert, select, update
+from sqlalchemy import Connection, MetaData, exists, insert, select, update
 
 from swinventory.server.repo.migrations.base import Migration
 from swinventory.server.timeutil import normalize_ts
@@ -26,7 +26,7 @@ class RequestsPerServer(Migration):
         def add(table, values) -> int:
             return conn.execute(insert(table).values(**values)).inserted_primary_key[0]
 
-        unbatched = select(requests).where(requests.c.id.not_in(select(batch_items.c.request_id))).order_by(requests.c.id)
+        unbatched = select(requests).where(~exists().where(batch_items.c.request_id == requests.c.id)).order_by(requests.c.id)
         for request in conn.execute(unbatched).mappings().all():
             original = {**request}
             number = original.pop("id")
