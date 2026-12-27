@@ -98,10 +98,12 @@ def open_and_stop_timers(page, base: str, route: str) -> None:
     page.clock.pause_at(datetime.now() + timedelta(minutes=1))
 
 
-def intercept(page, path, handler, **options) -> None:
+def intercept(page, path, handler, times: int | None = None) -> None:
     """page.route 를 걸고 브라우저가 정말 가로채기 시작한 뒤에 돌아온다. page.route 는 조금 먼저 돌아와서, 바로 이어 누른 글쇠의 요청은 천 번에 한 번쯤
-    가로채이지 않고 서버로 간다. 단추를 누를 때는 누르기 전에 화면을 다녀오므로 page.route 로 충분하다."""
-    page.route(path, handler, **options)
+    가로채이지 않고 서버로 간다. 단추를 누를 때는 누르기 전에 화면을 다녀오므로 page.route 로 충분하다.
+    횟수는 여기서 센다. page.route 의 times 를 다 쓴 가로채기는 page 가 잊어버려, 아직 답하는 중이어도 close_context 가 그만두지 못한다."""
+    turn = itertools.count()
+    page.route(path, lambda route: handler(route) if times is None or next(turn) < times else route.fallback())
     page.evaluate("0")
 
 

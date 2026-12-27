@@ -22,8 +22,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from cryptography.fernet import Fernet
 from tests.ui.browser import (
-    choose_grid_option, close_context, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_and_stop_timers, open_route,
-    pick, press_and_wait_for_rerender, press_menu, settle,
+    choose_grid_option, close_context, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, intercept, open_and_stop_timers, open_route,
+    pick, press_and_wait_for_rerender, press_menu, settle, wait_until,
 )
 from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, assert_usable, rows_over_two_lines
 from tests.ui.site import ADM, BIG_HOST, CLUSTER_A, ING, RD, REPO_ROOT, Site, call, host_snapshot, host_tags, serving
@@ -98,19 +98,16 @@ def ai_header_site(tmp_path):
 
 # --------------------------------------------------------------------------- 시험의 틀
 
-def test_a_request_still_being_answered_does_not_fail_the_next_test(chrome):
+@pytest.mark.parametrize("times", [None, 1])                    # held_answer 는 한 번만 가로챈다
+def test_a_request_still_being_answered_does_not_fail_the_next_test(chrome, times):
     """시험이 끝날 때 가로챈 요청에 아직 답하는 중이면, 그 오류가 아무 관계 없는 다음 시험에서 터진다."""
     asked = []
     with socket.create_server(("127.0.0.1", 0)) as silent:       # 연결만 되고 답하지 않는다
         context = chrome.new_context()
         page = context.new_page()
-        page.route("**/*", lambda route: (asked.append(route), route.fetch(url=f"http://127.0.0.1:{silent.getsockname()[1]}/")))
+        intercept(page, "**/*", lambda route: (asked.append(route), route.fetch(url=f"http://127.0.0.1:{silent.getsockname()[1]}/")), times=times)
         page.evaluate("() => { fetch('http://ask.test/').catch(() => {}); }")
-        for _ in range(200):
-            if asked:
-                break
-            page.wait_for_timeout(25)
-        assert asked
+        wait_until(page, lambda: asked)
         close_context(context)
     context = chrome.new_context()
     context.new_page()
