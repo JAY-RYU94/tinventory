@@ -1,6 +1,7 @@
 """`--no-skips`: CI 가 준비물이 빠져 건너뛴 시험을 통과로 보지 않게 하는 선택지."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -50,3 +51,12 @@ def test_screens_that_cannot_find_their_browser_fail_the_run_on_ci(monkeypatch, 
     monkeypatch.setenv("CI", "true")
     with pytest.raises(pytest.fail.Exception, match="chrome-not-here"):
         launch_chromium(SimpleNamespace(chromium=SimpleNamespace(executable_path=str(tmp_path / "chrome-not-here"))))
+
+
+def test_screens_are_skipped_where_playwright_is_not_installed(tmp_path):
+    """화면 시험의 준비물은 따로 설치한다. 없는 곳에서 모듈 하나가 건너뛰지 않고 오류를 내면 나머지 시험까지 하나도 돌지 않는다."""
+    (tmp_path / "playwright.py").write_text("raise ModuleNotFoundError(name=__name__)\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider", "tests/ui"], cwd=Path(__file__).parents[1],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)}, capture_output=True, text=True, encoding="utf-8")
+    assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr

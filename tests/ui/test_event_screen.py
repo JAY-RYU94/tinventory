@@ -5,8 +5,9 @@ import os
 import re
 
 import pytest
+
+from tests.ui.browser import choose_grid_option, csv_query, expect, hash_query, launch_chromium, open_route, settle  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import sync_playwright
-from tests.ui.browser import choose_grid_option, csv_query, expect, hash_query, launch_chromium, open_route, settle
 
 
 @pytest.fixture(scope="module", params=["ko", "en"])
