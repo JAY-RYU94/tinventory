@@ -19,6 +19,7 @@ from swinventory.server.repo.ingest import IngestRepository
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_query import as_dicts, bind_sort_key, ip_sort_key, one_of, upsert
 
+_KEPT_REASON = 100  # 받은 기록에 남기는 실패 사유의 길이. 기록은 계속 쌓인다. 전체 문구는 수집기마다 마지막 것 하나만 둔다
 
 # 꺼진 수집기는 값을 비워도 마지막 성공 시각이 남는다.
 _HAS_VALUE = and_(S.host_source_freshness.c.state != "disabled", S.host_source_freshness.c.last_success_at.is_not(None))
@@ -68,7 +69,7 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
         with self._conn(write=True) as c:
             res = c.execute(insert(S.snapshots).values(
                 host_id=snap.host_id, hostname=snap.hostname, collected_at=collected_at, received_at=received_at, token_id=token_id, address=address,
-                collected=json.dumps(snap.collected), errors=json.dumps(snap.errors, sort_keys=True)))
+                collected=json.dumps(snap.collected), errors=json.dumps({name: reason[:_KEPT_REASON] for name, reason in snap.errors.items()}, sort_keys=True)))
             return int(res.inserted_primary_key[0])
 
     def earlier_hostnames(self, snapshot_id: int, since: str) -> dict[str, tuple[int, int]]:

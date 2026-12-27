@@ -78,6 +78,16 @@ def test_snapshots_kept_without_applying_have_an_origin_too(client, report, keep
     assert [(s["hostname"], s["address"]) for s in get(client, "/v1/hosts/h1/snapshots", ADMIN)] == [("forged", "192.0.2.10"), ("web01", "192.0.2.10")]
 
 
+def test_a_server_cannot_fill_the_history_with_reasons(client, report):
+    """받은 기록은 지우지 않으면 계속 쌓인다. 한 시간에 300건씩 사유를 끝까지 채워 보내면 하루에 2GB 가까이 는다. 전체 문구는 수집기마다 마지막 것 하나면 된다."""
+    reasons = {f"c{n:02}": f"{n:02} " + "가" * 497 for n in range(64)}
+    report(errors=reasons)
+    [snapshot] = get(client, "/v1/hosts/h1/snapshots", ADMIN)
+    assert snapshot["errors"] == {name: reason[:100] for name, reason in reasons.items()}
+    last = {row["source"]: row["last_error"] for row in get(client, "/v1/hosts/h1")["source_freshness"]}
+    assert last.items() >= dict(list(reasons.items())[:60]).items()
+
+
 def test_the_history_is_limited_and_only_for_admins(client, report):
     for _ in range(3):
         report()
