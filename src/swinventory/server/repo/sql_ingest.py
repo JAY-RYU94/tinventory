@@ -136,6 +136,11 @@ class SqlIngestMethods(SqlMethods, IngestRepository):
             with self._conn(write=True) as c:
                 c.execute(delete(table).where(table.c.host_id == host_id, one_of(table.c.source, names)))
 
+    def package_counts(self, host_id: str) -> dict[str, int]:
+        t = S.installed_packages
+        with self._conn() as c:
+            return {source: count for source, count in c.execute(select(t.c.source, func.count()).where(t.c.host_id == host_id).group_by(t.c.source))}
+
     def load_packages(self, host_id: str, sources: Iterable[str]) -> list[PackageRecord]:
         srcs = list(sources)
         if not srcs:

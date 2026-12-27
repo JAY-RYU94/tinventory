@@ -5,7 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from swinventory.common.models import PackageRecord
+from swinventory.server.api import models
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.services import ingest
 from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, bearer
 from tests.server.conftest import ctr, dpkg, hw, iface, k8s, make_snapshot, port
@@ -136,6 +138,33 @@ def test_collector_names_that_change_every_time_do_not_pile_up(client, collect, 
     assert get(client, "/v1/hosts/h1")["hardware"]["serial"] == "SN-1"
     assert (rows["hardware"]["last_success_at"], rows["containers"]["last_success_at"]) == (first_success, first_success)
     assert [e["event_type"] for e in get(client, "/v1/events")] == ["collector_disabled"]
+
+
+@pytest.mark.parametrize("dodge", [{}, {"errors": {f"software.n{n}": "시간 초과" for n in range(9)}}], ids=["보고하지 않음", "실패했다고 보고함"])
+def test_packages_do_not_pile_up_under_new_source_names(client, collect, repo, monkeypatch, dodge):
+    """한 번에 받는 수에는 상한이 있다. 이름을 바꿔 가며 보낸 것이 그대로 쌓이면 한 서버의 설치가 그 수십 배가 되어, 모든 서버를 훑는 화면이 메모리를 다 쓴다."""
+    monkeypatch.setattr(ingest, "_MAX_PACKAGES", 10)
+    collect(packages=[dpkg("bash", "5.1"), *(PackageRecord("npm", f"m{i}", "1") for i in range(3))], sources=("dpkg", "project_dependencies"))
+    for n in range(9):
+        name = f"n{n}"
+        errors = {collector: why for collector, why in dodge.get("errors", {}).items() if collector < f"software.{name}"}
+        assert collect(packages=[PackageRecord(name, f"p{i}", "1") for i in range(4)], sources=(name,), errors=errors).event_count == 0
+        assert len(get(client, "/v1/hosts/h1")["packages"]) <= 10
+    # 잊은 것은 다시 오면 기준선이다. 없어졌다거나 새로 설치했다고 하지 않는다
+    assert collect(packages=[dpkg("bash", "5.2"), dpkg("vim", "9")], sources=("dpkg",)).event_count == 0
+    assert "dpkg" in repo.synced_sources("h1") and "npm" not in repo.synced_sources("h1") and "software.project_dependencies" not in freshness(client)
+
+
+def test_a_failed_collector_keeps_its_packages_while_there_is_room(client, collect, monkeypatch):
+    monkeypatch.setattr(ingest, "_MAX_PACKAGES", 10)
+    system, projects = [dpkg(f"d{i}", "1") for i in range(4)], [PackageRecord("npm", f"m{i}", "1") for i in range(6)]
+    collect(packages=[*system, *projects], sources=("dpkg", "project_dependencies"))
+    collect(packages=system, sources=("dpkg",), errors={"software.project_dependencies": "시간 초과"})
+    assert len(get(client, "/v1/hosts/h1")["packages"]) == 10
+
+
+def test_everything_accepted_at_once_is_kept():
+    assert ingest._MAX_PACKAGES == models.MAX_PACKAGES
 
 
 def test_values_left_by_a_server_that_ignored_disabled_are_cleared(client, collect, repo):

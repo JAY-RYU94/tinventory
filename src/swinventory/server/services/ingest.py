@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from swinventory.common.models import Snapshot
-from swinventory.server.domain import ChangeEvent, EventType, HostRecord
+from swinventory.server.domain import SOFTWARE_PREFIX, ChangeEvent, EventType, HostRecord, software_collector
 from swinventory.server.repo.base import ConflictError, DeadlockError, InventoryRepository, retry_once_on
 from swinventory.server.services.identity import IdentityWatch
 from swinventory.server.services.state import SECTIONS, SyncContext
@@ -13,6 +13,7 @@ from swinventory.server.services.timing import Timing
 from swinventory.server.timeutil import normalize_ts, parse_ts
 
 _MAX_COLLECTORS = 64  # 한 호스트에서 기억하는 수집기 수. 매번 새 이름을 보내는 호스트의 행이 끝없이 늘지 않게 한다
+_MAX_PACKAGES = 100_000  # 한 호스트에 남기는 설치 항목 수. 스냅샷 하나에 담을 수 있는 수와 같다
 _EVENTS_PER_DAY = 100_000  # 한 호스트가 하루에 남기는 이력. 목록을 통째로 바꿔 가며 보내면 한 번에 20만 건이 쌓인다. OS 를 올린 날에도 수천 건이다
 
 
@@ -41,6 +42,7 @@ class IngestService:
     - 상한에서 잘렸거나 보낸 쪽이 비교할 수 없다고 알린 목록은 저장하되 비교하지 않는다. 다음 온전한 회차가 새 기준선이다.
     - 꺼진 수집기의 값은 지운다. 제거된 것이 아니라 더는 알 수 없는 것이라 항목마다 이벤트를 남기지 않는다.
       그 source 를 이번에 다른 수집기가 모았으면 지우지 않고 비교한다.
+    - 한 호스트에 남는 설치 항목은 한 번에 받는 수까지다. 이번에 담지 않은 source 까지 합해 넘으면 담지 않은 것을 잊는다. 다시 오면 기준선이다.
     - 현재 상태보다 먼저 모은 스냅샷은 보관만 한다. 시각은 이 서버의 시계로 옮겨 비교하고 이벤트에도 그 시각을 적는다.
     - 하루의 상한을 넘은 이벤트는 저장하지 않고 몇 건인지만 남긴다. 현재 상태는 상한과 관계없이 저장한다.
       일반 사용자도 일으킬 수 있는 변경(프로젝트 의존성, 포트)은 상한의 절반까지만 쓴다. 한 사용자가 OS 와 커널의 이력을 밀어내지 못한다.
@@ -104,8 +106,9 @@ class IngestService:
         repo, host_id, events = self._repo, snap.host_id, []
         results = {row["source"]: row for row in repo.source_freshness(host_id)}
         turned_off = [collector for collector in snap.disabled if results.get(collector, {}).get("state") != "disabled"]
-        forgotten = self._silent_longest(snap, results)
-        known, gone, filled = repo.synced_sources(host_id), [*turned_off, *forgotten], self._sources_of(snap.collected)
+        filled = self._sources_of(snap.collected)
+        forgotten = [*self._silent_longest(snap, results), *self._crowded_out(snap, filled)]
+        known, gone = repo.synced_sources(host_id), [*turned_off, *forgotten]
         partial = self._sources_of(truncated) & filled  # 하나도 담지 못해 실패가 된 수집기는 이전 상태가 온전하다
         ctx = SyncContext(snap, host, known - partial, at)
         for section in self._sections:
@@ -125,6 +128,15 @@ class IngestService:
         reported = {*snap.collected, *snap.errors, *snap.disabled}
         silent = sorted((name for name in results if name not in reported), key=lambda name: results[name]["last_attempt_at"])
         return silent[:max(0, len(reported) + len(silent) - _MAX_COLLECTORS)]
+
+    def _crowded_out(self, snap: Snapshot, filled: set[str]) -> set[str]:
+        """이번에 담지 않은 것까지 합해 한 번에 받는 수를 넘기면 담지 않은 것은 모두 잊는다. 정상 서버는 넘기지 않는다.
+
+        source 이름을 바꿔 가며 보내면 앞의 것이 남아, 한 서버의 설치가 한 번에 받는 수의 수십 배로 쌓인다."""
+        left = {source: count for source, count in self._repo.package_counts(snap.host_id).items() if source not in filled}
+        if len(snap.packages) + sum(left.values()) <= _MAX_PACKAGES:
+            return set()
+        return {name for source in left for name in (SOFTWARE_PREFIX + source, software_collector(source))}
 
     def _sources_of(self, collectors: Iterable[str]) -> set[str]:
         return set().union(*(section.sources_of(collectors) for section in self._sections))

@@ -59,6 +59,10 @@ class IngestRepository(HostLookup, ABC):
         """다음에 성공한 회차를 새 기준선으로 삼게 한다."""
 
     @abstractmethod
+    def package_counts(self, host_id: str) -> dict[str, int]:
+        """source 마다 남아 있는 설치 항목 수."""
+
+    @abstractmethod
     def load_packages(self, host_id: str, sources: Iterable[str]) -> list[PackageRecord]: ...
 
     @abstractmethod
