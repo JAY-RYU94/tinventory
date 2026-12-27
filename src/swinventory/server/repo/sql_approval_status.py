@@ -5,7 +5,7 @@ from collections import defaultdict
 from itertools import batched
 from typing import Any, Callable, Collection, ContextManager, Iterable, Iterator, Mapping, Sequence
 
-from sqlalchemy import Connection, Select, String, and_, case, distinct, exists, func, or_, select
+from sqlalchemy import Connection, Select, String, and_, case, cast, distinct, exists, func, or_, select
 
 from swinventory.common.versioning import version_key
 from swinventory.server.repo import schema as S
@@ -92,10 +92,11 @@ def shown_requests(c: Connection, host_ids: Collection[str], requester_id: str |
     rank = func.row_number().over(partition_by=product, order_by=[case((requests.c.status.in_(OPEN_STATUSES), 0), else_=1),
                                                                  requests.c.created_at.desc(), requests.c.id.desc()])
     ranked = (select(*product, requests.c.id.label("request_id"), requests.c.status.label("request_status"), items.c.batch_id, rank.label("rank"))
-              .select_from(requests.join(targets, targets.c.request_id == requests.c.id).join(items, items.c.request_id == requests.c.id))
-              .where(one_of(targets.c.host_id, host_ids)))
-    if requester_id is not None:
-        ranked = ranked.where(requests.c.requester_id == requester_id)
+              .select_from(requests.join(targets, targets.c.request_id == requests.c.id).join(items, items.c.request_id == requests.c.id)))
+    if requester_id is None:
+        ranked = ranked.where(one_of(targets.c.host_id, host_ids))
+    else:  # 형을 바꿔 견주면 색인을 쓰지 않는다. 바꾸지 않으면 SQLite 가 (request_id, host_id) 색인에서 그 사람의 신청마다 서버를 모두 찾아본다
+        ranked = ranked.where(requests.c.requester_id == requester_id, one_of(cast(targets.c.host_id, String), host_ids))
     ranked = ranked.subquery()
     return {tuple(row[key] for key in _INSTALLED_KEY): {"request_id": row["request_id"], "request_no": request_no(row["request_id"]),
                                                         "request_status": row["request_status"], "batch_id": row["batch_id"]}

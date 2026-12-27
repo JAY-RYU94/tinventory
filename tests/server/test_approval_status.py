@@ -322,3 +322,28 @@ def test_a_large_export_with_requests_does_not_hold_every_row_in_memory(repo, si
     exported, times = heavy_export(site, EXPIRING, "alice")
     assert [row["request_no"] for row in exported] == [first["request_no"], *[""] * 20_000, second["request_no"], last["request_no"]]
     assert times < 10
+
+
+def test_twice_the_servers_and_requests_take_twice_the_work_to_export(repo, site, steps_taken):
+    """담당자의 신청마다 맡은 서버를 모두 찾아보면 서버와 신청이 두 배일 때 네 배가 된다. 신청 8천 건에 서버 700대로 1초가 걸렸다."""
+    apps, hosts = [product(f"App {number}", source="registry", arch="x64") for number in range(10)], []
+    approval = {"request_id": site.approved("kim", "app1", DESK, days=60)["id"], "state": "active", "valid_from": normalize_ts(site.clock.now),
+                "valid_until": normalize_ts(site.clock.now + timedelta(days=15)), "decided_by": site.ids["alice"], "reason": ""}
+
+    def work_with_more_servers():
+        more = [f"s{len(hosts) + number}" for number in range(50)]
+        hosts.extend(more)
+        for host_id in more:
+            site.install(host_id, *(PackageRecord(package_type="application", **app) for app in apps), sources=("registry",))
+        site.allow_hosts("kim", *hosts)
+        items = [{"host_id": host_id, **app} for host_id in more for app in apps]
+        assert site.post("kim", "/v1/software-request-batches/bulk", {"items": items, "purpose": "업무에 필요한 앱입니다."}).status_code == 201
+        with repo._engine.begin() as connection:
+            connection.execute(insert(S.software_approvals), [{"host_id": host_id, **apps[0], **approval} for host_id in more])
+        headers, answers = site.headers("kim"), []
+        steps = steps_taken(lambda: answers.append(site.client.get(EXPIRING, headers=headers, params={"format": "csv"})))
+        assert answers[0].text.count(",submitted,") == len(hosts), answers[0].text[:500]
+        return steps
+
+    before, after = work_with_more_servers(), work_with_more_servers()
+    assert after < before * 2.5, (before, after)
