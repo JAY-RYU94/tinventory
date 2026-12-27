@@ -846,14 +846,16 @@ def test_a_search_does_not_read_the_packages_again_for_every_vulnerability(repo,
     assert parts <= read < 10 * parts, read
 
 
-@pytest.mark.parametrize("asked", ({"q": "li"}, {"impact_status": "not_assessed"}), ids=("search", "filter"))
-def test_a_list_does_not_go_through_what_it_found_again_for_every_vulnerability(repo, install, known, answers, rows_handled, asked):
-    """짧은 말은 제품의 절반과도 맞는다. 찾은 것을 취약점마다 처음부터 훑으면, 취약점이 45만 건일 때 화면에 두 글자를 적는 것만으로 답을 받지 못한다."""
+@pytest.mark.parametrize("limit", (1, 200))
+@pytest.mark.parametrize("asked", ({}, {"q": "li"}, {"impact_status": "not_assessed"}, {"q": "li", "sort": "confirmed"}), ids=("all", "search", "filter", "sorted_search"))
+def test_a_list_does_not_go_through_what_it_found_again_for_every_vulnerability(repo, install, known, answers, rows_handled, asked, limit):
+    """짧은 말은 제품의 절반과도 맞는다. 찾은 것을 취약점마다 처음부터 훑으면, 취약점이 45만 건일 때 화면에 두 글자를 적거나 필터를 고르는 것만으로
+    답을 받지 못한다. 쪽이 작으면 PostgreSQL 은 앞의 몇 줄만 빨리 찾으려고 그 순서를 고르기 쉽다."""
     numbers = [f"CVE-2026-{10000 + n}" for n in range(3000)]
-    known(*numbers)
+    known(*numbers, *(f"CVE-2025-{10000 + n}" for n in range(3000)))
     install("d1", "Debian:12", *(dpkg(f"libbig{n}", "1") for n in range(3)))
     answers({("Debian:12", "dpkg", f"libbig{n}", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for n in range(3)})
-    assert len(numbers) < rows_handled(lambda: repo.list_vulnerabilities(**asked)) < 50 * len(numbers)
+    assert len(numbers) < rows_handled(lambda: repo.list_vulnerabilities(**asked, limit=limit)) < 100 * len(numbers)
 
 
 @pytest.mark.parametrize("judged", (False, True), ids=("feed", "person"))

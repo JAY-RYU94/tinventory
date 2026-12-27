@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import pytest
-from sqlalchemy import Engine, event, text
+from sqlalchemy import Engine, event, func, select, text
 from sqlalchemy.sql import ClauseElement
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
@@ -232,11 +232,16 @@ def analyze(repo) -> None:
         conn.execute(text("ANALYZE installed_packages, vulnerability_cves, vulnerability_lookups, vulnerability_findings"))
 
 
+_HARD_PRESSED = {"work_mem": "64kB", "hash_mem_multiplier": "1", "cpu_tuple_cost": "1",
+                 **dict.fromkeys(("min_parallel_table_scan_size", "min_parallel_index_scan_size", "parallel_setup_cost", "parallel_tuple_cost"), "0")}
+
+
 @pytest.fixture
 def rows_handled(repo):
-    """메모리가 모자란 PostgreSQL 이 문장 하나를 처리하며 지나간 줄 수(여러 문장이면 가장 큰 것).
+    """자료가 큰 것처럼 순서를 고르게 한 PostgreSQL 이 문장 하나를 처리하며 지나간 줄 수(여러 문장이면 가장 큰 것).
 
-    찾은 것을 해시로 담지 못하면 줄마다 처음부터 훑어 (줄 수 × 찾은 수)가 된다. 자료가 적을 때는 드러나지 않아 메모리를 줄여서 본다."""
+    찾은 것을 해시로 담지 못하거나 앞의 몇 줄만 빨리 찾으려 들면, 줄마다 처음부터 훑어 (줄 수 × 찾은 수)가 된다. 자료가 적으면 그 순서를 고르지
+    않아서, 메모리를 줄이고 줄마다 드는 비용과 병렬 작업의 값을 바꾼다."""
     if repo._engine.dialect.name != "postgresql":
         pytest.skip("PostgreSQL 이 고르는 순서를 본다")
 
@@ -254,7 +259,7 @@ def rows_handled(repo):
         analyze(repo)
         with repo.snapshot():
             with repo._conn() as conn:
-                conn.execute(text("SELECT set_config('work_mem', '64kB', true), set_config('hash_mem_multiplier', '1', true)"))
+                conn.execute(select(*(func.set_config(name, value, True) for name, value in _HARD_PRESSED.items())))
             event.listen(repo._engine, "before_cursor_execute", explain)
             try:
                 read()
