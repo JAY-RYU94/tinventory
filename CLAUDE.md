@@ -122,7 +122,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **잠그는 순서**: 한 서버의 것을 바꾸는 트랜잭션(적재·태그·삭제·신청 접수·승인·서버 할당)은 다른 행보다 먼저 `_lock_hosts` 로 `hosts` 행을 잠근다. 순서가 다르면 서로 기다리다 교착에 빠진다. 트랜잭션을 여는 함수에는 `@retry_once_on(DeadlockError)` 를 붙인다.
 - **값이 많은 `IN`**: 수가 호스트 수를 따라가는 조건은 `sql_query.one_of` 를 쓴다. `in_()` 은 값마다 변수를 써서 서버가 많아지면 DB 의 변수 수 한도에 걸린다.
   하위 질의의 `IN` 은 `OR` 안에 두거나 부정하지 않는다. 목록이 커 보이면 PostgreSQL 이 줄마다 목록을 처음부터 훑고 병렬 작업자는 다시 만들기까지 해, 서버가 수천 대일 때 끝나지 않는다. SQLite 는 거꾸로 조인한 목록에 색인을 만들지 않을 때가 있다(Debian 12 의 3.40). 두 DB 에 맞춘 `sql_query.among` 이나 `~exists()` 로 적는다.
-  `EXISTS` 안에서 `table_of` 의 목록과 견주어도 같은 일이 나고, 이때는 SQLite 도 줄마다 목록을 모두 찾는다. 조건에 맞는 것을 한 번에 찾아 바깥 조건의 `IN` 으로 견준다.
+  `EXISTS` 안에서 다른 표의 값이 `table_of` 의 목록에 있는지 `IN` 으로 보아도 같은 일이 나고, 이때는 SQLite 도 줄마다 목록을 모두 찾는다. 조건에 맞는 것을 한 번에 찾아 바깥 조건의 `IN` 으로 견준다. 목록의 열을 바깥 줄과 바로 견주는 `~exists()` 는 괜찮다(`sql_vulnerability.py:_not_made_up`).
   `table_of` 와 조인한 것을 전체 수(`count(*) OVER ()`)와 함께 한 쪽만 자를 때는 `MATERIALIZED` 표에 모은 다음에 자른다. 바로 자르면 앞의 몇 줄만 빨리 찾는 순서를 골라 끝까지 읽는 데 같은 일이 난다.
   신청처럼 많은 줄에서 `installed_packages` 의 제품을 `(source, name, arch)` 로 찾을 때는 그 줄을 `MATERIALIZED` 표에 먼저 모은다. PostgreSQL 은 세 열이 서로 관계없다고 보고 설치된 서버를 몇십 배 적게 어림해, 줄마다 그 제품이 있는 서버를 모두 훑는다. 모두 `rows_handled`(PostgreSQL)와 `steps_taken`(SQLite)으로 시험한다.
 - **조회 라우트**: 정수 매개변수는 `api/params.py:DbInt` 나 `ge`·`le` 로 범위를 두고 날짜는 `parse_time` 으로 읽는다(범위가 없으면 PostgreSQL 에서 500. `test_input_bounds.py` 가 막는다). 서버 수만큼 커지는 목록은 `JSONResponse` 로 바로 돌려준다. 그대로 돌려주면 FastAPI 가 이벤트 루프에서 값마다 훑어 그동안 다른 요청이 멈춘다. 계속 쌓이는 표(변경 이력, 감사 기록)를 모두 내보낼 때는 `sql_query.py:read_all` 로 조금씩 읽는다(한꺼번에 읽으면 이력 30만 건에 500MB 를 쓴다).
