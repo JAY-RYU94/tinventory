@@ -11,6 +11,8 @@ from swinventory.server.feeds.fetcher import FeedError
 from swinventory.server.feeds.kev import KevFeed
 from swinventory.server.feeds.nvd import NvdFeed
 from swinventory.server.feeds.osv import OsvDisabled, OsvFeed
+from swinventory.server.feeds.osv_assessment import Advisory, assess
+from swinventory.server.feeds.osv_question import Question
 from swinventory.server.repo import schema as S, sql_vulnerability
 from tests.server.feed_fakes import FakeTimer, FakeWeb, unavailable
 
@@ -141,6 +143,22 @@ def test_kernel_advisories_cost_in_proportion_to_their_number(repo, osv, install
     (small, stored), (large, twice), (_, shared) = cost(500, 2), cost(1000, 2), cost(1000, 40)
     assert (stored, twice, shared) == (500, 1000, 1000), "패키지가 늘어도 같은 공지를 되풀이해 저장하지 않는다"
     assert large < 2.5 * small, f"공지가 두 배일 때 메모리가 {large / small:.1f}배다"
+
+
+def test_packages_asked_with_the_same_question_are_answered_once():
+    """하위 패키지마다 공지 1만 건을 다시 모으면, 패키지가 많은 서버 한 대가 판정하는 동안 서버 전체를 붙잡는다."""
+    class Answers(dict):
+        read = 0
+
+        def get(self, *args):
+            self.read += 1
+            return super().get(*args)
+
+    query = ("Debian:12", "linux", "6.1.90-1")
+    listed = Answers({query: ("DSA-1",)})
+    questions = {("Debian:12", "dpkg", f"linux-part-{n}", "6.1.90-1", "linux 6.1.90-1"): Question(frozenset({query})) for n in range(50)}
+    [found] = assess(questions, listed, {}, {"DSA-1": Advisory(frozenset({"CVE-2024-1"}), False, None, None)})
+    assert (set(found.products), list(found.findings), listed.read) == (set(questions), ["CVE-2024-1"], 1)
 
 
 # ---- CVE 가 없는 공지와 심각도
@@ -978,6 +996,22 @@ def test_versions_made_up_by_one_server_are_not_asked(osv, install, sync, monkey
     install("honest", system, *map(package, "123"))
     assert sync().state == "ok"
     assert osv.queried - {("AlmaLinux:8", "kernel", "1")} == {*map(asked, "123"), ("npm", "left-pad", "1")}
+
+
+def test_architectures_made_up_by_one_server_are_not_judged(repo, osv, install, sync, monkeypatch):
+    monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
+    for host, architectures in (("taken", "abcd"), ("honest", "abc")):
+        install(host, "Debian:12", *(PackageRecord("dpkg", f"{host}-tool", "1", arch) for arch in architectures))
+    sync()
+    assert osv.queried == {("Debian:12", "honest-tool", "1")}
+
+
+def test_a_source_of_many_packages_is_still_asked(osv, install, sync, monkeypatch):
+    """texlive 처럼 소스 하나가 패키지 수백 개를 내는 것도 있다. 소스는 버전으로만 센다."""
+    monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
+    install("h1", "Debian:12", *(deb(f"texlive-{n}", "1", of="texlive", source_version="1") for n in range(4)))
+    sync()
+    assert osv.queried == {("Debian:12", "texlive", "1")}
 
 
 def test_unsupported_distributions_are_not_asked(repo, osv, install, sync):

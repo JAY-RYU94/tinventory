@@ -124,7 +124,7 @@ class _Person:
     status: str | None  # 문구만 고치고 판정은 피드에 맡겼으면 None 이다
     versions: dict[str, str]
 
-    def judge(self, version: str, feed: int) -> int:
+    def judge(self, version: str | None, feed: int) -> int:
         """사람이 정하지 않은 버전은 피드를 따른다."""
         if self.status is None:
             return feed
@@ -133,9 +133,18 @@ class _Person:
         return PENDING if feed == NOT_ASSESSED else feed  # 피드가 답할 수 없는 새 버전은 사람이 다시 보아야 한다
 
 
-@dataclass(frozen=True)
+class _Basis(NamedTuple):
+    """제품 버전의 판정을 정하는 것. 커널 하나에 취약점이 1만 건 넘게 걸리고 하위 패키지 수십 개가 그 답을 함께 써서, 이것이 같으면 판정도 하나를 함께 쓴다."""
+
+    answer: _Answer            # 피드의 답
+    linked: frozenset[int]     # 어느 버전에서든 이 제품에 걸린 답(finding_set)
+    product: _Product | None   # 사람이 판정한 제품
+    version: str | None        # 사람이 판정을 정한 버전
+
+
+@dataclass(frozen=True, eq=False)
 class ProductImpact:
-    """제품 버전 하나의 판정과, 연결된 취약점마다의 판정(ranks)."""
+    """제품 버전 하나의 판정과, 연결된 취약점마다의 판정(ranks). 판정이 같은 여러 제품 버전이 하나를 함께 쓴다."""
 
     rank: int
     ranks: Mapping[str, int]
@@ -145,7 +154,7 @@ class ProductImpact:
     def status(self) -> str:
         return IMPACTS[self.rank]
 
-    @property
+    @cached_property
     def cve_count(self) -> int:
         """이 판정을 받은 취약점 수."""
         return len(self.cves(self.rank))
@@ -193,7 +202,7 @@ class Impacts:
     def mentioning(self, words: str) -> set[str]:
         """이름에 words 가 든 제품이 범위 안에서 걸렸거나, 사람이 그 제품에 판정한 취약점."""
         impacts = self._product_impacts([variant for variant in self._placements if words.lower() in variant[1].lower()])
-        return {cve_id for impact in impacts.values() for cve_id in impact.cves(*range(len(IMPACTS)))}
+        return {cve_id for impact in set(impacts.values()) for cve_id in impact.cves(*range(len(IMPACTS)))}
 
     def versions(self, products: Collection[_Product]) -> dict[_Product, list[dict[str, Any]]]:
         """제품마다 설치된 버전과 그 서버 수. 새 버전부터다."""
@@ -561,24 +570,27 @@ class Impacts:
         for cve_id, judged in self._people().items():
             for product, person in judged.items():
                 people[product][cve_id] = person
-        found = self._findings({answers.of(variant).finding_set for variant in variants} - {None})
-        ranks: dict[_Variant, dict[str, int]] = {}
-        for variant in variants:
-            answer = answers.of(variant)
-            ranks[variant] = dict(found.get(answer.finding_set, {}))
-            for cve_id, person in people.get(variant[:3], {}).items():
-                ranks[variant][cve_id] = person.judge(variant[3], ranks[variant].get(cve_id, answer.otherwise))
-        # 걸리지 않은 취약점도 보아야 하는 버전. 재판정을 기다리는 것은 그 취약점까지 목록에 나오고, 걸린 것을 사람이 모두 영향 없음으로 판정한 것은 나머지가 판정을 정한다.
-        unsettled = [variant for variant in variants if (otherwise := answers.of(variant).otherwise) == PENDING
-                     or ranks[variant] and otherwise < min(ranks[variant].values())]
-        linked = self._linked_cves({variant[:2] for variant in unsettled})
-        for variant in unsettled:
-            ranks[variant] = dict.fromkeys(linked.get(variant[:2], ()), answers.of(variant).otherwise) | ranks[variant]
+        decided = {(*product, version) for product, judged in people.items() for person in judged.values() for version in person.versions}
+        linked_sets = {name: frozenset(answers.sets(name)) for name in {variant[:2] for variant in variants}}
+        bases = {variant: _Basis(answers.of(variant), linked_sets[variant[:2]], variant[:3] if variant[:3] in people else None,
+                                 variant[3] if variant[:4] in decided else None) for variant in variants}
+        found = self._findings({basis.answer.finding_set for basis in bases.values()} - {None})
+        ranks: dict[_Basis, Mapping[str, int]] = {}
+        for basis in set(bases.values()):
+            ranks[basis] = listed = found.get(basis.answer.finding_set, {})
+            if basis.product:
+                ranks[basis] = listed | {cve_id: person.judge(basis.version, listed.get(cve_id, basis.answer.otherwise)) for cve_id, person in people[basis.product].items()}
+        # 걸리지 않은 취약점도 보아야 하는 것. 재판정을 기다리는 버전은 그 취약점까지 목록에 나오고, 걸린 것을 사람이 모두 영향 없음으로 판정한 버전은 나머지가 판정을 정한다.
+        unsettled = [basis for basis, listed in ranks.items() if (otherwise := basis.answer.otherwise) == PENDING or listed and otherwise < min(listed.values())]
+        linked = self._linked_cves({basis.linked for basis in unsettled})
+        for basis in unsettled:
+            ranks[basis] = dict.fromkeys(linked[basis.linked], basis.answer.otherwise) | ranks[basis]
+        rank = {basis: _first(basis.answer, listed) for basis, listed in ranks.items()}
+        shared: dict[tuple[_Basis, Unassessed | None], ProductImpact] = {}
         impacts = {}
-        for variant in variants:
-            answer = answers.of(variant)
-            rank = _first(answer, ranks[variant])
-            impacts[variant] = ProductImpact(rank, ranks[variant], self._unassessed(rank, variant, answer))
+        for variant, basis in bases.items():
+            why = self._unassessed(rank[basis], variant, basis.answer)
+            impacts[variant] = shared.setdefault((basis, why), ProductImpact(rank[basis], ranks[basis], why))
         return impacts
 
     def _findings(self, finding_sets: Collection[int]) -> dict[int, dict[str, int]]:
@@ -591,16 +603,15 @@ class Impacts:
                 found[finding_set][cve_id] = _RANKS[status]
         return found
 
-    def _linked_cves(self, names: Collection[_Name]) -> dict[_Name, set[str]]:
-        """제품마다 어느 버전에서든 걸린 취약점."""
-        linked: dict[_Name, set[str]] = defaultdict(set)
-        if names:
-            wanted = table_of(self._conn, "names", {"source": String, "name": String}, names)
-            stmt = (select(_LOOKUP.c.source, _LOOKUP.c.name, _FINDING.c.cve_id).distinct()
-                    .select_from(_LOOKUP.join(wanted, and_(wanted.c.source == _LOOKUP.c.source, wanted.c.name == _LOOKUP.c.name))
-                                 .join(_FINDING, _FINDING.c.finding_set == _LOOKUP.c.finding_set)))
-            for source, name, cve_id in self._conn.execute(stmt):
-                linked[source, name].add(cve_id)
+    def _linked_cves(self, groups: Collection[frozenset[int]]) -> dict[frozenset[int], set[str]]:
+        """답(finding_set)의 모음마다 거기 걸린 취약점 전부."""
+        linked: dict[frozenset[int], set[str]] = {group: set() for group in groups}
+        if numbered := list(linked):
+            wanted = table_of(self._conn, "wanted", {"number": Integer, "finding_set": Integer}, (
+                (number, finding_set) for number, group in enumerate(numbered) for finding_set in group))
+            for number, cve_id in self._conn.execute(select(wanted.c.number, _FINDING.c.cve_id).distinct().join(
+                    wanted, wanted.c.finding_set == _FINDING.c.finding_set)):
+                linked[numbered[number]].add(cve_id)
         return linked
 
 

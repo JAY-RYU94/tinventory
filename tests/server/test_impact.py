@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import tracemalloc
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -755,19 +756,64 @@ def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, 
     assert grow(2) == grow(9)
 
 
+@pytest.fixture
+def kernel(install, known, answers):
+    """같은 소스에서 나온 하위 패키지 여럿에 같은 취약점이 걸린 서버. 버전 1 의 답만 받았다."""
+    def run(binaries, cves, version="1"):
+        names, numbers = [f"linux-part-{n}" for n in range(binaries)], [f"CVE-2026-{1000 + n}" for n in range(cves)]
+        known(*numbers)
+        install("h1", "Debian:12", *(dpkg(name, version) for name in names))
+        answers({("Debian:12", "dpkg", name, "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for name in names})
+    return run
+
+
+@pytest.mark.parametrize("version, status", [("1", "confirmed"), ("2", "pending")])
+def test_packages_with_the_same_answer_share_one_list(repo, kernel, version, status):
+    """커널 하나에 취약점이 1만 건 넘게 걸리고 하위 패키지 수십 개가 그 답을 함께 쓴다. 패키지마다 목록을 만들면 서버 한 대의 화면이 수백 MB 를 쓴다."""
+    kernel(200, 2000, version)
+    tracemalloc.start()
+    try:
+        rows = repo.host_software_summary("h1", AT)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [(row["impact_status"], row["impact_cve_count"]) for row in rows] == [(status, 2000)] * 200
+    assert peak < 5_000_000, f"{peak:,}바이트"
+
+
+def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, repo, kernel):
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 의 명령 수로 잰다")
+
+    def work(binaries):
+        kernel(binaries, 300)
+        with ticking(repo) as ticks:
+            assert client.get("/v1/vulnerabilities?q=linux-part", headers=READ).json()["total"] == 300
+        return len(ticks)
+
+    few, many = work(5), work(100)
+    assert many < 2 * few, (few, many)
+
+
+@contextmanager
+def ticking(repo):
+    """그동안 SQLite 가 실행한 명령 100개마다 하나씩 늘어나는 목록."""
+    ticks, connection = [], repo._engine.raw_connection().driver_connection
+    connection.set_progress_handler(lambda: ticks.append(1) and None, 100)
+    try:
+        yield ticks
+    finally:
+        connection.set_progress_handler(None, 0)
+
+
 def test_the_work_grows_no_faster_than_the_installations(client, admin, repo, install, known, answers):
     """SQLite 가 실행한 명령 수를 센다. 조인하는 행마다 다른 표를 처음부터 훑으면 설치가 네 배일 때 일은 열여섯 배가 된다."""
     if repo._engine.dialect.name != "sqlite":
         pytest.skip("SQLite 의 명령 수로 잰다")
-    connection = repo._engine.raw_connection().driver_connection
 
     def work(path, headers=READ):
-        ticks = []
-        connection.set_progress_handler(lambda: ticks.append(1) and None, 100)
-        try:
+        with ticking(repo) as ticks:
             assert client.get(path, headers=headers).status_code == 200
-        finally:
-            connection.set_progress_handler(None, 0)
         return len(ticks)
 
     def grow(size):

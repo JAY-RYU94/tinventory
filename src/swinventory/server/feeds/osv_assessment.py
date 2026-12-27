@@ -94,8 +94,11 @@ def assess(questions: Mapping[Product, Question], listed: Mapping[Query, tuple[s
     커널 하나에 공지가 1만 건 넘게 걸리고 바이너리 패키지 수십 개가 그 공지를 함께 쓴다. 답을 한 번만 저장하고 묶음을 하나씩 만들어,
     저장량과 메모리가 공지 수보다 빨리 늘지 않게 한다.
     """
-    groups: dict[tuple[_Evidence, str], list[Product]] = defaultdict(list)
+    asking: dict[Question, list[Product]] = defaultdict(list)
     for product, asked in questions.items():
+        asking[asked].append(product)
+    groups: dict[tuple[_Evidence, str], list[Product]] = defaultdict(list)
+    for asked, products in asking.items():
         found = {listed.get(query, ()) for query in asked.queries}
         hits = set().union(*found)
         if whole := {advisory_id for query in asked.queries for advisory_id in issued.get(everything(query), ())}:
@@ -103,7 +106,7 @@ def assess(questions: Mapping[Product, Question], listed: Mapping[Query, tuple[s
         else:
             answers = sorted(found) if asked.every else [tuple(sorted(hits))]
             evidence = _Evidence(tuple(dict.fromkeys([*answers, *(tuple(i for i in answer if not i.startswith(_BUNDLES)) for answer in answers)])))
-        groups[evidence, IMPACTS[_otherwise(asked, listed, advisories)]].append(product)
+        groups[evidence, IMPACTS[_otherwise(asked, listed, advisories)]] += products
     for (evidence, otherwise), products in groups.items():
         yield Assessment(products, _findings(evidence, advisories), otherwise)
 
