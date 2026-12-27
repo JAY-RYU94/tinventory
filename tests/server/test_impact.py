@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import random
 import sys
+import threading
 import tracemalloc
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
@@ -18,6 +20,7 @@ from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
 from swinventory.server.repo import schema as S, sql_vulnerability
 from swinventory.server.repo.errors import TooManyRowsError
 from swinventory.server.repo.sql_impact import Impacts
+from swinventory.server.services.ingest import IngestService
 from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import SYSTEMS, dpkg, make_snapshot
 from tests.server.feed_fakes import kev_row
@@ -794,9 +797,12 @@ def test_what_was_not_judged_is_counted_from_the_scan_of_the_list(client, repo, 
 
 def test_a_judgement_is_used_again_only_while_nothing_can_change(repo, install):
     """한 시점을 읽는 동안에만, 그것도 같은 범위에서만 다시 쓴다. 그 밖에서 다시 쓰면 방금 수집한 것이나 다른 담당자의 서버가 빠지거나 섞인다."""
+    openssl = {"product_source": "dpkg", "product_name": "openssl", "product_arch": "amd64"}
+
     def unjudged():
-        """차례로 전체, 서버 하나, 담당자 둘이 본 판정하지 못한 소프트웨어의 수."""
-        looked = (repo, {}), (repo, {"host_id": "h1"}), (repo.visible_to({"h1"}), {}), (repo.visible_to({"h2"}), {})
+        """차례로 전체, 서버 하나, 담당자 둘, 제품 하나, 그 제품의 버전 하나에서 판정하지 못한 소프트웨어의 수."""
+        looked = ((repo, {}), (repo, {"host_id": "h1"}), (repo.visible_to({"h1"}), {}), (repo.visible_to({"h2"}), {}),
+                  (repo, openssl), (repo, {**openssl, "product_version": "1"}))
         return [sum(row["software_count"] for row in seen.unjudged_software(**asked)) for seen, asked in looked]
 
     def in_a_snapshot():
@@ -805,14 +811,37 @@ def test_a_judgement_is_used_again_only_while_nothing_can_change(repo, install):
             return found
 
     install("h1", "Debian:12", dpkg("openssl", "1"))
-    install("h2", "Debian:12", dpkg("curl", "1"), dpkg("zlib", "1"))
-    assert unjudged() == in_a_snapshot() == [3, 1, 1, 2]
+    install("h2", "Debian:12", dpkg("openssl", "2"), dpkg("zlib", "1"))
+    assert unjudged() == in_a_snapshot() == [3, 1, 1, 2, 2, 1]
     with repo.transaction():
-        assert unjudged() == in_a_snapshot() == [3, 1, 1, 2]
+        assert unjudged() == in_a_snapshot() == [3, 1, 1, 2, 2, 1]
         install("h1", "Debian:12", dpkg("openssl", "1"), dpkg("nginx", "1"))
-        assert unjudged() == in_a_snapshot() == [4, 2, 2, 2]
-    install("h2", "Debian:12", dpkg("curl", "1"))
-    assert unjudged() == in_a_snapshot() == [3, 2, 2, 1]
+        assert unjudged() == in_a_snapshot() == [4, 2, 2, 2, 2, 1]
+    with pytest.raises(ZeroDivisionError), repo.snapshot():
+        assert unjudged() and 1 / 0
+    install("h2", "Debian:12", dpkg("openssl", "2"))
+    assert unjudged() == in_a_snapshot() == [3, 2, 2, 1, 2, 1]
+
+
+def test_requests_at_the_same_time_judge_for_themselves(file_repo, clock, monkeypatch):
+    """모든 요청이 저장소 하나를 함께 쓴다. 겹친 요청의 판정을 받으면 그 요청이 읽기 시작한 때의 답이 나오고, 그 요청이 먼저 끝나면 닫힌 연결로 읽다가 실패한다."""
+    IngestService(file_repo, clock).ingest(make_snapshot(packages=[dpkg("openssl", "1")]))
+    judged, servers, together = [], Impacts._servers, threading.Barrier(2, timeout=30)
+    monkeypatch.setattr(Impacts, "_servers", lambda self, names=None: judged.append(self) or servers(self, names))
+
+    def read(turn):
+        """둘 다 읽기 시작한 뒤에 차례로 판정한다."""
+        with file_repo.snapshot():
+            together.wait()
+            for now in range(2):
+                if now == turn:
+                    found = file_repo.unjudged_software()
+                together.wait()
+        return found
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(read, range(2))
+    assert first == second != [] and len(judged) == 2
 
 
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):
