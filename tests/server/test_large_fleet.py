@@ -7,10 +7,13 @@ from fastapi import routing
 from fastapi.testclient import TestClient
 from sqlalchemy import literal, select
 
+from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.repo import schema as S
 from swinventory.server.repo.sql_query import one_of
+from swinventory.server.timeutil import normalize_ts
 from tests.server.access import STATIC, api_routes, bearer, create_user, session
-from tests.server.conftest import TEST_DB_URL, dpkg, iface, make_snapshot, port
+from tests.server.conftest import T0, TEST_DB_URL, dpkg, iface, make_snapshot, port
 from tests.server.test_permissions import _SAMPLE
 
 FLEET, LIMIT = 420, 400  # 한도를 낮춰 적은 호스트로도 같은 오류를 낸다
@@ -77,6 +80,26 @@ def test_a_question_about_some_ports_does_not_read_every_port(client, repo, monk
     for path in ("/v1/overview", "/v1/network/ports", "/v1/network/port-hosts", "/v1/network/port-hosts?q=ssh", "/v1/network/listening?port=80", "/v1/network/listening?notable=true", "/v1/network/listening?host=h1"):
         assert client.get(path, headers=bearer(STATIC["read"])).status_code == 200, path
     assert [(r["host_id"], r["port"]) for rows in read for r in rows] == [("h1", 22), ("h1", 8125)]
+
+
+def test_the_assigned_servers_are_not_gone_through_for_every_installation(repo, service, rows_handled):
+    """서버 목록을 JSON 으로 넘기면 PostgreSQL 은 몇 대든 100대라고 어림해, 설치마다 목록을 처음부터 훑는 순서를 고른다. 1,000대를 맡은 담당자의
+    소프트웨어 검색이 14초 걸렸다."""
+    hosts = [f"h{n}" for n in range(200)]
+    packages = [*(dpkg(f"lib-{n}", "1") for n in range(10)), *(PackageRecord("registry", f"App {n}", "1", "x64", package_type="application") for n in range(5))]
+    for host in hosts:
+        service.ingest(make_snapshot(host_id=host, sources=("dpkg", "registry"), packages=packages))
+    unapproved = repo.visible_to(hosts).unapproved_software(normalize_ts(T0), category="needs_review", source=None, host=None, q="", sort="name", direction="asc")
+    assert rows_handled(lambda: unapproved.page(0, 50), cpu_tuple_cost="0.01") < 30 * len(hosts) * len(packages)
+
+
+@pytest.mark.skipif(postgres, reason="PostgreSQL 은 자료를 보고 색인을 쓸지 고른다")
+def test_the_listed_servers_are_found_by_the_index(repo):
+    installed = S.installed_packages.c
+    with repo._engine.connect() as c:
+        asked = select(installed.name).where(one_of(installed.host_id, ["h1", "h2"])).compile(c)
+        steps = [row.detail for row in c.exec_driver_sql(f"EXPLAIN QUERY PLAN {asked}", ('["h1", "h2"]',))]
+    assert any(step.startswith("SEARCH installed_packages USING") for step in steps), steps
 
 
 @pytest.mark.parametrize("values", [[], ["b"], ["한글", "it's", 'quo"te', "back\\slash"], [str(n) for n in range(70_000)]])

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import functools
 import ipaddress
-import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -20,25 +19,29 @@ def upsert(conn: Connection, table: Table):
     return (postgresql if conn.dialect.name == "postgresql" else sqlite).insert(table)
 
 
-class _Elements(FunctionElement[str]):
-    """JSON 배열을 담은 바인드 하나를 행으로 푸는 하위 쿼리."""
+class _OneOf(FunctionElement[bool]):
+    """열과, 견줄 값을 모두 담은 바인드 하나. 형을 Boolean 으로 정하면 SQLite 에서 '(…) = 1' 이 되어 색인을 쓰지 못한다."""
 
     inherit_cache = True
 
 
-@compiles(_Elements, "sqlite")
-def _sqlite_elements(element, compiler, **kw) -> str:
-    return f"(SELECT value FROM json_each({compiler.process(element.clauses, **kw)}))"
+@compiles(_OneOf, "sqlite")
+def _in_json(element, compiler, **kw) -> str:
+    column, values = (compiler.process(clause, **kw) for clause in element.clauses)
+    return f"({column} IN (SELECT value FROM json_each({values})))"
 
 
-@compiles(_Elements, "postgresql")
-def _postgresql_elements(element, compiler, **kw) -> str:
-    return f"(SELECT jsonb_array_elements_text(CAST({compiler.process(element.clauses, **kw)} AS JSONB)))"
+@compiles(_OneOf, "postgresql")
+def _in_array(element, compiler, **kw) -> str:
+    column, values = (compiler.process(clause, **kw) for clause in element.clauses)
+    return f"({column} = ANY ({values}))"
 
 
 def one_of(column: ColumnElement[str], values: Iterable[str]) -> ColumnElement[bool]:
-    """column IN (values). 값의 수가 호스트 수를 따라가는 곳에 쓴다: 바인드 하나에 모두 담아 쿼리의 변수 수 한도에 걸리지 않는다."""
-    return column.op("IN", is_comparison=True)(_Elements(json.dumps(list(values))))
+    """column IN (values). 값의 수가 호스트 수를 따라가는 곳에 쓴다: 바인드 하나에 모두 담아 쿼리의 변수 수 한도에 걸리지 않는다.
+
+    PostgreSQL 에는 배열로 넘긴다. JSON 으로 넘겨 풀면 값이 몇 개든 100개라고 어림해, 설치마다 목록을 처음부터 훑는 순서를 고른다."""
+    return _OneOf(column, literal(list(values), JSON().with_variant(postgresql.ARRAY(String), "postgresql")))
 
 
 def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]], rows: Iterable[Sequence[Any]]) -> CTE:
