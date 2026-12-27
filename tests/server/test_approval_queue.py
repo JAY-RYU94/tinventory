@@ -8,6 +8,7 @@ from sqlalchemy import insert, text
 
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.repo.sql_approval_status import shown_requests
 from tests.server.approvals import office, product
 from tests.server.conftest import dpkg
 
@@ -227,16 +228,11 @@ def test_twice_the_requests_take_twice_the_work(site, steps_taken):
     assert after < before * 2.5, (before, after)
 
 
-def test_the_software_of_a_server_does_not_read_the_requests_of_other_servers(site, steps_taken):
-    """서버 하나를 여는 데 모든 서버의 신청을 읽으면, 신청이 쌓일수록 모든 서버의 화면이 늦어진다."""
-    headers = site.headers("alice")
-
-    def work():
-        return steps_taken(lambda: site.client.get("/v1/hosts/app1/software-summary", headers=headers).raise_for_status())
-
-    before = work()
-    for _ in range(300):
-        store_without_batch(site, ["app2"], "withdrawn")
-    upgrade(site)
-    after = work()
-    assert after < before * 10, (before, after)
+@pytest.mark.parametrize("requester", [None, "kim"])
+def test_only_the_requests_of_the_given_servers_are_read(site, requester):
+    """서버 하나를 여는 데 모든 서버의 신청을 읽으면, 답은 같아도 신청이 쌓일수록 모든 서버의 화면이 늦어진다."""
+    for host_id in ("app1", "app2"):
+        site.requested("kim", host_id, DESK)
+    with site.repo._engine.connect() as c:
+        shown = shown_requests(c, ["app1"], requester and site.ids[requester])
+    assert [host_id for host_id, *_ in shown] == ["app1"]

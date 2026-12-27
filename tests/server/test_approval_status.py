@@ -280,13 +280,9 @@ def test_a_request_is_shown_only_for_its_own_software(site):
     site.install("app1", *(PackageRecord(i["source"], i["name"], i["version"], i["arch"]) for i in (DESK, *others)), sources=("apk", "dpkg", "rpm"))
     for item in others:
         site.classify("CorpDesk", source=item["source"], arch=item["arch"])
-    site.install("app0", dpkg("CorpDesk", "1.0"))
-    site.allow_hosts("kim", "app0", "app1", "app2")
-    approved = site.approved("kim", "app1", DESK, days=10)
-    for host_id, items in (("app0", [DESK]), ("app1", others), ("app2", [DESK])):
-        assert site.submit("kim", host_id, *items).status_code == 201
-    (row,) = site.get("alice", EXPIRING)["items"]
-    assert (row["request_id"], row["request_status"]) == (approved["id"], "approved")
+    approved = [(host_id, site.approved("kim", host_id, DESK, days=days)["id"], "approved") for host_id, days in (("app1", 10), ("app2", 20))]
+    assert site.submit("kim", "app1", *others).status_code == 201
+    assert [(row["host_id"], row["request_id"], row["request_status"]) for row in site.get("alice", EXPIRING)["items"]] == approved
 
 
 def test_a_renewal_approved_while_the_list_is_read_does_not_mix_two_moments(file_repo, clock):
@@ -321,7 +317,7 @@ def test_a_large_export_with_requests_does_not_hold_every_row_in_memory(repo, si
         connection.execute(insert(S.software_approvals), [{**item, **approval} for item in products])
     exported, times = heavy_export(site, EXPIRING, "alice")
     assert [row["request_no"] for row in exported] == [first["request_no"], *[""] * 20_000, second["request_no"], last["request_no"]]
-    assert times < 10
+    assert times < 8
 
 
 def test_twice_the_servers_and_requests_take_twice_the_work_to_export(repo, site, steps_taken):
