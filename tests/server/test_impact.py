@@ -765,6 +765,21 @@ def test_the_overview_scans_the_installations_once(repo, install, known, answers
         assert sum("installed_packages" in statement for statement in statements) == 1
 
 
+@pytest.mark.parametrize("read", (lambda seen, **asked: seen.list_vulnerabilities(**asked)[1], lambda seen, **asked: list(seen.iter_vulnerability_installations(**asked))),
+                         ids=("list", "file"))
+def test_a_search_in_some_servers_scans_their_installations_once(repo, install, known, answers, read):
+    """검색어를 그 서버들에 설치된 이름에서 찾는다. 목록과 따로 읽으면 서버를 많이 맡은 담당자의 검색이 두 배로 걸린다."""
+    install("h1", "Debian:12", dpkg("openssl", "1"), dpkg("curl", "1"))
+    install("h2", "Debian:12", dpkg("openssl", "1"))
+    known("CVE-2026-1000", "CVE-2026-1001")
+    answers({("Debian:12", "dpkg", "openssl", "1"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match"),
+             ("Debian:12", "dpkg", "curl", "1"): ({"CVE-2026-1001": "confirmed"}, "no_observed_match")})
+    for seen, asked in ((repo.visible_to({"h1"}), {}), (repo, {"host_id": "h1"})):
+        with watched(repo) as statements:
+            assert [row["cve_id"] for row in read(seen, q="SSL", **asked)] == ["CVE-2026-1000"]
+        assert sum("installed_packages" in statement for statement in statements) == 1
+
+
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):
     def queries(path, headers=READ):
         with watched(repo) as statements:
