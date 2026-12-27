@@ -15,7 +15,7 @@ import pytest
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from tests.ui.account_site import now, running_accounts
-from tests.ui.browser import choose_grid_option, cut_lines, dialog_removed, expect, grid_trigger, hash_query, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, cut_lines, dialog_removed, expect, grid_trigger, hash_query, held_answer, open_route, settle, spilled_cells
 from tests.ui.checks import ROW_METRICS_JS, assert_usable, rows_over_two_lines
 from tests.ui.site import ADM, ING, RD, call, host_snapshot, serving, sign_in
 
@@ -192,6 +192,21 @@ def test_tokens_that_need_attention_come_with_advice(server, make_page, alert, o
     choose_grid_option(page, "살펴볼 토큰", "모두")
     expect(row_of(page, "10월 설치")).to_be_visible()
     assert hash_query(page) == {}
+
+
+def test_the_advice_stays_with_the_tokens_it_is_about_until_the_answer_comes(server, make_page):
+    """답이 늦으면 아직 쓰고 있는 토큰이 보이는데, 그 위에서 '만료돼 쓸 수 없는 토큰입니다. 회수하세요'라고 했다."""
+    page = make_page()
+    open_route(page, server.base, "#/tokens?alert=expiring")
+    advice = page.locator(".notice")
+    with held_answer(page, "**/v1/tokens?*") as release:
+        choose_grid_option(page, "살펴볼 토큰", "만료 뒤 회수하지 않음")
+    expect(row_of(page, "DB 서버")).to_be_visible()
+    expect(advice).to_contain_text("만료되면 이 토큰을 쓰는 서버나 프로그램이 바로 끊깁니다.")
+    expect(advice).not_to_contain_text("쓸 수 없는 토큰입니다")
+    release()
+    expect(row_of(page, "옛 서버")).to_be_visible()
+    expect(advice).to_contain_text("만료돼 쓸 수 없는 토큰입니다.")
 
 
 def test_an_enrollment_token_about_to_end_does_not_cut_the_servers_it_enrolled(server, make_page):

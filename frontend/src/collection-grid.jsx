@@ -105,7 +105,8 @@ export function CollectionGrid({
     return () => { ignore = true; clearTimeout(timer); };
   }, [criteria, load, replace, revision]);
 
-  const { criteria: shown, revision: seen } = lastLoaded.current; // 지금 보이는 행을 받은 조회
+  // 지금 보이는 행을 받은 조회. 행을 설명하는 것(notice, options)은 물은 조건이 아니라 이것으로 그린다.
+  const { criteria: shown, revision: seen } = lastLoaded.current;
   const failed = failure?.criteria === criteria && failure.revision === revision;
   const waiting = !failed && (shown !== criteria || seen !== revision);
   // 답을 기다리는 동안에는 앞의 행을 그대로 둔다. 둘 행이 없으면 기다린다고만 한다. 앞의 조건으로 받은 0건은 지금 조건의 결과가 아니다.
@@ -134,10 +135,10 @@ export function CollectionGrid({
     {tabs}
     {summary}
     {groups ? <GroupedGrid frame={heading} groups={groups} rows={result.rows} itemsOf={result.itemsOf} columns={resolvedColumns} toolbar={tools}
-      notice={notice?.(result.rows, criteria, apply)} status={status} emptyMessage={nothing} /> :
+      notice={notice?.(result.rows, shown, apply)} status={status} emptyMessage={nothing} /> :
       <SortableGrid frame={heading} columns={resolvedColumns} rows={result.rows} toolbar={tools}
-        options={typeof options === "function" ? options(criteria, result) : options}
-        beforeRows={(rows) => notice?.(rows, criteria, apply, { refresh, notify })}
+        options={typeof options === "function" ? options(shown, result) : options}
+        beforeRows={(rows) => notice?.(rows, shown, apply, { refresh, notify })}
         sortControl={sortControl?.(criteria, apply)} sortLabel={sortLabel}
         emptyMessage={emptyPageMessage(result.total, nothing)} footer={pager} pageKey={shown.q} status={status} />}
     {feedback}
