@@ -251,6 +251,14 @@ def test_windows_build_comparison_is_independent_of_application_versions(repo, p
     assert [(row["source"], row["impact_status"]) for row in rows(repo)] == [("windows_os", "confirmed")]
 
 
+def test_a_row_already_stored_as_windows_itself_does_not_stop_the_feeds(repo, sync, place, judge):
+    """수집이 버리기 전에 저장한 행은 다시 보내도 지워지지 않는다. OSV 에 묻는 제품에 넣으면 그 답과 NVD 의 답이 같은 자리에 놓여 모든 서버의 Windows 판정이 날마다 실패한다."""
+    place(WINDOWS, PackageRecord("windows_os", WINDOWS.name, "10.0.22631.2", ""), running="10.0.22631.2")
+    sync()
+    assert judge([{"nodes": [{"cpeMatch": [cpe(OS, versionEndIncluding="10.0.22631.5")]}]}]) == 1
+    assert {row["impact_status"] for row in rows(repo)} == {"confirmed"}
+
+
 @pytest.mark.parametrize("name, version, arch, criterion, bounds, status", [
     ("Google Chrome", "120.0.6099.1", "x86", "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*", {"versionEndExcluding": "120.0.6099.199"}, "confirmed"),
     ("Google Chrome", "120.0.6099.199", "x86", "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*", {"versionEndExcluding": "120.0.6099.199"}, None),
