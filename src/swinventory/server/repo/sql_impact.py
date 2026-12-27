@@ -104,13 +104,17 @@ class _Answers:
     def of(self, variant: _Variant) -> _Answer:
         """묻지 않은 버전은, 피드가 답한 적이 있는 제품이면 다음 조회를 기다린다. 조회를 끄거나 제외한 제품은 기다려도 답이 오지 않는다."""
         source, name, _, version, place, built = variant
-        for where in (place, ANY_WINDOWS) if source == PROGRAM_SOURCE else (place,):
-            if answers := self._answers.get((source, name), {}).get((version, where)):
-                # 원본을 모르는 채로 물은 답은 그 버전의 어느 빌드에나 쓰고, 원본을 모르는 설치에는 모든 빌드의 답이 같을 때 그것을 쓴다.
-                if answer := answers.get(built) or answers.get(""):
-                    return answer
-                if not built and len(set(answers.values())) == 1:
-                    return next(iter(answers.values()))
+        known = self._answers.get((source, name), {})
+        if source == PROGRAM_SOURCE:
+            # 이 Windows 의 자리에는 어느 Windows 에서나 같은 답과 다른 구조만 있다. 없는 구조에 다른 구조의 답을 쓰지 않는다.
+            if answer := known.get((version, place), {}).get(built) or known.get((version, ANY_WINDOWS), {}).get(built):
+                return answer
+        elif answers := known.get((version, place)):
+            # 원본을 모르는 채로 물은 답은 그 버전의 어느 빌드에나 쓰고, 원본을 모르는 설치에는 모든 빌드의 답이 같을 때 그것을 쓴다.
+            if answer := answers.get(built) or answers.get(""):
+                return answer
+            if not built and len(set(answers.values())) == 1:
+                return next(iter(answers.values()))
         return _WAITING if place and (source, name) in self._answered else _UNASSESSED
 
     def sets(self, name: _Name) -> set[int]:

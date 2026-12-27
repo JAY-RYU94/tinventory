@@ -200,9 +200,9 @@ def cpe(criterion, vulnerable=True, **fields):
 
 @pytest.fixture
 def judge(repo, clock):
-    def run(configurations, *, state="Analyzed", nvd="ok"):
+    def run(configurations, *, cve_id=CVE, state="Analyzed", nvd="ok"):
         at = normalize_ts(clock())
-        repo.upsert_nvd_vulnerabilities([{"cve_id": CVE, "description": "", "published_at": None, "modified_at": None, "cvss_score": None, "cvss_severity": None,
+        repo.upsert_nvd_vulnerabilities([{"cve_id": cve_id, "description": "", "published_at": None, "modified_at": None, "cvss_score": None, "cvss_severity": None,
                                           "cvss_metrics": {}, "nvd_status": state, "references": [], "configurations": configurations}], at)
         repo.record_vulnerability_feed("nvd", nvd, at, at if nvd == "ok" else None)
         return WindowsFeed(repo, clock).sync(lambda done, total: None).records
@@ -351,6 +351,17 @@ def test_servers_that_describe_windows_alike_do_not_stop_the_judgement(repo, pla
         place(system, registry("Example CorpDesk", "1.2"), host=host, running="10.0.22631.1")
     assert judge([{"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP)]}, {"cpeMatch": [cpe("cpe:2.3:o:microsoft:windows_11:-:*:*:*:*:*:*:*", False)]}]}]) == 1
     assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"one": "confirmed", "two": "confirmed"}
+
+
+@pytest.mark.parametrize("arch, system", [("x86", "windows_10_22h2"), ("x64", "windows_11_23h2")])
+def test_a_program_without_an_architecture_is_judged_apart(repo, place, judge, arch, system):
+    """구조를 적지 않은 프로그램은 x64 의 취약점도 확정할 수 없다. 한 Windows 에서 답이 다른 것이 둘 중 하나뿐일 때 그 답을 함께 쓰면, 한 서버가 다른 서버의 판정을 바꾼다."""
+    for host, own in (("honest", "x64"), ("odd", "")):
+        place(WINDOWS, registry("Example CorpDesk", "1.2", own), host=host, running="10.0.22631.1")
+    on = {"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP.replace(":x64:", f":{arch}:"))]}, {"cpeMatch": [cpe(OS.replace("windows_11_23h2", system), False)]}]}
+    judge([on], cve_id=OTHER)
+    judge([{"nodes": [{"cpeMatch": [cpe(APP)]}]}])
+    assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"honest": "confirmed", "odd": "needs_review"}
 
 
 def test_a_program_unknown_to_nvd_is_not_safe(repo, place, judge):
