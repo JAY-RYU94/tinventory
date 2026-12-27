@@ -243,10 +243,9 @@ def test_the_stored_counts_do_not_tell_who_failed_from_where(repo, clock, pauses
     assert not once & elsewhere
 
 
-def test_the_key_mixed_into_the_counts_does_not_sign_tokens():
+def test_the_key_mixed_into_the_counts_is_not_used_for_anything_else(repo, clock):
     keys = SigningKeys({"SWINV_JWT_SECRET": "k" * 40}, box=None)
-    mixed = {keys.derive(b"one use"), keys.derive(b"another use")}
-    assert len(mixed) == 2 and not mixed & set(keys.accepted.values())
+    assert LoginLimits(repo, clock, keys)._key not in {*keys.accepted.values(), keys.derive(b"another use")}
 
 
 def test_expired_counts_do_not_pile_up(repo):
