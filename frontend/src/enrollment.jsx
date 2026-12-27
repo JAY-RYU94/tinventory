@@ -108,22 +108,15 @@ export function Enrollment({ found, load, newcomers, columns }) {
   const disabledReason = adminOnlyReason();
   const [base, setBase] = useState(null);
   const [options, setOptions] = useState({ base_url: "", ca: false, include_token: false });
-  const [data, setData] = useState(null);
-  const [message, setMessage] = useState({ pending: "불러오는 중…" });
+  const [answer, setAnswer] = useState({ data: null }); // 답과 그 답을 물은 조건
   useEffect(() => {
     let ignore = false;
-    setMessage({ pending: "불러오는 중…" });
-    load(options).then((result) => {
-      if (ignore) return;
-      setData(result);
-      setMessage({});
-    }).catch((failure) => {
-      if (ignore) return;
-      setData(null);
-      setMessage({ error: loadError(failure) });
-    });
+    const settle = (result) => { if (!ignore) setAnswer({ ...result, options }); };
+    load(options).then((data) => settle({ data }), (failure) => settle({ data: null, error: loadError(failure) }));
     return () => { ignore = true; };
   }, [load, options]);
+  const { data, error } = answer;
+  const asking = answer.options !== options; // 앞의 조건으로 받은 답은 지금 고른 것의 답이 아니다
 
   const available = data && (data.agents.linux.available || data.agents.windows.available);
   // again: 고른 것이 그대로여도 다시 묻는다.
@@ -145,12 +138,12 @@ export function Enrollment({ found, load, newcomers, columns }) {
       <label><input type="checkbox" checked={options.ca} onChange={(event) => change({ ca: event.target.checked })} />사설 CA 사용</label>
       <label><input type="checkbox" checked={options.include_token} disabled={!!disabledReason} title={disabledReason}
         onChange={(event) => change({ include_token: event.target.checked })} />등록 토큰 조회(관리자)</label>
-      <FormMessage message={message} />
-      {message.error && <button type="submit">다시 시도</button>}
+      <FormMessage message={asking ? { pending: "불러오는 중…" } : { error }} />
+      {!asking && error && <button type="submit">다시 시도</button>}
     </form>
     {data && !available && <div className="error" role="alert">이 서버에는 배포용 에이전트 파일이 하나도 없어 서버를 등록할 수 없습니다. 서버 관리자가 에이전트 디렉터리(SWINV_AGENT_DIR)를 확인해야 합니다.</div>}
     {data?.notes.length > 0 && <div className="notice">{data.notes.map((note) => <div key={note}>{note}</div>)}</div>}
-    {data && options.include_token && !message.pending && (data.ingest_token ? <>
+    {data && options.include_token && !asking && (data.ingest_token ? <>
       <div className="toolbar">
         <CopyButton text={data.ingest_token} label="등록 토큰 복사" failed="복사하지 못했습니다. API 토큰 화면에서 새 등록 토큰을 발급하세요." />
       </div>
@@ -158,7 +151,7 @@ export function Enrollment({ found, load, newcomers, columns }) {
     </> : <div className="notice">서버 설정(SWINV_INGEST_TOKENS)에 등록 토큰이 없습니다. <a href="#/tokens">API 토큰</a>에서 발급하세요.</div>)}
     {available && <><Guide /><div className="enroll-grid">
       {platforms.map(([key, title, hint]) => <AgentCard key={key} title={title} hint={hint} agent={data.agents[key]}
-        command={data.commands[key]} waiting={!!message.pending} />)}
+        command={data.commands[key]} waiting={asking} />)}
     </div><RegistrationMonitor initial={found} newcomers={newcomers} columns={columns} /></>}
   </div>;
 }

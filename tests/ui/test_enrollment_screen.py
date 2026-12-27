@@ -292,6 +292,21 @@ def test_without_a_clipboard_the_command_is_selected_and_the_token_has_another_w
     expect(page.locator("#app")).to_contain_text("API 토큰 화면에서 새 등록 토큰을 발급하세요")
 
 
+def test_a_token_being_looked_up_is_not_said_to_be_missing(open_enroll):
+    """답이 오기 전에 '등록 토큰이 없습니다'가 한순간이라도 보이면, 설정에 적어 둔 토큰을 두고 새로 발급하러 간다."""
+    page = open_enroll()
+    page.evaluate("""() => {
+      const app = document.querySelector("#app");
+      window.shown = [];
+      new MutationObserver(() => window.shown.push(app.innerText)).observe(app, { childList: true, subtree: true, characterData: true });
+    }""")
+    page.get_by_label("등록 토큰 조회(관리자)").check()
+    expect(page.get_by_role("button", name="등록 토큰 복사")).to_be_visible()
+    shown = page.evaluate("() => window.shown")
+    assert any("불러오는 중" in text for text in shown)
+    assert not [text for text in shown if "등록 토큰이 없습니다" in text]
+
+
 def test_without_a_registration_token_in_the_settings_the_token_screen_is_suggested(site, open_enroll):
     page = open_enroll()
     page.route("**/v1/enrollment?*", lambda route: route.fulfill(json={**route.fetch().json(), "ingest_token": None}))
