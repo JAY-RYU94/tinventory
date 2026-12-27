@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import csv
 import io
-import threading
 import tracemalloc
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, insert
+from sqlalchemy import insert
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.repo import schema as S
@@ -170,6 +169,22 @@ def test_an_approval_covers_every_version_of_that_product_on_that_server_only(re
     assert site.submit("kim", "app1", *others).status_code == site.submit("kim", "app2", DESK).status_code == 201, "승인한 것이 아니므로 새로 신청한다"
 
 
+def test_a_request_approved_while_the_software_is_read_does_not_mix_two_moments(file_repo, clock):
+    """서버의 설치와 승인을 읽은 뒤에 신청을 읽는다. 그 사이에 승인하면, 신청은 승인됐는데 승인은 없는 것으로 보인다."""
+    site = office(file_repo, clock)
+    waiting = site.requested("kim", "app1", DESK)
+    site.assign(waiting["id"])
+    approving = site.approve_after("AS approval_until", waiting["id"], days=30)
+
+    def shown():
+        (row,) = (row for row in site.get("alice", "/v1/hosts/app1/software-summary")["items"] if row["name"] == "CorpDesk")
+        return row["approval_status"], row["request_status"]
+
+    assert shown() == ("not_active", "reviewing")
+    approving.join(30)
+    assert shown() == ("active", "approved")
+
+
 def test_software_returns_to_the_list_when_its_approval_ends(repo, clock):
     site = office(repo, clock)
     site.approved("kim", "app1", DESK, days=20)
@@ -280,14 +295,7 @@ def test_a_renewal_approved_while_the_list_is_read_does_not_mix_two_moments(file
     site.approved("kim", "app1", DESK, days=10)
     renewal = site.requested("kim", "app1", DESK)
     site.assign(renewal["id"])
-    approving = threading.Thread(target=site.approve, args=("alice", renewal["id"], 300))
-
-    @event.listens_for(file_repo._engine, "after_cursor_execute")
-    def approve_after_choosing(_conn, _cursor, statement, *_):
-        if "AS expiring" in statement and approving.ident is None:
-            approving.start()
-            approving.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
-
+    approving = site.approve_after("AS expiring", renewal["id"], days=300)
     assert [(row["name"], row["request_status"]) for row in site.get("alice", EXPIRING)["items"]] == [("CorpDesk", "reviewing")]
     approving.join(30)
     assert expiring(site) == []

@@ -1,9 +1,11 @@
 """승인 시험이 함께 쓰는 서버: 관리자와 요청자의 세션, 업무용 앱이 설치된 호스트."""
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from swinventory.server.app import ApiSettings, create_app
 from tests.server.access import STATIC, bearer, create_user, session
@@ -99,6 +101,18 @@ class ApprovalSite:
         response = self.approve("alice", created["id"], days)
         assert response.status_code == 200, response.text
         return response.json()
+
+    def approve_after(self, read: str, request_id: int, days: float) -> threading.Thread:
+        """read 가 든 문장을 처음 읽은 바로 뒤에 다른 연결에서 승인한다. 여러 문장으로 읽는 화면이 두 시점을 섞지 않는지 볼 때 쓴다."""
+        approving = threading.Thread(target=self.approve, args=("alice", request_id, days))
+
+        @event.listens_for(self.repo._engine, "after_cursor_execute")
+        def approve(_conn, _cursor, statement, *_):
+            if read in statement and approving.ident is None:
+                approving.start()
+                approving.join(1)  # SQLite 에서는 읽기가 끝나야 저장된다
+
+        return approving
 
     def after(self, **delta) -> str:
         return (self.clock.now + timedelta(**delta)).isoformat()

@@ -130,6 +130,22 @@ def test_a_request_in_progress_is_shown_before_a_newer_finished_one(site):
     assert shown("alice") == expected(second, "withdrawn"), "모두 끝났으면 가장 최근 신청이다"
 
 
+def test_a_request_approved_while_the_list_is_read_does_not_mix_two_moments(file_repo, clock):
+    """보안 영향을 판정한 신청은 다른 조건을 다시 걸지 않고 읽는다. 그 사이에 승인하면, 검토 중인 것만 고른 목록에 승인한 신청이 나온다."""
+    site = office(file_repo, clock)
+    waiting = site.requested("kim", "app1", DESK)
+    site.assign(waiting["id"])
+    approving = site.approve_after("judged", waiting["id"], days=30)
+
+    def reviewing():
+        page = site.get("alice", "/v1/software-requests", status="reviewing", security_impact="not_assessed")
+        return page["total"], [row["status"] for row in page["items"]]
+
+    assert reviewing() == (1, ["reviewing"])
+    approving.join(30)
+    assert reviewing() == (0, []) and site.request(waiting["id"])["status"] == "approved"
+
+
 # --- 묶음이 없던 때에 저장한 신청 ---
 
 STORED_AT, STORED_UNTIL = "2026-10-01T00:00:00.000000Z", "2027-06-01T00:00:00.000000Z"
