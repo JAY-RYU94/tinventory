@@ -17,7 +17,7 @@ CONFIRMED, NEEDS_REVIEW, PENDING, NOT_ASSESSED, NO_MATCH, NOT_AFFECTED = range(l
 AFFECTED = IMPACTS[:NOT_ASSESSED]  # 사람이 할 일이 남은 판정
 WITHOUT_FINDING = (NO_MATCH, NOT_ASSESSED)  # 걸린 것도 사람이 판정한 것도 아니다. 같은 제품의 다른 버전에 걸린 취약점이라 연결됐을 뿐이다
 
-# not_assessed 인 까닭. 지원하지 않는 배포판이나 출처, 끈 조회, 끝까지 돈 적이 없는 동기화, 마지막 동기화 뒤에 설치된 버전, 답을 얻지 못한 조회.
+# not_assessed 인 까닭. 지원하지 않는 배포판이나 출처, 끈 조회, 끝까지 돈 적이 없는 동기화, 마지막 동기화 뒤에 설치됐거나 한도를 넘겨 묻지 않은 버전, 답을 얻지 못한 조회.
 # unmatched 는 NVD 에 같은 이름의 제품이 없는 Windows 프로그램이고, no_version 은 버전을 적지 않은 Windows 프로그램이다.
 Unassessed = Literal["unsupported", "feed_off", "not_synced", "not_asked", "no_answer", "unmatched", "no_version"]
 

@@ -72,7 +72,7 @@ def test_software_that_was_not_judged_says_why_and_what_to_do(site, make_page, r
     open_route(page, site.base, route)
     expect(note(page, "재판정 대기")).to_have_text(re.compile("1개.*동기화하면 다시 판정합니다"))
     expect(note(page, "미평가")).to_have_text([
-        re.compile(r"1개.*출처\(flatpak\)의 소프트웨어는 자동 판정을 지원하지 않습니다"), re.compile("1개.*마지막 동기화 뒤에 설치됐습니다"),
+        re.compile(r"1개.*출처\(flatpak\)의 소프트웨어는 자동 판정을 지원하지 않습니다"), re.compile("1개.*마지막 동기화 뒤에 설치됐습니다.*그래도 남으면 .*버전이나 프로그램이 너무 많아"),
         re.compile("1개.*OSV 에서 답을 얻지 못했습니다")])
     expect(row(page, "editor").locator(".software-impact [title]")).to_have_attribute("title", re.compile("자동 판정을 지원하지 않습니다"))
 
