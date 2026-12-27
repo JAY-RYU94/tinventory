@@ -1,10 +1,11 @@
 """브라우저를 띄우고 화면을 여는 도우미. 로컬과 CI에서 같은 Playwright 테스트를 실행한다."""
 import itertools
+import json
 import os
 import re
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -39,6 +40,27 @@ def close_context(context) -> None:
             page.unroute_all(behavior="ignoreErrors")
     finally:                # 시험이 남긴 오류는 그다음 호출인 여기서 난다. 그래도 창은 닫는다
         context.close()
+
+
+@contextmanager
+def windows(browser):
+    """시험이 쓸 창을 여는 함수를 준다. 블록이 끝나면 연 창을 모두 닫고, 닫다가 난 오류는 그 뒤에 보인다."""
+    opened = ExitStack()
+
+    def make(token: str | None = "adm", width: int = 1360, height: int = 900, scheme: str = "light", timezone_id: str | None = None):
+        # timezone_id: 시각 표시·날짜 입력이 브라우저 시간대에 기대는 시험은 기계의 시간대에 맡기지 않고 고정한다(None 이면 기본값)
+        ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, accept_downloads=True, timezone_id=timezone_id)
+        opened.callback(close_context, ctx)
+        if token:
+            ctx.add_init_script(f"try {{ sessionStorage.setItem('swinv.token', {json.dumps(token)}); }} catch (e) {{}}")
+        page = ctx.new_page()
+        page.problems = []   # 콘솔 오류·미처리 예외(CSP 위반 포함)
+        page.on("console", lambda m: page.problems.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
+        page.on("pageerror", lambda e: page.problems.append(f"pageerror: {e}"))
+        return page
+
+    with opened:
+        yield make
 
 
 def grid_trigger(scope, label: str, value: str | None = None):

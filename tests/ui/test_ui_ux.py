@@ -23,7 +23,7 @@ import pytest
 from cryptography.fernet import Fernet
 from tests.ui.browser import (  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
     choose_grid_option, close_context, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, intercept, open_and_stop_timers, open_route,
-    pick, press_and_wait_for_rerender, press_menu, settle, wait_until,
+    pick, press_and_wait_for_rerender, press_menu, settle, wait_until, windows,
 )
 from playwright.sync_api import Error
 from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, assert_usable, rows_over_two_lines
@@ -115,16 +115,15 @@ def test_a_request_still_being_answered_does_not_fail_the_next_test(chrome, time
     close_context(context)
 
 
-def test_the_window_of_a_crashed_page_is_closed_too(chrome):
-    """죽은 화면은 가로채기를 그만두라는 말에 오류로 답한다. 거기서 멈추면 그 창이 남은 시험 내내 열려 있다."""
-    context = chrome.new_context()
-    page = context.new_page()
-    intercept(page, "**/v1/*", lambda route: route.abort())
-    with page.expect_event("crash"), pytest.raises(Error):
-        page.goto("chrome://crash")
-    with pytest.raises(Error, match="crashed"):
-        close_context(context)
-    assert context not in chrome.contexts
+def test_the_windows_of_crashed_pages_are_all_closed(chrome):
+    """죽은 화면은 가로채기를 그만두라는 말에 오류로 답한다. 거기서 멈추면 그 창과 아직 닫지 않은 창이 남은 시험 내내 열려 있다."""
+    before = chrome.contexts
+    with pytest.raises(Error, match="crashed"), windows(chrome) as make:
+        for page in (make(), make()):
+            intercept(page, "**/v1/*", lambda route: route.abort())
+            with page.expect_event("crash"), pytest.raises(Error):
+                page.goto("chrome://crash")
+    assert chrome.contexts == before
 
 
 # --------------------------------------------------------------------------- A. 역할·로그인

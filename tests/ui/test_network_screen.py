@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 import pytest
 from tests.server.conftest import iface, port
-from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, hash_query, open_route
+from tests.ui.browser import choose_grid_option, csv_query, expand_groups, expect, hash_query, held_answer, open_route
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import running_fleet
 from tests.ui.site import RD
@@ -75,6 +75,20 @@ def test_an_address_used_only_inside_the_servers_is_marked_and_is_not_a_conflict
     assert rows["web01", "192.168.30.70"]["지역"] == "미지정" and rows["web02", "10.20.5.7"]["지역"] == "사내"
     expect(page.get_by_text("서버 안에서만 쓰는 장치의 주소", exact=False)).to_contain_text("IP 충돌로 세지 않습니다")
     assert_usable(page)
+
+
+def test_the_conflict_notice_stays_with_the_rows_it_is_about_until_the_answer_comes(fleet, make_page):
+    """답이 늦으면 모든 서버의 주소가 아직 보이는데, 이미 충돌만 고른 것처럼 '충돌 호스트 보기'가 사라졌다."""
+    page = make_page()
+    open_route(page, fleet.base, "#/network")
+    show, unrelated = page.get_by_role("button", name="충돌 호스트 보기"), page.locator("details.server-group[data-host-id=web01]")
+    with held_answer(page, "**/v1/network/ips?*") as release:
+        show.click()
+    expect(unrelated).to_be_visible()
+    expect(show).to_be_visible()
+    release()
+    expect(unrelated).to_have_count(0)
+    expect(show).to_have_count(0)
 
 
 def test_the_reason_is_shown_only_where_such_an_address_is(fleet, make_page):

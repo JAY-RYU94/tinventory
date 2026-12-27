@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import gc
-import json
 
 import pytest
 
@@ -36,22 +35,7 @@ def chrome():
 
 @pytest.fixture
 def make_page(chrome):
-    from tests.ui.browser import close_context
+    from tests.ui.browser import windows
 
-    contexts = []
-
-    def make(token: str | None = "adm", width: int = 1360, height: int = 900, scheme: str = "light", timezone_id: str | None = None):
-        # timezone_id: 시각 표시·날짜 입력이 브라우저 시간대에 기대는 시험은 기계의 시간대에 맡기지 않고 고정한다(None 이면 기본값)
-        ctx = chrome.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, accept_downloads=True, timezone_id=timezone_id)
-        if token:
-            ctx.add_init_script(f"try {{ sessionStorage.setItem('swinv.token', {json.dumps(token)}); }} catch (e) {{}}")
-        page = ctx.new_page()
-        page.problems = []   # 콘솔 오류·미처리 예외(CSP 위반 포함)
-        page.on("console", lambda m: page.problems.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
-        page.on("pageerror", lambda e: page.problems.append(f"pageerror: {e}"))
-        contexts.append(ctx)
-        return page
-
-    yield make
-    for ctx in contexts:
-        close_context(ctx)
+    with windows(chrome) as make:
+        yield make
