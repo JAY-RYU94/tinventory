@@ -195,7 +195,8 @@ def test_requests_of_others_on_an_own_server_are_not_listed(company):
     company.classify("sample")
     company.allow_hosts("lee", "mine")
     theirs = company.requested("lee", "mine", product("sample", "1"))["id"]
-    for path in ("software-requests", "software-requests?q=sample", "software-request-batches", "software-request-batches?host=mine", "software-request-batches?scope=pending"):
+    for path in ("software-requests", "software-requests?q=sample", "software-requests?security_impact=confirmed", "software-requests?sort=security",
+                 "software-request-batches", "software-request-batches?host=mine", "software-request-batches?scope=pending", "software-request-batches?security_impact=confirmed"):
         assert company.raw("kim", path).json()["total"] == 0 and company.raw("lee", path).json()["total"] == 1, path
     assert company.raw("kim", f"software-requests/{theirs}").text == company.raw("kim", "software-requests/999").text
     company.requested("kim", "mine", product("sample", "1"))
