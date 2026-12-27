@@ -843,7 +843,7 @@ def test_packages_judged_alike_are_read_together(repo, install, known, answers, 
 
     def work(packages, cves):
         """읽는 동안 부른 함수의 수. 버전마다 걸린 취약점이 다르고 하위 패키지는 모두 같은 답을 쓴다. 다른 서버의 other 는 취약점마다 확인할 것이 있다."""
-        numbers, names, calls = [f"CVE-2026-{1000 + n}" for n in range(cves)], [f"linux-part-{n}" for n in range(packages)], []
+        numbers, names = [f"CVE-2026-{1000 + n}" for n in range(cves)], [f"linux-part-{n}" for n in range(packages)]
         known(*numbers)
         install("h1", "Debian:12", *(dpkg(name, version) for name in names for version in versions))
         install("h2", "Debian:12", dpkg("other", "1"))
@@ -852,15 +852,36 @@ def test_packages_judged_alike_are_read_together(repo, install, known, answers, 
                 | {("Debian:12", "dpkg", "other", "1"): (dict.fromkeys(numbers, "needs_review"), "no_observed_match")})
         if judged:
             judge(repo, numbers, "dpkg", "other", "amd64", "0")
-        sys.setprofile(lambda *_: calls.append(1))
-        try:
-            read(repo)
-        finally:
-            sys.setprofile(None)
-        return len(calls)
+        return calls_in(lambda: read(repo))
 
     added = {cves: work(24, cves) - work(4, cves) for cves in (30, 300)}
     assert added[300] < 2 * added[30], added
+
+
+def test_vulnerabilities_found_in_the_same_versions_are_counted_once(repo, install, known, answers):
+    """커널의 취약점 수천 건은 걸린 버전이 같다. 하나씩 세면, 가진 버전의 조합이 저마다 달라 합칠 수 없는 제품이 많을 때 목록이 수십 초 걸린다."""
+    def work(packages, cves):
+        numbers, names = [f"CVE-2026-{1000 + n}" for n in range(cves)], [f"linux-part-{n}" for n in range(packages)]
+        own = {name: f"CVE-2026-{9000 + n}" for n, name in enumerate(names)}
+        known(*numbers, *own.values())
+        install("h1", "Debian:12", *(dpkg(name, version) for n, name in enumerate(names, 1) for version in ("0", f"{n}")))
+        answers({("Debian:12", "dpkg", name, "0"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for name in names}
+                | {("Debian:12", "dpkg", name, f"{n}"): ({own[name]: "confirmed"}, "no_observed_match") for n, name in enumerate(names, 1)})
+        return calls_in(lambda: repo.list_vulnerabilities(limit=5))
+
+    added = {cves: work(24, cves) - work(4, cves) for cves in (30, 300)}
+    assert added[300] < 2 * added[30], added
+
+
+def calls_in(run):
+    """실행하는 동안 부른 함수의 수. 걸린 시간은 기계마다 다르다."""
+    calls = []
+    sys.setprofile(lambda *_: calls.append(1))
+    try:
+        run()
+    finally:
+        sys.setprofile(None)
+    return len(calls)
 
 
 def judge(repo, cve_ids, source, name, arch, version):
