@@ -20,6 +20,7 @@ from swinventory.server.api.intake import (
 )
 from swinventory.server.containerview import api_host
 from swinventory.server.domain import SOFTWARE_PREFIX, software_collector
+from swinventory.server.impact import WINDOWS_SOURCE
 from swinventory.server.timeutil import normalize_ts
 
 __all__ = ["Accepted", "HostId", "IngestSnapshot", "has_control", "strip_controls"]
@@ -58,9 +59,11 @@ class PackageIn(Item):
     dependency_scope: Annotated[Literal["", "runtime", "development", "unknown"], Mend.DEFAULT] = ""
 
     @model_validator(mode="after")
-    def _fits_index(self) -> Self:
+    def _is_storable(self) -> Self:
         if len(f"{self.source}{self.name}{self.arch}{self.version}".encode()) > self._MAX_KEY_BYTES:
             raise ValueError("이름과 버전이 너무 길다")
+        if self.source == WINDOWS_SOURCE:
+            raise ValueError("서버가 OS 와 커널로 만드는 제품이다")
         return self
 
     @classmethod

@@ -77,6 +77,15 @@ def test_items_whose_collector_is_unknown_are_reported_too(client):
     assert warnings(client) == {"software": "길이나 형식이 맞지 않는 항목 4건을 버렸습니다."}
 
 
+def test_a_package_cannot_pose_as_windows_itself(client):
+    """windows_os 는 서버가 OS 와 커널로 만드는 제품이다. 같은 이름의 패키지를 저장하면 그 판정이 두 번 만들어져 모든 서버의 취약점 동기화가 실패한다."""
+    body = body_of(packages=[dpkg("bash", "5.1")], sources=["dpkg", "windows_os"])
+    body["packages"].append(package(source="windows_os", name="Windows Server 2022 Standard", version="10.0.20348.2000", arch=""))
+    accepted(client, body)
+    shown = detail(client)
+    assert [p["name"] for p in shown["packages"]] == ["bash"] and list(shown["host"]["last_errors"]) == ["software.windows_os"]
+
+
 def test_missing_optional_values_are_not_a_defect(client):
     body = body_of()
     body["packages"] = [package(arch=None, version=None, source_name=None), {"source": "dpkg", "name": "bash"}]
