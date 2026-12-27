@@ -52,8 +52,9 @@ def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]
         return select(func.unnest(*arrays).table_valued(*(column(label, kind) for label, kind in columns.items()), name=f"{name}_rows")
                       .render_derived()).cte(name)
     values = func.json_each(literal(listed, JSON)).table_valued(column("value", JSON), name=f"{name}_rows").c.value
+    # LIMIT 이 있으면 SQLite 가 이 표를 쿼리에 펼치지 않는다. 펼치면 견주는 행마다 JSON 을 다시 푼다(MATERIALIZED 는 3.37 이 하위 질의 안에서 지키지 않는다)
     return select(*((values[index].as_string() if kind is String else values[index].as_integer()).label(label)
-                    for index, (label, kind) in enumerate(columns.items()))).cte(name).prefix_with("MATERIALIZED")  # 없으면 조인하는 행마다 JSON 을 다시 푼다
+                    for index, (label, kind) in enumerate(columns.items()))).limit(-1).cte(name)
 
 
 def among(conn: Connection, tables: FromClause, column: ColumnElement[str], found: FromClause) -> tuple[FromClause, ColumnElement[bool]]:

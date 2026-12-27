@@ -19,6 +19,7 @@ from swinventory.server.repo import schema as S, sql_vulnerability
 from swinventory.server.timeutil import normalize_ts
 from tests.server.conftest import SYSTEMS, T0, make_snapshot
 from tests.server.feed_fakes import FakeTimer, FakeWeb, unavailable
+from tests.server.test_impact import ticking
 
 
 @pytest.fixture
@@ -1144,6 +1145,22 @@ def test_what_is_made_up_is_not_gone_through_again_for_every_package(repo, rows_
                      + [{"host_id": host, "source": "dpkg", "name": "tool-0", "arch": "amd64", "version": "2"} for host in hosts[:300]])
     installed = len(hosts) * len(packages)
     assert installed < rows_handled(repo.vulnerability_mapping_inputs) < 50 * installed
+
+
+def test_the_list_of_what_is_made_up_is_unpacked_once(repo, install, monkeypatch):
+    """SQLite 가 목록을 하위 질의에 펼치면 설치마다 JSON 을 처음부터 다시 푼다. 뺄 이름이 수천 개면 동기화가 끝나지 않는다."""
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 의 명령 수로 잰다")
+    monkeypatch.setattr(sql_vulnerability, "_MOST_BUILDS", 1)
+
+    def work(count):
+        install("taken", "Debian:12", *(PackageRecord("dpkg", f"tool-{n}", "1", arch) for n in range(count) for arch in ("amd64", "arm64")))
+        with ticking(repo) as ticks:
+            assert repo.vulnerability_mapping_inputs() == []
+        return len(ticks)
+
+    few, many = work(100), work(400)
+    assert many < 6 * few, (few, many)
 
 
 def test_a_source_of_many_packages_is_still_asked(osv, install, sync, monkeypatch):
