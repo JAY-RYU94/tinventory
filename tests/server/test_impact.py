@@ -959,15 +959,20 @@ def test_a_list_does_not_go_through_what_it_found_again_for_every_vulnerability(
     assert len(numbers) < rows_handled(lambda: repo.list_vulnerabilities(**asked, limit=limit)) < 100 * len(numbers)
 
 
+def apply(client, headers, hosts, products):
+    """서버마다 제품(이름, 아키텍처)을 모두 신청한다."""
+    created = client.post("/v1/software-request-batches/bulk", headers=headers, json={"purpose": "업무에 필요합니다.", "items": [
+        {"host_id": host, "source": "dpkg", "name": name, "arch": arch, "version": "1"} for host in hosts for name, arch in products]})
+    assert created.status_code == 201, created.text
+
+
 @pytest.fixture
 def requested(client, admin, install):
     """모든 서버에 설치된 제품들을 서버마다 신청한다. 제품마다 아키텍처가 다르다. 신청하지 않는 패키지도 others 개씩 있다."""
     def run(hosts, products, others=0):
         for host in hosts:
             install(host, "Debian:12", *(dpkg(f"app-{n}", "1", arch=f"arch{n}") for n in range(products)), *(dpkg(f"lib-{n}", "1") for n in range(others)))
-        created = client.post("/v1/software-request-batches/bulk", headers=admin, json={"purpose": "업무에 필요합니다.", "items": [
-            {"host_id": host, "source": "dpkg", "name": f"app-{n}", "arch": f"arch{n}", "version": "1"} for host in hosts for n in range(products)]})
-        assert created.status_code == 201, created.text
+        apply(client, admin, hosts, [(f"app-{n}", f"arch{n}") for n in range(products)])
     return run
 
 
@@ -1018,18 +1023,27 @@ def test_the_requests_are_not_gone_through_again_for_every_user(repo, requested,
 def test_the_requests_are_not_counted_again_for_every_batch_of_a_new_requester(repo, client, requested, rows_handled, asked):
     """통계를 낸 뒤 처음 신청한 사람의 묶음은 PostgreSQL 이 하나뿐이라고 어림한다. 모든 신청을 묶음마다 센 결과를 그 사람의 묶음에 이으면,
     묶음마다 센 결과를 다시 훑고 그 결과가 메모리에 담기지 않으면 처음부터 다시 세는 순서를 고른다. 묶음 4만 개에 새로 신청한 300개를 보는 데 17초가 걸렸다."""
-    newcomer = create_user(client, "newcomer", "admin")
-    headers = session(client, "newcomer")
-    hosts = [f"h{n}" for n in range(200)]
-
-    def apply():
-        created = client.post("/v1/software-request-batches/bulk", headers=headers, json={"purpose": "업무에 필요합니다.", "items": [
-            {"host_id": host, "source": "dpkg", "name": "lib-0", "arch": "amd64", "version": "1"} for host in hosts]})
-        assert created.status_code == 201, created.text
-
+    newcomer, headers, hosts = create_user(client, "newcomer", "admin"), session(client, "newcomer"), [f"h{n}" for n in range(200)]
     requested(hosts, 20, others=1)
     asked = {**_ALL_BATCHES, "security_impact": None, "q": "", "requester_id": newcomer["id"], **asked}
-    assert rows_handled(lambda: repo.list_software_request_batches(**asked), later=apply, cpu_tuple_cost="0.01") < 10 * 4000
+    assert rows_handled(lambda: repo.list_software_request_batches(**asked), later=lambda: apply(client, headers, hosts, [("lib-0", "amd64")]),
+                        cpu_tuple_cost="0.01") < 10 * 4000
+
+
+def test_the_judged_requests_are_not_gone_through_again_for_every_request_of_a_new_requester(repo, client, requested, rows_handled):
+    """판정한 신청을 이은 뒤에 보안 영향의 조건을 걸어도 같은 일이 난다. 새 담당자가 한꺼번에 신청한 7,500건을 보안 영향으로 거르는 데 10초가 걸렸다."""
+    newcomer, headers, hosts = create_user(client, "newcomer", "admin"), session(client, "newcomer"), [f"h{n}" for n in range(200)]
+    requested(hosts, 20, others=10)
+    assert rows_handled(lambda: repo.list_software_requests(requester_id=newcomer["id"], security_impact="not_assessed"),
+                        later=lambda: apply(client, headers, hosts, [(f"lib-{n}", "amd64") for n in range(10)]), cpu_tuple_cost="0.01") < 10 * 6000
+
+
+def test_the_requests_of_a_new_server_are_not_gone_through_for_every_package(repo, requested, rows_handled):
+    """통계를 낸 뒤 등록된 서버의 패키지도 PostgreSQL 은 하나뿐이라고 어림한다. 신청을 SQL 로 이으면 패키지마다 그 서버의 신청을 처음부터 훑는다.
+    패키지 2만 5천 개를 보낸 새 서버에 신청이 6천 건 있으면 소프트웨어 탭이 1분을 넘겼다."""
+    requested([f"h{n}" for n in range(100)], 5)
+    assert rows_handled(lambda: repo.host_software_summary("new", AT, include_request_state=True), later=lambda: requested(["new"], 100, others=1000),
+                        cpu_tuple_cost="0.01") < 10 * 1100
 
 
 @pytest.mark.parametrize("path", ("software-requests?security_impact=not_assessed", "software-requests?sort=security",

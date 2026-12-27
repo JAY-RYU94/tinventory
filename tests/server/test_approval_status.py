@@ -139,11 +139,11 @@ def test_an_approval_covers_every_version_of_that_product_on_that_server_only(re
 
     def shown(host_id):
         items = site.get("alice", f"/v1/hosts/{host_id}/software-summary")["items"]
-        return {tuple(row[key] for key in DESK): (row["approval_status"], row["approval_until"]) for row in items if row["name"] == "CorpDesk"}
+        return {tuple(row[key] for key in DESK): (row["approval_status"], row["approval_until"], row["request_status"]) for row in items if row["name"] == "CorpDesk"}
 
-    assert shown("app1") == {**{tuple(item.values()): ("active", until) for item in (DESK, newer)},
-                             **{tuple(item.values()): ("not_active", None) for item in others}}
-    assert shown("app2") == {tuple(DESK.values()): ("not_active", None)}
+    assert shown("app1") == {**{tuple(item.values()): ("active", until, "approved") for item in (DESK, newer)},
+                             **{tuple(item.values()): ("not_active", None, None) for item in others}}
+    assert shown("app2") == {tuple(DESK.values()): ("not_active", None, None)}
     assert site.submit("kim", "app1", *others).status_code == site.submit("kim", "app2", DESK).status_code == 201, "승인한 것이 아니므로 새로 신청한다"
 
 

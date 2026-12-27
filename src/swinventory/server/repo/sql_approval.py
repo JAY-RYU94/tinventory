@@ -9,13 +9,12 @@ from typing import Any, Collection, Iterable, Mapping, Sequence
 from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true,
                         update)
 
-from swinventory.server.impact import IMPACTS
 from swinventory.server.repo import schema as S
 from swinventory.server.repo.approval import (OPEN_STATUSES, REQUESTABLE_CATEGORIES, ApprovalTarget, NewBatch, PreapprovalSort, ProductSort,
                                               SoftwareApprovalRepository)
 from swinventory.server.repo.errors import ConflictError
 from swinventory.server.repo.software import Direction
-from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, SqlRows, approved, approved_until,
+from swinventory.server.repo.sql_approval_status import (NOT_REQUESTED, PRODUCT_KEY, SqlRows, approved, approved_until,
                                                          centrally_allowed, effective_category, matches, reported_category, request_no,
                                                          shown_requests, unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
@@ -138,21 +137,17 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                        (category.in_(("os_package", "development_dependency")), "not_required"),
                        else_="classification_required").label("approval_status"),
                   approved_until(p.c, at).label("approval_until")]
-        from_clause = with_classification(p)
-        if include_request_state:
-            request = shown_requests([host_id], requester_id)
-            from_clause = from_clause.outerjoin(request, matches(request, p.c))
-            values.extend([request.c.request_status, request.c.request_id, request.c.batch_id])
-        stmt = select(*values).select_from(from_clause).where(p.c.host_id == host_id, self._seen(p.c.host_id))
+        stmt = select(*values).select_from(with_classification(p)).where(p.c.host_id == host_id, self._seen(p.c.host_id))
         with self._snapshot() as conn:
             rows = apply_version_policies(conn, map(dict, conn.execute(stmt).mappings()))
             impacts = Impacts(conn).installed_on(host_id, rows)
+            requests = shown_requests(conn, [host_id], requester_id) if include_request_state else {}
         for row, impact in zip(rows, impacts):
             row.update(impact_status=impact.status, impact_cve_count=impact.cve_count, unassessed_reason=impact.unassessed)
             if row["centrally_allowed"]:
                 row["approval_status"] = "active"
-            if "request_id" in row:
-                row["request_no"] = request_no(row["request_id"]) if row["request_id"] is not None else None
+            if include_request_state:
+                row.update(requests.get((host_id, *(row[key] for key in PRODUCT_KEY)), NOT_REQUESTED))
         rows.sort(key=lambda row: (row["name"].casefold(), row["source"], row["arch"], row["version"]))
         return rows
 
@@ -488,54 +483,53 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         host_count = (select(func.count()).select_from(targets).where(targets.c.request_id == t.c.id)
                       .correlate(t).scalar_subquery().label("host_count"))
         # 신청자를 바깥 조인으로 잇는 까닭은 list_software_request_batches 와 같다
-        stmt = (select(t, u.c.username.label("requester_name"), assignee.c.username.label("assignee_name"),
-                       host_count)
-                .select_from(t.outerjoin(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id))
-                .where(self._request_seen(t.c.id)))
+        listed = (select(t, u.c.username.label("requester_name"), assignee.c.username.label("assignee_name"),
+                         host_count)
+                  .select_from(t.outerjoin(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id)))
+        filters = [self._request_seen(t.c.id)]
         if requester_id:
-            stmt = stmt.where(t.c.requester_id == requester_id)
+            filters.append(t.c.requester_id == requester_id)
         if assignee_id:
-            stmt = stmt.where(t.c.assignee_id == assignee_id)
+            filters.append(t.c.assignee_id == assignee_id)
         if status:
-            stmt = stmt.where(t.c.status == status)
+            filters.append(t.c.status == status)
         if pending:
-            stmt = stmt.where(t.c.status.in_(("submitted", "reviewing")))
+            filters.append(t.c.status.in_(("submitted", "reviewing")))
         if unassigned:
-            stmt = stmt.where(t.c.assignee_id.is_(None))
+            filters.append(t.c.assignee_id.is_(None))
         if overdue_before:
-            stmt = stmt.where(t.c.due_at.is_not(None), t.c.due_at < overdue_before,
-                              t.c.status.in_(("submitted", "reviewing", "needs_changes")))
+            filters.extend((t.c.due_at.is_not(None), t.c.due_at < overdue_before,
+                            t.c.status.in_(("submitted", "reviewing", "needs_changes"))))
         needle = q.strip().lower()
         if needle:
             pattern = f"%{escape_like(needle)}%"
-            stmt = stmt.where(or_(func.lower(t.c.name).like(pattern, escape="\\"), func.lower(t.c.product_name).like(pattern, escape="\\"),
-                                  func.lower(u.c.username).like(pattern, escape="\\"), t.c.id == _numbered(needle, "sw"),
-                                  cast(t.c.id, String).like(pattern, escape="\\")))
-        if security_impact or sort == "security":  # 다른 조건으로 고른 신청만 판정한다
-            with self._snapshot() as c:
-                judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
-                                  ((request_id, impact.rank) for request_id, impact in Impacts(c).requests(stmt.with_only_columns(t.c.id)).items()))
-            stmt = stmt.join(judged, judged.c.request_id == t.c.id)
-        if security_impact:
-            stmt = stmt.where(judged.c.rank == IMPACTS.index(security_impact))
-        subquery = stmt.with_only_columns(t.c.id).order_by(None).subquery()
-        pending_order = case((t.c.status.in_(("submitted", "reviewing")), 0), else_=1)
-        if sort is None:
-            ordering = [pending_order.asc(), t.c.due_at.asc().nulls_last(), t.c.updated_at.desc(), t.c.id.desc()]
-        else:
-            if sort not in {"product", "status", "security", "targets", "requester", "assignee", "due", "request_no"}:
-                raise ValueError("unsupported software request sort")
-            if direction not in {"asc", "desc"}:
-                raise ValueError("unsupported software request sort direction")
-            key = judged.c.rank if sort == "security" else {
-                "product": func.lower(t.c.product_name + " " + t.c.name), "status": t.c.status,
-                "targets": host_count, "requester": func.lower(u.c.username),
-                "assignee": func.lower(assignee.c.username), "due": t.c.due_at,
-                "request_no": t.c.id}[sort]
-            ordered_key = key.asc() if direction == "asc" else key.desc()
-            ordering = [pending_order.asc(), ordered_key.nulls_last(), t.c.updated_at.desc(), t.c.id.desc()]
+            filters.append(or_(func.lower(t.c.name).like(pattern, escape="\\"), func.lower(t.c.product_name).like(pattern, escape="\\"),
+                               func.lower(u.c.username).like(pattern, escape="\\"), t.c.id == _numbered(needle, "sw"),
+                               cast(t.c.id, String).like(pattern, escape="\\")))
+        if sort not in {None, "product", "status", "security", "targets", "requester", "assignee", "due", "request_no"}:
+            raise ValueError("unsupported software request sort")
+        if direction not in {"asc", "desc"}:
+            raise ValueError("unsupported software request sort direction")
         with self._snapshot() as c:
-            total = int(c.execute(select(func.count()).select_from(subquery)).scalar_one())
+            stmt = listed.where(*filters)
+            if security_impact or sort == "security":  # 다른 조건으로 고른 신청만 판정한다
+                judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
+                                  ((request_id, impact.rank) for request_id, impact in Impacts(c).requests(stmt.with_only_columns(t.c.id)).items()
+                                   if security_impact in (None, impact.status)))
+                # 조건에 맞는 것만 담았으니 조건은 다시 걸지 않는다. 걸면 PostgreSQL 이 통계에 없는 신청자의 신청을 한 건으로 어림해 신청마다 이 표를 처음부터 훑는다
+                stmt = listed.join(judged, judged.c.request_id == t.c.id)
+            pending_order = case((t.c.status.in_(("submitted", "reviewing")), 0), else_=1)
+            if sort is None:
+                ordering = [pending_order.asc(), t.c.due_at.asc().nulls_last(), t.c.updated_at.desc(), t.c.id.desc()]
+            else:
+                key = judged.c.rank if sort == "security" else {
+                    "product": func.lower(t.c.product_name + " " + t.c.name), "status": t.c.status,
+                    "targets": host_count, "requester": func.lower(u.c.username),
+                    "assignee": func.lower(assignee.c.username), "due": t.c.due_at,
+                    "request_no": t.c.id}[sort]
+                ordered_key = key.asc() if direction == "asc" else key.desc()
+                ordering = [pending_order.asc(), ordered_key.nulls_last(), t.c.updated_at.desc(), t.c.id.desc()]
+            total = int(c.execute(select(func.count()).select_from(stmt.with_only_columns(t.c.id).subquery())).scalar_one())
             rows = c.execute(stmt.order_by(*ordering).offset(offset).limit(limit)).mappings().all()
             impacts, result = Impacts(c).requests([row["id"] for row in rows]), []
             for row in rows:

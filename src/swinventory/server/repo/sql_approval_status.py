@@ -18,6 +18,8 @@ from swinventory.server.repo.sql_query import found_in, one_of, read_all, table_
 
 PRODUCT_KEY = ("source", "name", "arch")
 VERSION_KEY = (*PRODUCT_KEY, "version")
+_INSTALLED_KEY = ("host_id", *PRODUCT_KEY)
+NOT_REQUESTED = dict.fromkeys(("request_id", "request_no", "request_status", "batch_id"))
 UNCLASSIFIED = "needs_review"
 _REPORTED_CATEGORIES = {"os": "os_package", "library": "development_dependency"}
 
@@ -79,10 +81,11 @@ def approved_until(target: Mapping[str, Any], at: str) -> Any:
                                                            unexpired(at)).scalar_subquery()
 
 
-def shown_requests(host_ids: Collection[str], requester_id: str | None) -> Any:
-    """서버의 제품 버전마다 보여 줄 신청 하나. 진행 중인 신청이 있으면 그것을, 없으면 가장 최근에 낸 신청을 고른다.
+def shown_requests(c: Connection, host_ids: Collection[str], requester_id: str | None) -> dict[tuple[str, ...], dict[str, Any]]:
+    """서버의 제품(host_id·source·name·arch)마다 보여 줄 신청 하나. 진행 중인 신청이 있으면 그것을, 없으면 가장 최근에 낸 신청을 고른다.
 
-    requester_id 를 주면 그 사람의 신청만 본다.
+    requester_id 를 주면 그 사람의 신청만 본다. 설치와는 파이썬에서 잇는다. SQL 로 이으면 PostgreSQL 이 갓 등록한 서버의 설치를 한 줄로 어림해,
+    설치마다 신청을 처음부터 훑는다.
     """
     requests, targets, items = S.software_requests, S.software_request_hosts, S.software_request_batch_items
     product = [targets.c.host_id, *(requests.c[key] for key in PRODUCT_KEY)]
@@ -94,7 +97,9 @@ def shown_requests(host_ids: Collection[str], requester_id: str | None) -> Any:
     if requester_id is not None:
         ranked = ranked.where(requests.c.requester_id == requester_id)
     ranked = ranked.subquery()
-    return select(ranked).where(ranked.c.rank == 1).subquery("shown_requests")
+    return {tuple(row[key] for key in _INSTALLED_KEY): {"request_id": row["request_id"], "request_no": request_no(row["request_id"]),
+                                                        "request_status": row["request_status"], "batch_id": row["batch_id"]}
+            for row in c.execute(select(ranked).where(ranked.c.rank == 1)).mappings()}
 
 
 def _versions(table: Any) -> list[Any]:
@@ -142,19 +147,13 @@ class SqlRows(Rows):
 
 def _with_requests(c: Connection, rows: Iterable[dict[str, Any]], requester_id: str | None) -> list[dict[str, Any]]:
     rows = list(rows)
-    key, shown = ("host_id", *PRODUCT_KEY), shown_requests({row["host_id"] for row in rows}, requester_id)
-    found = {tuple(request[k] for k in key): request for request in c.execute(select(shown)).mappings()}
-    for row in rows:
-        request = found.get(tuple(row[k] for k in key))
-        for column in ("request_id", "request_status", "batch_id"):
-            row[column] = request[column] if request else None
-        row["request_no"] = request_no(request["request_id"]) if request else None
-    return rows
+    requests = shown_requests(c, {row["host_id"] for row in rows}, requester_id)
+    return [{**row, **requests.get(tuple(row[key] for key in _INSTALLED_KEY), NOT_REQUESTED)} for row in rows]
 
 
 def _with_versions(c: Connection, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     """서버의 제품마다 지금 설치된 버전들. CSV 는 전체를 내보내므로 조금씩 읽는다."""
-    p, key = S.installed_packages, ("host_id", *PRODUCT_KEY)
+    p, key = S.installed_packages, _INSTALLED_KEY
     for part in batched(rows, 500):
         installed: dict[tuple, list[str]] = defaultdict(list)
         listed = table_of(c, "listed", dict.fromkeys(key, String), [[row[name] for name in key] for row in part])
