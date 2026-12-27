@@ -172,17 +172,18 @@ class SqlApprovalStatusMethods(SqlMethods, ApprovalStatusRepository):
                 .where(self._seen(p.c.host_id), _needs_approval(p), ~approved(p.c, at)))
 
     def _expiring(self, at: str, until: str) -> Select:
-        p, a = S.installed_packages, S.software_approvals
+        p, a, h = S.installed_packages, S.software_approvals, S.hosts
         end = func.max(a.c.valid_until)  # 갱신을 승인했으면 그 갱신이 끝나는 시각이다
         endless = func.count() > func.count(a.c.valid_until)
-        # 설치된 제품을 조인하지 않고 하나씩 찾는다. 조인하면 PostgreSQL 이 한 행만 남는 것으로 어림해 행마다 서버 표를 끝까지 훑는다.
+        # 묶은 뒤에는 PostgreSQL 이 몇 행만 남는 것으로 어림해, 다른 표를 조인하면 행마다 끝까지 훑기도 한다.
+        # 그래서 서버는 묶기 전에 조인하고, 설치된 제품은 조인하지 않고 하나씩 찾는다.
         kind = func.max(case((p.c.package_type.in_(tuple(_REPORTED_CATEGORIES)), p.c.package_type), else_=""))
         installed = select(kind).where(p.c.host_id == a.c.host_id, matches(p, a.c)).scalar_subquery()
-        ending = (select(a.c.host_id, *_product(a), installed.label("package_type"), end.label("approval_until")).where(self._seen(a.c.host_id), unexpired(at))
-                  .group_by(a.c.host_id, *_product(a)).having(end <= until, ~endless).subquery("ending"))
-        return (select(ending.c.host_id, S.hosts.c.hostname, *_product(ending), *_described(ending), ending.c.approval_until)
-                .select_from(with_classification(ending).join(S.hosts, S.hosts.c.host_id == ending.c.host_id))
-                .where(ending.c.package_type.is_not(None), _needs_approval(ending)))
+        place = [a.c.host_id, h.c.hostname, *_product(a)]
+        ending = (select(*place, installed.label("package_type"), end.label("approval_until")).join_from(a, h, h.c.host_id == a.c.host_id)
+                  .where(self._seen(a.c.host_id), unexpired(at)).group_by(*place).having(end <= until, ~endless).subquery("ending"))
+        return (select(ending.c.host_id, ending.c.hostname, *_product(ending), *_described(ending), ending.c.approval_until)
+                .select_from(with_classification(ending)).where(ending.c.package_type.is_not(None), _needs_approval(ending)))
 
     def unapproved_software(self, at: str, *, category: RequestableCategory | None, source: str | None, host: str | None, q: str,
                             sort: UnapprovedSort, direction: Direction) -> Rows:

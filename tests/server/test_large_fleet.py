@@ -1,11 +1,12 @@
 """호스트가 아주 많을 때: 쿼리 하나에 묶을 수 있는 변수 수(SQLite 32,766, PostgreSQL 65,535)를 넘지 않는다."""
 import re
 import sqlite3
+from datetime import timedelta
 
 import pytest
 from fastapi import routing
 from fastapi.testclient import TestClient
-from sqlalchemy import literal, select
+from sqlalchemy import insert, literal, select
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
@@ -91,6 +92,25 @@ def test_the_assigned_servers_are_not_gone_through_for_every_installation(repo, 
         service.ingest(make_snapshot(host_id=host, sources=("dpkg", "registry"), packages=packages))
     unapproved = repo.visible_to(hosts).unapproved_software(normalize_ts(T0), category="needs_review", source=None, host=None, q="", sort="name", direction="asc")
     assert rows_handled(lambda: unapproved.page(0, 50), cpu_tuple_cost="0.01") < 30 * len(hosts) * len(packages)
+
+
+def test_the_servers_are_not_gone_through_for_every_approval_about_to_end(repo, service, rows_handled):
+    """승인을 묶은 뒤에 서버를 조인하면 PostgreSQL 은 몇 건만 남는다고 어림해, 서버마다 그 결과를 처음부터 훑는 순서를 고르기도 한다. 승인 8만 건에서
+    1년 안에 끝나는 것을 보는 데 14초가 걸렸다."""
+    now, until = normalize_ts(T0), normalize_ts(T0 + timedelta(days=30))
+    hosts, apps = [f"h{n}" for n in range(200)], [f"App {n}" for n in range(20)]
+    for host in hosts:
+        service.ingest(make_snapshot(host_id=host, sources=("registry",), packages=[PackageRecord("registry", app, "1", "x64", package_type="application") for app in apps]))
+    with repo._engine.begin() as c:
+        c.execute(insert(S.users).values(id="u", username="boss", password_hash="x", role="admin", active=True, generation=1, created_at=now))
+        asked = dict(source="registry", arch="x64", version="")
+        request = c.execute(insert(S.software_requests).values(**asked, name="App 0", requester_id="u", product_name="", purpose="업무", status="approved",
+                                                               created_at=now, updated_at=now)).inserted_primary_key[0]
+        c.execute(insert(S.software_approvals), [dict(**asked, name=app, host_id=host, request_id=request, state="active", valid_from=now, valid_until=until,
+                                                      decided_by="u", reason="확인") for host in hosts for app in apps])
+    ending = repo.expiring_approvals(now, until, host=None, q="", requester_id=None, include_request_state=False, sort="until", direction="asc")
+    assert ending.page(0, 50)[0] == len(hosts) * len(apps)
+    assert rows_handled(lambda: ending.page(0, 50), cpu_tuple_cost="0.01", work_mem="4MB") < 30 * len(hosts) * len(apps)
 
 
 @pytest.mark.skipif(postgres, reason="PostgreSQL 은 자료를 보고 색인을 쓸지 고른다")
