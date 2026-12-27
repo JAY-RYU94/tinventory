@@ -781,6 +781,40 @@ def test_a_search_in_some_servers_scans_their_installations_once(repo, install, 
         assert sum("installed_packages" in statement for statement in statements) == 1
 
 
+def test_what_was_not_judged_is_counted_from_the_scan_of_the_list(client, repo, asker, install, known, answers):
+    """목록에 함께 보이는 '판정하지 못한 소프트웨어'도 같은 설치를 센다. 따로 읽으면 서버 천 대를 맡은 담당자의 목록이 1.5초 더 걸린다."""
+    install("mine", "Debian:12", dpkg("openssl", "3"), dpkg("curl", "7"))
+    known("CVE-2026-1000")
+    answers({("Debian:12", "dpkg", "openssl", "3"): ({"CVE-2026-1000": "confirmed"}, "no_observed_match")})
+    with watched(repo) as statements:
+        found = client.get("/v1/vulnerabilities", headers=asker).json()
+    assert ([row["cve_id"] for row in found["items"]], [row["software_count"] for row in found["unjudged"]]) == (["CVE-2026-1000"], [1])
+    assert sum("installed_packages" in statement for statement in statements) == 1
+
+
+def test_a_judgement_is_used_again_only_while_nothing_can_change(repo, install):
+    """한 시점을 읽는 동안에만, 그것도 같은 범위에서만 다시 쓴다. 그 밖에서 다시 쓰면 방금 수집한 것이나 다른 담당자의 서버가 빠지거나 섞인다."""
+    def unjudged():
+        """차례로 전체, 서버 하나, 담당자 둘이 본 판정하지 못한 소프트웨어의 수."""
+        looked = (repo, {}), (repo, {"host_id": "h1"}), (repo.visible_to({"h1"}), {}), (repo.visible_to({"h2"}), {})
+        return [sum(row["software_count"] for row in seen.unjudged_software(**asked)) for seen, asked in looked]
+
+    def in_a_snapshot():
+        with repo.snapshot():
+            assert (found := unjudged()) == unjudged()
+            return found
+
+    install("h1", "Debian:12", dpkg("openssl", "1"))
+    install("h2", "Debian:12", dpkg("curl", "1"), dpkg("zlib", "1"))
+    assert unjudged() == in_a_snapshot() == [3, 1, 1, 2]
+    with repo.transaction():
+        assert unjudged() == in_a_snapshot() == [3, 1, 1, 2]
+        install("h1", "Debian:12", dpkg("openssl", "1"), dpkg("nginx", "1"))
+        assert unjudged() == in_a_snapshot() == [4, 2, 2, 2]
+    install("h2", "Debian:12", dpkg("curl", "1"))
+    assert unjudged() == in_a_snapshot() == [3, 2, 2, 1]
+
+
 def test_screens_do_not_query_once_per_row(client, admin, repo, install, known, answers):
     def queries(path, headers=READ):
         with watched(repo) as statements:

@@ -24,6 +24,7 @@ from swinventory.server.jobs import Job, JobResult, JobRunner
 from swinventory.server.overview import OverviewSection
 from swinventory.server.policy import KernelPolicy
 from swinventory.server.repo import schema as S
+from swinventory.server.repo.sql_impact import Impacts
 from swinventory.server.secrets import SecretBox
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
@@ -365,6 +366,17 @@ def test_teams_are_ordered_by_what_they_have_to_do(client, collect, repo, clock)
     numbers = ("host_count", "stale_count", "error_count", "noncompliant_count", "reboot_required_count", "reboot_unknown_count")
     assert [(row["team"], *(row[number] for number in numbers)) for row in facts_of(client)["teams"]["items"]] == [
         ("infra", 2, 0, 0, 2, 1, 0), ("web", 4, 2, 1, 0, 0, 3), ("(태그 없음)", 1, 0, 0, 0, 0, 0)], "커널을 받지 못한 서버는 재부팅을 모르는 서버로 세지 않는다"
+
+
+def test_the_installations_are_judged_once_for_a_report(client, collect, linked, monkeypatch):
+    """개요의 수와 두 목록이 같은 판정을 쓴다. 따로 구하면 서버가 많을 때 리포트의 근거를 여는 데 몇 초씩 더 걸린다."""
+    collect(packages=[dpkg("openssl", "1"), dpkg("curl", "1")])
+    linked(confirmed=(["CVE-2026-1000"], [("openssl", "1")]), needs_review=(["CVE-2026-2000"], [("curl", "1")]))
+    scans, servers = [], Impacts._servers
+    monkeypatch.setattr(Impacts, "_servers", lambda self, names=None: scans.append(names) or servers(self, names))
+    facts = facts_of(client)
+    assert (facts["vulnerability_summary"]["confirmed_cve_count"], facts["confirmed_cves"]["count"], facts["needs_review_cves"]["count"]) == (1, 1, 1)
+    assert scans.count(None) == 1, "목록에 든 제품의 서버만 찾는 것(names)은 세지 않는다"
 
 
 def test_events_are_those_of_the_last_week(client, collect, clock):

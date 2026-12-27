@@ -35,7 +35,7 @@ class InventoryRepository(IngestRepository, HostRepository, SettingRepository, A
 
     @abstractmethod
     def snapshot(self) -> ContextManager[None]:
-        """안에서 부르는 조회가 모두 한 시점의 자료를 본다. 읽기만 한다."""
+        """안에서 부르는 조회가 모두 한 시점의 자료를 본다. 읽기만 한다. 무거운 계산은 한 번만 해 함께 쓰므로, 그 안에서 바꾼 것은 보이지 않을 수 있다."""
 
     @abstractmethod
     def visible_to(self, host_ids: Collection[str]) -> Self:

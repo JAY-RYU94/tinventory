@@ -6,7 +6,7 @@ from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
-from typing import Collection, Iterable, Iterator, Self
+from typing import Any, Callable, Collection, Hashable, Iterable, Iterator, Self
 
 from sqlalchemy import ColumnElement, Connection, Engine, select, text, true, update
 
@@ -25,6 +25,7 @@ class SqlMethods(ABC):
         self._auth_thread_lock = threading.RLock()
         self._tx: ContextVar[Connection | None] = ContextVar(f"inventory_tx_{id(self)}", default=None)
         self._unlimited: ContextVar[bool] = ContextVar(f"inventory_unlimited_{id(self)}", default=False)
+        self._kept: ContextVar[dict[Hashable, Any] | None] = ContextVar(f"inventory_kept_{id(self)}", default=None)
 
     def visible_to(self, host_ids: Collection[str]) -> Self:
         view = copy(self)  # 연결과 진행 중인 트랜잭션은 함께 쓴다
@@ -88,11 +89,21 @@ class SqlMethods(ABC):
     @contextmanager
     def snapshot(self) -> Iterator[None]:
         with self._snapshot() as conn:
-            token = self._tx.set(conn)
+            token, kept = self._tx.set(conn), self._kept.set({})
             try:
                 yield
             finally:
+                self._kept.reset(kept)
                 self._tx.reset(token)
+
+    def _once[T](self, key: Hashable, make: Callable[[], T]) -> T:
+        """snapshot() 안에서는 처음 만든 것을 다시 쓴다. 그동안 자료가 바뀌지 않는다. 밖에서는 부를 때마다 만든다."""
+        kept = self._kept.get()
+        if kept is None:
+            return make()
+        if key not in kept:
+            kept[key] = make()
+        return kept[key]
 
     @contextmanager
     def without_time_limit(self) -> Iterator[None]:
