@@ -171,6 +171,14 @@ def test_the_row_that_was_opened_is_returned_to_among_rows_of_the_same_server(fl
     settle(page)
     expect(links.last).to_be_focused()
 
+    links.last.click()
+    settle(page)
+    page.route("**/v1/events?*", lambda route: route.fulfill(json={"items": route.fetch().json()["items"][:2], "total": 2}))
+    back_link(page).click()                                             # 그사이 줄었으면 남은 것 가운데 마지막 줄이다
+    settle(page)
+    expect(links).to_have_count(2)
+    expect(links.last).to_be_focused()
+
 
 def test_the_back_button_goes_through_the_tabs_that_were_opened(fleet, make_page):
     page = make_page()
