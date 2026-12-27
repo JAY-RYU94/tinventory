@@ -348,9 +348,7 @@ class Impacts:
     def host_counts(self) -> dict[str, tuple[int, ...]]:
         """범위 안의 설치에 연결된 취약점마다 판정별 서버 수(IMPACTS 순서). 한 서버는 한 판정에 한 번만 세고, 판정이 다른 설치가 함께 있으면 그 판정마다 센다."""
         servers, shows_all = self._placements, self._scope.visible is None
-        installed: dict[_Name, dict[str, list[tuple[_Answer, int]]]] = defaultdict(lambda: defaultdict(list))
-        for variant, hosts in servers.items():
-            installed[variant[:2]][variant[2]].append((self._known.of(variant), hosts))
+        connected = self._alike()
 
         @cache
         def counted(listed: str) -> tuple[int, ...]:
@@ -358,11 +356,10 @@ class Impacts:
             ranks = {int(finding_set): CONFIRMED if status == IMPACTS[CONFIRMED] else NEEDS_REVIEW
                      for finding_set, _, status in (item.partition(":") for item in listed.split(","))}
             found = [0] * len(IMPACTS)
-            for name in set().union(*(self._known.names.get(finding_set, ()) for finding_set in ranks)):
-                for answers in installed.get(name, {}).values():
-                    if shows_all or any(ranks.get(answer.finding_set, answer.otherwise) not in WITHOUT_FINDING for answer, _ in answers):  # _told 와 같다
-                        for answer, hosts in answers:
-                            found[ranks.get(answer.finding_set, answer.otherwise)] |= hosts
+            for answers in {id(answers): answers for finding_set in ranks for answers in connected.get(finding_set, ())}.values():
+                if shows_all or any(ranks.get(finding_set, otherwise) not in WITHOUT_FINDING for finding_set, otherwise in answers):  # _told 와 같다
+                    for (finding_set, otherwise), hosts in answers.items():
+                        found[ranks.get(finding_set, otherwise)] |= hosts
             return tuple(hosts.bit_count() for hosts in found)
 
         by_person: dict[str, list[int]] = defaultdict(lambda: [0] * len(IMPACTS))
@@ -374,6 +371,26 @@ class Impacts:
             if cve_id not in counts and any(found := counted(listed)):
                 counts[cve_id] = found
         return counts
+
+    def _alike(self) -> dict[int, list[Mapping[tuple[int | None, int], int]]]:
+        """걸린 답(finding_set)마다 그 답과 연결된 제품들의 (지금 버전의 답, 나머지의 판정)과 그 서버.
+
+        이름에 연결된 답과 지금 버전의 답이 모두 같은 제품은 어느 취약점에서나 판정이 같아 하나로 합친다. 소스 하나의 하위 패키지가
+        그렇다. 합치지 않으면 서버 한 대가 하위 패키지를 10만 개 지어내 보냈을 때 취약점마다 10만 개를 다시 훑는다."""
+        products: dict[_Product, dict[tuple[int | None, int], int]] = defaultdict(lambda: defaultdict(int))
+        for variant, hosts in self._placements.items():
+            answer = self._known.of(variant)
+            products[variant[:3]][answer.finding_set, answer.otherwise] |= hosts
+        merged: dict[tuple[frozenset[int], frozenset[tuple[int | None, int]]], dict[tuple[int | None, int], int]] = defaultdict(lambda: defaultdict(int))
+        for product, answers in products.items():
+            alike = merged[frozenset(self._known.sets(product[:2])), frozenset(answers)]
+            for answer, hosts in answers.items():
+                alike[answer] |= hosts
+        connected = defaultdict(list)
+        for (linked, _), answers in merged.items():
+            for finding_set in linked:
+                connected[finding_set].append(answers)
+        return connected
 
     @cached_property
     def _placements(self) -> dict[_Variant, int]:

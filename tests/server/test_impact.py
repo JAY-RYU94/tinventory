@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import sys
 import tracemalloc
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -794,6 +795,30 @@ def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, re
 
     few, many = work(5), work(100)
     assert many < 2 * few, (few, many)
+
+
+def test_packages_judged_alike_are_counted_together(repo, install, known, answers):
+    """커널의 취약점은 고친 버전이 저마다 달라 걸린 답의 모양이 수천 가지다. 그때마다 하위 패키지를 모두 훑으면, 서버 한 대가 하위 패키지를
+    지어내 보내는 것만으로 모두가 보는 목록과 개요가 수십 초씩 걸린다."""
+    versions = [f"{n}" for n in range(20)]
+
+    def work(packages, cves):
+        """목록을 읽는 동안 부른 함수의 수. 버전마다 걸린 취약점이 다르고 하위 패키지는 모두 같은 답을 쓴다."""
+        numbers, names, calls = [f"CVE-2026-{1000 + n}" for n in range(cves)], [f"linux-part-{n}" for n in range(packages)], []
+        known(*numbers)
+        install("h1", "Debian:12", *(dpkg(name, version) for name in names for version in versions))
+        answers({("Debian:12", "dpkg", name, version): ({cve_id: "confirmed" for n, cve_id in enumerate(numbers, 1) if n >> at & 1}, "no_observed_match")
+                 for name in names for at, version in enumerate(versions)})
+        sys.setprofile(lambda *_: calls.append(1))
+        try:
+            total, rows = repo.list_vulnerabilities(limit=5)
+        finally:
+            sys.setprofile(None)
+        assert total == cves and {(row["host_count"], row["no_observed_match_host_count"]) for row in rows} == {(1, 1)}
+        return len(calls)
+
+    added = {cves: work(24, cves) - work(4, cves) for cves in (30, 300)}
+    assert added[300] < 2 * added[30], added
 
 
 @contextmanager
