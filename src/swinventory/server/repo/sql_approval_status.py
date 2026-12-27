@@ -145,10 +145,17 @@ class SqlRows(Rows):
             yield from self._complete(c, read_all(c, self._stmt.order_by(*self._order)))
 
 
-def _with_requests(c: Connection, rows: Iterable[dict[str, Any]], requester_id: str | None) -> list[dict[str, Any]]:
-    rows = list(rows)
-    requests = shown_requests(c, {row["host_id"] for row in rows}, requester_id)
-    return [{**row, **requests.get(tuple(row[key] for key in _INSTALLED_KEY), NOT_REQUESTED)} for row in rows]
+def _with_requests(c: Connection, rows: Iterable[dict[str, Any]], requester_id: str | None) -> Iterator[dict[str, Any]]:
+    """서버의 제품마다 보여 줄 신청. CSV 는 전체를 내보내므로 행을 모두 들고 있지 않고, 신청은 그 서버가 처음 나올 때 한 번만 읽는다.
+    적게 모아 볼수록 처음 나온 서버의 신청을 읽는 문장이 많아진다."""
+    requests: dict[tuple[str, ...], dict[str, Any]] = {}
+    read: set[str] = set()
+    for part in batched(rows, 5_000):
+        if new := {row["host_id"] for row in part} - read:
+            requests |= shown_requests(c, new, requester_id)
+            read |= new
+        for row in part:
+            yield {**row, **requests.get(tuple(row[key] for key in _INSTALLED_KEY), NOT_REQUESTED)}
 
 
 def _with_versions(c: Connection, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:

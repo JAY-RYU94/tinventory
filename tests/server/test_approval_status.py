@@ -5,12 +5,14 @@ import csv
 import io
 import threading
 import tracemalloc
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import event, insert
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.repo import schema as S
+from swinventory.server.timeutil import normalize_ts
 from tests.server.approvals import office, product
 from tests.server.conftest import Clock, dpkg
 
@@ -28,6 +30,27 @@ def table(site, path, who="read", **params):
     response = site.client.get(path, headers=site.headers(who), params={**params, "format": "csv"})
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
     return list(csv.DictReader(io.StringIO(response.text.lstrip("\ufeff"))))
+
+
+def install_many(repo, count):
+    """app1 에 앱을 count 개 설치하고 그 제품들을 돌려준다."""
+    products = [{"host_id": "app1", "source": "registry", "name": f"App {number:05}", "arch": "x64", "version": "1.0"} for number in range(count)]
+    with repo._engine.begin() as connection:
+        connection.execute(insert(S.installed_packages), products)
+    return products
+
+
+def heavy_export(site, path, who, **params):
+    """CSV 의 행과, 만드는 동안 쓴 메모리가 파일의 몇 배인지."""
+    headers = site.headers(who)
+    tracemalloc.start()
+    try:
+        response = site.client.get(path, headers=headers, params={**params, "format": "csv"})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert response.status_code == 200, response.text
+    return list(csv.DictReader(io.StringIO(response.text.lstrip("\ufeff")))), peak / len(response.content)
 
 
 # --- 승인이 필요한데 없는 설치 ---
@@ -158,17 +181,9 @@ def test_software_returns_to_the_list_when_its_approval_ends(repo, clock):
 def test_a_large_export_does_not_hold_every_row_in_memory(repo, clock):
     """행은 서버 수만큼 늘어난다. 모두 올려 두면 내보내기 한 번에 서버의 메모리가 모자란다."""
     site = office(repo, clock)
-    with repo._engine.begin() as connection:
-        connection.execute(insert(S.installed_packages), [
-            {"host_id": "app1", "source": "registry", "name": f"App {number:05}", "arch": "x64", "version": "1.0"} for number in range(20_000)])
-    tracemalloc.start()
-    try:
-        response = site.client.get(HOSTS, headers=site.headers("read"), params={"format": "csv", "category": "needs_review"})
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert response.status_code == 200 and response.text.count("\n") == 1 + 20_000
-    assert peak < 10 * len(response.content)
+    install_many(repo, 20_000)
+    exported, times = heavy_export(site, HOSTS, "read", category="needs_review")
+    assert len(exported) == 20_000 and times < 10
 
 
 # --- 곧 끝나는 승인 ---
@@ -271,3 +286,16 @@ def test_expiring_approvals_are_exported_with_owners(site):
     assert row["approval_until"].startswith("2026-11-15T") and "request_no" not in row
     numbers = {who: [exported["request_no"] for exported in table(site, EXPIRING, who)] for who in ("alice", "kim", "lee")}
     assert numbers == {"alice": [approved["request_no"]], "kim": [approved["request_no"]], "lee": [""]}
+
+
+def test_a_large_export_with_requests_does_not_hold_every_row_in_memory(repo, site):
+    """신청은 서버마다 한 번만 읽는다. 앞에서 읽은 서버와 뒤에 처음 나오는 서버가 섞여도 행마다 제 신청이 보여야 한다."""
+    first, second, last = (site.approved("kim", host_id, item, days=days) for host_id, item, days in (("app1", DESK, 10), ("app2", NOTES, 20), ("app1", NOTES, 25)))
+    approval = {"request_id": first["id"], "state": "active", "valid_from": normalize_ts(site.clock.now),
+                "valid_until": normalize_ts(site.clock.now + timedelta(days=15)), "decided_by": site.ids["alice"], "reason": ""}
+    products = install_many(repo, 20_000)
+    with repo._engine.begin() as connection:
+        connection.execute(insert(S.software_approvals), [{**item, **approval} for item in products])
+    exported, times = heavy_export(site, EXPIRING, "alice")
+    assert [row["request_no"] for row in exported] == [first["request_no"], *[""] * 20_000, second["request_no"], last["request_no"]]
+    assert times < 10
