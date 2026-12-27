@@ -844,6 +844,27 @@ def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, re
     assert many < 2 * few, (few, many)
 
 
+def test_a_search_works_without_an_index_sqlite_may_not_make(repo, install, known, answers):
+    """SQLite 3.40(Debian 12)은 판정으로 고른 취약점이 적다고 보고, 이름으로 찾은 취약점의 임시 색인을 만들지 않는다. 고른 것마다 처음부터 훑으면
+    2만 건에 20초가 넘는다."""
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 의 명령 수로 잰다")
+    install("h1", "Debian:12", dpkg("libbig", "1"))
+    with repo._engine.connect() as conn:
+        conn.exec_driver_sql("PRAGMA automatic_index = off")
+
+    def work(count):
+        numbers = [f"CVE-2026-{1000 + n}" for n in range(count)]
+        known(*numbers)
+        answers({("Debian:12", "dpkg", "libbig", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match")})
+        with ticking(repo) as ticks:
+            assert repo.list_vulnerabilities(q="li", impact_status="confirmed")[0] == count
+        return len(ticks)
+
+    few, many = work(300), work(1200)
+    assert many < 6 * few, (few, many)
+
+
 def test_a_vulnerability_found_in_several_products_is_listed_once(repo, install, known, answers):
     """검색에 맞은 제품은 조인으로 견준다. 제품마다 한 줄이면 취약점 하나가 여러 줄로 실리고 전체 수가 부푼다."""
     known("CVE-2026-1000", "CVE-2026-2000")

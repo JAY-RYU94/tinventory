@@ -22,7 +22,7 @@
 
 ## 빠른 시작
 
-서버는 Python 3.14(`.python-version`), Linux 에이전트는 대상 서버의 Python 3.9 이상에서 돈다. 화면을 고칠 때만 Node.js(`.nvmrc`)가 필요하다.
+서버는 Python 3.14(`.python-version`)에서 돌고, DB 로 SQLite 를 쓰면 3.35 이상이어야 한다. Linux 에이전트는 대상 서버의 Python 3.9 이상에서 돈다. 화면을 고칠 때만 Node.js(`.nvmrc`)가 필요하다.
 
 ### 화면부터 보기 (가상 데이터)
 

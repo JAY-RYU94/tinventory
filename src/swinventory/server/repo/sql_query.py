@@ -6,7 +6,7 @@ import ipaddress
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import CTE, JSON, ColumnElement, Connection, Select, String, Table, column, func, literal, or_, select, text
+from sqlalchemy import CTE, JSON, ColumnElement, Connection, FromClause, Select, String, Table, column, func, literal, or_, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.compiler import compiles
@@ -54,6 +54,16 @@ def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]
     values = func.json_each(literal(listed, JSON)).table_valued(column("value", JSON), name=f"{name}_rows").c.value
     return select(*((values[index].as_string() if kind is String else values[index].as_integer()).label(label)
                     for index, (label, kind) in enumerate(columns.items()))).cte(name).prefix_with("MATERIALIZED")  # 없으면 조인하는 행마다 JSON 을 다시 푼다
+
+
+def among(conn: Connection, tables: FromClause, column: ColumnElement[str], found: FromClause) -> tuple[FromClause, ColumnElement[bool]]:
+    """column 의 값이 found(한 열이고 겹치지 않는 묶음)에 있는지 보는 조건과, 그러려고 묶음을 이은 표. 조건은 OR 안에 두거나 부정해도 된다.
+
+    PostgreSQL 은 그렇게 쓴 IN 의 묶음이 크면 줄마다 처음부터 훑어 조인으로 견주고, SQLite 는 조인한 묶음에 색인을 만들지 않을 때가 있어 IN 으로 견준다."""
+    value = found.c[0]
+    if conn.dialect.name == "postgresql":
+        return tables.outerjoin(found, value == column), value.is_not(None)
+    return tables, column.in_(select(value))
 
 
 def escape_like(text: str) -> str:
