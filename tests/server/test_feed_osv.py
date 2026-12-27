@@ -463,6 +463,35 @@ def test_excluded_names_never_leave_the_server(repo, osv, install, sync):
     assert judged(repo, "@corp/billing-core") == {} and judged(repo, "libthing1") == {}
 
 
+@pytest.mark.parametrize("release, other, kind", [
+    ("Debian:12", "Debian:12", "dpkg"), ("Debian:11", "Debian:12", "dpkg"), ("Ubuntu:22.04:LTS", "Ubuntu:22.04:LTS", "dpkg"), ("Rocky Linux:9", "Rocky Linux:8", "rpm")])
+def test_a_source_told_by_another_server_is_enough_to_exclude(osv, install, sync, release, other, kind):
+    """사내 패키지는 소스 이름으로 제외하기도 한다. 소스를 보내지 않는 옛 에이전트의 서버에서 그 패키지의 이름이 밖으로 나가면 안 된다."""
+    unnamed = PackageRecord(kind, "libbilling1", "1.0", "amd64")
+    install("new", other, replace(unnamed, version="2.0", source_name="corp-billing", source_version="2.0"))
+    install("old", release, unnamed, replace(unnamed, name="openssl"))
+    osv.sources["openssl"] = ["openssl"]
+    sync(exclude=("corp-*",))
+    assert "billing" not in json.dumps(osv.bodies) and {name for _, name, _ in osv.queried} == {"openssl"}
+
+
+def test_a_server_cannot_exclude_what_other_servers_named(repo, osv, install, sync):
+    """거짓 소스를 적은 서버 한 대가 남의 패키지를 조회에서 빼면 확정한 취약점이 사라진다. 다른 소스도 알려진 이름은 이미 밖으로 나가는 이름이다."""
+    osv.put("DSA-1", ("Debian:12", "curl", "1"), upstream=["CVE-2024-1000"])
+    install("honest", "Debian:12", deb("curl", "1"))
+    install("old", "Debian:12", PackageRecord("dpkg", "curl", "1", "amd64"))
+    install("odd", "Debian:12", deb("curl", "1", of="corp-curl"))
+    sync(exclude=("corp-*",))
+    assert on_tab(repo, "honest") == on_tab(repo, "old") == {"curl": ("confirmed", 1)} and on_tab(repo, "odd") == {"curl": ("not_assessed", 0)}
+
+
+def test_an_excluded_name_that_osv_itself_told_is_not_asked(osv, install, sync):
+    install("old", "Ubuntu:22.04:LTS", PackageRecord("dpkg", "libthing1", "1.0", "amd64"), PackageRecord("dpkg", "openssl", "1.0", "amd64"))
+    osv.sources.update(libthing1=["corp-thing", "thing"], openssl=["openssl"])
+    sync(exclude=("corp-*",))
+    assert {name for _, name, _ in osv.queried} == {"openssl"} and "corp" not in json.dumps(osv.bodies)
+
+
 def test_only_package_names_and_versions_are_sent(osv, install, sync):
     install("secret-host-id", "Debian:12", deb("openssl", "3.0.11-1"))
     sync()

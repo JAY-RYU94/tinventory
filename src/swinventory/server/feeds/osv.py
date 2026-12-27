@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
@@ -66,9 +66,18 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
         yield from self._download(self._issued, report)
 
     def _plan(self) -> dict[Product, Question]:
-        """외부로 나갈 이름을 정하는 곳. 제외한 이름은 어느 요청에도 싣지 않는다."""
+        """외부로 나갈 이름을 정하는 곳. 제외한 이름은 어느 요청에도 싣지 않는다.
+
+        소스를 보내지 않은 설치는, 다른 서버들이 그 이름에 적은 소스가 모두 제외한 것이면 함께 뺀다. 판정에는 그 소스를 쓰지 않는다(installed_products)."""
         products = installed_products(self._repo.vulnerability_mapping_inputs())
-        hidden = lambda product: self._excluded((product[2], *(name for name, _ in products[product])))  # noqa: E731
+        told: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for (_, source, name, *_), packages in products.items():
+            told[source, name].update(built for built, _ in packages)
+
+        def hidden(product: Product) -> bool:
+            known = told[product[1:3]]
+            return self._excluded(product[2], *(name for name, _ in products[product])) or bool(known) and all(map(self._excluded, known))
+
         unknown = sorted(product for product, packages in products.items() if lacks_source(product, packages) and not hidden(product))
         for release, group in groupby(unknown, key=itemgetter(0)):
             asked = list(group)
@@ -79,7 +88,7 @@ class OsvFeed(DownloadFeed[tuple[dict[str, Any], ...], list[dict[str, Any]]]):
                 self._unnamed.difference_update(asked)
         return {product: Question() if hidden(product) else question(product, packages, self._started[:10]) for product, packages in products.items()}
 
-    def _excluded(self, names: Iterable[str]) -> bool:
+    def _excluded(self, *names: str) -> bool:
         return any(fnmatchcase(name.casefold(), pattern) for name in names for pattern in self._exclude)
 
     def _ask(self, queries: Collection[Query]) -> dict[Query, tuple[str, ...]]:
