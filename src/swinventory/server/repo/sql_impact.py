@@ -142,7 +142,7 @@ class _Basis(NamedTuple):
     version: str | None        # 사람이 판정을 정한 버전
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
 class ProductImpact:
     """제품 버전 하나의 판정과, 연결된 취약점마다의 판정(ranks). 판정이 같은 여러 제품 버전이 하나를 함께 쓴다."""
 
@@ -202,7 +202,8 @@ class Impacts:
     def mentioning(self, words: str) -> set[str]:
         """이름에 words 가 든 제품이 범위 안에서 걸렸거나, 사람이 그 제품에 판정한 취약점."""
         impacts = self._product_impacts([variant for variant in self._placements if words.lower() in variant[1].lower()])
-        return {cve_id for impact in set(impacts.values()) for cve_id in impact.cves(*range(len(IMPACTS)))}
+        shared = {id(impact): impact for impact in impacts.values()}  # 여럿이 함께 쓰는 판정은 한 번만 본다
+        return {cve_id for impact in shared.values() for cve_id in impact.cves(*range(len(IMPACTS)))}
 
     def versions(self, products: Collection[_Product]) -> dict[_Product, list[dict[str, Any]]]:
         """제품마다 설치된 버전과 그 서버 수. 새 버전부터다."""
