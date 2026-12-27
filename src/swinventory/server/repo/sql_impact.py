@@ -562,13 +562,16 @@ class Impacts:
     def requests(self, request_ids: Collection[int] | Select | None = None) -> dict[int, ProductImpact]:
         """승인 신청마다 판정. 그 서버에 지금 설치된 모든 버전을 함께 본다. 설치되어 있지 않으면 신청할 때의 버전이다."""
         r, target, h, k, p = S.software_requests, S.software_request_hosts, S.hosts, S.host_kernel_state, S.installed_packages
-        installed = and_(p.c.host_id == target.c.host_id, *(p.c[name] == r.c[name] for name in ("source", "name", "arch")))
-        stmt = (select(r.c.id, r.c.source, r.c.name, r.c.arch, func.coalesce(p.c.version, r.c.version), p.c.source_name, p.c.source_version,
-                       h.c.os_name, h.c.os_version, k.c.running)
-                .select_from(r.outerjoin(target, target.c.request_id == r.c.id).outerjoin(h, h.c.host_id == target.c.host_id)
-                             .outerjoin(k, k.c.host_id == h.c.host_id).outerjoin(p, installed)))
+        chosen = select(r.c.id, r.c.source, r.c.name, r.c.arch, r.c.version, target.c.host_id).select_from(r.outerjoin(target, target.c.request_id == r.c.id))
         if request_ids is not None:
-            stmt = stmt.where(r.c.id.in_(request_ids))
+            chosen = chosen.where(r.c.id.in_(request_ids))
+        # 신청을 먼저 모은다. 바로 이으면 PostgreSQL 은 source·이름·arch 가 서로 관계없다고 보고 그 제품이 있는 서버를 몇십 배 적게 어림해,
+        # 신청마다 그 서버를 모두 훑는다.
+        asked = chosen.cte("asked").prefix_with("MATERIALIZED")
+        installed = and_(p.c.host_id == asked.c.host_id, *(p.c[name] == asked.c[name] for name in ("source", "name", "arch")))
+        stmt = (select(asked.c.id, asked.c.source, asked.c.name, asked.c.arch, func.coalesce(p.c.version, asked.c.version), p.c.source_name, p.c.source_version,
+                       h.c.os_name, h.c.os_version, k.c.running)
+                .select_from(asked.outerjoin(h, h.c.host_id == asked.c.host_id).outerjoin(k, k.c.host_id == h.c.host_id).outerjoin(p, installed)))
         requested = []
         for request_id, *product, source_name, source_version, os_name, os_version, build in self._conn.execute(stmt):
             *known, built = _variant(*product, *(value or "" for value in (source_name, source_version, os_name, os_version, build)))

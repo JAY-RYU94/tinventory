@@ -229,7 +229,8 @@ def install(service, clock):
 def analyze(repo) -> None:
     """PostgreSQL 이 문장의 순서를 고를 때 보는 통계를 만든다. 없으면 표마다 늘 몇 줄뿐이라고 본다."""
     with repo._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text("ANALYZE installed_packages, vulnerability_cves, vulnerability_lookups, vulnerability_findings"))
+        conn.execute(text("ANALYZE installed_packages, software_requests, software_request_hosts, vulnerability_cves, kev_entries, "
+                          "vulnerability_lookups, vulnerability_findings"))
 
 
 _HARD_PRESSED = {"work_mem": "64kB", "hash_mem_multiplier": "1", "cpu_tuple_cost": "1",
@@ -248,7 +249,8 @@ def rows_handled(repo):
     def passed(node) -> int:
         return node["Actual Rows"] * node["Actual Loops"] + sum(map(passed, node.get("Plans", ())))
 
-    def run(read) -> int:
+    def run(read, **settings: str) -> int:
+        """settings 는 이 문장에만 쓰는 PostgreSQL 의 설정이다."""
         most = []
 
         def explain(conn, cursor, statement, parameters, context, executemany):
@@ -259,7 +261,7 @@ def rows_handled(repo):
         analyze(repo)
         with repo.snapshot():
             with repo._conn() as conn:
-                conn.execute(select(*(func.set_config(name, value, True) for name, value in _HARD_PRESSED.items())))
+                conn.execute(select(*(func.set_config(name, value, True) for name, value in {**_HARD_PRESSED, **settings}.items())))
             event.listen(repo._engine, "before_cursor_execute", explain)
             try:
                 read()

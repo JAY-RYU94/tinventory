@@ -324,10 +324,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             child_filters.append(r.c.assignee_id == assignee_id)
         if status:
             child_filters.append(r.c.status == status)
-        if security_impact:
-            with self._snapshot() as c:
-                judged = [(request_id,) for request_id, impact in Impacts(c).requests().items() if impact.status == security_impact]
-                child_filters.append(r.c.id.in_(select(table_of(c, "judged", {"request_id": Integer}, judged))))
         if scope == "pending":
             child_filters.append(r.c.status.in_(("submitted", "reviewing")))
         elif scope == "assigned":
@@ -335,6 +331,11 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         elif scope == "overdue" and overdue_before:
             child_filters.extend((r.c.due_at.is_not(None), r.c.due_at < overdue_before,
                 r.c.status.in_(("submitted", "reviewing", "needs_changes"))))
+        if security_impact:  # 다른 조건으로 고른 신청만 판정한다. 담당자가 다른 사람의 신청을 판정하는 동안 기다리지 않게 한다
+            with self._snapshot() as c:
+                chosen = select(r.c.id).select_from(child).where(bi.c.batch_id.in_(stmt.with_only_columns(b.c.id)), *child_filters)
+                judged = [(request_id,) for request_id, impact in Impacts(c).requests(chosen).items() if impact.status == security_impact]
+                child_filters.append(r.c.id.in_(select(table_of(c, "judged", {"request_id": Integer}, judged))))
         if child_filters:
             stmt = stmt.where(child_for_batch(and_(*child_filters)))
         needle = q.strip().lower()
@@ -489,11 +490,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                        host_count)
                 .select_from(t.join(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id))
                 .where(self._request_seen(t.c.id)))
-        if security_impact or sort == "security":
-            with self._snapshot() as c:
-                judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
-                                  ((request_id, impact.rank) for request_id, impact in Impacts(c).requests().items()))
-            stmt = stmt.join(judged, judged.c.request_id == t.c.id)
         if requester_id:
             stmt = stmt.where(t.c.requester_id == requester_id)
         if assignee_id:
@@ -502,8 +498,6 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             stmt = stmt.where(t.c.status == status)
         if pending:
             stmt = stmt.where(t.c.status.in_(("submitted", "reviewing")))
-        if security_impact:
-            stmt = stmt.where(judged.c.rank == IMPACTS.index(security_impact))
         if unassigned:
             stmt = stmt.where(t.c.assignee_id.is_(None))
         if overdue_before:
@@ -515,6 +509,13 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
             stmt = stmt.where(or_(func.lower(t.c.name).like(pattern, escape="\\"), func.lower(t.c.product_name).like(pattern, escape="\\"),
                                   func.lower(u.c.username).like(pattern, escape="\\"), t.c.id == _numbered(needle, "sw"),
                                   cast(t.c.id, String).like(pattern, escape="\\")))
+        if security_impact or sort == "security":  # 다른 조건으로 고른 신청만 판정한다
+            with self._snapshot() as c:
+                judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
+                                  ((request_id, impact.rank) for request_id, impact in Impacts(c).requests(stmt.with_only_columns(t.c.id)).items()))
+            stmt = stmt.join(judged, judged.c.request_id == t.c.id)
+        if security_impact:
+            stmt = stmt.where(judged.c.rank == IMPACTS.index(security_impact))
         subquery = stmt.with_only_columns(t.c.id).order_by(None).subquery()
         pending_order = case((t.c.status.in_(("submitted", "reviewing")), 0), else_=1)
         if sort is None:

@@ -17,6 +17,7 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
 from swinventory.server.repo import schema as S, sql_vulnerability
 from swinventory.server.repo.errors import TooManyRowsError
+from swinventory.server.repo.sql_impact import Impacts
 from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import SYSTEMS, analyze, dpkg, make_snapshot
 from tests.server.feed_fakes import kev_row
@@ -862,15 +863,58 @@ def test_a_search_does_not_read_the_packages_again_for_every_vulnerability(repo,
 
 
 @pytest.mark.parametrize("limit", (1, 200))
-@pytest.mark.parametrize("asked", ({}, {"q": "li"}, {"impact_status": "not_assessed"}, {"q": "li", "sort": "confirmed"}), ids=("all", "search", "filter", "sorted_search"))
+@pytest.mark.parametrize("asked", ({}, {"q": "li"}, {"impact_status": "not_assessed"}, {"q": "li", "sort": "confirmed"}, {"kev_only": True, "impact_status": "confirmed"}),
+                         ids=("all", "search", "filter", "sorted_search", "kev"))
 def test_a_list_does_not_go_through_what_it_found_again_for_every_vulnerability(repo, install, known, answers, rows_handled, asked, limit):
     """짧은 말은 제품의 절반과도 맞는다. 찾은 것을 취약점마다 처음부터 훑으면, 취약점이 45만 건일 때 화면에 두 글자를 적거나 필터를 고르는 것만으로
     답을 받지 못한다. 쪽이 작으면 PostgreSQL 은 앞의 몇 줄만 빨리 찾으려고 그 순서를 고르기 쉽다."""
     numbers = [f"CVE-2026-{10000 + n}" for n in range(3000)]
     known(*numbers, *(f"CVE-2025-{10000 + n}" for n in range(3000)))
+    repo.replace_cisa_kev([kev_row(number) for number in numbers[::10]], "1", AT)
     install("d1", "Debian:12", *(dpkg(f"libbig{n}", "1") for n in range(3)))
     answers({("Debian:12", "dpkg", f"libbig{n}", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for n in range(3)})
     assert len(numbers) < rows_handled(lambda: repo.list_vulnerabilities(**asked, limit=limit)) < 100 * len(numbers)
+
+
+@pytest.fixture
+def requested(client, admin, install):
+    """모든 서버에 설치된 제품들을 서버마다 신청한다. 제품마다 아키텍처가 다르다. 신청하지 않는 패키지도 others 개씩 있다."""
+    def run(hosts, products, others=0):
+        for host in hosts:
+            install(host, "Debian:12", *(dpkg(f"app-{n}", "1", arch=f"arch{n}") for n in range(products)), *(dpkg(f"lib-{n}", "1") for n in range(others)))
+        created = client.post("/v1/software-request-batches/bulk", headers=admin, json={"purpose": "업무에 필요합니다.", "items": [
+            {"host_id": host, "source": "dpkg", "name": f"app-{n}", "arch": f"arch{n}", "version": "1"} for host in hosts for n in range(products)]})
+        assert created.status_code == 201, created.text
+    return run
+
+
+def test_a_request_is_judged_without_reading_the_other_servers_that_have_the_product(repo, requested, rows_handled):
+    """PostgreSQL 은 source·이름·아키텍처가 서로 관계없다고 보고, 제품이 설치된 서버를 실제보다 훨씬 적게 어림한다. 그래서 신청마다 그 제품을 가진 서버를
+    모두 훑는 순서를 골랐다. 신청이 8만 건이면 보안 영향으로 거르거나 정렬하는 데 몇 초씩 걸린다."""
+    requested([f"h{n}" for n in range(60)], 10, others=30)
+    assert rows_handled(lambda: repo.list_software_requests(sort="security"), cpu_tuple_cost="0.01", enable_hashjoin="off", enable_mergejoin="off") < 30 * 600
+
+
+@pytest.mark.parametrize("path", ("software-requests?security_impact=not_assessed", "software-requests?sort=security",
+                                  "software-request-batches?security_impact=not_assessed"))
+def test_only_the_requests_that_can_be_shown_are_judged(client, asker, requested, path):
+    """담당자는 자기 신청만 본다. 보안 영향으로 거른다고 다른 사람의 신청까지 모두 판정하면, 신청이 쌓일수록 담당자의 화면이 늦어진다."""
+    asked = client.post("/v1/software-request-batches", headers=asker, json={
+        "host_id": "mine", "purpose": "업무에 필요합니다.", "items": [{"source": "dpkg", "name": "openssl", "arch": "amd64", "version": "3"}]})
+    assert asked.status_code == 201, asked.text
+
+    def judged():
+        """판정하느라 읽은 신청의 수."""
+        read = []
+        original = Impacts.requests
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Impacts, "requests", lambda self, *args: read.append(found := original(self, *args)) or found)
+            assert client.get(f"/v1/{path}", headers=asker).json()["total"] == 1
+        return sum(map(len, read))
+
+    alone = judged()
+    requested([f"h{n}" for n in range(5)], 10)
+    assert judged() == alone
 
 
 @pytest.mark.parametrize("judged", (False, True), ids=("feed", "person"))
