@@ -344,10 +344,11 @@ def test_a_program_that_runs_on_two_systems_is_judged_on_each(repo, place, judge
     assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"desk": "confirmed", "server": "no_observed_match"}
 
 
-def test_servers_that_describe_windows_alike_do_not_stop_the_judgement(repo, place, judge):
-    """릴리스는 서버가 적어 보낸 그대로다. 두 서버의 답이 한자리에 놓여 저장되지 않으면 모든 Windows 의 판정이 멈춘다."""
-    for host, release in (("one", "23H2"), ("two", " 23H2\t")):
-        place(OsInfo("windows", "Windows 11 Pro", release), registry("Example CorpDesk", "1.2"), host=host, running="10.0.22631.1")
+@pytest.mark.parametrize("name, release", [("Windows 11 Pro", " 23H2:x\t"), ("Windows 11 Pro:23H2", "x")])
+def test_servers_that_describe_windows_alike_do_not_stop_the_judgement(repo, place, judge, name, release):
+    """이름과 릴리스는 서버가 적어 보낸 그대로다. 두 서버의 답이 한자리에 놓여 저장되지 않으면 모든 Windows 의 판정이 멈춘다."""
+    for host, system in (("one", OsInfo("windows", "Windows 11 Pro", "23H2:x")), ("two", OsInfo("windows", name, release))):
+        place(system, registry("Example CorpDesk", "1.2"), host=host, running="10.0.22631.1")
     assert judge([{"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP)]}, {"cpeMatch": [cpe("cpe:2.3:o:microsoft:windows_11:-:*:*:*:*:*:*:*", False)]}]}]) == 1
     assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"one": "confirmed", "two": "confirmed"}
 

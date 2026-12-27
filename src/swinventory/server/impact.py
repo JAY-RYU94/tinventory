@@ -61,12 +61,17 @@ def origin(source: str, arch: str, source_name: str, source_version: str) -> str
     """이름과 버전이 같아도 판정이 갈리는 점. 배포판 패키지는 어느 원본에서 빌드했는지, Windows 프로그램은 어느 CPU 구조인지다. 모르면 비어 있다."""
     if source == PROGRAM_SOURCE:
         return arch
-    return _short(f"{source_name} {source_version}".strip()) if source in DISTRIBUTION_SOURCES and source_name else ""
+    return _joined(" ", source_name, source_version) if source in DISTRIBUTION_SOURCES and source_name else ""
 
 
-def _short(text: str) -> str:
-    """색인에 들어가는 값이라 길면 줄인다."""
-    return text if len(text) <= 96 else hashlib.sha256(text.encode()).hexdigest()
+def _joined(separator: str, *values: str) -> str:
+    """서버가 보낸 값들을 색인에 들어갈 글자 하나로 잇는다. 그대로 이을 수 없는 것은 해시로 적는다.
+
+    값에 구분자가 있으면 나뉜 자리가 다른 두 서버의 값이 같은 글자가 되어 한 서버가 다른 서버의 판정을 바꾼다.
+    길거나 ASCII 가 아니면 PostgreSQL 의 색인 한 행(2,704바이트)을 넘을 수 있다."""
+    text = separator.join(values)
+    plain = text.isascii() and len(text) <= 96 and text.split(separator) == [*values]
+    return text if plain else hashlib.sha256(ascii(values).encode()).hexdigest()
 
 
 def ecosystem(source: str, os_name: str, os_version: str, os_build: str = "") -> str | None:
@@ -79,7 +84,7 @@ def ecosystem(source: str, os_name: str, os_version: str, os_build: str = "") ->
     if source == WINDOWS_SOURCE:
         return f"Windows:{version}" if WINDOWS_NAME.search(name) else None
     if source == PROGRAM_SOURCE:
-        return _short(f"{ANY_WINDOWS}:{os_name}:{version}:{os_build}")
+        return _joined(":", ANY_WINDOWS, os_name, version, os_build)
     major = version.partition(".")[0]
     if not major:
         return None

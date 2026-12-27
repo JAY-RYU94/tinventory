@@ -1,12 +1,14 @@
 """OSV 동기화. 공지를 받아 두는 방법, 외부로 나가는 이름, 판정 결과를 확인한다."""
 import json
+import random
 import tracemalloc
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
 from sqlalchemy import func, select
 
-from swinventory.common.models import PackageRecord
+from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.feeds.fetcher import FeedError
 from swinventory.server.feeds.kev import KevFeed
 from swinventory.server.feeds.nvd import NvdFeed
@@ -14,6 +16,7 @@ from swinventory.server.feeds.osv import OsvDisabled, OsvFeed
 from swinventory.server.feeds.osv_assessment import Advisory, assess
 from swinventory.server.feeds.osv_question import Question
 from swinventory.server.repo import schema as S, sql_vulnerability
+from tests.server.conftest import make_snapshot
 from tests.server.feed_fakes import FakeTimer, FakeWeb, unavailable
 
 
@@ -1023,6 +1026,25 @@ def test_a_source_of_many_packages_is_still_asked(osv, install, sync, monkeypatc
     install("h1", "Debian:12", *(deb(f"texlive-{n}", "1", of="texlive", source_version="1") for n in range(4)))
     sync()
     assert osv.queried == {("Debian:12", "texlive", "1")}
+
+
+@pytest.mark.parametrize("source, source_version", [("openssl 3.0.2-1", ""), (" openssl", "3.0.2-1"), ("openssl", "3.0.2-1 ")])
+def test_an_odd_source_on_one_server_does_not_weaken_the_others(repo, osv, install, sync, source, source_version):
+    """소스의 이름과 버전을 이어 붙인 글자가 같아도 다른 소스다. 같은 것으로 보면 후보가 둘이 되어 다른 서버의 확정이 '확인 필요'로 내려간다."""
+    install("real", "Debian:12", deb("libssl3", "3.0.2-1", of="openssl", source_version="3.0.2-1"))
+    install("odd", "Debian:12", deb("libssl3", "3.0.2-1", of=source, source_version=source_version))
+    osv.put("DSA-1", ("Debian:12", "openssl", "3.0.2-1"), upstream=["CVE-2026-0101"])
+    sync()
+    assert on_hosts(repo, "CVE-2026-0101")["real"] == "confirmed"
+
+
+@pytest.mark.parametrize("letters, source_size", [(range(0x20000, 0x2A000), 94), (range(ord("a"), ord("z") + 1), 512)])
+def test_the_longest_values_accepted_fit_the_answers(service, sync, letters, source_size):
+    """한 서버의 긴 이름이 PostgreSQL 의 열이나 색인 한 행(2,704바이트)에 들어가지 않으면 모든 서버의 답이 저장되지 않는다. 압축되지 않게 무작위 글자로 채운다."""
+    rng = random.Random(7)
+    name, version, source, release = ("".join(chr(rng.choice(letters)) for _ in range(size)) for size in (255, 255, source_size, 64))
+    service.ingest(replace(make_snapshot(packages=[PackageRecord("dpkg", name, version, "", source, "1")]), os=OsInfo("debian", "Debian GNU/Linux", release)))
+    assert sync().state == "ok"
 
 
 def test_unsupported_distributions_are_not_asked(repo, osv, install, sync):
