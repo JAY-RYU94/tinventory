@@ -383,13 +383,15 @@ def test_a_program_without_an_architecture_is_judged_apart(repo, place, judge, a
 
 def test_a_program_unknown_to_nvd_is_not_safe(repo, place, judge):
     """NVD 에 없는 이름은 걸린 것이 없는 것이 아니라 찾지 못한 것이다. NVD 를 끝까지 받기 전에는 없는지도 알 수 없다."""
-    place(WINDOWS, registry("Example CorpDesk", "9"), registry("CorpDesk", "9"), registry("사내 업무 도구", "1"), running="10.0.22631.1")
-    config = [{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2")]}]}]
+    place(WINDOWS, registry("Example CorpDesk", "9"), registry("CorpDesk", "9"), registry("사내 업무 도구", "1"), registry("Microsoft Edge", "128.0.2739.42", "x86"),
+          running="10.0.22631.1")
+    config = [{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2"), cpe("cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", versionEndExcluding="128.0.2739.42")]}]}]
     shown = lambda: {row["name"]: (row["impact_status"], row["unassessed_reason"]) for row in repo.host_software_summary("one", "2026-11-05T00:00:00.000000Z")}  # noqa: E731
     judge(config, nvd="partial")
     assert set(shown().values()) == {("pending", None)}
     judge(config)
-    assert shown() == {"Example CorpDesk": ("no_observed_match", None), "CorpDesk": ("not_assessed", "unmatched"), "사내 업무 도구": ("not_assessed", "unmatched")}
+    assert shown() == {**dict.fromkeys(("Example CorpDesk", "Microsoft Edge"), ("no_observed_match", None)),
+                       **dict.fromkeys(("CorpDesk", "사내 업무 도구"), ("not_assessed", "unmatched"))}
 
 
 def test_a_program_without_a_version_is_not_judged(repo, place, judge):
