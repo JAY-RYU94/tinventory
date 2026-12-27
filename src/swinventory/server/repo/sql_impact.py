@@ -270,7 +270,7 @@ class Impacts:
             for *product, version, hosts in self._conn.execute(select(*installed, func.count()).group_by(*installed)):
                 if tuple(product) in found:
                     found[tuple(product)].append({"version": version, "host_count": hosts})
-        return {product: sorted(rows, key=lambda row: version_key(row["version"]), reverse=True) for product, rows in found.items()}
+        return {product: sorted(rows, key=lambda row: (version_key(row["version"]), row["version"]), reverse=True) for product, rows in found.items()}
 
     def _servers(self, names: Iterable[_Name] | None = None) -> dict[_Variant, int]:
         """제품 버전마다 설치된 서버의 집합. 집합을 정수의 비트로 나타내 서버 수천 대의 합집합을 취약점 수만 건마다 구해도 빠르다."""
