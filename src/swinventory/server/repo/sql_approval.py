@@ -306,20 +306,13 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         b, bi, r = S.software_request_batches, S.software_request_batch_items, S.software_requests.alias("batch_request")
         requester, host, gone = S.users.alias("batch_requester"), S.hosts.alias("batch_host"), S.deleted_hosts
         hostname = _hostname(host)
-        child = bi.join(r, r.c.id == bi.c.request_id)
+        of_batch, of_item = bi.c.batch_id == b.c.id, r.c.id == bi.c.request_id
         batch_filters = [self._requested(b.c.host_id)]
         if requester_id:
             batch_filters.append(b.c.requester_id == requester_id)
         if host_id:
             batch_filters.append(b.c.host_id == host_id)
-        # 신청자는 늘 있지만 바깥 조인으로 잇는다. 안쪽 조인이면 PostgreSQL 이 사용자마다 신청을 처음부터 훑는 순서를 고르기도 한다
-        stmt = (select(b.c.id, b.c.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
-                       b.c.requester_id, requester.c.username.label("requester_name"),
-                       b.c.created_at, b.c.purpose)
-                .select_from(b.outerjoin(requester, requester.c.id == b.c.requester_id)
-                    .outerjoin(host, host.c.host_id == b.c.host_id).outerjoin(gone, gone.c.host_id == b.c.host_id))
-                .where(*batch_filters))
-        child_filters = []
+        child, child_filters = b.outerjoin(bi, of_batch).outerjoin(r, of_item), []  # 신청이 없는 묶음도 남긴다
         if assignee_id:
             child_filters.append(r.c.assignee_id == assignee_id)
         if status:
@@ -333,7 +326,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 r.c.status.in_(("submitted", "reviewing", "needs_changes"))))
         if security_impact:  # 다른 조건으로 고른 신청만 판정한다. 담당자가 다른 사람의 신청을 판정하는 동안 기다리지 않게 한다
             with self._snapshot() as c:
-                chosen = select(r.c.id).select_from(child.join(b, b.c.id == bi.c.batch_id)).where(*batch_filters, *child_filters)
+                chosen = select(r.c.id).select_from(b.join(bi, of_batch).join(r, of_item)).where(*batch_filters, *child_filters)
                 judged = table_of(c, "judged", {"request_id": Integer}, ((request_id,) for request_id, impact in Impacts(c).requests(chosen).items()
                                                                         if impact.status == security_impact))
                 child, is_judged = among(c, child, r.c.id, judged)
@@ -343,40 +336,45 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         needle = q.strip().lower()
         pattern = f"%{escape_like(needle)}%"
         named = or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"), func.lower(r.c.product_name).like(pattern, escape="\\"))
-        # 상태마다의 수와 조건에 맞는 신청의 수를 한 번에 모아 센다. 묶음마다 하위 질의로 세거나 찾으면 두 DB 모두 그때마다 신청을 처음부터 훑기도 한다
-        progress = (select(bi.c.batch_id, func.count().label("item_count"), func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
-                           *[func.count().filter(r.c.status == state).label(state) for state in status_values],
-                           func.count().filter(*child_filters).label("chosen"), func.count().filter(*child_filters, named).label("named"))
-                    .select_from(child).group_by(bi.c.batch_id).subquery())
+        # 상태마다의 수와 조건에 맞는 신청의 수를 한 번에 모아 센다. 묶음마다 하위 질의로 세거나 찾으면 두 DB 모두 그때마다 신청을 처음부터 훑기도 한다.
+        # 고른 묶음에서 시작해 세고 이름은 센 결과에 잇는다. 따로 센 결과를 묶음에 이으면 PostgreSQL 이 묶음을 하나로 어림했을 때(통계를 낸 뒤 처음 신청한 사람) 묶음마다 다시 센다
+        counted = (select(b.c.id, b.c.host_id, b.c.requester_id, b.c.created_at, func.count(r.c.id).label("item_count"),
+                          func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
+                          *[func.count().filter(r.c.status == state).label(state) for state in status_values],
+                          func.count().filter(*child_filters).label("chosen"), func.count().filter(*child_filters, named).label("named"))
+                   .select_from(child).where(*batch_filters).group_by(b.c.id).subquery())
+        batch = counted.c
+        pending_count = batch.submitted + batch.reviewing
+        batch_status = case(*((batch[state] == batch.item_count, state) for state in status_values), else_="mixed")
+        # 신청자는 늘 있지만 바깥 조인으로 잇는다. 안쪽 조인이면 PostgreSQL 이 사용자마다 신청을 처음부터 훑는 순서를 고르기도 한다
+        stmt = (select(batch.id, batch.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
+                       batch.requester_id, requester.c.username.label("requester_name"), batch.created_at,
+                       batch.item_count, pending_count.label("pending_count"), (pending_count + batch.needs_changes).label("open_count"),
+                       (batch.approved + batch.rejected + batch.withdrawn).label("terminal_count"), batch.due_at,
+                       batch_status.label("status"), *[batch[state].label(f"status_{state}") for state in status_values])
+                .select_from(counted.outerjoin(requester, requester.c.id == batch.requester_id)
+                    .outerjoin(host, host.c.host_id == batch.host_id).outerjoin(gone, gone.c.host_id == batch.host_id)))
         if child_filters:
-            stmt = stmt.where(progress.c.chosen > 0)
+            stmt = stmt.where(batch.chosen > 0)
         if needle:
-            stmt = stmt.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
-                                  func.lower(requester.c.username).like(pattern, escape="\\"), progress.c.named > 0))
-        status_counts = {state: func.coalesce(progress.c[state], 0) for state in status_values}
-        item_count = func.coalesce(progress.c.item_count, 0)
-        pending_count = status_counts["submitted"] + status_counts["reviewing"]
-        open_count = pending_count + status_counts["needs_changes"]
-        terminal_count = status_counts["approved"] + status_counts["rejected"] + status_counts["withdrawn"]
-        batch_status = case(*( (status_counts[state] == item_count, state) for state in status_values), else_="mixed")
-        stmt = stmt.outerjoin(progress, progress.c.batch_id == b.c.id).add_columns(item_count.label("item_count"), pending_count.label("pending_count"),
-            open_count.label("open_count"), terminal_count.label("terminal_count"), progress.c.due_at,
-            batch_status.label("status"), *[status_counts[state].label(f"status_{state}") for state in status_values])
+            stmt = stmt.where(or_(batch.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
+                                  func.lower(requester.c.username).like(pattern, escape="\\"), batch.named > 0))
         count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
         pending_order = case((pending_count > 0, 0), else_=1)
         if sort is None:
-            ordering = [pending_order.asc(), progress.c.due_at.asc().nulls_last(), b.c.created_at.desc(), b.c.id.desc()]
+            ordering = [pending_order.asc(), batch.due_at.asc().nulls_last(), batch.created_at.desc(), batch.id.desc()]
         else:
             keys = {"host": func.lower(hostname), "requester": func.lower(requester.c.username),
-                    "status": batch_status, "due": progress.c.due_at, "batch_no": b.c.id}
+                    "status": batch_status, "due": batch.due_at, "batch_no": batch.id}
             key = keys[sort]
             ordered = key.asc() if direction == "asc" else key.desc()
-            ordering = [pending_order.asc(), ordered.nulls_last(), b.c.created_at.desc(), b.c.id.desc()]
+            ordering = [pending_order.asc(), ordered.nulls_last(), batch.created_at.desc(), batch.id.desc()]
         with self._snapshot() as c:
             total = int(c.execute(count_stmt).scalar_one())
             rows = c.execute(stmt.order_by(*ordering).offset(offset).limit(limit)).mappings().all()
             ids = [row["id"] for row in rows]
             impacts = Impacts(c).batches(ids)
+            purposes = {row.id: row.purpose for row in c.execute(select(b.c.id, b.c.purpose).where(b.c.id.in_(ids)))}  # 길 수 있어 보일 묶음의 것만 읽는다
             child_assignees: dict[int, set[str]] = defaultdict(set)
             if ids:
                 assignee = S.users.alias("batch_assignee")
@@ -390,6 +388,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         for row in rows:
             data = dict(row)
             data["batch_no"] = f"SWB-{data['id']:06d}"
+            data["purpose"] = purposes[data["id"]]
             batch_host_id = data["host_id"]
             data["host"] = {"host_id": batch_host_id, "hostname": data.pop("hostname"),
                             "last_seen": data.pop("last_seen"), "deleted": bool(data.pop("deleted"))}

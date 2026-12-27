@@ -1014,6 +1014,24 @@ def test_the_requests_are_not_gone_through_again_for_every_user(repo, requested,
     assert rows_handled(lambda: read(repo), later=hire) < 50 * 4000
 
 
+@pytest.mark.parametrize("asked", ({"scope": "pending"}, {"status": "approved"}, {"security_impact": "not_assessed"}, {"q": "lib"}, {}), ids=str)
+def test_the_requests_are_not_counted_again_for_every_batch_of_a_new_requester(repo, client, requested, rows_handled, asked):
+    """통계를 낸 뒤 처음 신청한 사람의 묶음은 PostgreSQL 이 하나뿐이라고 어림한다. 모든 신청을 묶음마다 센 결과를 그 사람의 묶음에 이으면,
+    묶음마다 센 결과를 다시 훑고 그 결과가 메모리에 담기지 않으면 처음부터 다시 세는 순서를 고른다. 묶음 4만 개에 새로 신청한 300개를 보는 데 17초가 걸렸다."""
+    newcomer = create_user(client, "newcomer", "admin")
+    headers = session(client, "newcomer")
+    hosts = [f"h{n}" for n in range(200)]
+
+    def apply():
+        created = client.post("/v1/software-request-batches/bulk", headers=headers, json={"purpose": "업무에 필요합니다.", "items": [
+            {"host_id": host, "source": "dpkg", "name": "lib-0", "arch": "amd64", "version": "1"} for host in hosts]})
+        assert created.status_code == 201, created.text
+
+    requested(hosts, 20, others=1)
+    asked = {**_ALL_BATCHES, "security_impact": None, "q": "", "requester_id": newcomer["id"], **asked}
+    assert rows_handled(lambda: repo.list_software_request_batches(**asked), later=apply, cpu_tuple_cost="0.01") < 10 * 4000
+
+
 @pytest.mark.parametrize("path", ("software-requests?security_impact=not_assessed", "software-requests?sort=security",
                                   "software-request-batches?security_impact=not_assessed"))
 def test_only_the_requests_that_can_be_shown_are_judged(client, asker, requested, path):
