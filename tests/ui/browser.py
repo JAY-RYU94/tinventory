@@ -34,9 +34,11 @@ def launch_chromium(playwright, **options):
 
 def close_context(context) -> None:
     """시험이 연 창을 닫는다. 아직 답하는 중인 가로채기를 먼저 그만두지 않으면 그 오류가 다음 시험에서 터진다."""
-    for page in context.pages:
-        page.unroute_all(behavior="ignoreErrors")
-    context.close()
+    try:
+        for page in context.pages:
+            page.unroute_all(behavior="ignoreErrors")
+    finally:                # 시험이 남긴 오류는 그다음 호출인 여기서 난다. 그래도 창은 닫는다
+        context.close()
 
 
 def grid_trigger(scope, label: str, value: str | None = None):
