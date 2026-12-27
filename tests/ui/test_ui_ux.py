@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from cryptography.fernet import Fernet
 from tests.ui.browser import (
-    choose_grid_option, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_and_stop_timers, open_route,
+    choose_grid_option, close_context, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, open_and_stop_timers, open_route,
     pick, press_and_wait_for_rerender, press_menu, settle,
 )
 from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, assert_usable, rows_over_two_lines
@@ -93,6 +94,27 @@ def ai_header_site(tmp_path):
                            ai_endpoint_allowlist=("llm.corp.example", "next.corp.example"))
     with serving(create_app(repo, settings, secret_box=box, llm_factory=llm, env=env, agent_dir=agents)) as base:
         yield AiHeaderSite(base, repo, box, llm)
+
+
+# --------------------------------------------------------------------------- 시험의 틀
+
+def test_a_request_still_being_answered_does_not_fail_the_next_test(chrome):
+    """시험이 끝날 때 가로챈 요청에 아직 답하는 중이면, 그 오류가 아무 관계 없는 다음 시험에서 터진다."""
+    asked = []
+    with socket.create_server(("127.0.0.1", 0)) as silent:       # 연결만 되고 답하지 않는다
+        context = chrome.new_context()
+        page = context.new_page()
+        page.route("**/*", lambda route: (asked.append(route), route.fetch(url=f"http://127.0.0.1:{silent.getsockname()[1]}/")))
+        page.evaluate("() => { fetch('http://ask.test/').catch(() => {}); }")
+        for _ in range(200):
+            if asked:
+                break
+            page.wait_for_timeout(25)
+        assert asked
+        close_context(context)
+    context = chrome.new_context()
+    context.new_page()
+    close_context(context)
 
 
 # --------------------------------------------------------------------------- A. 역할·로그인

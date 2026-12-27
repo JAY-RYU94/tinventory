@@ -36,6 +36,8 @@ def chrome():
 
 @pytest.fixture
 def make_page(chrome):
+    from tests.ui.browser import close_context
+
     contexts = []
 
     def make(token: str | None = "adm", width: int = 1360, height: int = 900, scheme: str = "light", timezone_id: str | None = None):
@@ -52,4 +54,4 @@ def make_page(chrome):
 
     yield make
     for ctx in contexts:
-        ctx.close()
+        close_context(ctx)

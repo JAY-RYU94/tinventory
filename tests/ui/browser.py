@@ -32,6 +32,13 @@ def launch_chromium(playwright, **options):
     pytest.skip("Chromium을 설치하세요: python -m playwright install chromium")
 
 
+def close_context(context) -> None:
+    """시험이 연 창을 닫는다. 아직 답하는 중인 가로채기를 먼저 그만두지 않으면 그 오류가 다음 시험에서 터진다."""
+    for page in context.pages:
+        page.unroute_all(behavior="ignoreErrors")
+    context.close()
+
+
 def grid_trigger(scope, label: str, value: str | None = None):
     name = re.compile(rf"^{re.escape(label)}: ") if value is None else f"{label}: {value}"
     return scope.get_by_role("button", name=name, exact=value is not None)
