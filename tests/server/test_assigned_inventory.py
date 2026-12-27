@@ -177,7 +177,8 @@ def test_unassigning_hides_old_requests_but_deleting_the_server_does_not(company
     company.allow_hosts("kim", "gone")
     item = mine["items"][0]
     for collection, key in (("software-request-batches", mine["id"]), ("software-requests", item["id"])):
-        assert [row["id"] for row in company.raw("kim", collection).json()["items"]] == [gone["id"] if "batches" in collection else gone["items"][0]["id"]]
+        for asked in ("", "?security_impact=confirmed"):  # 보안 영향으로 거르면 맡은 서버인지는 판정할 신청을 고를 때만 본다
+            assert [row["id"] for row in company.raw("kim", collection + asked).json()["items"]] == [gone["id"] if "batches" in collection else gone["items"][0]["id"]], asked
         assert company.raw("kim", f"{collection}/{key}").status_code == 404 and company.raw("alice", f"{collection}/{key}").status_code == 200
     withdrawn = company.post("kim", f"/v1/software-requests/{item['id']}/actions", {"action": "withdraw", "expected_revision": item["revision"]})
     assert withdrawn.status_code == 404
