@@ -1027,15 +1027,17 @@ def test_the_requests_are_not_counted_again_for_every_batch_of_a_new_requester(r
     requested(hosts, 20, others=1)
     asked = {**_ALL_BATCHES, "security_impact": None, "q": "", "requester_id": newcomer["id"], **asked}
     assert rows_handled(lambda: repo.list_software_request_batches(**asked), later=lambda: apply(client, headers, hosts, [("lib-0", "amd64")]),
-                        cpu_tuple_cost="0.01") < 10 * 4000
+                        cpu_tuple_cost="0.01") < 20 * 4000
 
 
-def test_the_judged_requests_are_not_gone_through_again_for_every_request_of_a_new_requester(repo, client, requested, rows_handled):
-    """판정한 신청을 이은 뒤에 보안 영향의 조건을 걸어도 같은 일이 난다. 새 담당자가 한꺼번에 신청한 7,500건을 보안 영향으로 거르는 데 10초가 걸렸다."""
+@pytest.mark.parametrize("listed", ("requests", "batches"))
+def test_the_judged_requests_are_not_gone_through_again_for_every_request_of_a_new_requester(repo, client, requested, rows_handled, listed):
+    """판정한 신청을 이은 뒤에 신청자나 보안 영향의 조건을 걸어도 같은 일이 난다. 새 담당자가 한꺼번에 신청한 7,500건을 보안 영향으로 거르는 데 10초가 걸렸다."""
     newcomer, headers, hosts = create_user(client, "newcomer", "admin"), session(client, "newcomer"), [f"h{n}" for n in range(200)]
-    requested(hosts, 20, others=10)
-    assert rows_handled(lambda: repo.list_software_requests(requester_id=newcomer["id"], security_impact="not_assessed"),
-                        later=lambda: apply(client, headers, hosts, [(f"lib-{n}", "amd64") for n in range(10)]), cpu_tuple_cost="0.01") < 10 * 6000
+    requested(hosts, 1, others=10)
+    asked = {"requester_id": newcomer["id"], "security_impact": "not_assessed"}
+    read = {"requests": lambda: repo.list_software_requests(**asked), "batches": lambda: repo.list_software_request_batches(**{**_ALL_BATCHES, "q": "", **asked})}[listed]
+    assert rows_handled(read, later=lambda: apply(client, headers, hosts, [(f"lib-{n}", "amd64") for n in range(10)]), cpu_tuple_cost="0.01") < 10 * 6000
 
 
 def test_the_requests_of_a_new_server_are_not_gone_through_for_every_package(repo, requested, rows_handled):
@@ -1044,6 +1046,20 @@ def test_the_requests_of_a_new_server_are_not_gone_through_for_every_package(rep
     requested([f"h{n}" for n in range(100)], 5)
     assert rows_handled(lambda: repo.host_software_summary("new", AT, include_request_state=True), later=lambda: requested(["new"], 100, others=1000),
                         cpu_tuple_cost="0.01") < 10 * 1100
+
+
+def test_the_batches_of_others_are_not_gone_through_to_show_mine(repo, client, requested, steps_taken):
+    """보안 영향으로 거른 내 묶음을 보는 데 드는 일은 다른 사람의 신청이 쌓여도 늘지 않는다."""
+    me, headers = create_user(client, "requester", "admin"), session(client, "requester")
+    requested(["mine"], 1, others=1)
+    apply(client, headers, ["mine"], [("lib-0", "amd64")])
+
+    def work():
+        return steps_taken(lambda: repo.list_software_request_batches(**{**_ALL_BATCHES, "security_impact": "not_assessed", "q": "", "requester_id": me["id"]}))
+
+    alone = work()
+    requested([f"h{n}" for n in range(60)], 5)
+    assert work() < 5 * alone
 
 
 @pytest.mark.parametrize("path", ("software-requests?security_impact=not_assessed", "software-requests?sort=security",

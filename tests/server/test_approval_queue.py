@@ -91,6 +91,17 @@ def test_the_number_given_to_the_requester_finds_the_request(site):
     assert site.get("alice", QUEUE, q=notes["request_no"], status="submitted")["total"] == 1
 
 
+def test_the_name_and_the_impact_are_looked_for_in_the_same_request(site):
+    """한 묶음에 든 신청의 보안 영향은 서로 다르다. 이름이 맞는 신청과 영향이 맞는 신청이 따로 있으면 찾는 묶음이 아니다."""
+    site.submit("kim", "app1", DESK, NOTES)
+    site.repo.fill_vulnerabilities([{"cve_id": "CVE-2026-1000", "description": "", "references": []}])
+    judged = site.client.put("/v1/vulnerabilities/matches", headers=site.headers("alice"), json={
+        "cve_id": "CVE-2026-1000", "source": "dpkg", "name": "CorpDesk", "arch": "amd64", "status": "not_affected", "evidence": "쓰지 않는 기능입니다."})
+    assert judged.status_code == 200, judged.text
+    for q, impact, total in (("corpdesk", "not_affected", 1), ("corpnotes", "not_affected", 0), ("corpnotes", "not_assessed", 1), ("corpdesk", "not_assessed", 0)):
+        assert site.get("alice", QUEUE, q=q, security_impact=impact)["total"] == total, (q, impact)
+
+
 def test_a_request_is_found_by_the_package_and_by_the_product_shown(site):
     """화면에 보이는 제품 이름은 패키지 이름과 다를 수 있다. 어느 쪽으로 찾아도 그 묶음만 나온다."""
     site.classify("CorpDesk", shown="업무 편집기 Pro")
@@ -130,15 +141,16 @@ def test_a_request_in_progress_is_shown_before_a_newer_finished_one(site):
     assert shown("alice") == expected(second, "withdrawn"), "모두 끝났으면 가장 최근 신청이다"
 
 
-def test_a_request_approved_while_the_list_is_read_does_not_mix_two_moments(file_repo, clock):
+@pytest.mark.parametrize("path", ("/v1/software-requests", QUEUE))
+def test_a_request_approved_while_the_list_is_read_does_not_mix_two_moments(file_repo, clock, path):
     """보안 영향을 판정한 신청은 다른 조건을 다시 걸지 않고 읽는다. 그 사이에 승인하면, 검토 중인 것만 고른 목록에 승인한 신청이 나온다."""
     site = office(file_repo, clock)
     waiting = site.requested("kim", "app1", DESK)
     site.assign(waiting["id"])
-    approving = site.approve_after("judged", waiting["id"], days=30)
+    approving = site.approve_after("vulnerability_feed_status", waiting["id"], days=30)  # 판정하며 마지막에 읽는 표다
 
     def reviewing():
-        page = site.get("alice", "/v1/software-requests", status="reviewing", security_impact="not_assessed")
+        page = site.get("alice", path, status="reviewing", security_impact="not_assessed")
         return page["total"], [row["status"] for row in page["items"]]
 
     assert reviewing() == (1, ["reviewing"])

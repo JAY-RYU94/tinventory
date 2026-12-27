@@ -319,52 +319,54 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         elif scope == "overdue" and overdue_before:
             child_filters.extend((r.c.due_at.is_not(None), r.c.due_at < overdue_before,
                 r.c.status.in_(("submitted", "reviewing", "needs_changes"))))
-        if security_impact:  # 다른 조건으로 고른 신청만 판정한다. 담당자가 다른 사람의 신청을 판정하는 동안 기다리지 않게 한다
-            with self._snapshot() as c:
+        status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
+        needle = q.strip().lower()
+        pattern = f"%{escape_like(needle)}%"
+        named = or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"), func.lower(r.c.product_name).like(pattern, escape="\\"))
+        with self._snapshot() as c:
+            if security_impact:  # 다른 조건으로 고른 신청만 판정한다. 담당자가 다른 사람의 신청을 판정하는 동안 기다리지 않게 한다
                 chosen = select(r.c.id).select_from(b.join(bi, of_batch).join(r, of_item)).where(*batch_filters, *child_filters)
                 judged = table_of(c, "judged", {"request_id": Integer}, ((request_id,) for request_id, impact in Impacts(c).requests(chosen).items()
                                                                         if impact.status == security_impact))
                 child, is_judged = among(c, child, r.c.id, judged)
                 child_filters.append(is_judged)
-
-        status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
-        needle = q.strip().lower()
-        pattern = f"%{escape_like(needle)}%"
-        named = or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"), func.lower(r.c.product_name).like(pattern, escape="\\"))
-        # 상태마다의 수와 조건에 맞는 신청의 수를 한 번에 모아 센다. 묶음마다 하위 질의로 세거나 찾으면 두 DB 모두 그때마다 신청을 처음부터 훑기도 한다.
-        # 고른 묶음에서 시작해 세고 이름은 센 결과에 잇는다. 따로 센 결과를 묶음에 이으면 PostgreSQL 이 묶음을 하나로 어림했을 때(통계를 낸 뒤 처음 신청한 사람) 묶음마다 다시 센다
-        counted = (select(b.c.id, b.c.host_id, b.c.requester_id, b.c.created_at, func.count(r.c.id).label("item_count"),
-                          func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
-                          *[func.count().filter(r.c.status == state).label(state) for state in status_values],
-                          func.count().filter(*child_filters).label("chosen"), func.count().filter(*child_filters, named).label("named"))
-                   .select_from(child).where(*batch_filters).group_by(b.c.id).subquery())
-        batch = counted.c
-        pending_count = batch.submitted + batch.reviewing
-        batch_status = case(*((batch[state] == batch.item_count, state) for state in status_values), else_="mixed")
-        # 신청자는 늘 있지만 바깥 조인으로 잇는다. 안쪽 조인이면 PostgreSQL 이 사용자마다 신청을 처음부터 훑는 순서를 고르기도 한다
-        stmt = (select(batch.id, batch.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
-                       batch.requester_id, requester.c.username.label("requester_name"), batch.created_at,
-                       batch.item_count, pending_count.label("pending_count"), (pending_count + batch.needs_changes).label("open_count"),
-                       (batch.approved + batch.rejected + batch.withdrawn).label("terminal_count"), batch.due_at,
-                       batch_status.label("status"), *[batch[state].label(f"status_{state}") for state in status_values])
-                .select_from(counted.outerjoin(requester, requester.c.id == batch.requester_id)
-                    .outerjoin(host, host.c.host_id == batch.host_id).outerjoin(gone, gone.c.host_id == batch.host_id)))
-        if child_filters:
-            stmt = stmt.where(batch.chosen > 0)
-        if needle:
-            stmt = stmt.where(or_(batch.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
-                                  func.lower(requester.c.username).like(pattern, escape="\\"), batch.named > 0))
-        count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
-        pending_order = case((pending_count > 0, 0), else_=1)
-        if sort is None:
-            ordering = [pending_order.asc(), batch.due_at.asc().nulls_last(), batch.created_at.desc(), batch.id.desc()]
-        else:
-            keys = {"host": func.lower(hostname), "requester": func.lower(requester.c.username),
-                    "status": batch_status, "due": batch.due_at, "batch_no": batch.id}
-            key = keys[sort]
-            ordered = key.asc() if direction == "asc" else key.desc()
-            ordering = [pending_order.asc(), ordered.nulls_last(), batch.created_at.desc(), batch.id.desc()]
-        with self._snapshot() as c:
+                # 묶음의 조건은 다시 걸지 않고 판정이 맞는 신청이 든 묶음에서 시작한다. 걸면 PostgreSQL 이 통계에 없는 신청자의 묶음을 하나로 어림해
+                # 묶음마다 판정한 신청을 처음부터 훑는다
+                held = bi.alias("held")
+                batch_filters = [b.c.id.in_(select(held.c.batch_id).join(judged, judged.c.request_id == held.c.request_id))]
+            # 상태마다의 수와 조건에 맞는 신청의 수를 한 번에 모아 센다. 묶음마다 하위 질의로 세거나 찾으면 두 DB 모두 그때마다 신청을 처음부터 훑기도 한다.
+            # 고른 묶음에서 시작해 세고 이름은 센 결과에 잇는다. 따로 센 결과를 묶음에 이으면 PostgreSQL 이 묶음을 하나로 어림했을 때(통계를 낸 뒤 처음 신청한 사람) 묶음마다 다시 센다
+            counted = (select(b.c.id, b.c.host_id, b.c.requester_id, b.c.created_at, func.count(r.c.id).label("item_count"),
+                              func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
+                              *[func.count().filter(r.c.status == state).label(state) for state in status_values],
+                              func.count().filter(*child_filters).label("chosen"), func.count().filter(*child_filters, named).label("named"))
+                       .select_from(child).where(*batch_filters).group_by(b.c.id).subquery())
+            batch = counted.c
+            pending_count = batch.submitted + batch.reviewing
+            batch_status = case(*((batch[state] == batch.item_count, state) for state in status_values), else_="mixed")
+            # 신청자는 늘 있지만 바깥 조인으로 잇는다. 안쪽 조인이면 PostgreSQL 이 사용자마다 신청을 처음부터 훑는 순서를 고르기도 한다
+            stmt = (select(batch.id, batch.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
+                           batch.requester_id, requester.c.username.label("requester_name"), batch.created_at,
+                           batch.item_count, pending_count.label("pending_count"), (pending_count + batch.needs_changes).label("open_count"),
+                           (batch.approved + batch.rejected + batch.withdrawn).label("terminal_count"), batch.due_at,
+                           batch_status.label("status"), *[batch[state].label(f"status_{state}") for state in status_values])
+                    .select_from(counted.outerjoin(requester, requester.c.id == batch.requester_id)
+                        .outerjoin(host, host.c.host_id == batch.host_id).outerjoin(gone, gone.c.host_id == batch.host_id)))
+            if child_filters:
+                stmt = stmt.where(batch.chosen > 0)
+            if needle:
+                stmt = stmt.where(or_(batch.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
+                                      func.lower(requester.c.username).like(pattern, escape="\\"), batch.named > 0))
+            count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
+            pending_order = case((pending_count > 0, 0), else_=1)
+            if sort is None:
+                ordering = [pending_order.asc(), batch.due_at.asc().nulls_last(), batch.created_at.desc(), batch.id.desc()]
+            else:
+                keys = {"host": func.lower(hostname), "requester": func.lower(requester.c.username),
+                        "status": batch_status, "due": batch.due_at, "batch_no": batch.id}
+                key = keys[sort]
+                ordered = key.asc() if direction == "asc" else key.desc()
+                ordering = [pending_order.asc(), ordered.nulls_last(), batch.created_at.desc(), batch.id.desc()]
             total = int(c.execute(count_stmt).scalar_one())
             rows = c.execute(stmt.order_by(*ordering).offset(offset).limit(limit)).mappings().all()
             ids = [row["id"] for row in rows]
@@ -516,7 +518,7 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 judged = table_of(c, "judged", {"request_id": Integer, "rank": Integer},
                                   ((request_id, impact.rank) for request_id, impact in Impacts(c).requests(stmt.with_only_columns(t.c.id)).items()
                                    if security_impact in (None, impact.status)))
-                # 조건에 맞는 것만 담았으니 조건은 다시 걸지 않는다. 걸면 PostgreSQL 이 통계에 없는 신청자의 신청을 한 건으로 어림해 신청마다 이 표를 처음부터 훑는다
+                # 조건에 맞는 것만 담았으니 조건은 다시 걸지 않는다. 걸면 PostgreSQL 이 통계에 없는 신청자의 신청을 한 건으로 어림해 신청마다 이 표를 처음부터 훑기도 한다
                 stmt = listed.join(judged, judged.c.request_id == t.c.id)
             pending_order = case((t.c.status.in_(("submitted", "reviewing")), 0), else_=1)
             if sort is None:
