@@ -10,12 +10,13 @@ from dataclasses import dataclass, replace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, insert
+from sqlalchemy import delete, event, insert
 
 from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
-from swinventory.server.repo import schema as S
+from swinventory.server.repo import schema as S, sql_vulnerability
+from swinventory.server.repo.errors import TooManyRowsError
 from tests.server.access import STATIC, bearer, create_user, session
 from tests.server.conftest import SYSTEMS, dpkg, make_snapshot
 from tests.server.feed_fakes import kev_row
@@ -811,28 +812,50 @@ def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, re
     assert many < 2 * few, (few, many)
 
 
-def test_packages_judged_alike_are_counted_together(repo, install, known, answers):
+@pytest.mark.parametrize("judged", (False, True), ids=("feed", "person"))
+@pytest.mark.parametrize("read", (
+    lambda repo: repo.list_vulnerabilities(limit=5),
+    lambda repo: repo.vulnerability_overview(),
+    lambda repo: pytest.raises(TooManyRowsError, next, repo.iter_vulnerability_installations(impact_status="confirmed", limit=10)),
+    lambda repo: list(repo.iter_vulnerability_installations(impact_status="needs_review", limit=300)),
+), ids=("list", "overview", "refused_file", "short_file"))
+def test_packages_judged_alike_are_read_together(repo, install, known, answers, monkeypatch, read, judged):
     """커널의 취약점은 고친 버전이 저마다 달라 걸린 답의 모양이 수천 가지다. 그때마다 하위 패키지를 모두 훑으면, 서버 한 대가 하위 패키지를
-    지어내 보내는 것만으로 모두가 보는 목록과 개요가 수십 초씩 걸린다."""
+    지어내 보내는 것만으로 모두가 보는 목록과 개요와 CSV 가 수십 초씩 걸린다. 사람이 판정한 취약점도 같다."""
+    monkeypatch.setattr(sql_vulnerability, "_CHUNK", 10)  # CSV 는 취약점을 나눠 읽는다
     versions = [f"{n}" for n in range(20)]
 
     def work(packages, cves):
-        """목록을 읽는 동안 부른 함수의 수. 버전마다 걸린 취약점이 다르고 하위 패키지는 모두 같은 답을 쓴다."""
+        """읽는 동안 부른 함수의 수. 버전마다 걸린 취약점이 다르고 하위 패키지는 모두 같은 답을 쓴다. 다른 서버의 other 는 취약점마다 확인할 것이 있다."""
         numbers, names, calls = [f"CVE-2026-{1000 + n}" for n in range(cves)], [f"linux-part-{n}" for n in range(packages)], []
         known(*numbers)
         install("h1", "Debian:12", *(dpkg(name, version) for name in names for version in versions))
+        install("h2", "Debian:12", dpkg("other", "1"))
         answers({("Debian:12", "dpkg", name, version): ({cve_id: "confirmed" for n, cve_id in enumerate(numbers, 1) if n >> at & 1}, "no_observed_match")
-                 for name in names for at, version in enumerate(versions)})
+                 for name in names for at, version in enumerate(versions)}
+                | {("Debian:12", "dpkg", "other", "1"): (dict.fromkeys(numbers, "needs_review"), "no_observed_match")})
+        if judged:
+            judge(repo, numbers, "dpkg", "other", "amd64", "0")
         sys.setprofile(lambda *_: calls.append(1))
         try:
-            total, rows = repo.list_vulnerabilities(limit=5)
+            read(repo)
         finally:
             sys.setprofile(None)
-        assert total == cves and {(row["host_count"], row["no_observed_match_host_count"]) for row in rows} == {(1, 1)}
         return len(calls)
 
     added = {cves: work(24, cves) - work(4, cves) for cves in (30, 300)}
     assert added[300] < 2 * added[30], added
+
+
+def judge(repo, cve_ids, source, name, arch, version):
+    """사람이 제품의 그 버전을 영향 없음으로 판정해 둔다."""
+    with repo.transaction(), repo._conn(write=True) as conn:
+        for cve_id in cve_ids:
+            key = {"cve_id": cve_id, "source": source, "name": name, "arch": arch}
+            conn.execute(delete(S.vulnerability_product_matches).where(S.vulnerability_product_matches.c.cve_id == cve_id))
+            conn.execute(insert(S.vulnerability_product_matches).values(**key, status="not_affected", evidence="x", conditions="", match_source="manual", updated_at=AT, revision=1))
+            conn.execute(delete(S.vulnerability_match_versions).where(S.vulnerability_match_versions.c.cve_id == cve_id))
+            conn.execute(insert(S.vulnerability_match_versions).values(**key, version=version, status="not_affected"))
 
 
 @contextmanager
