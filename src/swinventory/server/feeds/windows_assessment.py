@@ -94,10 +94,10 @@ class _Installed:
 def assess(systems: Iterable[Mapping[str, Any]], programs: Iterable[Mapping[str, Any]], cves: Iterable[tuple[str, str]], otherwise: str) -> Iterator[Assessment]:
     """systems 는 설치된 Windows 의 이름·릴리스(os_version)·빌드(version)이고, programs 는 설치 프로그램과 그 Windows 다. cves 는 번호와 조건의 JSON 원문이다.
     제품 판(Standard, Datacenter)은 판정에 영향이 없다."""
-    places: dict[System, list[Product]] = defaultdict(list)
+    places: dict[System, set[Product]] = defaultdict(set)
     for row in systems:
         if place := ecosystem(WINDOWS_SOURCE, row["name"], row["os_version"]):
-            places[System.of(row["name"], row["os_version"], row["version"])].append((place, WINDOWS_SOURCE, row["name"], row["version"], ""))
+            places[System.of(row["name"], row["os_version"], row["version"])].add((place, WINDOWS_SOURCE, row["name"], row["version"], ""))
     findings: dict[System, dict[str, Finding]] = {system: {} for system in places}
     rows = list(programs)
     installed, by_title = _installed(row for row in rows if row["version"])
@@ -114,7 +114,7 @@ def assess(systems: Iterable[Mapping[str, Any]], programs: Iterable[Mapping[str,
         for program in {program for title in titles for program in by_title[title]}:
             _judge_program(cve_id, configurations, text, program, installed[program], shared)
     for system, products in places.items():
-        yield Assessment(products, findings[system], otherwise)
+        yield Assessment(sorted(products), findings[system], otherwise)
     if unversioned := {(ANY_WINDOWS, PROGRAM_SOURCE, row["name"], "", row["arch"]) for row in rows if not row["version"]}:
         yield Assessment(sorted(unversioned), {}, IMPACTS[NOT_ASSESSED])  # 버전을 모르면 견줄 것이 없다
     for item in installed.values():
