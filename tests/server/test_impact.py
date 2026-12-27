@@ -830,39 +830,14 @@ def test_packages_with_the_same_answer_share_one_list(repo, kernel, version, sta
     assert peak < 5_000_000, f"{peak:,}바이트"
 
 
-def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, repo, kernel):
-    if repo._engine.dialect.name != "sqlite":
-        pytest.skip("SQLite 의 명령 수로 잰다")
-
+def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, repo, kernel, steps_taken):
     def work(binaries):
         kernel(binaries, 300)
-        with ticking(repo) as ticks:
-            assert client.get("/v1/vulnerabilities?q=linux-part", headers=READ).json()["total"] == 300
-        return len(ticks)
+        assert client.get("/v1/vulnerabilities?q=linux-part", headers=READ).json()["total"] == 300
+        return steps_taken(lambda: client.get("/v1/vulnerabilities?q=linux-part", headers=READ))
 
     few, many = work(5), work(100)
     assert many < 2 * few, (few, many)
-
-
-def test_a_search_works_without_an_index_sqlite_may_not_make(repo, install, known, answers):
-    """SQLite 3.40(Debian 12)은 판정으로 고른 취약점이 적다고 보고, 이름으로 찾은 취약점의 임시 색인을 만들지 않는다. 고른 것마다 처음부터 훑으면
-    2만 건에 20초가 넘는다."""
-    if repo._engine.dialect.name != "sqlite":
-        pytest.skip("SQLite 의 명령 수로 잰다")
-    install("h1", "Debian:12", dpkg("libbig", "1"))
-    with repo._engine.connect() as conn:
-        conn.exec_driver_sql("PRAGMA automatic_index = off")
-
-    def work(count):
-        numbers = [f"CVE-2026-{1000 + n}" for n in range(count)]
-        known(*numbers)
-        answers({("Debian:12", "dpkg", "libbig", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match")})
-        with ticking(repo) as ticks:
-            assert repo.list_vulnerabilities(q="li", impact_status="confirmed")[0] == count
-        return len(ticks)
-
-    few, many = work(300), work(1200)
-    assert many < 6 * few, (few, many)
 
 
 def test_a_vulnerability_found_in_several_products_is_listed_once(repo, install, known, answers):
@@ -1010,26 +985,14 @@ def judge(repo, cve_ids, source, name, arch, version):
             conn.execute(insert(S.vulnerability_match_versions).values(**key, version=version, status="not_affected"))
 
 
-@contextmanager
-def ticking(repo):
-    """그동안 SQLite 가 실행한 명령 100개마다 하나씩 늘어나는 목록."""
-    ticks, connection = [], repo._engine.raw_connection().driver_connection
-    connection.set_progress_handler(lambda: ticks.append(1) and None, 100)
-    try:
-        yield ticks
-    finally:
-        connection.set_progress_handler(None, 0)
-
-
-def test_the_work_grows_no_faster_than_the_installations(client, admin, repo, install, known, answers):
-    """SQLite 가 실행한 명령 수를 센다. 조인하는 행마다 다른 표를 처음부터 훑으면 설치가 네 배일 때 일은 열여섯 배가 된다."""
-    if repo._engine.dialect.name != "sqlite":
-        pytest.skip("SQLite 의 명령 수로 잰다")
+def test_the_work_grows_no_faster_than_the_installations(client, admin, repo, install, known, answers, steps_taken):
+    """조인하는 행마다 다른 표를 처음부터 훑으면 설치가 네 배일 때 일은 열여섯 배가 된다."""
+    with repo._engine.connect() as conn:  # SQLite 가 그때그때 만드는 색인에 기대지 않는다. 3.40(Debian 12)은 검색에서 만들지 않아 끝나지 않았다
+        conn.exec_driver_sql("PRAGMA automatic_index = off")
 
     def work(path, headers=READ):
-        with ticking(repo) as ticks:
-            assert client.get(path, headers=headers).status_code == 200
-        return len(ticks)
+        assert client.get(path, headers=headers).status_code == 200
+        return steps_taken(lambda: client.get(path, headers=headers))
 
     def grow(size):
         known(*(f"CVE-2026-{1000 + n}" for n in range(size)))
@@ -1040,8 +1003,9 @@ def test_the_work_grows_no_faster_than_the_installations(client, admin, repo, in
             "items": [{"source": "dpkg", "name": f"app-{size}-{m}", "arch": "amd64", "version": "1"} for m in range(size // 2)]})
         assert created.status_code == 201, created.text
         return [work(*call) for call in (("/v1/vulnerabilities?page_size=200",), ("/v1/vulnerabilities?sort=confirmed",), ("/v1/vulnerabilities?impact=all",),
+            ("/v1/vulnerabilities?q=app",), ("/v1/vulnerabilities?q=app&impact=confirmed",), (f"/v1/vulnerabilities?q=app&host={size}-0",),
             (f"/v1/vulnerabilities?host={size}-0",), ("/v1/overview",), (f"/v1/hosts/{size}-0/software-summary",),
             ("/v1/software-requests?sort=security", admin), ("/v1/software-request-batches?security_impact=confirmed", admin))]
 
     small, large = grow(50), grow(200)
-    assert all(after < 8 * before for before, after in zip(small, large)), list(zip(small, large))
+    assert all(after < 6 * before for before, after in zip(small, large)), list(zip(small, large))

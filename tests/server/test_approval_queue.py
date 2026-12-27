@@ -171,22 +171,13 @@ def test_a_stored_request_for_several_servers_is_split_with_its_history_and_appr
     assert (state["app1"]["CorpDesk"], state["app2"]["CorpDesk"]) == ("active", "not_active")
 
 
-def test_twice_the_requests_take_twice_the_work(site):
-    """SQLite 가 실행한 연산 수로 잰다. 시간과 달리 실행할 때마다 같다. 묶음마다 모든 신청을 다시 훑으면 네 배가 된다."""
-    if site.repo._engine.dialect.name != "sqlite":
-        pytest.skip("SQLite 의 연산 수로 잰다.")
-
+def test_twice_the_requests_take_twice_the_work(site, steps_taken):
+    """신청이 두 배일 때 묶음마다 모든 신청을 다시 훑으면 네 배가 된다."""
     def work_with_more_requests():
         for _ in range(100):
             store_without_batch(site, ["app1"], "withdrawn")
         upgrade(site)
-        steps = []
-        with site.repo._engine.connect() as c:
-            database = c.connection.driver_connection  # 인메모리 DB 는 모든 요청이 이 연결 하나를 쓴다
-        database.set_progress_handler(lambda: steps.append(1), 100)
-        assert site.get("alice", QUEUE)["total"] % 100 == 0
-        database.set_progress_handler(None, 0)
-        return len(steps)
+        return steps_taken(lambda: site.get("alice", QUEUE))
 
     before, after = work_with_more_requests(), work_with_more_requests()
     assert after < before * 2.5, (before, after)

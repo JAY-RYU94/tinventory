@@ -233,6 +233,24 @@ def analyze(repo) -> None:
                           "vulnerability_lookups, vulnerability_findings"))
 
 
+@pytest.fixture
+def steps_taken(repo):
+    """SQLite 가 무엇을 읽으며 실행한 명령의 수(100개를 하나로 센다). 시간과 달리 실행할 때마다 같다."""
+    if repo._engine.dialect.name != "sqlite":
+        pytest.skip("SQLite 가 실행한 명령을 센다")
+    connection = repo._engine.raw_connection().driver_connection  # 인메모리 DB 는 모든 요청이 이 연결 하나를 쓴다
+
+    def run(read) -> int:
+        steps = []
+        connection.set_progress_handler(lambda: steps.append(1), 100)
+        try:
+            read()
+        finally:
+            connection.set_progress_handler(None, 0)
+        return len(steps)
+    return run
+
+
 _HARD_PRESSED = {"work_mem": "64kB", "hash_mem_multiplier": "1", "cpu_tuple_cost": "1", "max_parallel_workers_per_gather": "2",
                  **dict.fromkeys(("min_parallel_table_scan_size", "min_parallel_index_scan_size", "parallel_setup_cost", "parallel_tuple_cost"), "0")}
 
