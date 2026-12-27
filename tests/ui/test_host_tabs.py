@@ -159,6 +159,19 @@ def test_a_server_far_down_a_long_list_is_returned_to(fleet, make_page):
     expect(rows).to_have_count(200)                                     # 메뉴로 새로 연 목록은 처음부터 그린다
 
 
+def test_the_row_that_was_opened_is_returned_to_among_rows_of_the_same_server(fleet, make_page):
+    """변경 이력에는 같은 서버의 줄이 이어진다. 뒤쪽 줄에서 그 서버를 보고 돌아오면 첫 줄로 가, 보던 줄을 다시 찾아야 했다."""
+    page = make_page()
+    open_route(page, fleet.base, "#/events?host=busy")
+    links = page.locator("#app tbody").get_by_role("link", name="busy.example", exact=True)
+    assert links.count() > 1
+    links.last.click()
+    settle(page)
+    back_link(page).click()
+    settle(page)
+    expect(links.last).to_be_focused()
+
+
 def test_the_back_button_goes_through_the_tabs_that_were_opened(fleet, make_page):
     page = make_page()
     open_route(page, fleet.base, "#/hosts/busy")

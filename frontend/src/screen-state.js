@@ -3,7 +3,7 @@ export const expandedServers = new Set(); // 호스트별 묶음에서 펼친 �
 export const inventorySort = { value: "" }; // 호스트·자산·커널 표의 정렬
 export const formDrafts = new Map(); // 비밀번호·발급된 JWT 는 넣지 않는다.
 export const unsavedAsset = { current: null }; // 편집 중인 자산 양식 { hash: 양식의 주소, isDirty(): 바뀐 값이 있는지, draft(): 이어서 편집하는 데 필요한 값 }
-// 상세를 연 목록의 주소와 자리 { address, detail: 연 상세의 경로, focus: 누른 링크의 키, scrollY }. focus.js 가 적고 되돌린다.
+// 상세를 연 목록의 주소와 자리 { address, detail: 연 상세의 경로, focus: 누른 링크의 키, order: 그 키로 몇 번째인지, scrollY, rows: 그린 행의 수 }. focus.js 가 적고 되돌린다.
 export const returnTo = { address: "" };
 let draftOwner;
 
