@@ -3,6 +3,7 @@ from dataclasses import replace
 from time import perf_counter
 
 import pytest
+from sqlalchemy import func, select
 
 from swinventory.agent.collectors.debian import DPKG_LIST_CMD, DpkgSoftware
 from swinventory.agent.collectors.rhel import RPM_LIST_CMD, RpmSoftware
@@ -10,6 +11,7 @@ from swinventory.agent.runtime.command import CommandResult
 from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.feeds.osv import OsvFeed
 from swinventory.server.feeds.windows import WindowsFeed
+from swinventory.server.repo import schema as S
 from swinventory.server.repo import sql_vulnerability
 from swinventory.server.timeutil import normalize_ts
 from tests.fakes import FakeCommandRunner
@@ -348,6 +350,19 @@ def test_programs_made_up_by_one_server_are_not_judged(repo, place, judge, monke
         place(WINDOWS, *programs, PackageRecord("npm", "left-pad", "1"), PackageRecord("npm", "lodash", "1"), host=host, running="10.0.22631.1")
     judge([{"nodes": [{"cpeMatch": [cpe(APP, versionEndExcluding="2")]}]}])
     assert {(row["host_id"], row["impact_status"]) for row in rows(repo)} == {("honest", "confirmed"), ("taken", "pending")}
+
+
+def test_programs_with_the_same_answer_share_it(repo, clock, place, judge):
+    """크롬에는 취약점이 수천 건 있다. 답을 버전마다 따로 저장하면 버전을 지어내 보낸 서버 한 대가 판정을 수백만 줄로 불린다."""
+    bounds = {"versionEndExcluding": "2"}, {"versionStartIncluding": "3", "versionEndExcluding": "4"}
+    place(WINDOWS, *(registry("Example CorpDesk", version) for version in ("1.0", "1.1", "1.2", "3.0", "3.1", "5.0")), registry("Other", "1.0"), running="10.0.22631.1")
+    judge([{"nodes": [{"cpeMatch": [cpe(APP, **bound) for bound in bounds]}]}])
+    with repo._engine.connect() as conn:
+        assert conn.scalar(select(func.count()).select_from(S.vulnerability_findings)) == 2, "근거가 다르면 다른 답이다"
+    assert {(row["version"], row["impact_status"], row["advisories"].count("versionStartIncluding=3")) for row in rows(repo)} == {
+        *((version, "confirmed", 0) for version in ("1.0", "1.1", "1.2")), *((version, "confirmed", 1) for version in ("3.0", "3.1")), ("5.0", "no_observed_match", 0)}
+    summary = {row["name"]: row["impact_status"] for row in repo.host_software_summary("one", normalize_ts(clock())) if row["version"] in ("1.0", "5.0")}
+    assert summary["Other"] == "not_assessed", "걸린 것이 없는 까닭이 다르면 다른 답이다"
 
 
 @pytest.mark.parametrize("environment, status", [

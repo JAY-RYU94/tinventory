@@ -101,7 +101,9 @@ class _Installed:
 
 def assess(systems: Iterable[Mapping[str, Any]], programs: Iterable[Mapping[str, Any]], cves: Iterable[tuple[str, str]], otherwise: str) -> Iterator[Assessment]:
     """systems 는 설치된 Windows 의 이름·릴리스(os_version)·빌드(version)이고, programs 는 설치 프로그램과 그 Windows 다. cves 는 번호와 조건의 JSON 원문이다.
-    제품 판(Standard, Datacenter)은 판정에 영향이 없다."""
+    제품 판(Standard, Datacenter)은 판정에 영향이 없다.
+
+    답이 같은 프로그램은 묶음 하나로 만든다. 크롬 하나에 취약점이 수천 건이라, 버전마다 따로 두면 버전을 지어내 보낸 서버 한 대의 답이 수백만 줄이 된다."""
     places: dict[System, set[Product]] = defaultdict(set)
     for row in systems:
         if place := ecosystem(WINDOWS_SOURCE, row["name"], row["os_version"]):
@@ -115,7 +117,7 @@ def assess(systems: Iterable[Mapping[str, Any]], programs: Iterable[Mapping[str,
         if not titles and not about_windows:
             continue
         configurations = json.loads(text)
-        shared: dict[tuple[str, ...], tuple[str, ...]] = {}
+        shared: dict[Finding, Finding] = {}
         for system, found in findings.items() if about_windows else ():
             if finding := _finding(configurations, system, shared):
                 found[cve_id] = finding
@@ -125,14 +127,16 @@ def assess(systems: Iterable[Mapping[str, Any]], programs: Iterable[Mapping[str,
         yield Assessment(sorted(products), findings[system], otherwise)
     if unversioned := {(ANY_WINDOWS, PROGRAM_SOURCE, row["name"], "", row["arch"]) for row in rows if not row["version"]}:
         yield Assessment(sorted(unversioned), {}, IMPACTS[NOT_ASSESSED])  # 버전을 모르면 견줄 것이 없다
+    groups: dict[tuple[frozenset[tuple[str, Finding]], str], list[Product]] = defaultdict(list)
     for item in installed.values():
         # 다 받은 NVD 에 제조사까지 맞는 이름이 없으면 걸린 것이 없어도 없는 것이 아니다.
         remaining = otherwise if item.named or otherwise == IMPACTS[PENDING] else IMPACTS[NOT_ASSESSED]
-        yield Assessment([(ANY_WINDOWS, PROGRAM_SOURCE, name, version, arch) for name, version, arch in sorted(item.products)], item.findings, remaining)
+        groups[frozenset(item.findings.items()), remaining] += [(ANY_WINDOWS, PROGRAM_SOURCE, *product) for product in sorted(item.products)]
         for system, changed in item.exceptions.items():
-            found = {cve_id: finding for cve_id, finding in {**item.findings, **changed}.items() if finding}
-            yield Assessment([(place, PROGRAM_SOURCE, name, version, arch) for place in sorted(item.systems[system]) for name, version, arch in sorted(item.products)],
-                             found, remaining)
+            found = frozenset((cve_id, finding) for cve_id, finding in {**item.findings, **changed}.items() if finding)
+            groups[found, remaining] += [(place, PROGRAM_SOURCE, *product) for place in sorted(item.systems[system]) for product in sorted(item.products)]
+    for (found, remaining), products in groups.items():
+        yield Assessment(products, dict(found), remaining)
 
 
 def _installed(rows: Iterable[Mapping[str, Any]]) -> tuple[dict[Program, _Installed], dict[str, list[Program]]]:
@@ -209,10 +213,10 @@ def _judge_program(cve_id: str, configurations: Sequence[Mapping[str, Any]], tex
                 item.exceptions[system][cve_id] = found
 
 
-def _found(rank: int, grounds: set[str], shared: dict[tuple[str, ...], tuple[str, ...]]) -> Finding:
-    """같은 근거는 하나를 함께 쓴다. Windows 취약점은 만 건이 넘고 빌드마다 판정이 있다."""
-    listed = tuple(sorted(grounds))
-    return Finding(IMPACTS[rank], shared.setdefault(listed, listed))
+def _found(rank: int, grounds: set[str], shared: dict[Finding, Finding]) -> Finding:
+    """같은 판정은 하나를 함께 쓴다. Windows 취약점은 만 건이 넘고 빌드마다, 프로그램의 버전마다 판정이 있다."""
+    finding = Finding(IMPACTS[rank], tuple(sorted(grounds)))
+    return shared.setdefault(finding, finding)
 
 
 def _any(nodes: Sequence[Mapping[str, Any]], judge: Callable[[Mapping[str, Any], Sequence[str]], Judged]) -> bool | None:
