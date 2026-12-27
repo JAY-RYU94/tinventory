@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, insert
+from sqlalchemy import delete, event, insert, text
 
 from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.app import ApiSettings, create_app
@@ -826,6 +826,26 @@ def test_a_search_reads_an_answer_once_however_many_packages_share_it(client, re
 
     few, many = work(5), work(100)
     assert many < 2 * few, (few, many)
+
+
+def test_a_search_does_not_read_the_packages_again_for_every_vulnerability(repo, known, answers):
+    """PostgreSQL 은 짧은 검색어가 제품의 다섯에 하나와 맞는다고 어림한다. 그래서 취약점마다 같은 답을 쓰는 제품을 훑으면 금방 하나를 찾는다고 보는데,
+    맞는 이름이 없으면 끝까지 훑는다. 하위 패키지를 10만 개 보낸 서버가 있으면 검색 하나에 몇 분이 걸린다."""
+    if repo._engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL 이 고르는 순서를 본다")
+    parts, numbers = 5000, [f"CVE-2026-{1000 + n}" for n in range(30)]
+    others = {f"lib{n}": [f"CVE-2025-{1000 + 10 * n + m}" for m in range(10)] for n in range(30)}
+    known(*numbers, *(number for found in others.values() for number in found))
+    answers({("Debian:12", "dpkg", f"linux-part-{n}", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for n in range(parts)}
+            | {("Debian:12", "dpkg", name, "1"): (dict.fromkeys(found, "confirmed"), "no_observed_match") for name, found in others.items()})
+    with repo._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text("ANALYZE vulnerability_lookups, vulnerability_findings"))
+
+    with repo.snapshot():
+        assert repo.list_vulnerabilities(q="zz") == (0, [])
+        with repo._conn() as conn:
+            read = conn.scalar(text("SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid = CAST('vulnerability_lookups' AS regclass)"))
+    assert parts <= read < 10 * parts, read
 
 
 @pytest.mark.parametrize("judged", (False, True), ids=("feed", "person"))
