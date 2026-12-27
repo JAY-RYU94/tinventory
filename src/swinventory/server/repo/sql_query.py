@@ -57,7 +57,7 @@ def table_of(conn: Connection, name: str, columns: Mapping[str, type[TypeEngine]
     return select(*(cast(func.json_extract(values, f"$[{index}]"), kind).label(label) for index, (label, kind) in enumerate(columns.items()))).limit(-1).cte(name)
 
 
-def among(conn: Connection, tables: FromClause, column: ColumnElement[str], found: FromClause) -> tuple[FromClause, ColumnElement[bool]]:
+def among(conn: Connection, tables: FromClause, column: ColumnElement, found: FromClause) -> tuple[FromClause, ColumnElement[bool]]:
     """column 의 값이 found(한 열이고 겹치지 않는 묶음)에 있는지 보는 조건과, 그러려고 묶음을 이은 표. 조건은 OR 안에 두거나 부정해도 된다.
 
     PostgreSQL 은 그렇게 쓴 IN 의 묶음이 크면 줄마다 처음부터 훑어 조인으로 견주고, SQLite 는 조인한 묶음에 색인을 만들지 않을 때가 있어 IN 으로 견준다."""

@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
-from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true, union,
+from sqlalchemy import (ColumnElement, Connection, Integer, String, and_, case, cast, delete, distinct, exists, func, insert, or_, select, true,
                         update)
 
 from swinventory.server.impact import IMPACTS
@@ -20,7 +20,7 @@ from swinventory.server.repo.sql_approval_status import (PRODUCT_KEY, SqlRows, a
                                                          shown_requests, unexpired, with_classification)
 from swinventory.server.repo.sql_base import SqlMethods
 from swinventory.server.repo.sql_impact import Impacts, batch_impact
-from swinventory.server.repo.sql_query import escape_like, one_of, table_of
+from swinventory.server.repo.sql_query import among, escape_like, one_of, table_of
 from swinventory.server.repo.sql_version_policy import apply_version_policies, set_version_policy, version_policy
 
 HOST_DELETED = "대상 서버가 삭제되었습니다."
@@ -307,16 +307,18 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         requester, host, gone = S.users.alias("batch_requester"), S.hosts.alias("batch_host"), S.deleted_hosts
         hostname = _hostname(host)
         child = bi.join(r, r.c.id == bi.c.request_id)
+        batch_filters = [self._requested(b.c.host_id)]
+        if requester_id:
+            batch_filters.append(b.c.requester_id == requester_id)
+        if host_id:
+            batch_filters.append(b.c.host_id == host_id)
+        # 신청자는 늘 있지만 바깥 조인으로 잇는다. 안쪽 조인이면 PostgreSQL 이 사용자마다 신청을 처음부터 훑는 순서를 고르기도 한다
         stmt = (select(b.c.id, b.c.host_id, hostname.label("hostname"), host.c.last_seen, host.c.host_id.is_(None).label("deleted"),
                        b.c.requester_id, requester.c.username.label("requester_name"),
                        b.c.created_at, b.c.purpose)
-                .select_from(b.join(requester, requester.c.id == b.c.requester_id)
+                .select_from(b.outerjoin(requester, requester.c.id == b.c.requester_id)
                     .outerjoin(host, host.c.host_id == b.c.host_id).outerjoin(gone, gone.c.host_id == b.c.host_id))
-                .where(self._requested(b.c.host_id)))
-        if requester_id:
-            stmt = stmt.where(b.c.requester_id == requester_id)
-        if host_id:
-            stmt = stmt.where(b.c.host_id == host_id)
+                .where(*batch_filters))
         child_filters = []
         if assignee_id:
             child_filters.append(r.c.assignee_id == assignee_id)
@@ -331,26 +333,26 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
                 r.c.status.in_(("submitted", "reviewing", "needs_changes"))))
         if security_impact:  # 다른 조건으로 고른 신청만 판정한다. 담당자가 다른 사람의 신청을 판정하는 동안 기다리지 않게 한다
             with self._snapshot() as c:
-                chosen = select(r.c.id).select_from(child).where(bi.c.batch_id.in_(stmt.with_only_columns(b.c.id)), *child_filters)
-                judged = [(request_id,) for request_id, impact in Impacts(c).requests(chosen).items() if impact.status == security_impact]
-                child_filters.append(r.c.id.in_(select(table_of(c, "judged", {"request_id": Integer}, judged))))
-        # 조건에 맞는 신청이 든 묶음을 한 번에 찾아 견준다. 묶음마다 하위 질의로 찾으면 두 DB 모두 그때마다 judged 를 처음부터 훑기도 한다
-        needle = q.strip().lower()
-        if needle:
-            pattern, listed = f"%{escape_like(needle)}%", stmt.with_only_columns(b.c.id).correlate(None)
-            stmt = stmt.where(b.c.id.in_(union(
-                listed.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
-                    func.lower(requester.c.username).like(pattern, escape="\\"))),
-                listed.join(bi, bi.c.batch_id == b.c.id).join(r, r.c.id == bi.c.request_id).where(*child_filters, or_(r.c.id == _numbered(needle, "sw"),
-                    func.lower(r.c.name).like(pattern, escape="\\"), func.lower(r.c.product_name).like(pattern, escape="\\"))))))
-        if child_filters:
-            stmt = stmt.where(b.c.id.in_(select(bi.c.batch_id).select_from(child).where(*child_filters)))
+                chosen = select(r.c.id).select_from(child.join(b, b.c.id == bi.c.batch_id)).where(*batch_filters, *child_filters)
+                judged = table_of(c, "judged", {"request_id": Integer}, ((request_id,) for request_id, impact in Impacts(c).requests(chosen).items()
+                                                                        if impact.status == security_impact))
+                child, is_judged = among(c, child, r.c.id, judged)
+                child_filters.append(is_judged)
 
         status_values = ("submitted", "reviewing", "needs_changes", "approved", "rejected", "withdrawn")
-        # 한 번에 모아 센다. 묶음마다 부질의로 세면 SQLite 는 그때마다 같은 상태의 신청을 모두 훑는다.
+        needle = q.strip().lower()
+        pattern = f"%{escape_like(needle)}%"
+        named = or_(r.c.id == _numbered(needle, "sw"), func.lower(r.c.name).like(pattern, escape="\\"), func.lower(r.c.product_name).like(pattern, escape="\\"))
+        # 상태마다의 수와 조건에 맞는 신청의 수를 한 번에 모아 센다. 묶음마다 하위 질의로 세거나 찾으면 두 DB 모두 그때마다 신청을 처음부터 훑기도 한다
         progress = (select(bi.c.batch_id, func.count().label("item_count"), func.min(r.c.due_at).filter(r.c.status.in_(OPEN_STATUSES)).label("due_at"),
-                           *[func.count().filter(r.c.status == state).label(state) for state in status_values])
+                           *[func.count().filter(r.c.status == state).label(state) for state in status_values],
+                           func.count().filter(*child_filters).label("chosen"), func.count().filter(*child_filters, named).label("named"))
                     .select_from(child).group_by(bi.c.batch_id).subquery())
+        if child_filters:
+            stmt = stmt.where(progress.c.chosen > 0)
+        if needle:
+            stmt = stmt.where(or_(b.c.id == _numbered(needle, "swb"), func.lower(hostname).like(pattern, escape="\\"),
+                                  func.lower(requester.c.username).like(pattern, escape="\\"), progress.c.named > 0))
         status_counts = {state: func.coalesce(progress.c[state], 0) for state in status_values}
         item_count = func.coalesce(progress.c.item_count, 0)
         pending_count = status_counts["submitted"] + status_counts["reviewing"]
@@ -486,9 +488,10 @@ class SqlApprovalMethods(SqlMethods, SoftwareApprovalRepository):
         targets = S.software_request_hosts
         host_count = (select(func.count()).select_from(targets).where(targets.c.request_id == t.c.id)
                       .correlate(t).scalar_subquery().label("host_count"))
+        # 신청자를 바깥 조인으로 잇는 까닭은 list_software_request_batches 와 같다
         stmt = (select(t, u.c.username.label("requester_name"), assignee.c.username.label("assignee_name"),
                        host_count)
-                .select_from(t.join(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id))
+                .select_from(t.outerjoin(u, t.c.requester_id == u.c.id).outerjoin(assignee, t.c.assignee_id == assignee.c.id))
                 .where(self._request_seen(t.c.id)))
         if requester_id:
             stmt = stmt.where(t.c.requester_id == requester_id)

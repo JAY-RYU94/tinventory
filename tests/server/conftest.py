@@ -267,8 +267,8 @@ def rows_handled(repo):
         read = node["Actual Rows"] + sum(count for name, count in node.items() if name.startswith("Rows Removed by"))
         return read * node["Actual Loops"] + sum(map(passed, node.get("Plans", ())))
 
-    def run(read, **settings: str) -> int:
-        """settings 는 이 문장에만 쓰는 PostgreSQL 의 설정이다."""
+    def run(read, later=lambda: None, **settings: str) -> int:
+        """later 는 통계를 낸 뒤에 자료를 더하는 일이고, settings 는 이 문장에만 쓰는 PostgreSQL 의 설정이다."""
         most = []
 
         def explain(conn, cursor, statement, parameters, context, executemany):
@@ -277,6 +277,7 @@ def rows_handled(repo):
                 most.append(passed(cursor.fetchone()[0][0]["Plan"]))
 
         analyze(repo)
+        later()
         with repo.snapshot():
             with repo._conn() as conn:
                 conn.execute(select(*(func.set_config(name, value, True) for name, value in {**_HARD_PRESSED, **settings}.items())))
