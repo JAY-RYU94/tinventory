@@ -666,6 +666,16 @@ def test_a_backport_does_not_make_its_release_assessed(repo, osv, install, sync,
     assert repo.vulnerability_overview()["unassessed_host_count"] == 2
 
 
+def test_a_package_without_its_source_does_not_borrow_a_backport(repo, osv, install, sync, clock):
+    """소스를 적지 않은 설치를 다른 설치의 백포트 소스로 판정하면 그 답에는 백포트라는 표시가 남지 않아, 지원이 끝난 릴리스의 서버가 모두 판정한 것으로 보인다."""
+    clock.now = datetime.fromisoformat("2026-09-01T12:00:00+00:00")
+    backport = deb("golang", "2:1.19", of="golang-defaults", source_version="2:1.19~1~bpo11+1")
+    install("h1", "Debian:11", deb("openssl", "1.1.1-1"))
+    install("h2", "Debian:11", backport, replace(backport, arch="i386", source_name="", source_version=""))
+    sync()
+    assert repo.vulnerability_overview()["unassessed_host_count"] == 2
+
+
 @pytest.mark.parametrize("package, asked", [
     (deb("golang-1.23", "1.23.8-1~bpo12+1"), ("golang-1.23", "1.23.8-1")),
     (deb("linux-image-6.12.9-amd64", "6.12.9-1~bpo12+1", of="linux-signed-amd64", source_version="6.12.9+1~bpo12+1"), ("linux", "6.12.9-1")),

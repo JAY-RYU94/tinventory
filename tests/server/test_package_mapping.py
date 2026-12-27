@@ -259,7 +259,8 @@ def test_windows_build_comparison_is_independent_of_application_versions(repo, p
     assert judge(config) == 1 and rows(repo)[0]["impact_status"] == "confirmed"
     place(WINDOWS, registry("Example CorpDesk", "1.2"), running="10.0.22631.5")
     assert rows(repo)[0]["impact_status"] == "needs_review", "빌드가 바뀌면 Windows 를 모르는 채로 한 판정을 쓴다"
-    assert judge(config) == 0 or states(repo) == {("Example CorpDesk", "x64", "1.2"): "no_observed_match"}
+    judge(config)
+    assert states(repo) == {("Example CorpDesk", "x64", "1.2"): "no_observed_match"}
     assert judge([{"nodes": [{"cpeMatch": [cpe(OS, versionEndIncluding="10.0.22631.5")]}]}]) == 1
     assert [(row["source"], row["impact_status"]) for row in rows(repo)] == [("windows_os", "confirmed")]
 
@@ -399,12 +400,15 @@ def test_servers_that_describe_windows_alike_do_not_stop_the_judgement(repo, pla
 @pytest.mark.parametrize("arch, system", [("x86", "windows_10_22h2"), ("x64", "windows_11_23h2")])
 def test_a_program_without_an_architecture_is_judged_apart(repo, place, judge, arch, system):
     """구조를 적지 않은 프로그램은 x64 의 취약점도 확정할 수 없다. 한 Windows 에서 답이 다른 것이 둘 중 하나뿐일 때 그 답을 함께 쓰면, 한 서버가 다른 서버의 판정을 바꾼다."""
-    for host, own in (("honest", "x64"), ("odd", "")):
-        place(WINDOWS, registry("Example CorpDesk", "1.2", own), host=host, running="10.0.22631.1")
     on = {"operator": "AND", "nodes": [{"cpeMatch": [cpe(APP.replace(":x64:", f":{arch}:"))]}, {"cpeMatch": [cpe(OS.replace("windows_11_23h2", system), False)]}]}
+    shown = lambda: {host: repo.host_software_summary(host, "2026-11-05T00:00:00.000000Z")[0]["impact_status"] for host in ("honest", "odd")}  # noqa: E731
+    place(WINDOWS, registry("Example CorpDesk", "1.2"), host="honest", running="10.0.22631.1")
     judge([on], cve_id=OTHER)
     judge([{"nodes": [{"cpeMatch": [cpe(APP)]}]}])
-    assert {row["host_id"]: row["impact_status"] for row in rows(repo)} == {"honest": "confirmed", "odd": "needs_review"}
+    place(WINDOWS, registry("Example CorpDesk", "1.2", ""), host="odd", running="10.0.22631.1")
+    assert shown() == {"honest": "confirmed", "odd": "pending"}, "아직 묻지 않은 것에 x64 의 답을 빌려 주지 않는다"
+    judge([{"nodes": [{"cpeMatch": [cpe(APP)]}]}])
+    assert shown() == {"honest": "confirmed", "odd": "needs_review"}
 
 
 def test_a_program_unknown_to_nvd_is_not_safe(repo, place, judge):
