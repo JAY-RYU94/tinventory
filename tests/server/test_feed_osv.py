@@ -977,6 +977,27 @@ def test_a_refused_source_lookup_keeps_the_old_judgements(repo, osv, install, sy
     assert on_tab(repo, "old") == {"libssl3": ("confirmed", 1), "libcurl4": ("not_assessed", 0)} and on_tab(repo, "new") == {"bash": ("no_observed_match", 0)}
 
 
+def test_a_refused_lookup_does_not_hold_back_the_same_package_on_other_servers(repo, osv, install, sync):
+    """옛 에이전트 한 대의 조회만 거절당한 날이다. 이름이 같은 제품을 모두 지난 답에 묶어 두면 답을 받은 서버에도 새 취약점이 나오지 않고, 고친 서버는 거절이 풀릴 때까지 기다린다."""
+    release, unnamed = "Ubuntu:22.04:LTS", PackageRecord("dpkg", "libssl3", "3.0.1-0", "amd64")
+    asked = [(release, "openssl", version) for version in ("3.0.1-0", "3.0.2-0")]
+    osv.sources["libssl3"] = ["openssl"]
+    osv.put("UBUNTU-CVE-2024-1000", *asked, upstream=["CVE-2024-1000"])
+    install("old", release, unnamed)
+    for host_id in ("new", "fixed"):
+        install(host_id, release, deb("libssl3", "3.0.2-0", of="openssl"))
+    assert sync().records == 1
+    osv.source_error = FeedError("거절", status=404)
+    osv.put("UBUNTU-CVE-2024-2000", *asked, upstream=["CVE-2024-2000"])
+    install("fixed", release, deb("libssl3", "3.0.2-1", of="openssl"))
+    result = sync()
+    assert (result.state, result.records) == ("partial", 2)
+    assert on_hosts(repo, "CVE-2024-1000") == {"old": "confirmed", "new": "confirmed", "fixed": "no_observed_match"}
+    assert on_hosts(repo, "CVE-2024-2000") == {"old": "no_observed_match", "new": "confirmed", "fixed": "no_observed_match"}
+    osv.source_error = None
+    assert sync().records == 2 and on_hosts(repo, "CVE-2024-2000") == {"old": "confirmed", "new": "confirmed", "fixed": "no_observed_match"}
+
+
 def test_a_product_waits_while_one_of_its_advisories_cannot_be_read(repo, osv, install, sync):
     query = ("Debian:12", "openssl", "3.0.11-1")
     install("h1", "Debian:12", deb("openssl", "3.0.11-1"))
