@@ -1038,8 +1038,48 @@ def test_versions_made_up_by_one_server_are_not_asked(osv, install, sync, monkey
     assert osv.queried - {("AlmaLinux:8", "kernel", "1")} == {*map(asked, "123"), ("npm", "left-pad", "1")}
 
 
-def test_architectures_made_up_by_one_server_are_not_judged(repo, osv, install, sync, monkeypatch):
+@pytest.mark.parametrize("system, package", [
+    ("Ubuntu:22.04:LTS", lambda n: deb(f"modules-{n}", f"5.15.0-{n // 2}.1", of=("linux", "linux-aws")[n % 2], source_version=f"5.15.0-{n // 2}.1")),
+    ("Ubuntu:22.04:LTS", lambda n: PackageRecord("dpkg", f"linux-image-{n}", f"5.15.0-{n // 2}.1", "amd64")),
+    ("Ubuntu:22.04:LTS", lambda n: deb(f"image-{n}", f"5.15.0-{n}.1", of="linux-signed-aws", source_version="5.15.0-1.1")),
+    ("Debian:12", lambda n: deb(f"image-{n}", f"6.1.{n}-1", of="linux-signed-amd64", source_version="6.1.1+1")),
+    ("Debian:12", lambda n: deb(f"tool-{n}", f"1.{n}", of="chromium")),
+], ids=["종류가 다른 커널", "소스를 모르는 커널", "우분투의 서명한 커널", "데비안의 서명한 커널", "버전을 모르는 소스"])
+def test_versions_spread_over_packages_are_counted_together(osv, install, sync, monkeypatch, system, package):
+    """OSV 에 묻는 이름과 버전으로 센다. 우분투의 커널은 소스가 수십 가지고 저마다 공지가 수천 건이라, 이름마다 세면 한도 안에서도 메모리가 찬다."""
     monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
+    osv.sources = {f"linux-image-{n}": [("linux", "linux-aws")[n % 2]] for n in range(10)}
+    install("taken", system, *map(package, (4, 5, 6, 7)), npm("left-pad", "1"))
+    assert sync().state == "ok" and osv.queried == {("npm", "left-pad", "1")}
+    install("honest", system, *map(package, (4, 5, 8)))
+    sync()
+    assert {version for place, _, version in osv.queried if place == system} == {package(n).version for n in (4, 5, 8)}
+
+
+def test_the_image_and_the_modules_of_a_kernel_are_counted_once(osv, install, sync, monkeypatch):
+    """커널을 한 번도 지우지 않은 우분투 서버에는 버전마다 서명한 이미지(linux-signed)와 모듈(linux)이 있다. OSV 에 묻는 것은 하나다."""
+    monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
+    release, versions = "Ubuntu:22.04:LTS", [f"5.15.0-{n}.{n}" for n in range(1, 4)]
+    install("kept", release, *(deb(f"linux-{part}-{version}", version, of=of, source_version=version)
+                               for version in versions for part, of in (("image", "linux-signed"), ("modules", "linux"))))
+    sync()
+    assert {query for query in osv.queried if query[0] == release} == {(release, "linux", version) for version in versions}
+
+
+def test_a_debian_package_has_one_version_for_each_architecture(repo, osv, install, sync, monkeypatch):
+    """dpkg 는 이름과 CPU 구조마다 한 버전만 설치한다. 소스를 비워 보낸 하위 패키지 수십 개가 저마다 여러 버전이면 소스 하나의 버전이 그만큼 는다."""
+    monkeypatch.setattr(sql_vulnerability, "_MOST_BUILDS", 2)
+    osv.sources = {"firefox": ["firefox"], "firefox-locale-ko": ["firefox"]}
+    install("taken", "Ubuntu:22.04:LTS", *(PackageRecord("dpkg", name, version, "amd64") for name in osv.sources for version in "123"))
+    install("honest", "Ubuntu:22.04:LTS", *(PackageRecord("dpkg", "firefox", version, arch) for version, arch in (("4", "amd64"), ("5", "i386"))))
+    install("builder", "AlmaLinux:8", *(rpm("kernel-core", version) for version in "123"))
+    sync()
+    assert {query for query in osv.queried if ":Pro:" not in query[0]} == {
+        *(("Ubuntu:22.04:LTS", "firefox", version) for version in "45"), *(("AlmaLinux:8", "kernel-core", version) for version in "123")}
+
+
+def test_architectures_made_up_by_one_server_are_not_judged(repo, osv, install, sync, monkeypatch):
+    monkeypatch.setattr(sql_vulnerability, "_MOST_BUILDS", 3)
     for host, architectures in (("taken", "abcd"), ("honest", "abc")):
         install(host, "Debian:12", *(PackageRecord("dpkg", f"{host}-tool", "1", arch) for arch in architectures))
     sync()
@@ -1047,11 +1087,12 @@ def test_architectures_made_up_by_one_server_are_not_judged(repo, osv, install, 
 
 
 def test_a_source_of_many_packages_is_still_asked(osv, install, sync, monkeypatch):
-    """texlive 처럼 소스 하나가 패키지 수백 개를 내는 것도 있다. 소스는 버전으로만 센다."""
+    """texlive 처럼 소스 하나가 패키지 수백 개를 내는 것도 있다. 소스는 버전으로만 센다. 소스를 보내지 않는 옛 에이전트의 패키지는 저마다 따로 센다."""
     monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 3)
     install("h1", "Debian:12", *(deb(f"texlive-{n}", "1", of="texlive", source_version="1") for n in range(4)))
+    install("old", "Debian:12", *(PackageRecord("dpkg", f"tool-{n}", f"{n}", "amd64") for n in range(4)))
     sync()
-    assert osv.queried == {("Debian:12", "texlive", "1")}
+    assert osv.queried == {("Debian:12", "texlive", "1"), *(("Debian:12", f"tool-{n}", f"{n}") for n in range(4))}
 
 
 @pytest.mark.parametrize("source, source_version", [("openssl 3.0.2-1", ""), (" openssl", "3.0.2-1"), ("openssl", "3.0.2-1 ")])
