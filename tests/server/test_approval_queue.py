@@ -213,3 +213,18 @@ def test_twice_the_requests_take_twice_the_work(site, steps_taken):
 
     before, after = work_with_more_requests(), work_with_more_requests()
     assert after < before * 2.5, (before, after)
+
+
+def test_the_software_of_a_server_does_not_read_the_requests_of_other_servers(site, steps_taken):
+    """서버 하나를 여는 데 모든 서버의 신청을 읽으면, 신청이 쌓일수록 모든 서버의 화면이 늦어진다."""
+    headers = site.headers("alice")
+
+    def work():
+        return steps_taken(lambda: site.client.get("/v1/hosts/app1/software-summary", headers=headers).raise_for_status())
+
+    before = work()
+    for _ in range(300):
+        store_without_batch(site, ["app2"], "withdrawn")
+    upgrade(site)
+    after = work()
+    assert after < before * 10, (before, after)
