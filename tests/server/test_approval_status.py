@@ -259,6 +259,21 @@ def test_request_details_are_limited_to_people_who_may_see_them(site):
     assert not {"request_id", "request_no", "request_status", "batch_id"} & site.get("read", EXPIRING)["items"][0].keys()
 
 
+def test_a_request_is_shown_only_for_its_own_software(site):
+    """이름만 같은 다른 아키텍처·출처나 다른 서버의 신청이 붙으면, 갱신하지 않은 것이 갱신하는 중으로 보인다."""
+    others = [*(product("CorpDesk", arch=arch) for arch in ("aarch64", "x64")), *(product("CorpDesk", source=source) for source in ("apk", "rpm"))]
+    site.install("app1", *(PackageRecord(i["source"], i["name"], i["version"], i["arch"]) for i in (DESK, *others)), sources=("apk", "dpkg", "rpm"))
+    for item in others:
+        site.classify("CorpDesk", source=item["source"], arch=item["arch"])
+    site.install("app0", dpkg("CorpDesk", "1.0"))
+    site.allow_hosts("kim", "app0", "app1", "app2")
+    approved = site.approved("kim", "app1", DESK, days=10)
+    for host_id, items in (("app0", [DESK]), ("app1", others), ("app2", [DESK])):
+        assert site.submit("kim", host_id, *items).status_code == 201
+    (row,) = site.get("alice", EXPIRING)["items"]
+    assert (row["request_id"], row["request_status"]) == (approved["id"], "approved")
+
+
 def test_a_renewal_approved_while_the_list_is_read_does_not_mix_two_moments(file_repo, clock):
     """곧 끝나는 승인을 고른 뒤에 신청의 상태를 읽는다. 그 사이에 갱신을 승인하면, 이미 갱신한 것이 곧 끝난다고 보인다."""
     site = office(file_repo, clock)
