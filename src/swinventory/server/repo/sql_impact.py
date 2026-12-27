@@ -492,8 +492,10 @@ class Impacts:
         """OS 패키지를 판정하지 못하는 서버를 OS 별로 센다. 우리가 지원하지 않거나 제조사의 지원이 끝난 배포판과, 조회를 끄거나 거절당했거나 아직 조회하지
         않은 배포판이다. 걸린 것이 몇 개 있어도 걸리지 않은 것을 믿을 수 없으면 판정한 것이 아니다."""
         h, l = S.hosts, _LOOKUP
-        # Debian 백포트(~bpo)는 다음 릴리스의 공지로 판정한다. 그 답은 설치한 릴리스를 판정했다는 뜻이 아니다.
-        answered = set(self._conn.scalars(select(l.c.ecosystem).distinct().where(l.c.otherwise != IMPACTS[NOT_ASSESSED], l.c.version.not_like("%~bpo%"))))
+        # Debian 백포트(~bpo)는 다음 릴리스의 공지로 판정한다. 그 답은 설치한 릴리스를 판정했다는 뜻이 아니다. 소스의 버전에만 적혀 있기도 하다.
+        # 해시로 적은 원본(빈칸이 없다)은 백포트인지 알 수 없어 세지 않는다.
+        own = l.c.version.not_like("%~bpo%"), l.c.origin.not_like("%~bpo%"), (l.c.origin == "") | l.c.origin.like("% %")
+        answered = set(self._conn.scalars(select(l.c.ecosystem).distinct().where(l.c.otherwise != IMPACTS[NOT_ASSESSED], *own)))
         systems = self._conn.execute(select(h.c.os_name, h.c.os_version, func.count()).where(self._scope.shows(h.c.host_id))
                                      .group_by(h.c.os_name, h.c.os_version))
         rows = [{"os_name": name, "os_version": version, "host_count": number} for name, version, number in systems
