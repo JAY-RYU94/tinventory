@@ -663,7 +663,8 @@ def test_a_requester_cannot_tell_which_products_and_versions_others_have(client,
     def found(headers, **params):
         return client.get("/v1/vulnerabilities", headers=headers, params={"impact": "all", **params}).json()["total"]
 
-    assert (found(asker, host="mine", q="curl"), found(asker, host="mine", q="OpenSSL"), found(READ, q="curl")) == (0, 1, 1)
+    assert [found(headers, host="mine", q="curl") for headers in (asker, READ)] == [0, 0]
+    assert (found(asker, host="mine", q="OpenSSL"), found(READ, q="curl")) == (1, 1)
 
 
 def test_a_requester_still_sees_the_notice_after_someone_rewrites_the_text(client, admin, asker, known, answers):
