@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from tests.ui.browser import expect, fresh_url, open_route, settle
+from tests.ui.browser import expect, fresh_url, open_route, settle, wait_until
 from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, RD, call
 
@@ -233,6 +233,7 @@ def test_trying_again_takes_the_last_failure_away(site, make_page):
     page.get_by_role("button", name="AI 리포트 생성").click()
     expect(page.get_by_text("생성 중…")).to_be_visible()
     expect(alert).to_have_count(0)
+    wait_until(page, lambda: held)
     held[0].abort()
 
 

@@ -8,7 +8,8 @@ from urllib.error import HTTPError
 import pytest
 from tests.server.access import PASSWORD, TEMPORARY
 from tests.ui.account_site import heading, now, phone, running_accounts
-from tests.ui.browser import choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, held_answer, intercept, log_in, open_route
+from tests.ui.browser import (choose_grid_option, dialog_removed, expect, grid_trigger, hash_query, held_answer, intercept, log_in, open_route,
+                              wait_until)
 from tests.ui.checks import assert_usable
 from tests.ui.site import ADM, ING, call, host_snapshot, sign_in
 
@@ -246,6 +247,7 @@ def test_a_password_that_was_set_is_shown_before_the_list_is_read_again(server, 
     dialog(page).get_by_role("button", name="사용자 생성").click()
     expect(dialog(page)).to_contain_text("지금만 볼 수 있습니다.")
     assert attempt(server.base, "no-refresh", handed_over(page))["pending"] == "password_change_required"
+    wait_until(page, lambda: held)
     held.pop().abort()
     dialog(page).get_by_role("button", name="닫기").click()
     expect(page.locator(".feedback")).to_contain_text("no-refresh 사용자를 생성했습니다. 목록은 새로 불러오지 못했습니다. 서버에 연결할 수 없습니다")
@@ -727,6 +729,7 @@ def test_a_scope_that_cannot_be_read_is_explained_in_the_window(server, make_pag
         onward.click()
     expect(onward).to_be_disabled()
     dialog(page).get_by_role("button", name="닫기").click()
+    dialog_removed(page)
     with page.expect_response("**/v1/software-request-scopes/*"):
         held.pop().continue_()
     page.wait_for_timeout(200)

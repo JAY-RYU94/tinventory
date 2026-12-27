@@ -253,6 +253,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - 목록의 검색칸은 `GridSearch` 를 쓴다(서버가 받는 200자를 여기서 정한다). 창(`EditorDialog`)은 Escape 를 문서의 `keydown` 에서 직접 받는다 — Chromium 은 이어서 누르면 `cancel` 을 막아도 창을 닫아, 한 번만 보이는 토큰이나 쓰던 글을 잃는다. 창 안에서 Escape 를 따로 쓰는 칸은 `preventDefault` 를 부른다.
 - `[hidden]{display:none!important}` 가 필요하다 — `display:flex` 같은 규칙이 `hidden` 속성을 이긴다(테스트가 실제로 잡았다). 비 ASCII 토큰은 `fetch` 헤더에서 TypeError 가 나 '서버 연결 실패'로 오표시되므로 먼저 잘못된 토큰으로 판정한다.
 - UI 테스트는 playwright 와 브라우저(Playwright 의 Chromium 이나 시스템 Chrome)가 없으면 건너뛴다. 새 화면의 시험은 상태마다 `tests/ui/checks.py:assert_usable` 로 넘침·이름·대비·새는 값을 함께 본다.
+  시험이 붙잡은 요청은 `wait_until(page, lambda: held)` 로 온 것을 보고 꺼낸다. 창을 닫고 글쇠나 스크립트로 이어 갈 때는 `dialog_removed` 로 기다린다(Chromium 은 `close` 를 다음 화면 갱신 때 보낸다). 어겨도 대개 통과하다가 CI 에서 가끔 실패한다.
 - **표 행은 최대 2줄**: 자산번호 칸 전체를 nowrap 으로 두지 않는다(불일치 배지가 붙은 한 행이 열 전체를 넓혀 OS 열이 66px 로 눌리고 행이 5줄이 됐다) — 링크만 `.nobreak`, OS·자산 칸은 `min-width: 11em`, 태그 칩은 칩 단위 nowrap.
 - 표 칸의 긴 이름은 `.one-line` 으로 줄이고 전체를 볼 곳(`title`, 상세, 창)을 둔다. 표의 시험에는 실제 길이의 ID(32·36자)와 이름을 쓴다.
 - 감사 기록에 새 동작·대상·항목을 남기면 `labels.jsx` 의 `AUDIT_*` 에 이름을 더한다(`tests/server/test_audit.py` 가 강제).

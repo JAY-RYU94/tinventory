@@ -13,7 +13,7 @@ from tests.server.approvals import product
 from tests.server.conftest import dpkg
 from tests.ui.approval_site import HTML, LONG, QUOTED, catch_up, past_office, token, unclassified
 from tests.ui.browser import (choose_grid_option, csv_query, expect, fresh_url, grid_trigger, hash_query, held_answer, hidden_details, open_route, settle,
-                              spilled_cells)
+                              spilled_cells, wait_until)
 from tests.ui.site import serving
 
 UNAPPROVED, EXPIRING = "#/business-apps/unapproved", "#/business-apps/expiring"
@@ -384,6 +384,7 @@ def test_a_late_answer_does_not_replace_the_classification_being_written(office,
     edit("tool-02")
     evidence = page.get_by_role("dialog", name="tool-02 분류", exact=True).get_by_label("관리자 분류 근거")
     evidence.fill("tool-02 는 회계팀이 쓰는 앱입니다.")
+    wait_until(page, lambda: waiting)
     with page.expect_response(waiting[0].request.url):
         waiting[0].continue_()
     page.wait_for_timeout(300)
@@ -537,6 +538,7 @@ def test_choosing_a_host_shows_progress_and_can_be_tried_again(office, make_page
     page.route("**/v1/software/CorpDesk?*", waiting.append)
     chooser = host_chooser(page)
     expect(chooser.get_by_role("status")).to_have_text("설치된 호스트를 불러오는 중…")
+    wait_until(page, lambda: waiting)
     waiting.pop().fulfill(status=503, json={"detail": "잠시 뒤 다시 시도하세요."})
     expect(chooser.get_by_role("alert")).to_contain_text("설치된 호스트를 불러오지 못했습니다: 잠시 뒤 다시 시도하세요.")
     page.unroute("**/v1/software/CorpDesk?*")

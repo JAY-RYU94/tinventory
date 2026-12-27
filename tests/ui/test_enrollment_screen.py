@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.ui.browser import fresh_url, open_route, poll_once, press_menu  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import fresh_url, open_route, poll_once, press_menu, wait_until  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
@@ -175,6 +175,7 @@ def test_a_slow_server_is_asked_once_at_a_time_and_not_at_all_after_leaving(open
     asked = []
     page.route(NEWCOMERS, asked.append)
     page.clock.run_for(20_000)
+    wait_until(page, lambda: asked)
     page.wait_for_timeout(100)
     assert len(asked) == 1, asked
     asked[0].fulfill(json={"cursor": 1, "total": 0, "hosts": []})
@@ -261,6 +262,7 @@ def test_a_command_about_to_be_replaced_cannot_be_copied(site, open_enroll):
     page.get_by_label("사설 CA 사용").check()
     for copy in copies.all():
         expect(copy).to_be_disabled()
+    wait_until(page, lambda: held and "ca=true" in held[-1].request.url)
     for request in held:
         request.continue_()
     copies.first.click()

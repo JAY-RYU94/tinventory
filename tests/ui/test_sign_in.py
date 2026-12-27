@@ -64,6 +64,7 @@ def test_a_first_login_asks_only_for_a_new_password_and_then_goes_on(relaxed, ma
     log_in(page, "newcomer", TEMPORARY)
     expect(page.get_by_label("ID", exact=True)).to_have_count(0)
     expect(menu(page)).to_be_hidden()                                # 무엇이 남았는지는 로그인의 답으로 이미 안다. 메뉴가 잠깐 비치지 않는다
+    wait_until(page, lambda: held)
     held[0].continue_()
     expect(heading(page, "새 비밀번호 정하기")).to_be_visible()
     expect(menu(page)).to_be_hidden()
@@ -295,6 +296,7 @@ def test_leaving_a_step_twice_does_not_reach_the_next_login(relaxed, make_page):
     page.route("**/v1/auth/logout", held.append)
     leave = page.get_by_role("button", name="로그아웃")
     leave.dblclick()
+    wait_until(page, lambda: held)
     page.wait_for_timeout(200)
     assert len(held) == 1
     expect(leave).to_be_disabled()
@@ -465,6 +467,7 @@ def test_a_slow_login_shows_that_it_is_being_checked(relaxed, make_page):
     fill_and_send(page, "patient", PASSWORD)
     waiting = page.get_by_role("button", name="확인하는 중…")
     expect(waiting).to_be_disabled()
+    wait_until(page, lambda: held)
     held.pop().fulfill(status=401, json={"detail": "ID 또는 비밀번호가 올바르지 않습니다."})
     expect(page.get_by_role("button", name="로그인", exact=True)).to_be_enabled()
 

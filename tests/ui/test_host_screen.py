@@ -8,7 +8,7 @@ import pytest
 from swinventory.common.models import PackageRecord
 from swinventory.server.services.ingest import IngestService
 from tests.server.conftest import ctr, dpkg, hw, iface, make_snapshot, port
-from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, held_answer, open_route, settle, spilled_cells
+from tests.ui.browser import choose_grid_option, csv_query, expect, grid_trigger, hash_query, held_answer, open_route, settle, spilled_cells, wait_until
 from tests.ui.checks import assert_usable
 from tests.ui.fleet import WINDOWS, running_fleet
 from tests.ui.site import ADM, RD, sign_in
@@ -529,7 +529,7 @@ def test_a_list_that_could_not_be_read_after_a_preapproval_does_not_redraw_anoth
     expect(table.locator("tbody tr").filter(has_text="CorpCalc").get_by_text("중앙 사전 허용", exact=True)).to_be_visible()     # 화면을 다시 읽어서라도 보인다
     page.route(SUMMARY, waiting.append)
     _preapprove(page, table, "CorpDesk")
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    wait_until(page, lambda: waiting)           # 창이 사라진 다음 화면 갱신 때 묻는다. 그 전에 옮겨 가면 묻지 않는다
     page.evaluate("location.hash = '#/hosts'")
     settle(page)
     page.on("request", lambda request: asked.append(request.url) if "/v1/" in request.url else None)
