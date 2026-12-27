@@ -18,7 +18,7 @@ from swinventory.server.impact import IMPACTS, Assessment, Finding, ecosystem
 from swinventory.server.repo import schema as S, sql_vulnerability
 from swinventory.server.repo.errors import TooManyRowsError
 from tests.server.access import STATIC, bearer, create_user, session
-from tests.server.conftest import SYSTEMS, dpkg, make_snapshot
+from tests.server.conftest import SYSTEMS, analyze, dpkg, make_snapshot
 from tests.server.feed_fakes import kev_row
 from tests.server.test_v4_read_projections import _nvd
 
@@ -838,14 +838,22 @@ def test_a_search_does_not_read_the_packages_again_for_every_vulnerability(repo,
     known(*numbers, *(number for found in others.values() for number in found))
     answers({("Debian:12", "dpkg", f"linux-part-{n}", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for n in range(parts)}
             | {("Debian:12", "dpkg", name, "1"): (dict.fromkeys(found, "confirmed"), "no_observed_match") for name, found in others.items()})
-    with repo._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text("ANALYZE vulnerability_lookups, vulnerability_findings"))
-
+    analyze(repo)
     with repo.snapshot():
         assert repo.list_vulnerabilities(q="zz") == (0, [])
         with repo._conn() as conn:
             read = conn.scalar(text("SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid = CAST('vulnerability_lookups' AS regclass)"))
     assert parts <= read < 10 * parts, read
+
+
+@pytest.mark.parametrize("asked", ({"q": "li"}, {"impact_status": "not_assessed"}), ids=("search", "filter"))
+def test_a_list_does_not_go_through_what_it_found_again_for_every_vulnerability(repo, install, known, answers, rows_handled, asked):
+    """짧은 말은 제품의 절반과도 맞는다. 찾은 것을 취약점마다 처음부터 훑으면, 취약점이 45만 건일 때 화면에 두 글자를 적는 것만으로 답을 받지 못한다."""
+    numbers = [f"CVE-2026-{10000 + n}" for n in range(3000)]
+    known(*numbers)
+    install("d1", "Debian:12", *(dpkg(f"libbig{n}", "1") for n in range(3)))
+    answers({("Debian:12", "dpkg", f"libbig{n}", "1"): (dict.fromkeys(numbers, "confirmed"), "no_observed_match") for n in range(3)})
+    assert len(numbers) < rows_handled(lambda: repo.list_vulnerabilities(**asked)) < 50 * len(numbers)
 
 
 @pytest.mark.parametrize("judged", (False, True), ids=("feed", "person"))

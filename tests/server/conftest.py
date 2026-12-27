@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import pytest
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, event, text
 from sqlalchemy.sql import ClauseElement
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
@@ -223,6 +223,44 @@ def install(service, clock):
         clock.advance(minutes=1)
         sources = {package.source for package in packages} | {"dpkg", "rpm", "npm"}
         service.ingest(replace(make_snapshot(host_id=host_id, hostname=host_id, at=clock(), packages=packages, sources=sorted(sources)), os=SYSTEMS[system]))
+    return run
+
+
+def analyze(repo) -> None:
+    """PostgreSQL 이 문장의 순서를 고를 때 보는 통계를 만든다. 없으면 표마다 늘 몇 줄뿐이라고 본다."""
+    with repo._engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text("ANALYZE installed_packages, vulnerability_cves, vulnerability_lookups, vulnerability_findings"))
+
+
+@pytest.fixture
+def rows_handled(repo):
+    """메모리가 모자란 PostgreSQL 이 문장 하나를 처리하며 지나간 줄 수(여러 문장이면 가장 큰 것).
+
+    찾은 것을 해시로 담지 못하면 줄마다 처음부터 훑어 (줄 수 × 찾은 수)가 된다. 자료가 적을 때는 드러나지 않아 메모리를 줄여서 본다."""
+    if repo._engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL 이 고르는 순서를 본다")
+
+    def passed(node) -> int:
+        return node["Actual Rows"] * node["Actual Loops"] + sum(map(passed, node.get("Plans", ())))
+
+    def run(read) -> int:
+        most = []
+
+        def explain(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith(("SELECT", "WITH")):
+                cursor.execute("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + statement, parameters)
+                most.append(passed(cursor.fetchone()[0][0]["Plan"]))
+
+        analyze(repo)
+        with repo.snapshot():
+            with repo._conn() as conn:
+                conn.execute(text("SELECT set_config('work_mem', '64kB', true), set_config('hash_mem_multiplier', '1', true)"))
+            event.listen(repo._engine, "before_cursor_execute", explain)
+            try:
+                read()
+            finally:
+                event.remove(repo._engine, "before_cursor_execute", explain)
+        return max(most)
     return run
 
 

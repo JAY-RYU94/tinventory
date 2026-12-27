@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 
 from swinventory.common.models import OsInfo, PackageRecord
 from swinventory.server.feeds.fetcher import FeedError
@@ -16,7 +16,8 @@ from swinventory.server.feeds.osv import OsvDisabled, OsvFeed
 from swinventory.server.feeds.osv_assessment import Advisory, assess
 from swinventory.server.feeds.osv_question import Question
 from swinventory.server.repo import schema as S, sql_vulnerability
-from tests.server.conftest import make_snapshot
+from swinventory.server.timeutil import normalize_ts
+from tests.server.conftest import SYSTEMS, T0, make_snapshot
 from tests.server.feed_fakes import FakeTimer, FakeWeb, unavailable
 
 
@@ -1123,6 +1124,19 @@ def test_architectures_made_up_by_one_server_are_not_judged(repo, osv, install, 
         install(host, "Debian:12", *(PackageRecord("dpkg", f"{host}-tool", "1", arch) for arch in architectures))
     sync()
     assert osv.queried == {("Debian:12", "honest-tool", "1")}
+
+
+def test_what_is_made_up_is_not_gone_through_again_for_every_package(repo, rows_handled, monkeypatch):
+    """서버가 수천 대면 PostgreSQL 이 지어낸 것의 목록을 메모리에 담지 못하겠다고 본다. 그때 설치마다 목록을 처음부터 훑으면 매일 도는 동기화가 끝나지 않는다."""
+    monkeypatch.setattr(sql_vulnerability, "_MOST_VERSIONS", 1)
+    os, seen = SYSTEMS["Debian:12"], dict.fromkeys(("first_seen", "last_seen", "last_snapshot_at"), normalize_ts(T0))
+    hosts, packages = [f"h{n}" for n in range(3000)], [f"tool-{n}" for n in range(10)]
+    with repo._engine.begin() as conn:
+        conn.execute(insert(S.hosts), [{"host_id": host, "hostname": host, "os_family": os.family, "os_name": os.name, "os_version": os.version, **seen} for host in hosts])
+        conn.execute(insert(S.installed_packages), [{"host_id": host, "source": "dpkg", "name": name, "arch": "amd64", "version": "1"} for host in hosts for name in packages]
+                     + [{"host_id": host, "source": "dpkg", "name": "tool-0", "arch": "amd64", "version": "2"} for host in hosts[:300]])
+    installed = len(hosts) * len(packages)
+    assert installed < rows_handled(repo.vulnerability_mapping_inputs) < 50 * installed
 
 
 def test_a_source_of_many_packages_is_still_asked(osv, install, sync, monkeypatch):
