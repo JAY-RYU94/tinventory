@@ -82,7 +82,8 @@ $Scheduler = New-Object -ComObject Schedule.Service
 $Scheduler.Connect()
 function Get-CollectionTask { $Scheduler.GetFolder('\').GetTask($TaskName) }
 
-function Wait-Ready { Wait-Until { (Get-CollectionTask).State -eq 3 } }   # TASK_STATE_READY
+# 상태가 '준비'(3)여도 결과 자리에 아직 '실행 중'(267009)이 있으면 끝난 것이 아니다
+function Wait-Ready { Wait-Until { $task = Get-CollectionTask; $task.State -eq 3 -and $task.LastTaskResult -ne 267009 } }
 
 # 예약 작업을 한 번 돌리고 그 결과(에이전트의 종료 코드)를 돌려준다. 정기 실행과 겹치면 그 실행의 결과를 본다.
 function Invoke-Collection {

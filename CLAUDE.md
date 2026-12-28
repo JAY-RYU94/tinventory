@@ -191,7 +191,7 @@ PYTHONPATH=src python3 -m swinventory.server.contract --write   # 계약 스키�
 - **본문은 `Expect: 100-continue` 뒤에 보낸다.** 큰 본문을 보내는 도중 서버가 413 을 주고 끊으면 .NET 은 응답을 읽지 못하고 연결 오류로 본다.
 - **`doctor` 의 서버 점검은 `GET /v1/ingest/identity`** 다. 이 서버용 토큰이면 PASS, 다른 서버용이나 등록용이면 FAIL, 7일 안에 만료되면 WARN 이다. 서버에 아무것도 남기지 않는다.
 - **Windows 실기 검증은 CI 가 한다**: `check.yml` 의 `windows` 작업이 Windows Server 2022·2025 에서 `dotnet test`, 게시, `scripts/e2e_windows_install.ps1`(설치·권한·업그레이드·mTLS·전송 실패·제거·화면이 만든 명령)을 돌린다. Windows 에서만 도는 코드를 바꾸면 이 결과를 보기 전에 "검증됨"이라고 쓰지 않는다. 아직 확인하지 못한 것: Windows Server 2016·2019, 도메인 가입 서버, FIPS 정책, 한국어 판, Ansible 의 WinRM 배포.
-- **예약 작업의 실행 시각은 `Schedule.Service` COM 에서 읽는다**(`install.ps1:Get-LastRun`). `Get-ScheduledTaskInfo` 는 Windows Server 2022 까지 `LastRunTime` 의 초 자리에 분을 넣어 돌려줘, 같은 분에 다시 시작한 실행을 알아보지 못한다.
+- **예약 작업의 실행 시각은 `Schedule.Service` COM 에서 읽는다**(`install.ps1:Get-LastRun`). 상태가 '준비'여도 결과가 267009(실행 중)이면 아직 끝난 것이 아니다. `Get-ScheduledTaskInfo` 는 Windows Server 2022 까지 `LastRunTime` 의 초 자리에 분을 넣어 돌려줘, 같은 분에 다시 시작한 실행을 알아보지 못한다.
 - **`install.ps1`** 은 PowerShell 5.1 문법과 .NET Framework API 만 쓴다(`tests/test_install_ps1_validation.py` 가 막는다). 비 ASCII 문자가 있으므로 5.1 이 ANSI 로 읽지 않게 UTF-8 BOM 을 보존한다. 첫 수집과 정기 수집은 모두 `LOCAL SERVICE` 제한 권한의 예약 작업으로 실행한다. 예약 작업 명령은 모듈 함수라 스크립트의 `$ErrorActionPreference` 를 보지 못한다.
   시험은 Windows 에만 있는 네 함수(소유자·ACL)만 바꿔 넣고 나머지를 Linux 의 pwsh 로 그대로 돌린다. Linux 판에서는 SID·ACL 클래스가 `PlatformNotSupported` 다. 실제 적용은 CI 의 Windows 작업이 본다.
 - 이 작업에서 실제로 잡힌 함정: 테스트 헬퍼가 상세 문구의 단어에 걸림(점검 이름 접두로 찾는다), `set -o pipefail` 의 `echo | grep -q` SIGPIPE(here-string 사용), 도달 불가 코드 경고가 변이를 컴파일 오류로 만듦(컴파일되는 형태로 변이를 쓴다), 호스트의 `rm -f dir/*` 가 안전 검사에 막힘(결과 파일은 덮어쓰기로 충분).

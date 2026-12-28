@@ -30,14 +30,19 @@ foreach ($function in $functions | Sort-Object { $_.Extent.StartOffset } -Descen
 $global:Calls = [Collections.Generic.List[string]]::new()
 $global:Task = $global:OtherTask = $null
 $global:Now = [datetime]'2026-03-04T05:06:07'   # 작업 스케줄러가 보는 시각. 기다린 만큼만 흐른다
-$global:LastRun = @{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011 }
+$global:LastRun = @{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011; Unsettled = $null; From = [datetime]::MinValue }
+$global:Unsettled = $null   # 실행이 막 끝났을 때 진짜 결과에 앞서 한 번 읽히는 값. 상태는 이미 '준비'다
+$global:StartDelay = 0      # 시작하라고 한 뒤 실제로 시작할 때까지의 초. 그동안은 앞선 실행이 보인다
 function global:Start-Sleep { param([double]$Seconds, [double]$Milliseconds) $global:Now = $global:Now.AddSeconds($Seconds).AddMilliseconds($Milliseconds) }
 function global:New-Object { [CmdletBinding()] param([Parameter(Position = 0)][string]$TypeName, [Parameter(Position = 1)]$ArgumentList, [string]$ComObject)
     if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
     if ($ComObject -ne 'Schedule.Service') { throw "흉내 내지 않는 COM 객체입니다: $ComObject" }
     [pscustomobject]@{} | Add-Member -PassThru ScriptMethod Connect { } | Add-Member -PassThru ScriptMethod GetFolder { param($Path) $this } |
         Add-Member -PassThru ScriptMethod GetTask { param($Name)
-            [pscustomobject]@{ State = @{ Disabled = 1; Ready = 3 }[$global:Task.State]; LastRunTime = $global:LastRun.LastRunTime; LastTaskResult = $global:LastRun.LastTaskResult } }
+            $run = if ($global:Now -ge $global:LastRun.From) { $global:LastRun } else { $global:LastRun.Before }
+            $result = if ($run.Unsettled) { $run.Unsettled } else { $run.LastTaskResult }
+            $run.Unsettled = $null
+            [pscustomobject]@{ State = @{ Disabled = 1; Ready = 3 }[$global:Task.State]; LastRunTime = $run.LastRunTime; LastTaskResult = $result } }
 }
 # 진짜 ScheduledTasks 모듈처럼 호출한 스크립트의 $ErrorActionPreference 를 보지 못하고, 실패는 계속 진행하는 오류로 알린다.
 # /t/deny-<이름> 이 있으면 그 명령이 실패한다.
@@ -69,7 +74,9 @@ New-Module -Name FakeScheduledTasks {
         $global:Calls.Add('start')
         if ($global:Task.State -ne 'Ready') { Write-Error '사용할 수 없는 작업입니다'; return }
         & /bin/sh -c ('"{0}" {1}' -f $global:Task.Execute, $global:Task.Argument) | Out-Null
-        $global:LastRun = @{ LastRunTime = $global:Now.Date.AddSeconds([Math]::Floor($global:Now.TimeOfDay.TotalSeconds)); LastTaskResult = $LASTEXITCODE }
+        $from = $global:Now.AddSeconds($global:StartDelay)
+        $global:LastRun = @{ LastRunTime = $from.Date.AddSeconds([Math]::Floor($from.TimeOfDay.TotalSeconds)); LastTaskResult = $LASTEXITCODE
+                             Unsettled = $global:Unsettled; From = $from; Before = $global:LastRun }
     }
     Export-ModuleMember -Function *-ScheduledTask*
 } | Import-Module -Global

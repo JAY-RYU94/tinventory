@@ -502,6 +502,20 @@ def test_an_upgrade_recognizes_its_own_collection_right_after_another_run(instal
     assert upgrade.waited < 60
 
 
+@pytest.mark.parametrize("unsettled", [267009, 267045], ids=["running", "queued"])
+def test_a_result_that_has_not_settled_yet_is_not_the_result(installer, unsettled):
+    """막 끝난 실행은 상태가 '준비'인데 결과는 '실행 중'으로 읽힐 때가 있다(실제 Windows Server 2025). 그것을 결과로 보면 전달하고도 실패했다고 한다."""
+    install, upgrade = installer(f"$global:Unsettled = {unsettled}", FIRST, "echo 'exit 5' > /t/collect.sh", UPGRADE)
+    assert install.code == 0 and "첫 스냅샷을 서버에 전달했습니다" in install.out, install.out
+    assert upgrade.code == 3 and max(install.waited, upgrade.waited) < 60, upgrade.out
+
+
+def test_a_collection_that_starts_late_is_not_answered_with_the_one_before(installer):
+    """작업 스케줄러가 바로 시작하지 못하는 동안에는 앞선 수집의 결과가 보인다."""
+    _, upgrade = installer(FIRST, "$global:StartDelay = 5", "echo 'exit 5' > /t/collect.sh", UPGRADE)
+    assert upgrade.code == 3 and 5 < upgrade.waited < 60, upgrade.out
+
+
 @pytest.mark.parametrize("collected,expected", [(5, 3), (6, 6), (4, 4), (2, 2), (1, 1), (77, 1)])
 def test_a_first_collection_that_did_not_arrive_is_reported_with_the_reason(installer, collected, expected):
     log = f"mkdir -p {LOGS}; printf '예전 줄\\n서버가 500 으로 답했습니다\\n' >> {LOGS}/agent.log"

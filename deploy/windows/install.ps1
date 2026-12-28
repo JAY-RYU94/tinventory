@@ -403,11 +403,14 @@ function Register-Collection($Previous) {
 
 # 작업 스케줄러가 마지막으로 실행한 것. Get-ScheduledTaskInfo 는 Windows Server 2022 까지 실행 시각의 초 자리에 분을 넣어 돌려줘서
 # 같은 분에 다시 실행한 것을 알아볼 수 없다. COM 이 돌려주는 시각은 초까지 맞다.
+# 값은 읽을 때마다 새로 묻는다. 결과를 읽고 상태를 읽는 사이에 실행이 끝나면 상태는 '준비'인데 결과는 '실행 중'이라, 그때는 끝나지 않은 것으로 본다.
 function Get-LastRun {
     $service = New-Object -ComObject Schedule.Service
     $service.Connect()
     $task = $service.GetFolder('\').GetTask($TaskName)
-    [pscustomobject]@{ Time = $task.LastRunTime; Result = $task.LastTaskResult; Active = 2, 4 -contains $task.State }   # 2 대기, 4 실행 중
+    $time, $result, $state = $task.LastRunTime, $task.LastTaskResult, $task.State
+    $unfinished = (267045, 267009 -contains $result) -or (2, 4 -contains $state)   # 대기, 실행 중
+    [pscustomobject]@{ Time = $time; Result = $result; Active = $unfinished }
 }
 
 # 정기 수집과 같은 작업을 지금 한 번 실행해, 저권한 계정으로 서버까지 전달되는지 종료 코드로 확인한다.
