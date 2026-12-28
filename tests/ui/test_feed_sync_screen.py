@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.ui.browser import held_answer, open_and_stop_timers, open_route, poll_once, settle  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+from tests.ui.browser import held_answer, open_and_stop_timers, open_route, poll_once, settle, wait_until  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
 from playwright.sync_api import expect
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.jobs import Job, JobResult, JobRunner
@@ -404,6 +404,7 @@ def test_a_start_is_followed_even_when_an_answer_asked_meanwhile_came_first(laun
     page.route(FEEDS, lambda route: route.continue_() if waiting else route.abort())    # 상태를 알 때까지 되풀이해 묻는다
     open_stopped(page, server.base, "#/cves")
     button(page).click()
+    wait_until(page, lambda: waiting)
     poll(page)
     waiting[0].continue_()
     expect(button(page)).to_have_text("피드 동기화 중…")

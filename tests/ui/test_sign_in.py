@@ -479,6 +479,7 @@ def test_an_answer_to_an_ended_login_does_not_end_the_next_one(relaxed, make_pag
     page.route("**/v1/kernels*", held.append)
     page.goto(relaxed.base + "/#/kernels")
     expect(page.locator("#role")).to_be_visible()
+    wait_until(page, lambda: held)
     page.locator("#logout").click()
     log_in(page, "successor", PASSWORD)
     expect(page.locator("#role")).to_be_visible()

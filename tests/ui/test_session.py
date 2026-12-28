@@ -284,7 +284,7 @@ def test_a_screen_opened_while_the_login_is_being_read_still_knows_who_it_is(sit
     page.wait_for_timeout(300)                                   # 역할은 이미 왔고 로그인 종류만 오지 않은 때
     page.evaluate("() => { location.hash = '#/business-apps/allowlist'; }")
     page.wait_for_timeout(300)
-    held.pop().continue_()
+    held[0].continue_()                                          # 비우면 늦게 온 다음 요청이 첫 요청으로 붙잡힌다
     settle(page)
     expect(page.get_by_role("button", name="허용 등록")).to_be_visible()
 
