@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -33,6 +34,11 @@ IP_JSON = json.dumps([
 ])
 
 
+CONTRACTS = Path(__file__).parents[2] / "contracts"
+INTERFACES = json.loads((CONTRACTS / "interface-vectors.json").read_text(encoding="utf-8"))
+MOST_PORTS = json.loads((CONTRACTS / "snapshot.v1.schema.json").read_text(encoding="utf-8"))["properties"]["ports"]["maxItems"]
+
+
 def ip_collector(stdout=IP_JSON, rc=0):
     return IpAddrInterfaces(FakeCommandRunner({IP_ADDR_CMD: CommandResult(rc, stdout)}))
 
@@ -48,6 +54,35 @@ def test_linux_interfaces_exclude_loopback_veth_and_non_global_addresses():
     ]
 
 
+def test_only_addresses_that_reach_beyond_the_link_are_reported():
+    """범위를 적지 않고 붙인 주소는 모두 global 로 나온다. 관리 컨트롤러의 USB 장치나 OpenShift 의 br-ex 에는 서버마다 같은 링크 로컬 주소가 이렇게 붙는다."""
+    def device(name, *addresses):
+        return {"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",
+                "addr_info": [{"local": local, "prefixlen": length, "scope": scope} for local, length, scope in addresses]}
+
+    output = json.dumps([device("usb0", ("169.254.95.118", 16, "global")),
+                         device("br-ex", ("169.45.0.5", 24, "global"), ("169.254.169.2", 29, "global"), ("fe80::2", 64, "global"), ("fd00::2", 64, "global")),
+                         device("cilium_host", ("10.0.1.23", 32, "link"), ("10.0.1.24", 32, "host"))])
+    assert [(i.name, i.addresses) for i in ip_collector(output).collect().value] == [
+        ("br-ex", ("169.45.0.5/24", "fd00::2/64")), ("cilium_host", ()), ("usb0", ())]
+
+
+def test_an_ipv6_address_that_changes_by_itself_is_not_reported():
+    """주소를 숨기려고 하루쯤 쓰고 바꾸는 임시 주소(RFC 8981)다. 보내면 바뀔 때마다 IP 변경 이력이 쌓인다. 바뀌지 않는 주소는 따로 있다."""
+    output = json.dumps([{"ifname": "enp1s0", "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01", "addr_info": [
+        {"family": "inet6", "local": "2001:db8::a1b2:c3d4:e5f6:708", "prefixlen": 64, "scope": "global", "temporary": True, "dynamic": True},
+        {"family": "inet6", "local": "2001:db8::a1b2:c3d4:e5f6:709", "prefixlen": 64, "scope": "global", "temporary": True, "deprecated": True, "dynamic": True},
+        {"family": "inet6", "local": "2001:db8::5054:ff:fe12:3456", "prefixlen": 64, "scope": "global", "dynamic": True, "mngtmpaddr": True}]}])
+    assert ip_collector(output).collect().value[0].addresses == ("2001:db8::5054:ff:fe12:3456/64",)
+
+
+def test_an_address_that_is_not_ip_does_not_hide_the_other_devices():
+    """ip 는 IPv4 도 IPv6 도 아닌 주소(MCTP 를 쓰는 관리 버스 등)를 ??? 로 적는다."""
+    output = json.dumps([{"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",
+                          "addr_info": [{"local": local, "prefixlen": length, "scope": "global"}]} for name, local, length in (("mctpi2c1", "???", 0), ("eth0", "10.0.0.5", 24))])
+    assert ("eth0", ("10.0.0.5/24",)) in [(i.name, i.addresses) for i in ip_collector(output).collect().value]
+
+
 def test_tunnel_pseudo_devices_without_mac_or_address_are_dropped_and_non_mac_is_never_a_mac():
     value = ip_collector().collect().value
     assert {i.name for i in value} == {"docker0", "eth0", "eth1", "wg0"}      # gre0·ip6tnl0·gretap0 은 식별 정보가 없다
@@ -55,6 +90,29 @@ def test_tunnel_pseudo_devices_without_mac_or_address_are_dropped_and_non_mac_is
     odd = json.dumps([{"ifname": "tun9", "operstate": "UP", "link_type": "none", "address": "10.1.1.1",
                        "addr_info": [{"family": "inet", "local": "10.8.0.1", "prefixlen": 24, "scope": "global"}]}])
     assert ip_collector(odd).collect().value == [NetworkInterface("tun9", "", "up", ("10.8.0.1/24",))]   # 주소가 있으면 남기되 MAC 은 비운다
+
+
+@pytest.mark.parametrize("name, collected", [*((n, False) for n in INTERFACES["linux"]["skipped"]), *((n, True) for n in INTERFACES["linux"]["collected"])])
+def test_shared_interface_names(name, collected):
+    device = {"ifname": name, "operstate": "UP", "link_type": "ether", "address": "02:00:00:00:00:01",
+              "addr_info": [{"family": "inet", "local": "10.0.0.5", "prefixlen": 24, "scope": "global"}]}
+    assert [i.name for i in ip_collector(json.dumps([device])).collect().value] == ([name] if collected else [])
+
+
+def test_a_busy_kubernetes_node_reports_only_its_own_interfaces():
+    """파드마다 호스트 쪽 장치가 하나씩 생긴다. 이름은 CNI 마다 다르지만 모두 다른 네임스페이스로 이어지고 이 호스트의 주소가 없다."""
+    names = [f"{prefix}{n:011x}" for prefix in ("cali", "lxc", "eni", "azv", "gke", "") for n in range(260)]
+    pods = [{"ifindex": 10 + n, "link_index": 2, "ifname": name, "operstate": "UP", "link_type": "ether", "address": "ee:ee:ee:ee:ee:ee",
+             "link_netnsid": n, "addr_info": [{"family": "inet6", "local": "fe80::ecee:eeff:feee:eeee", "prefixlen": 64, "scope": "link"}]}
+            for n, name in enumerate(names)]
+    assert [i.name for i in ip_collector(json.dumps([*pods, *json.loads(IP_JSON)])).collect().value] == ["docker0", "eth0", "eth1", "wg0"]
+
+
+def test_the_agent_in_a_system_container_reports_its_own_interface():
+    """컨테이너 안에서 보면 자기 eth0 도 다른 네임스페이스로 이어진 장치다."""
+    own = json.dumps([{"ifindex": 2, "link_index": 5, "ifname": "eth0", "operstate": "UP", "link_type": "ether", "address": "02:42:ac:11:00:02",
+                       "link_netnsid": 0, "addr_info": [{"family": "inet", "local": "10.244.1.5", "prefixlen": 32, "scope": "global"}]}])
+    assert ip_collector(own).collect().value == [NetworkInterface("eth0", "02:42:ac:11:00:02", "up", ("10.244.1.5/32",))]
 
 
 @pytest.mark.parametrize("runner,why", [
@@ -136,23 +194,50 @@ def test_malformed_proc_line_is_a_failure_not_silently_skipped():
 # --- Windows (Fake 로만 검증) -----------------------------------------------
 
 def test_windows_interfaces_merge_adapters_and_addresses():
-    adapters = json.dumps([{"Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"},
-                           {"Name": "Ethernet 2", "MacAddress": "00-15-5D-0A-0B-0C", "Status": "Disconnected"}])
+    adapters = json.dumps([{"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"},
+                           {"InterfaceIndex": 7, "Name": "Ethernet 2", "MacAddress": "00-15-5D-0A-0B-0C", "Status": "Disconnected"}])
     addrs = json.dumps([
-        {"InterfaceAlias": "Ethernet", "IPAddress": "10.1.2.3", "PrefixLength": 24},
-        {"InterfaceAlias": "Ethernet", "IPAddress": "fe80::1%12", "PrefixLength": 64},
-        {"InterfaceAlias": "Ethernet", "IPAddress": "2001:db8::9", "PrefixLength": 64},
-        {"InterfaceAlias": "Loopback Pseudo-Interface 1", "IPAddress": "127.0.0.1", "PrefixLength": 8},
-        {"InterfaceAlias": "Ethernet 2", "IPAddress": "169.254.1.1", "PrefixLength": 16}])
+        {"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24},
+        {"InterfaceIndex": 12, "IPAddress": "fe80::1%12", "PrefixLength": 64},
+        {"InterfaceIndex": 12, "IPAddress": "2001:db8::9", "PrefixLength": 64},
+        {"InterfaceIndex": 1, "IPAddress": "127.0.0.1", "PrefixLength": 8},
+        {"InterfaceIndex": 7, "IPAddress": "169.254.1.1", "PrefixLength": 16}])
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
     assert res.ok
     assert res.value == [NetworkInterface("Ethernet", "00:15:5d:01:02:03", "up", ("10.1.2.3/24", "2001:db8::9/64")),
                          NetworkInterface("Ethernet 2", "00:15:5d:0a:0b:0c", "down", ())]
 
 
+def test_shared_windows_interface_names():
+    names = INTERFACES["windows"]["collected"]
+    adapters = json.dumps([{"InterfaceIndex": i, "Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"}
+                           for i, n in enumerate([*names, *INTERFACES["windows"]["skipped"]])])
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, "")})).collect()
+    assert [i.name for i in res.value] == sorted(names)
+
+
+def test_long_windows_interface_names_are_shortened_but_stay_distinct():
+    """서버는 64자를 넘는 이름의 인터페이스를 주소째 버린다."""
+    first, second, longest = (f"vEthernet ({'x' * 60} - {n})" for n in ("A", "B", "C"))
+    adapters = json.dumps([{"InterfaceIndex": i, "Name": n, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"} for i, n in enumerate((first, second, longest[:64]))])
+    addrs = json.dumps({"InterfaceIndex": 0, "IPAddress": "10.1.2.3", "PrefixLength": 24})
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
+    names = [i.name for i in res.value]
+    assert len(set(names)) == 3 and [len(n) for n in names] == [64, 64, 64] and longest[:64] in names
+    assert [i.addresses for i in res.value if i.name != longest[:64] and i.addresses] == [("10.1.2.3/24",)]
+
+
+@pytest.mark.parametrize(("name", "sent"), INTERFACES["windows"]["shortened"].items())
+def test_shared_shortened_interface_names(name, sent):
+    """C# 에이전트와 다르게 줄이면 에이전트를 바꿀 때 다른 인터페이스가 된다."""
+    adapter = json.dumps({"InterfaceIndex": 1, "Name": name, "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})
+    res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapter), ADDRS_CMD: CommandResult(0, "")})).collect()
+    assert [i.name for i in res.value] == [sent]
+
+
 def test_windows_single_object_json_is_normalized():
-    adapters = json.dumps({"Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
-    addrs = json.dumps({"InterfaceAlias": "Ethernet", "IPAddress": "10.1.2.3", "PrefixLength": 24})
+    adapters = json.dumps({"InterfaceIndex": 12, "Name": "Ethernet", "MacAddress": "00-15-5D-01-02-03", "Status": "Up"})   # 1건이면 객체
+    addrs = json.dumps({"InterfaceIndex": 12, "IPAddress": "10.1.2.3", "PrefixLength": 24})
     res = WinInterfaces(FakeCommandRunner({ADAPTERS_CMD: CommandResult(0, adapters), ADDRS_CMD: CommandResult(0, addrs)})).collect()
     assert res.ok and res.value[0].addresses == ("10.1.2.3/24",)
 
@@ -171,3 +256,24 @@ def test_windows_ports_tcp_listen_and_udp_endpoints_without_ephemeral():
 def test_windows_empty_output_means_no_ports():
     res = WinPorts(FakeCommandRunner({TCP_LISTEN_CMD: CommandResult(0, ""), UDP_ENDPOINT_CMD: CommandResult(0, "  ")})).collect()
     assert res.ok and res.value == []
+
+
+def linux_ports(addresses):
+    rows = (row(n, f"{''.join(f'{int(part):02X}' for part in reversed(ip.split('.')))}:{port:04X}", ZERO4, "0A") for n, (ip, port) in enumerate(addresses))
+    return proc({"/proc/net/tcp": HDR + "".join(rows)}, **{path: None for path in ("/proc/net/tcp6", "/proc/net/udp6")}, **{"/proc/net/udp": HDR})
+
+
+def windows_ports(addresses):
+    tcp = json.dumps([{"LocalAddress": ip, "LocalPort": port} for ip, port in addresses])
+    return WinPorts(FakeCommandRunner({TCP_LISTEN_CMD: CommandResult(0, tcp), UDP_ENDPOINT_CMD: CommandResult(0, "")}))
+
+
+@pytest.mark.parametrize("ports_of", [linux_ports, windows_ports])
+def test_ports_are_cut_to_what_the_server_takes(ports_of):
+    """포트는 누구나 열 수 있어, 다 보내면 한 사용자가 본문의 한도를 넘겨 그 서버의 수집 전체를 막는다.
+    잘랐다고 알리지 않으면 서버는 뒤로 밀린 포트를 닫힌 것으로 적는다."""
+    addresses = [(f"127.0.0.{ip}", port) for port in range(1024, 1025 + MOST_PORTS // 2) for ip in (1, 2)][:MOST_PORTS + 1]
+    full = ports_of(addresses[:MOST_PORTS]).collect()
+    assert len(full.value) == MOST_PORTS and full.warning is None and not full.truncated
+    cut = ports_of(addresses).collect()
+    assert cut.value == full.value and cut.truncated and cut.warning == f"열린 포트 {MOST_PORTS + 1}개 가운데 {MOST_PORTS}개만 보냄"

@@ -13,12 +13,22 @@ import shutil
 import stat
 import sys
 import tempfile
-import zipapp
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "swinventory"
+SHEBANG = b"#!/usr/bin/env python3\n"
 MAIN = "import sys\nfrom swinventory.agent.cli import main\n\nsys.exit(main())\n"  # zipapp -m 은 종료 코드를 버린다
+
+
+def _archive(stage: Path, out: Path) -> None:
+    """내용이 같으면 언제 어디서 빌드해도 해시가 같게, 파일의 시각과 권한을 넣지 않는다(zipapp 은 넣는다)."""
+    with out.open("wb") as raw:
+        raw.write(SHEBANG)
+        with zipfile.ZipFile(raw, "w") as archive:
+            for name in sorted(path.relative_to(stage).as_posix() for path in stage.rglob("*") if path.is_file()):
+                archive.writestr(zipfile.ZipInfo(name), (stage / name).read_bytes(), zipfile.ZIP_DEFLATED)
 
 
 def build(out: Path) -> Path:
@@ -33,7 +43,7 @@ def build(out: Path) -> Path:
         shutil.copy2(ROOT / "deploy" / "agent" / "containers-helper.sh", pkg / "agent" / "containers-helper.sh")
         (stage / "__main__.py").write_text(MAIN, encoding="utf-8")
         out.parent.mkdir(parents=True, exist_ok=True)
-        zipapp.create_archive(stage, out, interpreter="/usr/bin/env python3", compressed=True)
+        _archive(stage, out)
     out.chmod(out.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return out
 

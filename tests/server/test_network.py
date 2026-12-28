@@ -2,17 +2,19 @@
 import csv
 import io
 import json
+from collections import defaultdict
 from datetime import timedelta
+from itertools import product
 
 import pytest
 from fastapi.testclient import TestClient
 
-from swinventory.common.models import ListeningPort, NetworkInterface
+from swinventory.common.ports import NOTABLE_PORTS
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.diff import NetworkDiffer
 from swinventory.server.domain import EventType
 from swinventory.server.timeutil import normalize_ts
-from tests.server.conftest import T0, dpkg, iface, make_snapshot, port
+from tests.server.conftest import T0, dpkg, iface, make_snapshot, port, put_setting
 
 ING, RD, AD = ({"Authorization": f"Bearer {t}"} for t in ("ing", "rd", "adm"))
 
@@ -115,9 +117,9 @@ def test_interfaces_and_ports_baseline_independently(service, repo):
 def test_delete_host_and_prune_remove_network_rows(service, repo):
     service.ingest(make_snapshot(host_id="a", interfaces=[iface()], ports=[port("tcp", 22)]))
     service.ingest(make_snapshot(host_id="b", interfaces=[iface(addresses=("10.0.0.6/24",))], ports=[port("tcp", 22)]))
-    assert repo.delete_host("a") is True and repo.list_ips() != [] and {r["host_id"] for r in repo.list_ips()} == {"b"}
+    assert repo.delete_host("a", "2026-11-06T00:00:00.000000Z") is True and repo.list_ips() != [] and {r["host_id"] for r in repo.list_ips()} == {"b"}
     assert {r["host_id"] for r in repo.list_ports()} == {"b"}
-    assert repo.prune(hosts_before="9999-12-31T00:00:00.000000Z")["hosts"] == 1
+    assert repo.prune("2026-11-06T00:00:00.000000Z", hosts_before="9999-12-31T00:00:00.000000Z")["hosts"] == 1
     assert repo.list_ips() == [] and repo.list_ports() == []
 
 
@@ -187,6 +189,15 @@ def test_ip_inventory_search_duplicates_and_csv(client):
     assert {"ip", "cidr", "interface", "mac", "hostname", "duplicate"} <= set(csvrows[0]) and len(csvrows) == 4
 
 
+@pytest.mark.parametrize("only_web01", [{"tag": "team:infra"}, {"host": "a"}])
+def test_a_conflict_with_a_host_outside_the_filter_is_still_marked(client, only_web01):
+    """dup01 은 목록에 없지만 web01 의 10.0.0.5 는 여전히 겹친 주소다."""
+    seed(client)
+    found = client.get("/v1/network/ips", params=only_web01, headers=RD).json()
+    assert {(r["hostname"], r["ip"], r["duplicate"]) for r in found} == {("web01", "10.0.0.5", True), ("web01", "2001:db8::5", False)}
+    assert [r["ip"] for r in client.get("/v1/network/ips", params={**only_web01, "conflicts": "true"}, headers=RD).json()] == ["10.0.0.5"]
+
+
 def test_same_ip_on_two_interfaces_of_one_host_is_not_a_conflict(client):
     """가상 IP·본딩·컨테이너 브리지로 한 호스트의 여러 인터페이스가 같은 IP 를 가질 수 있다. 충돌은 '다른 호스트'가 쓸 때만이다."""
     push(client, host_id="x", hostname="vip01", interfaces=[iface("eth0", "aa:00:00:00:00:10", ("10.0.0.9/24",)),
@@ -214,6 +225,63 @@ def test_ports_summary_counts_hosts_and_exposure(client):
     assert top[0]["port"] == 22 and top[0]["host_count"] == 2                                  # 호스트 수 많은 순
     only_any = client.get("/v1/network/ports", params={"exposure": "any"}, headers=RD).json()
     assert {(r["proto"], r["port"]) for r in only_any} == {("tcp", 22), ("tcp", 23), ("udp", 161)}
+
+
+EXPOSURES = {None: ("any", "specific", "loopback"), "any": ("any",), "specific": ("specific",), "loopback": ("loopback",), "exposed": ("any", "specific")}
+
+
+@pytest.fixture
+def ask(client):
+    """seed 에 같은 포트를 여러 주소로 연 호스트를 더하고, 값이 있는 조건만 붙여 묻는다."""
+    seed(client)
+    push(client, host_id="e", hostname="mix01", ports=[
+        port("tcp", 22, "127.0.0.1"), port("tcp", 22, "10.0.0.9"), port("udp", 22), port("udp", 5432), port("tcp", 5432, "127.0.0.53"),
+        port("tcp", 5432, "::1"), port("tcp", 6379), port("tcp", 6379, "::"), port("tcp", 6379, "10.0.0.9"), port("tcp", 6379, "::1")])
+    return lambda path, **where: client.get(f"/v1/network/{path}", params={k: v for k, v in where.items() if v is not None}, headers=RD).json()
+
+
+def test_a_narrowed_port_list_has_the_rows_of_the_whole_list(ask):
+    everything = ask("listening")
+    for number, proto, host, notable, exposure in product((None, 22, 5432, 80), (None, "udp"), (None, "a", "e"), (None, True, False), (None, "exposed")):
+        expected = [r for r in everything if number in (None, r["port"]) and proto in (None, r["proto"]) and host in (None, r["host_id"])
+                    and notable in (None, r["notable"]) and r["exposure"] in EXPOSURES[exposure]]
+        assert ask("listening", port=number, proto=proto, host=host, notable=notable, exposure=exposure) == expected
+
+
+def test_port_counts_are_the_hosts_of_the_matching_rows(ask):
+    everything = ask("listening")
+    for exposure, proto, host, tag in product(EXPOSURES, (None, "udp"), (None, "a", "e"), (None, "team:infra")):
+        hosts, exposed = defaultdict(set), defaultdict(set)
+        for r in everything:
+            if r["exposure"] in EXPOSURES[exposure] and proto in (None, r["proto"]) and host in (None, r["host_id"]) and (tag is None or r["host_id"] == "a"):
+                hosts[r["proto"], r["port"]].add(r["host_id"])
+                exposed[r["proto"], r["port"]].update([r["host_id"]] if r["exposure"] != "loopback" else [])
+        counts = {(r["proto"], r["port"]): (r["host_count"], r["exposed_count"], r["notable"])
+                  for r in ask("ports", exposure=exposure, proto=proto, host=host, tag=tag)}
+        assert counts == {key: (len(hosts[key]), len(exposed[key]), bool(exposed[key]) and key in NOTABLE_PORTS) for key in hosts}
+
+
+def test_servers_are_counted_by_the_rows_that_the_same_question_lists(ask):
+    """화면은 서버마다의 수를 먼저 보이고, 펼친 서버의 포트를 같은 조건으로 받는다. 둘이 다르면 3개라던 서버를 펼쳤을 때 2개가 나온다."""
+    conditions = [dict(zip(("exposure", "proto", "notable", "q"), values))
+                  for values in product(EXPOSURES, (None, "udp"), (None, True), (None, "SSH", "54", "tcp", "없음"))]
+    for where in [*conditions, {"host": "e"}, {"tag": "team:infra"}, {"host": "a", "tag": "team:infra", "q": "ssh"}, {"host": "b", "tag": "team:infra"}]:
+        expected = {}
+        for r in ask("listening", **where):
+            _, ports, exposed, risky, named = expected.get(r["host_id"], ("", 0, 0, 0, set()))
+            expected[r["host_id"]] = (r["hostname"], ports + 1, exposed + (r["exposure"] != "loopback"), risky + r["notable"],
+                                      named | {(r["port"], r["proto"], r["service"])} if r["notable"] else named)
+        found = ask("port-hosts", **where)
+        assert {r["host_id"]: (r["hostname"], r["port_count"], r["exposed_count"], r["notable_count"],
+                               {(p["port"], p["proto"], p["service"]) for p in r["notable_ports"]}) for r in found} == expected, where
+        assert [r["hostname"] for r in found] == sorted(r["hostname"] for r in found)
+    assert ask("port-hosts", q=" SSH TCP ") == ask("port-hosts", proto="tcp", q="ssh") != []
+
+
+def test_a_port_to_watch_is_named_once_however_many_addresses_open_it(ask):
+    """IPv4 와 IPv6 로 함께 연 포트를 줄마다 적으면 접힌 줄이 'redis/6379, redis/6379' 가 되어 다른 포트를 밀어낸다."""
+    named = {r["host_id"]: (r["notable_count"], [(p["service"], p["proto"], p["port"]) for p in r["notable_ports"]]) for r in ask("port-hosts")}
+    assert named["e"] == (3, [("redis", "tcp", 6379)]) and named["b"][1] == [("snmp", "udp", 161), ("postgresql", "tcp", 5432)]
 
 
 def test_listening_filters_and_csv(client):
@@ -251,40 +319,27 @@ def test_overview_counts_ip_conflicts_and_hosts_exposing_notable_ports(client):
 
 
 def test_network_endpoints_require_read_role(client):
-    for path in ("/v1/network/ips", "/v1/network/ip-conflicts", "/v1/network/ports", "/v1/network/listening"):
+    for path in ("/v1/network/ips", "/v1/network/ip-conflicts", "/v1/network/ports", "/v1/network/port-hosts", "/v1/network/listening"):
         assert client.get(path).status_code == 401
         assert client.get(path, headers=ING).status_code == 403
 
 
-def test_ip_range_settings_reject_stale_replacement_and_keep_longest_match(client, repo):
+def test_ranges_saved_before_keep_naming_addresses_and_only_admins_change_them(client, repo):
     path = "/v1/network/ip-ranges"
     legacy = {"cidr": "10.0.0.0/8", "label": "사내망"}
-    repo.set_setting("network_ip_ranges", json.dumps({"rules": [legacy]}), normalize_ts(T0))
-    before = client.get(path, headers=AD).json()
-    assert before == {"rules": [legacy], "revision": 0}
-
-    narrow = {"cidr": "10.0.0.5/24", "label": "연구망"}
-    body = {"rules": [legacy, narrow], "expected_revision": before["revision"]}
+    put_setting(repo, "network_ip_ranges", json.dumps({"revision": 3, "rules": [legacy]}))  # 버전 번호를 함께 저장하던 때의 값
+    assert client.get(path, headers=AD).json()["rules"] == [legacy]
+    body = {"rules": [legacy, {"cidr": "10.0.0.5/24", "label": "연구망"}]}
     assert client.put(path, headers=RD, json=body).status_code == 403
     saved = client.put(path, headers=AD, json=body)
     assert saved.status_code == 200, saved.text
-    assert saved.json() == {"rules": [legacy, {**narrow, "cidr": "10.0.0.0/24"}], "revision": 1}
-    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 0}).status_code == 409
+    assert saved.json()["rules"] == [legacy, {"cidr": "10.0.0.0/24", "label": "연구망"}]
     assert client.get(path, headers=RD).json() == saved.json()
 
     push(client, interfaces=[iface(addresses=("10.0.0.5/16", "10.1.0.5/16"))])
     found = client.get("/v1/network/ips", headers=RD, params={"q": "연구망"}).json()
     assert [(row["ip"], row["region"], row["region_cidr"]) for row in found] == [
         ("10.0.0.5", "연구망", "10.0.0.0/24")]
-
-
-def test_ip_range_settings_first_save_and_clear_increase_revision(client):
-    path = "/v1/network/ip-ranges"
-    assert client.get(path, headers=RD).json() == {"rules": [], "revision": 0}
-    assert client.put(path, headers=AD, json={"rules": []}).status_code == 422
-    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 0}).json()["revision"] == 1
-    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 0}).status_code == 409
-    assert client.put(path, headers=AD, json={"rules": [], "expected_revision": 1}).json()["revision"] == 2
 
 
 def test_setting_write_compares_the_value_atomically(repo):

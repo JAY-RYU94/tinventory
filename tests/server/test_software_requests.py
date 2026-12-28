@@ -4,10 +4,11 @@ from fastapi.testclient import TestClient
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
+from tests.server.access import create_user
 from tests.server.test_api import AD, ING, RD
 from tests.server.conftest import make_snapshot
 
-PASSWORD = "long-test-password-2026"
+PASSWORD = "software-approval-test-2026"
 KEY = "software-request-test-key-" + "x" * 40
 
 
@@ -18,9 +19,7 @@ def client(repo, clock):
 
 
 def _user(client, username: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD, json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, username: str) -> dict:
@@ -84,7 +83,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
     assert client.post("/v1/software-requests", headers=request_headers, json=removed_field).status_code == 422
     created = client.post("/v1/software-requests", headers=request_headers, json=body)
     assert created.status_code == 201, created.text
-    item = created.json()
+    [item] = created.json()["requests"]
     assert "license_evidence" not in item
     assert item["request_no"].startswith("SW-") and item["status"] == "submitted"
     assert client.post("/v1/software-requests", headers=request_headers, json=body).status_code == 409
@@ -128,7 +127,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     assert approved.json()["approvals"][0]["effective_state"] == "active"
     already = client.post("/v1/software-requests", headers=request_headers, json=body)
-    assert already.status_code == 409 and already.json()["detail"] == "유효한 승인이 이미 있습니다."
+    assert already.status_code == 409 and "유효한 승인이 이미 있습니다." in already.json()["detail"]
     cancelled = client.post(f"/v1/software-requests/{item['id']}/actions", headers=admin_headers,
         json={"action": "revoke_approval", "expected_revision": 6, "reason": "계약 종료"})
     assert cancelled.status_code == 200
@@ -137,7 +136,7 @@ def test_request_scope_queue_revisions_decisions_and_approval_expiry(client):
 
 def test_scope_requires_admin_session_and_business_app_classification(client):
     _seed(client)
-    admin = _user(client, "sw-admin", "admin")
+    _user(client, "sw-admin", "admin")
     requester = _user(client, "requester", "request")
     admin_headers = _login(client, "sw-admin")
     request_headers = _login(client, "requester")
@@ -152,3 +151,34 @@ def test_scope_requires_admin_session_and_business_app_classification(client):
     assert response.status_code == 422
     assert client.put(f"/v1/software-request-scopes/{requester['id']}", headers=admin_headers,
                       json={"host_ids": ["unregistered"]}).status_code == 422
+
+
+def test_a_scope_that_is_too_large_is_refused_with_the_limit(client):
+    _seed(client)
+    _user(client, "sw-admin", "admin")
+    requester = _user(client, "requester", "request")
+    refused = client.put(f"/v1/software-request-scopes/{requester['id']}", headers=_login(client, "sw-admin"), json={"host_ids": [f"host-{n}" for n in range(1001)]})
+    assert (refused.status_code, refused.json()["detail"]) == (422, "한 사람에게는 서버를 1,000대까지 할당할 수 있습니다.")
+
+
+def test_a_scope_changed_since_it_was_read_is_not_overwritten(client):
+    """창을 열어 둔 사이 다른 관리자가 뺀 서버를 되돌리면, 요청자가 그 서버를 다시 보게 된다."""
+    _seed(client)
+    _user(client, "sw-admin", "admin")
+    admin = _login(client, "sw-admin")
+    url = f"/v1/software-request-scopes/{_user(client, 'requester', 'request')['id']}"
+    now = lambda: client.get(url, headers=admin).json()["host_ids"]
+    save = lambda host_ids, **seen: client.put(url, headers=admin, json={"host_ids": host_ids, **seen})
+    assert save(["host-a"]).status_code == 200
+    opened = now()
+    assert save(["host-b"]).status_code == 200
+    refused = save(["host-a", "host-b"], expected_host_ids=opened)
+    assert refused.status_code == 409 and "그사이 다른 관리자가" in refused.json()["detail"]
+    assert now() == ["host-b"]
+    assert save(["host-b"], expected_host_ids=opened).status_code == 200    # 저장하고 답만 잃어 다시 보냈다
+    assert save(["host-a", "host-b"], expected_host_ids=now()).status_code == 200
+    assert now() == ["host-a", "host-b"]
+    assert save(["host-a"], expected_host_ids=["host-b", "host-a"]).status_code == 200    # 적은 순서는 뜻이 없고, DB 마다 다르게 준다
+    for wrong in ("host-a", 0, False, {}, [None], [["host-a"]]):    # 잘못 적은 것을 다른 관리자의 변경으로 알리지 않는다
+        assert save(["host-b"], expected_host_ids=wrong).status_code == 422, wrong
+    assert now() == ["host-a"]

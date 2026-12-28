@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using Swinventory.Agent.Collectors;
 using Swinventory.Agent.Models;
 using Swinventory.Agent.Runtime;
@@ -7,104 +6,157 @@ using Swinventory.Agent.Transport;
 
 namespace Swinventory.Agent;
 
-/// <summary>배포 문제 진단. 항목별 PASS/FAIL/SKIP 을 출력하고 FAIL 이 하나라도 있으면 종료 코드 1.
-/// 서버 점검은 빈 본문(`{}`)을 POST 한다 — 인증이 본문 검증보다 먼저라 422 면 연결·TLS·토큰이 모두 정상이고, 서버에는 아무것도 저장되지 않는다.</summary>
-internal static class Doctor
+/// <summary>배포 문제 진단. 항목별로 PASS·FAIL·WARN·SKIP 을 출력하고 FAIL 이 하나라도 있으면 종료 코드 1.
+/// 서버에는 토큰이 무엇에 쓰이는지만 물어보고 아무것도 저장하지 않는다.</summary>
+internal sealed class Doctor(CliRuntime rt, AgentLog log)
 {
-    private sealed record Check(string Name, string Status, string Detail);
+    private const string TlsCheck = "TLS 파일(CA·클라이언트 인증서)", ServerCheck = "서버 연결·토큰";
+    private static readonly TimeSpan ExpiresSoon = TimeSpan.FromDays(7);
+    private readonly List<(string Status, string Name, string Detail)> _checks = new();
+    private string? _hostId;
 
-    public static int Run(CliRuntime rt, string? configPath, IReadOnlyDictionary<string, string?> overrides)
+    private void Add(string status, string name, string detail) => _checks.Add((status, name, log.Redactor.Clean(detail)));
+
+    public int Run(string? configPath, IReadOnlyDictionary<string, string?> overrides)
     {
-        var checks = new List<Check>();
-        void Add(string name, string status, string detail) => checks.Add(new Check(name, status, detail));
-        void Collect(string name, ICollector collector, SnapshotBuilder builder, Func<SnapshotBuilder, string> detail)
-        {
-            var result = collector.Collect(builder);
-            Add(name, result.Ok ? "PASS" : "FAIL", result.Ok ? detail(builder) : result.Error ?? "");
-        }
-
-        Add("플랫폼", rt.IsWindows ? "PASS" : "SKIP", rt.IsWindows ? "Windows" : "Windows 가 아니다 — 레지스트리·PowerShell 점검은 건너뜀");
-        var builder = new SnapshotBuilder();
-        if (rt.IsWindows)
-        {
-            Collect("레지스트리 읽기(OS·커널, 비특권)", new WinKernel(rt.Registry), builder, b => $"커널 {b.Kernel!.Running}, 재부팅 필요 {b.Kernel.RebootRequired}");
-            Collect("레지스트리 읽기(설치 프로그램)", new WinRegistrySoftware(rt.Registry), builder, b => $"프로그램 {b.Packages.Count}개");
-            Collect("PowerShell Get-HotFix", new WinHotfixSoftware(rt.Runner), builder, b => $"핫픽스 {b.Packages.Count(p => p.Source == "win_hotfix")}개");
-        }
+        CheckHost();
+        CheckNetwork();
+        CheckJson();
+        if (CheckConfig(configPath, overrides) is { } cfg) CheckServer(cfg);
         else
         {
-            Add("레지스트리 읽기", "SKIP", "Windows 가 아니다");
-            Add("PowerShell Get-HotFix", "SKIP", "Windows 가 아니다");
+            Add("SKIP", TlsCheck, "서버 설정 없음");
+            Add("SKIP", ServerCheck, "서버 설정 없음");
         }
-        var net = new SnapshotBuilder();
-        var ifs = new WinInterfaces(rt.Probe).Collect(net);
-        var ports = new WinPorts(rt.Probe).Collect(net);
-        Add("네트워크 API(인터페이스·열린 포트)", ifs.Ok && ports.Ok ? "PASS" : "FAIL",
-            ifs.Ok && ports.Ok ? $"인터페이스 {net.Interfaces.Count}개, 리슨 포트 {net.Ports.Count}개" : $"{ifs.Error} {ports.Error}".Trim());
-        try
-        {
-            var probe = new Snapshot { HostId = "doctor", Hostname = "doctor", CollectedAt = rt.Clock().ToString("o", CultureInfo.InvariantCulture), AgentVersion = "0" };
-            probe.Packages.Add(new PackageRecord("win_registry", "한글", "1"));
-            var ok = SnapshotJson.Deserialize(SnapshotJson.Serialize(probe)).Packages[0].Name == "한글";
-            Add("JSON 직렬화(트리밍 포함 빌드 점검)", ok ? "PASS" : "FAIL", ok ? "왕복 일치" : "왕복 불일치");
-        }
-        catch (Exception ex) { Add("JSON 직렬화(트리밍 포함 빌드 점검)", "FAIL", $"{ex.GetType().Name}: {ex.Message}"); }
+        return Report();
+    }
 
-        AgentConfig? cfg = null;
-        try
+    private int Report()
+    {
+        var width = _checks.Max(c => c.Name.Length);
+        foreach (var (status, name, detail) in _checks)
         {
-            cfg = AgentConfig.Load(configPath, rt.Env, overrides);
-            if (cfg.ServerUrl is null && cfg.JsonDir is null && configPath is null) Add("설정", "SKIP", "설정 없음 — 서버 점검은 건너뜀(--config 또는 SWINV_* 지정)");
-            else { cfg.Validate(false); Add("설정", "PASS", cfg.ServerUrl ?? $"json_dir={cfg.JsonDir}"); }
+            rt.Out.WriteLine($"{status} {name.PadRight(width)}  {detail}");
+            if (status == "FAIL") log.Error($"진단 실패: {name}: {detail}");
+            if (status == "WARN") log.Warning($"진단 주의: {name}: {detail}");
         }
-        catch (ConfigException ex) { Add("설정", "FAIL", ex.Message); cfg = null; }   // 메시지에 토큰·키는 담기지 않는다
-
-        if (cfg?.ServerUrl is null)
-        {
-            Add("TLS 파일(CA·클라이언트 인증서)", "SKIP", "서버 설정 없음");
-            Add("서버 연결·토큰", "SKIP", "서버 설정 없음");
-        }
-        else CheckServer(rt, cfg, Add);
-
-        var width = checks.Max(c => c.Name.Length);
-        foreach (var c in checks) rt.Out.WriteLine($"{c.Status} {c.Name.PadRight(width)}  {c.Detail}");
-        var failed = checks.Count(c => c.Status == "FAIL");
+        var failed = _checks.Count(c => c.Status == "FAIL");
         rt.Out.WriteLine(failed == 0 ? "진단 통과" : $"진단 실패 {failed}건");
         return failed == 0 ? Cli.Ok : Cli.Failed;
     }
 
-    private static void CheckServer(CliRuntime rt, AgentConfig cfg, Action<string, string, string> add)
+    private void Collect(string name, ICollector collector, SnapshotBuilder builder, Func<SnapshotBuilder, string> detail)
     {
-        IHttpPoster poster;
-        try
+        var result = collector.Collect(builder);
+        if (!result.Ok) Add("FAIL", name, result.Error ?? "");
+        else if (result.Warning is { } skipped) Add("WARN", name, $"{detail(builder)}, {skipped}");
+        else Add("PASS", name, detail(builder));
+    }
+
+    private void CheckHost()
+    {
+        if (!rt.IsWindows)
         {
-            poster = rt.Poster ?? new HttpClientPoster(cfg.CaFile, cfg.ClientCert, cfg.ClientKey, cfg.TlsCheckRevocation);
-            add("TLS 파일(CA·클라이언트 인증서)", "PASS", cfg.CaFile is null && cfg.ClientCert is null ? "사설 CA·mTLS 미사용(시스템 신뢰 저장소)" : "로드 성공");
-        }
-        catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException or ArgumentException or InvalidOperationException)
-        {
-            add("TLS 파일(CA·클라이언트 인증서)", "FAIL", $"{ex.GetType().Name}: 파일을 읽지 못했거나 형식이 올바르지 않다");
-            add("서버 연결·토큰", "SKIP", "TLS 파일 오류");
+            Add("SKIP", "플랫폼", "Windows 가 아닙니다 — 레지스트리·PowerShell 점검은 건너뜁니다");
+            Add("SKIP", "레지스트리 읽기", "Windows 가 아닙니다");
+            Add("SKIP", "PowerShell Get-HotFix", "Windows 가 아닙니다");
             return;
         }
-        var url = new Uri(cfg.ServerUrl!.TrimEnd('/') + "/v1/ingest");
-        var headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {cfg.Token}", ["Content-Type"] = "application/json" };
+        Add("PASS", "플랫폼", "Windows");
         try
         {
-            var status = poster.Post(url, Encoding.UTF8.GetBytes("{}"), headers, TimeSpan.FromSeconds(Math.Min(cfg.Timeout, 15))).Status;
-            var (result, detail) = status switch
-            {
-                422 or (>= 200 and < 300) => ("PASS", $"서버 응답 {status}: 연결·토큰 정상"),
-                401 => ("FAIL", "서버 응답 401: 토큰이 거부됐다(token_file 의 값과 서버의 수집 토큰을 확인)"),
-                403 => ("FAIL", "서버 응답 403: 이 토큰은 수집(ingest) 권한이 없다(조회·관리자 토큰이 아닌 수집 전용 토큰을 쓴다)"),
-                _ => ("FAIL", $"서버 응답 {status}: 서버·프록시 상태를 확인한다"),
-            };
-            add("서버 연결·토큰", result, detail);
+            _hostId = rt.Profile().HostId();
+            Add("PASS", "호스트 ID", _hostId);
         }
-        catch (Exception ex)
+        catch (InvalidOperationException ex) { Add("FAIL", "호스트 ID", ex.Message); }
+        var builder = new SnapshotBuilder();
+        Collect("레지스트리 읽기(OS·커널, 비특권)", new WinKernel(rt.Registry), builder,
+            b => $"커널 {b.Kernel!.Running}, {b.Kernel.RebootRequired switch { true => "재부팅 필요", false => "재부팅 필요 없음", null => "재부팅이 필요한지 알 수 없음" }}");
+        Collect("레지스트리 읽기(설치 프로그램)", new WinRegistrySoftware(rt.Registry), builder, b => $"프로그램 {b.Packages.Count}개");
+        Collect("PowerShell Get-HotFix", new WinHotfixSoftware(rt.Runner), builder, b => $"핫픽스 {b.Packages.Count(p => p.Source == "win_hotfix")}개");
+    }
+
+    private void CheckNetwork()
+    {
+        var builder = new SnapshotBuilder();
+        var interfaces = new WinInterfaces(rt.Probe).Collect(builder);
+        var ports = new WinPorts(rt.Probe).Collect(builder);
+        var ok = interfaces.Ok && ports.Ok;
+        Add(ok ? "PASS" : "FAIL", "네트워크 API(인터페이스·열린 포트)",
+            ok ? $"인터페이스 {builder.Interfaces.Count}개, 리슨 포트 {builder.Ports.Count}개" : $"{interfaces.Error} {ports.Error}");
+    }
+
+    private void CheckJson()
+    {
+        const string name = "JSON 직렬화(트리밍 포함 빌드 점검)";
+        try
         {
-            var message = cfg.Token is { Length: > 0 } t ? ex.Message.Replace(t, "***", StringComparison.Ordinal) : ex.Message;
-            add("서버 연결·토큰", "FAIL", $"서버에 연결하지 못했다({ex.GetType().Name}: {message}) — 주소·방화벽·프록시·인증서(CA)를 확인한다");
+            var probe = new Snapshot { HostId = "doctor", Hostname = "doctor", CollectedAt = rt.Clock().ToString("o", CultureInfo.InvariantCulture), AgentVersion = "0" };
+            probe.Packages.Add(new PackageRecord("win_registry", "한글", "1"));
+            var same = SnapshotJson.Deserialize(SnapshotJson.Serialize(probe)).Packages[0].Name == "한글";
+            Add(same ? "PASS" : "FAIL", name, same ? "왕복 일치" : "왕복 불일치");
         }
+        catch (Exception ex) { Add("FAIL", name, $"{ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>서버를 점검할 수 있는 설정이면 돌려준다.</summary>
+    private AgentConfig? CheckConfig(string? path, IReadOnlyDictionary<string, string?> overrides)
+    {
+        try
+        {
+            var cfg = AgentConfig.Load(path, rt.Env, overrides);
+            if (cfg.ServerUrl is null && (cfg.JsonDir is not null || path is null))
+            {
+                Add(cfg.JsonDir is null ? "SKIP" : "PASS", "설정", cfg.JsonDir is null ? "설정 없음 — 서버 점검은 건너뜁니다(--config 또는 SWINV_* 지정)" : $"json_dir={cfg.JsonDir}");
+                return null;
+            }
+            cfg.RequireServer();
+            cfg.RequireToken();
+            Add("PASS", "설정", cfg.ServerUrl!);
+            return cfg;
+        }
+        catch (ConfigException ex)
+        {
+            Add("FAIL", "설정", ex.Message);
+            return null;
+        }
+    }
+
+    private void CheckServer(AgentConfig cfg)
+    {
+        ServerApi api;
+        try { api = rt.Connect(cfg, log); }
+        catch (ConfigException ex)
+        {
+            Add("FAIL", TlsCheck, ex.Message);
+            Add("SKIP", ServerCheck, "TLS 파일 오류");
+            return;
+        }
+        using (api)
+        {
+            Add("PASS", TlsCheck, cfg.CaFile is null && cfg.ClientCert is null ? "사설 CA·mTLS 미사용(시스템 신뢰 저장소)" : "로드 성공");
+            try
+            {
+                var (status, detail) = Judge(api.Identity(cfg.RequireToken()));
+                Add(status, ServerCheck, detail);
+            }
+            catch (TokenRejectedException ex) { Add("FAIL", ServerCheck, $"{ex.Message}. 이 서버용 수집 토큰이 맞는지, 만료되거나 회수되지 않았는지 확인하고 등록을 다시 하세요"); }
+            catch (TransportException ex) { Add("FAIL", ServerCheck, ex.Message); }
+        }
+    }
+
+    private (string Status, string Detail) Judge(TokenIdentity token)
+    {
+        if (token.HostId is null)
+            return token.ScopedRequired
+                ? ("FAIL", "여러 서버가 함께 쓰는 등록용 토큰입니다. 이 토큰으로는 수집을 보낼 수 없으니 enroll 명령이나 설치 스크립트로 이 서버를 등록하세요")
+                : ("WARN", "여러 서버가 함께 쓰는 공용 토큰입니다. 서버가 호스트별 토큰을 요구하면 수집이 거부되므로 이 서버를 등록하세요");
+        if (_hostId is not null && token.HostId != _hostId)
+            return ("FAIL", $"다른 서버({token.HostId})에 발급한 토큰입니다. 이 서버({_hostId})를 등록해 새 토큰을 받으세요");
+        if (token.ExpiresAt is not { } expires) return ("PASS", "연결·토큰 정상(만료 없음)");
+        var until = expires.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        return expires - rt.Clock() < ExpiresSoon
+            ? ("WARN", $"토큰이 {until} 에 만료됩니다. 그 뒤로는 수집이 거부되므로 만료 없는 토큰으로 바꾸세요")
+            : ("PASS", $"연결·토큰 정상({until} 까지 유효)");
     }
 }

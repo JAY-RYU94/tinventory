@@ -1,41 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-
-// 경로와 제목은 기존 북마크와 공유한다. 메뉴·하위 탐색·검색은 같은 구조를 사용한다.
-export const screenNames = {
-  overview: "개요", events: "변경 이력", reports: "AI 리포트", hosts: "호스트", assets: "자산",
-  kernels: "커널", enroll: "서버 등록", software: "소프트웨어", "business-apps": "업무용 앱",
-  "business-apps/allowlist": "중앙 허용 목록", containers: "컨테이너", network: "네트워크",
-  cves: "취약점", "sw-requests": "SW 사용 승인", settings: "설정", "settings/feeds": "취약점 동기화",
-  "settings/ai": "AI 연결", users: "사용자 관리", tokens: "API 토큰", accounts: "내 계정",
-};
-const personalNames = { overview: "내 현황", hosts: "내 서버", "sw-requests": "SW 사용 신청" };
-export const screenName = (id, assigned) => (assigned && personalNames[id]) || screenNames[id];
-
-function navigation(role, assigned, canSubmit) {
-  if (!role) return [];
-  const item = (id, label = screenName(id, assigned), tabs = [], related = []) => ({ id, label, tabs, related });
-  if (assigned) return [
-    [item("overview"), item("hosts", "내 서버", [], ["software", "events"])],
-    [item("cves"), ...(canSubmit ? [item("sw-requests")] : [])],
-  ];
-  const admin = role === "admin";
-  return [
-    [item("overview", "개요", [["overview", "현황"], ["events"], ["reports"]])],
-    [item("hosts", "호스트·자산", [["hosts"], ["assets", "자산대장"], ["kernels"]], ["enroll"]),
-      item("software", "소프트웨어", [["software", "설치 현황"], ["business-apps"], ["business-apps/allowlist"]]),
-      item("containers"), item("network")],
-    [item("cves"), ...(admin ? [item("sw-requests")] : [])],
-    [item("settings", "설정", [["settings", "일반"], ["settings/feeds"], ...(admin ? [["settings/ai"], ["users"], ["tokens"]] : [])])],
-  ];
-}
-
-export function SectionLinks({ label, links }) {
-  return <nav className="section-links" aria-label={label}>
-    {links.map(({ href, title, active }) => <a key={href} href={href} aria-current={active ? "page" : undefined}>{title}</a>)}
-  </nav>;
-}
+import { locate, menuFor, searchable } from "./menu";
 
 const roleLabels = {
   admin: ["관리자", "ok", "관리자 권한으로 로그인했습니다"],
@@ -47,100 +13,58 @@ export function Icon({ name }) {
   return <svg className="icon" aria-hidden="true" focusable="false"><use href={`/icons.svg#${name}`} /></svg>;
 }
 
-function Brand() {
+export const SCREEN_BROKEN = "화면을 표시하지 못했습니다. 다시 시도해도 같으면 관리자에게 알려 주세요.";
+const ScreenError = ({ message, retry }) => <>
+  <div className="error" role="alert">{message}</div><button type="button" onClick={retry}>다시 시도</button>
+</>;
+
+// 화면이나 창을 그리다 난 오류가 메뉴까지 지우지 않게 한다. 다음 화면은 '불러오는 중'을 거쳐 새로 만들어지므로 오류가 남지 않는다.
+class ScreenBoundary extends Component {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  render() { return this.state.broken ? <ScreenError message={SCREEN_BROKEN} retry={this.props.retry} /> : this.props.children; }
+}
+
+export function Brand() {
   return <span className="brand-mark"><Icon name="brand" /></span>;
 }
 
-function Login({ message, onAccount, onToken }) {
-  const [account, setAccount] = useState({ busy: false, error: "" });
-  const [token, setToken] = useState({ busy: false, error: message || "" });
-  const userInput = useRef(null);
-  useLayoutEffect(() => userInput.current.focus(), []);
-
-  async function submitAccount(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    setAccount({ busy: true, error: "" });
-    try {
-      await onAccount(String(data.get("username")).trim(), String(data.get("password")));
-    } catch (error) {
-      form.elements.password.value = "";
-      setAccount({ busy: false, error: error.message });
-    }
-  }
-
-  async function submitToken(event) {
-    event.preventDefault();
-    const input = event.currentTarget.elements.token;
-    const candidate = input.value.trim();
-    if (!candidate) return;
-    setToken({ busy: true, error: "" });
-    try {
-      await onToken(candidate);
-    } catch (error) {
-      input.value = "";
-      setToken({ busy: false, error: error.message });
-    }
-  }
-
-  return (
-    <div className="login panel">
-      <div className="brand-lockup"><Brand /><strong className="brand">SWInventory</strong></div>
-      <h1>로그인</h1>
-      {token.error ? <div className="error" role="alert">{token.error}</div>
-        : <p className="muted">관리자에게 발급받은 계정으로 로그인하세요.</p>}
-      <form onSubmit={submitAccount}>
-        <label htmlFor="login-id">ID</label>
-        <input id="login-id" name="username" autoComplete="username" required maxLength={64} ref={userInput} />
-        <label htmlFor="login-password">비밀번호</label>
-        <input id="login-password" name="password" type="password" autoComplete="current-password" required maxLength={128} />
-        <button className="primary" type="submit" disabled={account.busy}>로그인</button>
-        {account.error && <div className="error" role="alert">{account.error}</div>}
-      </form>
-      <details className="token-login">
-        <summary>JWT·기존 토큰으로 로그인</summary>
-        <form onSubmit={submitToken}>
-          <label htmlFor="login-token" className="muted">토큰</label>
-          <input id="login-token" name="token" type="password" placeholder="조회 토큰 또는 관리자 토큰" autoComplete="off" required />
-          <button type="submit" disabled={token.busy}>토큰으로 접속</button>
-        </form>
-      </details>
-    </div>
-  );
+export function LogoutButton({ onLogout, id }) {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" id={id} className="link" disabled={busy} onClick={async () => {
+    setBusy(true);
+    try { await onLogout(); }
+    finally { setBusy(false); }
+  }}>로그아웃</button>;
 }
 
-function Workspace({ signedIn, route, path, role, assigned, authKind, view, retry, onLogout, dialog }) {
+// 본문 위의 탭. 메뉴의 하위 화면과 상세 화면 안의 탭이 함께 쓴다.
+export function SectionLinks({ label, links }) {
+  return <nav className="section-links" aria-label={label}>
+    {links.map(({ href, title, active }) => <a key={href} href={href} aria-current={active ? "page" : undefined}>{title}</a>)}
+  </nav>;
+}
+
+function Workspace({ signedIn, path, role, assigned, submits, view, retry, onLogout, dialog }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [loggingOut, setLoggingOut] = useState(false);
   const sidebar = useRef(null);
   const menuButton = useRef(null);
   const picker = useRef(null);
   const pickerInput = useRef(null);
   const firstResult = useRef(null);
   const main = useRef(null);
-  const groups = navigation(role, assigned, role === "request" && authKind === "session");
-  const current = Object.hasOwn(screenNames, path) ? path : route;
-  const section = groups.flat().find(({ id, tabs, related }) =>
-    id === route || related.includes(route) || tabs.some(([key]) => key === current));
-  const tab = section?.tabs.find(([key]) => key === current);
-  const pageName = tab?.[1] || screenName(current, assigned);
+  const menu = menuFor({ role, assigned, submits });
+  const { screen, section, name: pageName } = locate(menu, path, assigned);
   const term = query.trim().toLowerCase();
-  const catalog = groups.flat().flatMap(({ id, label, tabs, related }) => [
-    { id, label, group: tabs[0]?.[1] || "" },
-    ...tabs.slice(1).map(([key, text]) => ({ id: key, label: text || screenNames[key], group: label })),
-    ...related.filter((key) => key !== "software").map((key) => ({ id: key, label: screenNames[key], group: label })),
-  ]);
-  catalog.push({ id: "accounts", label: "내 계정", group: "" });
-  const results = catalog.filter(({ id, label, group }) => `${group} ${label} ${id}`.toLowerCase().includes(term));
+  const results = searchable(menu).filter(({ id, label, group }) => `${group} ${label} ${id}`.toLowerCase().includes(term));
   const [roleLabel, roleClass, roleHint] = roleLabels[role] || [];
 
   useLayoutEffect(() => {
     document.body.classList.toggle("signed-in", signedIn);
     if (!signedIn && picker.current.open) picker.current.close();
   }, [signedIn]);
-  useLayoutEffect(() => { setMenuOpen(false); }, [route, signedIn, view]);
+  useLayoutEffect(() => { setMenuOpen(false); }, [path, signedIn, view]);
 
   const openPicker = useCallback(() => {
     if (!role || document.querySelector("dialog[open]")) return;
@@ -152,7 +76,7 @@ function Workspace({ signedIn, route, path, role, assigned, authKind, view, retr
 
   useEffect(() => {
     function keydown(event) {
-      if (event.key === "Escape" && !event.isComposing && picker.current.open) {
+      if (event.key === "Escape" && !event.isComposing && picker.current.open) { // 검색칸은 첫 Escape 에 글자만 지운다
         event.preventDefault();
         picker.current.close();
         return;
@@ -178,12 +102,6 @@ function Workspace({ signedIn, route, path, role, assigned, authKind, view, retr
     };
   }, [openPicker, role]);
 
-  async function logout() {
-    setLoggingOut(true);
-    try { await onLogout(); }
-    finally { setLoggingOut(false); }
-  }
-
   return <>
     <a className="skip-link" href="#app" onClick={(event) => {
       event.preventDefault();
@@ -201,7 +119,7 @@ function Workspace({ signedIn, route, path, role, assigned, authKind, view, retr
         </div>
         <div className="sidebar-wrapper">
           <nav id="nav" className="sidebar-menu" aria-label="주 메뉴">
-            {groups.map((links) => (
+            {menu.map((links) => (
               <div className={`nav-group${links[0].id === "settings" ? " nav-settings" : ""}`} key={links[0].id}>
                 {links.map(({ id, label }) => (
                   <a className={`nav-link${section?.id === id ? " active" : ""}`} href={`#/${id}`} data-route={id}
@@ -223,19 +141,17 @@ function Workspace({ signedIn, route, path, role, assigned, authKind, view, retr
         </button>
         <div className="account-tools">
           <span id="role" className={roleClass ? `badge ${roleClass}` : "badge"} title={roleHint} hidden={!role}>{roleLabel}</span>
-          <a href="#/accounts" id="my-account" aria-current={route === "accounts" ? "page" : "false"}><Icon name="accounts" />내 계정</a>
-          <button id="logout" className="link" type="button" disabled={loggingOut} onClick={logout}>로그아웃</button>
+          <a href="#/accounts" id="my-account" aria-current={screen === "accounts" ? "page" : "false"}><Icon name="accounts" />내 계정</a>
+          <LogoutButton id="logout" onLogout={onLogout} />
         </div>
       </header>
       <div className="app-main">
         <main id="app" className="app-content" tabIndex={-1} ref={main}>
-          {view.login && <Login key={view.login.id} {...view.login} />}
+          {signedIn && section?.tabs.length > 0 && <SectionLinks label={`${section.label} 하위 메뉴`}
+            links={section.tabs.map(([id, title]) => ({ href: `#/${id}`, title, active: id === screen }))} />}
           {view.loading && <div className="muted" role="status">불러오는 중…</div>}
-          {view.error && <><div className="error" role="alert">불러오지 못했습니다: {view.error}</div><button type="button" onClick={retry}>다시 시도</button></>}
-          {signedIn && section?.tabs.length > 0 && <SectionLinks label={section.label + " 하위 메뉴"}
-            links={section.tabs.map(([id, title]) => ({ href: "#/" + id, title: title || screenNames[id], active: id === current }))} />}
-          {view.element}
-          {dialog}
+          {view.error && <ScreenError message={view.error} retry={retry} />}
+          {view.element && <ScreenBoundary retry={retry}>{view.element}{dialog}</ScreenBoundary>}
         </main>
       </div>
     </div>
@@ -258,13 +174,18 @@ function Workspace({ signedIn, route, path, role, assigned, authKind, view, retr
   </>;
 }
 
+let root;
+let state = { signedIn: false, path: "overview", role: "", assigned: false, submits: false, view: {} };
+
+export function updateWorkspace(patch) {
+  state = { ...state, ...(patch.view ? { dialog: null } : {}), ...patch };
+  flushSync(() => root.render(<Workspace {...state} />));
+}
+// 창은 하나씩 연다. 열려 있는 동안 또 여는 것은 늦게 온 답이라 버린다. 창에서 다음 창으로 이어 가려면 먼저 닫는다.
+export const showDialog = (dialog) => { if (!state.dialog) updateWorkspace({ dialog }); };
+export const closeDialog = () => updateWorkspace({ dialog: null });
+
 export function mountWorkspace(container) {
-  const root = createRoot(container);
-  let state = { signedIn: false, route: "overview", role: "", authKind: "", view: {} };
-  function update(patch) {
-    state = { ...state, ...(patch.view ? { dialog: null } : {}), ...patch };
-    flushSync(() => root.render(<Workspace {...state} />));
-  }
-  update({});
-  return { update, main: container.querySelector("#app") };
+  root = createRoot(container);
+  updateWorkspace({});
 }

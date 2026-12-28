@@ -5,10 +5,10 @@ namespace Swinventory.Agent.Tests;
 
 public class OrchestratorTests
 {
-    private sealed class OkCollector(string name, Action<SnapshotBuilder> contribute) : ICollector
+    private sealed class OkCollector(string name, Action<SnapshotBuilder> contribute, string? warning = null, bool truncated = false) : ICollector
     {
         public string Name => name;
-        public CollectorResult Collect(SnapshotBuilder b) { contribute(b); return new CollectorResult(name, true, null); }
+        public CollectorResult Collect(SnapshotBuilder b) { contribute(b); return new CollectorResult(name, true, null, warning, truncated); }
     }
 
     private sealed class BadCollector(string name) : ICollector
@@ -21,6 +21,7 @@ public class OrchestratorTests
     {
         public string HostId() => "host-1";
         public IReadOnlyList<ICollector> Collectors() => collectors;
+        public IReadOnlyList<string> DisabledCollectors() => [];
     }
 
     private static SnapshotOrchestrator Orch(IPlatformProfile p) => new(p, () => Fx.Now, () => "web01", "9.9");
@@ -38,6 +39,18 @@ public class OrchestratorTests
         Assert.Equal(new[] { "pkg" }, snap.Packages.Select(p => p.Name));
         Assert.NotNull(snap.Kernel);
         Assert.Null(snap.Os);
+    }
+
+    [Fact]
+    public void A_partial_result_is_collected_and_carries_a_warning()
+    {
+        var snap = Orch(new FakeProfile(
+            new OkCollector("software.fake_partial", _ => { }, "읽지 못한 폴더 2개"),
+            new OkCollector("software.fake_truncated", _ => { }, "시간 한도에서 멈춤", truncated: true),
+            new OkCollector("os", _ => { }))).Collect();
+        Assert.Equal(new[] { "software.fake_partial", "software.fake_truncated", "os" }, snap.Collected);
+        Assert.Equal(new Dictionary<string, string> { ["software.fake_partial"] = "읽지 못한 폴더 2개", ["software.fake_truncated"] = "시간 한도에서 멈춤" }, snap.Warnings);
+        Assert.Equal(new[] { "software.fake_truncated" }, snap.Truncated);
     }
 
     [Fact]
@@ -68,7 +81,7 @@ public class OrchestratorTests
     {
         var reg = new FakeRegistry()
             .Add(@"SOFTWARE\Microsoft\Cryptography", 64, new() { ["MachineGuid"] = "GUID-1" })
-            .Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
+            .Add(WindowsKeys.CurrentVersion, 64, new() { ["CurrentMajorVersionNumber"] = 10, ["CurrentMinorVersionNumber"] = 0, ["CurrentBuildNumber"] = "22631", ["UBR"] = 3085, ["ProductName"] = "Windows 11 Pro", ["DisplayVersion"] = "23H2" })
             .Add(WindowsKeys.Uninstall, 64)
             .Add(WindowsKeys.Uninstall + @"\{A}", 64, new() { ["DisplayName"] = "Git", ["DisplayVersion"] = "2.45.0" });
         var runner = new FakeCommandRunner().Add(WindowsCommands.Hotfix, 0, "[{\"HotFixID\":\"KB1\"}]")
@@ -76,11 +89,13 @@ public class OrchestratorTests
             .Add(HardwareCommands.Bios, 0, "{\"SerialNumber\":\"7XK2M3\"}");
         var probe = new FakeProbe();
         probe.Tcp.Add(new Runtime.ProbeEndpoint("0.0.0.0", 135));
-        var profile = new WindowsProfile(reg, runner, probe);
+        var profile = new WindowsProfile(reg, runner, probe, new FakeDirectoryScanner(), Array.Empty<string>(), Array.Empty<string>());
         Assert.Equal("GUID-1", profile.HostId());
         var snap = Orch(profile).Collect();
         Assert.Empty(snap.Errors);
         Assert.Equal(new[] { "os", "kernel", "software.win_registry", "software.win_hotfix", "network.interfaces", "network.ports", "hardware" }, snap.Collected);
+        Assert.Equal(new[] { "software.project_dependencies" }, snap.Disabled);
+        Assert.Empty(snap.Warnings);
         Assert.Equal("10.0.22631.3085", snap.Kernel!.Running);
         Assert.Equal(new[] { "Git", "KB1" }, snap.Packages.Select(p => p.Name).Order());
         Assert.Single(snap.Ports);
@@ -91,7 +106,8 @@ public class OrchestratorTests
     [Fact]
     public void Missing_machine_guid_is_a_clear_error()
     {
-        var profile = new WindowsProfile(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe());
+        var profile = new WindowsProfile(new FakeRegistry(), new FakeCommandRunner(), new FakeProbe(), new FakeDirectoryScanner(), null, Array.Empty<string>());
+        Assert.Empty(profile.DisabledCollectors());          // 정하지 않은 것(null)은 끈 것이 아니다
         var ex = Assert.Throws<InvalidOperationException>(() => profile.HostId());
         Assert.Contains("MachineGuid", ex.Message);
     }

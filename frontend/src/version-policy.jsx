@@ -1,36 +1,28 @@
 import { ActionFormDialog, FormField } from "./form-controls";
+import { versionStatus } from "./labels";
 
 const parseVersions = (value) => value.split(/[,\n]/).map((entry) => entry.trim()).filter(Boolean);
-const labels = {
-  blocked: "버전 위반 · 제한 버전", below_minimum: "버전 위반 · 하한 미달",
-  unsupported_series: "버전 위반 · 미허용 계열", unknown: "버전 확인 필요", compliant: "버전 준수",
-};
-export const versionViolation = (row) => ["blocked", "below_minimum", "unsupported_series"].includes(row.version_status);
+export const versionViolation = (row) => versionStatus(row)?.[1] === "err";
 
-function policyText(policy) {
-  if (!policy) return "";
-  return [
-    policy.minimum_versions.length && `최소 ${policy.minimum_versions.join(", ")}`,
-    policy.blocked_versions.length && `제한 ${policy.blocked_versions.join(", ")}`,
-  ].filter(Boolean).join(" · ");
-}
+const policyText = (policy) => (policy ? [
+  policy.minimum_versions.length && `최소 ${policy.minimum_versions.join(", ")}`,
+  policy.blocked_versions.length && `제한 ${policy.blocked_versions.join(", ")}`,
+].filter(Boolean).join(" · ") : "");
 
 export function VersionStatus({ row }) {
-  const label = labels[row.version_status];
-  if (!label) return null;
-  const tone = versionViolation(row) ? "err" : row.version_status === "unknown" ? "warn" : "ok";
-  return <div><span className={`badge ${tone}`} title={policyText(row.version_policy)}>{label}</span></div>;
+  const [label, tone] = versionStatus(row) || [];
+  return label ? <div className="version-status"><span className={`badge ${tone}`} title={policyText(row.version_policy)}>{label}</span></div> : null;
 }
 
 export function PolicySummary({ product }) {
   const text = policyText(product.version_policy);
-  return text && <span className="batch-item-sub">{text}</span>;
+  return text && <span className="batch-item-sub one-line" title={text}>{text}</span>;
 }
 
-export function VersionPolicyDialog({ product, submit, opener, onClose, errorMessage }) {
+export function VersionPolicyDialog({ product, submit, opener, onClose, reread }) {
   const rule = product.version_policy;
   return <ActionFormDialog title={`${product.product_name || product.name} 버전 정책`} label="버전 정책 저장"
-    opener={opener} onClose={onClose} errorMessage={errorMessage} submit={(data) => submit({
+    opener={opener} onClose={onClose} reread={reread} submit={(data) => submit({
       source: product.source, name: product.name, arch: product.arch, expected_revision: rule?.revision ?? null,
       minimum_versions: parseVersions(data.get("minimum_versions")), blocked_versions: parseVersions(data.get("blocked_versions")),
     })}>

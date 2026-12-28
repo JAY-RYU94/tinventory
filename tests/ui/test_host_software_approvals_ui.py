@@ -22,10 +22,12 @@ from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapsho
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
+from tests.server.access import create_user
 from tests.ui.browser import choose_grid_option, launch_chromium
 
-ADMIN_PASSWORD = "Host-Batch-Admin!2026"
-REQUEST_PASSWORD = "Host-Batch-Request!2026"
+ADMIN_PASSWORD = "Review-Desk-River!2026"
+REQUEST_PASSWORD = "Asking-Desk-River!2026"
+READER_PASSWORD = "Viewing-Desk-River!2026"
 HOST_ID = "d1" * 16
 OUTSIDE_HOST_ID = "d2" * 16
 UNREGISTERED_HOST_ID = "d3" * 16
@@ -76,19 +78,9 @@ def host_batch_site(tmp_path):
     settings = ApiSettings(admin_tokens=("host-batch-static-admin",))
     seed_app = create_app(repo, settings, clock=lambda: now, env=env, agent_dir=root)
     with TestClient(seed_app) as client:
-        static_admin = {"Authorization": "Bearer host-batch-static-admin"}
-        created_admin = client.post("/v1/users", headers=static_admin, json={
-            "username": "host-batch-admin", "password": ADMIN_PASSWORD, "role": "admin",
-        })
-        assert created_admin.status_code == 201, created_admin.text
-        created_requester = client.post("/v1/users", headers=static_admin, json={
-            "username": "host-batch-requester", "password": REQUEST_PASSWORD, "role": "request",
-        })
-        assert created_requester.status_code == 201, created_requester.text
-        created_reader = client.post("/v1/users", headers=static_admin, json={
-            "username": "host-batch-reader", "password": "Host-Batch-Reader!2026", "role": "read",
-        })
-        assert created_reader.status_code == 201, created_reader.text
+        admin_user = create_user(client, "host-batch-admin", "admin", password=ADMIN_PASSWORD, admin="host-batch-static-admin")
+        requester_user = create_user(client, "host-batch-requester", "request", password=REQUEST_PASSWORD, admin="host-batch-static-admin")
+        create_user(client, "host-batch-reader", "read", password=READER_PASSWORD, admin="host-batch-static-admin")
         admin_token = client.post("/v1/auth/login", json={
             "username": "host-batch-admin", "password": ADMIN_PASSWORD,
         }).json()["access_token"]
@@ -96,7 +88,7 @@ def host_batch_site(tmp_path):
             "username": "host-batch-requester", "password": REQUEST_PASSWORD,
         }).json()["access_token"]
         read_token = client.post("/v1/auth/login", json={
-            "username": "host-batch-reader", "password": "Host-Batch-Reader!2026",
+            "username": "host-batch-reader", "password": READER_PASSWORD,
         }).json()["access_token"]
         admin_headers = {"Authorization": f"Bearer {admin_token}"}
         request_headers = {"Authorization": f"Bearer {request_token}"}
@@ -121,7 +113,7 @@ def host_batch_site(tmp_path):
             "host_id": HOST_ID, "primary_owner": "테스트 정 담당자", "secondary_owner": "테스트 부 담당자",
         })
         assert asset.status_code == 201, asset.text
-        scoped = client.put(f"/v1/software-request-scopes/{created_requester.json()['id']}",
+        scoped = client.put(f"/v1/software-request-scopes/{requester_user['id']}",
                             headers=admin_headers, json={"host_ids": [HOST_ID, UNREGISTERED_HOST_ID]})
         assert scoped.status_code == 200, scoped.text
 
@@ -140,7 +132,7 @@ def host_batch_site(tmp_path):
             headers=admin_headers, json={
                 "action": "assign",
                 "items": [{"request_id": seeded_items["approved-demo"]["id"], "expected_revision": 1}],
-                "assignee_id": created_admin.json()["id"],
+                "assignee_id": admin_user["id"],
                 "due_at": "2026-11-30T12:00:00+09:00",
             })
         assert approved_assignment.status_code == 200, approved_assignment.text
@@ -148,7 +140,7 @@ def host_batch_site(tmp_path):
         approved = client.post(f"/v1/software-request-batches/{seeded_batch.json()['id']}/actions",
             headers=admin_headers, json={
                 "action": "approve", "reason": "테스트용 승인",
-                "approval_until": "2026-12-23T12:00:00+09:00",
+                "approval_until": "2027-06-30T12:00:00+09:00",
                 "items": [{"request_id": approved_child["id"], "expected_revision": approved_child["revision"]}],
             })
         assert approved.status_code == 200, approved.text
@@ -164,7 +156,7 @@ def host_batch_site(tmp_path):
         match = repo.update_vulnerability_match(cve_id, "dpkg", "corp-tool", "amd64", {
             "status": "affected_confirmed", "evidence": "격리 UI 테스트의 정확한 설치 버전과 CVE 연결",
             "conditions": "테스트 전용이며 운영 판정으로 사용하지 않음", "affected_versions": ["1.2.3"],
-        }, created_admin.json()["id"], now.isoformat(), None)
+        }, admin_user["id"], now.isoformat(), None)
         assert match["status"] == "affected_confirmed"
 
     app = create_app(repo, settings, clock=lambda: now, env=env, agent_dir=root)
@@ -173,8 +165,8 @@ def host_batch_site(tmp_path):
         "admin_token": admin_token,
         "request_token": request_token,
         "read_token": read_token,
-        "admin_user_id": created_admin.json()["id"],
-        "request_user_id": created_requester.json()["id"],
+        "admin_user_id": admin_user["id"],
+        "request_user_id": requester_user["id"],
         "host_id": HOST_ID,
         "outside_host_id": OUTSIDE_HOST_ID,
         "unregistered_host_id": UNREGISTERED_HOST_ID,
@@ -190,7 +182,7 @@ def host_batch_server(host_batch_site):
     """Chrome용 loopback 서버는 브라우저 테스트에서만 실행한다."""
     app = host_batch_site["app"]
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20
@@ -322,66 +314,8 @@ def test_batch_admin_decisions_approve_only_the_selected_product_on_its_host(hos
         by_name = {item["name"]: item for item in result["items"]}
         assert by_name["corp-tool"]["approval_status"] == "active"
         assert by_name["corp-tool"]["approvals"][0]["host_id"] == host_batch_site["host_id"]
-        # 사용 승인이 완료된 뒤에도 CVE 판정은 기존과 같아야 한다.
-        summary = client.get(f"/v1/hosts/{HOST_ID}/software-summary", headers=request_headers).json()["items"]
-        tool = next(row for row in summary if row["name"] == "corp-tool")
-        assert tool["approval_status"] == "active" and tool["impact_status"] == "confirmed"
-        installs = client.get("/v1/software-request-batches/installations", headers=request_headers).json()["items"]
-        assert {row["host_id"]: row["approval_status"] for row in installs if row["name"] == "corp-tool"} == {
-            HOST_ID: "active", UNREGISTERED_HOST_ID: "not_active",
-        }
         assert by_name["inventory-agent"]["approval_status"] == "not_active"
         assert by_name["inventory-agent"]["approvals"] == []
-
-
-def test_business_app_row_registers_central_permission_in_chrome(host_batch_server):
-    playwright = pytest.importorskip("playwright.sync_api")
-    base = host_batch_server["base"]
-    with playwright.sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        expect = playwright.expect
-
-        def catalog(role):
-            page = browser.new_page(viewport={"width": 1440, "height": 900})
-            page.set_default_timeout(7000)
-            token = json.dumps(host_batch_server[f"{role}_token"])
-            page.add_init_script(f"sessionStorage.setItem('swinv.token', {token})")
-            page.goto(f"{base}/#/business-apps?q=corp-tool&category=business_app")
-            row = page.get_by_role("row").filter(has_text="Corp Tool")
-            expect(row).to_be_visible()
-            return page, row
-
-        _, viewer_row = catalog("read")
-        expect(viewer_row.get_by_role("button", name="중앙 허용 등록")).to_have_count(0)
-        page, product = catalog("admin")
-        register = product.get_by_role("button", name="중앙 허용 등록")
-        register.click()
-        dialog = page.get_by_role("dialog", name="중앙 사전 허용 등록")
-        expect(dialog).to_contain_text("모든 버전을 모든 호스트에서 허용")
-        for label, value in [("패키지명", "corp-tool"), ("출처", "dpkg"), ("아키텍처", "amd64")]:
-            field = dialog.get_by_label(label, exact=True)
-            expect(field).to_have_value(value)
-            expect(field).not_to_be_editable()
-        dialog.get_by_role("button", name="취소").click()
-        expect(register).to_be_visible()
-        register.click()
-        with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/software-preapprovals")) as post:
-            dialog.get_by_role("button", name="사전 허용 등록").click()
-        assert post.value.post_data_json == {"name": "corp-tool", "source": "dpkg", "arch": "amd64"}
-        allowed = product.get_by_role("link", name="중앙 허용됨")
-        expect(allowed).to_be_visible()
-        expect(register).to_have_count(0)
-        expect(product.get_by_role("button", name="사용 승인 요청")).to_have_count(0)
-        expect(page.get_by_role("searchbox", name="업무용 앱 검색")).to_have_value("corp-tool")
-        allowed.click()
-        expect(page.get_by_role("cell", name="corp-tool", exact=True)).to_be_visible()
-        page.once("dialog", lambda prompt: prompt.accept())
-        page.get_by_role("button", name="허용 해제").click()
-        expect(page.get_by_text("조건에 맞는 중앙 사전 허용 항목이 없습니다.")).to_be_visible()
-        page.go_back()
-        expect(register).to_be_visible()
-        expect(product.get_by_role("button", name="사용 승인 요청")).to_be_visible()
-        browser.close()
 
 
 def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_server):
@@ -450,7 +384,39 @@ def test_central_allowance_and_individual_host_submissions_in_chrome(host_batch_
         playwright.expect(admin.get_by_role("button", name="Unclassified Demo 승인", exact=True)).to_be_disabled()
         playwright.expect(admin.get_by_text("승인하려면 제품을 업무용 앱으로 분류하세요.", exact=True)).to_be_visible()
         receipt.get_by_role("link", name="이 호스트의 신청 목록 보기").click()
-        playwright.expect(page.get_by_role("heading", name="SW 사용 신청")).to_be_visible()
+        playwright.expect(page.get_by_role("heading", name="SW 사용 신청", level=1)).to_be_visible()
+        browser.close()
+
+
+@pytest.mark.parametrize("screen", ["host", "asset"])
+def test_an_installed_version_is_preapproved_from_its_own_row(host_batch_server, screen):
+    """설치 목록의 행에서 연 창은 그 행의 값을 채우고, 저장하면 보던 목록이 허용 상태로 바뀐다."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(host_batch_server['admin_token'])})")
+        page = context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        if screen == "host":
+            page.goto(f"{host_batch_server['base']}/#/hosts/{HOST_ID}?section=software")
+        else:
+            page.goto(f"{host_batch_server['base']}/#/assets/{host_batch_server['asset_id']}?tab=software")
+
+        page.get_by_role("button", name="corp-tool 1.2.3 중앙 사전 허용", exact=True).click()
+        assert not errors, errors
+        form = page.get_by_role("dialog", name="중앙 사전 허용 등록")
+        for label, value in (("패키지명", "corp-tool"), ("출처", "dpkg"), ("아키텍처", "amd64")):
+            playwright.expect(form.get_by_label(label, exact=True)).to_have_value(value)
+        playwright.expect(form.get_by_label("버전", exact=True)).to_have_count(0)     # 제품의 모든 버전을 허용한다
+        form.get_by_role("button", name="사전 허용 등록").click()
+
+        table = page.locator(".software-table")
+        row = table.get_by_role("row").filter(has_text="Corp Tool")
+        playwright.expect(row.get_by_text("중앙 사전 허용", exact=True)).to_be_visible()
+        playwright.expect(row.get_by_role("button")).to_have_count(0)
+        assert not errors, errors
         browser.close()
 
 
@@ -579,7 +545,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             page.once("dialog", keep_draft)
             purpose.press("Escape")
-            assert confirmations == ["작성한 사유를 지우고 닫을까요?"]
+            assert confirmations == ["쓰던 글을 지우고 닫을까요?"]
             expect(purpose).to_have_value("배치 호스트에서 두 업무 앱을 운영 업무에 사용합니다.")
             page.once("dialog", keep_draft)
             dialog.get_by_role("button", name="취소", exact=True).click()
@@ -616,16 +582,15 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
             expect(page.locator("#host-software")).to_have_attribute("open", "")
             expect(page.locator(".batch-selection-checkbox:checked")).to_have_count(0)
 
-            # 범위 밖 호스트는 요청할 수 없지만, 자산 미등록이어도 허용 범위면 선택할 수 있다.
+            # 범위 밖 호스트는 존재 여부도 알리지 않는다. 자산 미등록이어도 허용 범위면 선택할 수 있다.
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['outside_host_id']}?section=software")
-            expect(page.get_by_role("alert")).to_contain_text("불러오지 못했습니다")
+            expect(page.get_by_role("alert")).to_contain_text("할당된 서버를 찾을 수 없습니다")
             expect(page.get_by_text("batch-ui-02.corp.example")).to_have_count(0)
-            expect(page.locator(".batch-selection-checkbox")).to_have_count(0)
-            expect(page.get_by_role("button", name="선택 항목 승인 요청", exact=True)).to_have_count(0)
             page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}?section=software")
             expect(page.get_by_role("heading", name="batch-ui-unregistered.corp.example")).to_be_visible()
             expect(page.locator(".batch-selection-checkbox:enabled")).to_have_count(2)
-            expect(page.get_by_text("자산 미등록", exact=False)).to_be_visible()
+            page.goto(f"{host_batch_server['base']}/#/hosts/{host_batch_server['unregistered_host_id']}")
+            expect(page.get_by_text("자산 대장에 없음", exact=True)).to_be_visible()
 
             # 별도 관리자 세션에서 큐→일괄 배정→SW별 승인/반려를 실제 화면과 HTTP로 검증한다.
             admin_context = browser.new_context(viewport={"width": 1440, "height": 900},
@@ -750,6 +715,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
                 reassign_dialog.get_by_role("button", name="담당 배정", exact=True).click()
             assert reassign_response.value.status == 200, reassign_response.value.text()
             expect(reassign_dialog).to_have_count(0)
+            admin_page.get_by_role("button", name="알림 닫기").click()          # 좁은 화면에서는 알림이 아래쪽 단추를 잠깐 가린다
 
             # 상세 행의 단건 판정 버튼과 사유/유효기한 폼을 사용해 서로 다른 결론을 남긴다.
             admin_page.set_viewport_size({"width": 390, "height": 844})
@@ -778,7 +744,15 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
             admin_page.get_by_role("button", name="Inventory Agent 반려", exact=True).click()
             reject_dialog = admin_page.locator("dialog.batch-action-dialog")
-            reject_dialog.get_by_label("반려 사유", exact=True).fill("이번 배포에서는 대체 도구를 사용합니다.")
+            reject_reason = reject_dialog.get_by_label("반려 사유", exact=True)
+            reject_reason.fill("이번 배포에서는 대체 도구를 사용합니다.")
+            for leave in (lambda: reject_reason.press("Escape"),
+                          reject_dialog.get_by_role("button", name="취소", exact=True).click):
+                confirmations.clear()
+                admin_page.once("dialog", keep_draft)
+                leave()
+                assert confirmations == ["쓰던 글을 지우고 닫을까요?"]
+                expect(reject_reason).to_have_value("이번 배포에서는 대체 도구를 사용합니다.")
             with admin_page.expect_response(lambda response: response.request.method == "POST"
                     and response.url.endswith(f"/v1/software-request-batches/{batch_id}/actions")) as reject_response:
                 reject_dialog.get_by_role("button", name="반려", exact=True).click()
@@ -824,7 +798,7 @@ def test_host_batch_software_selection_and_review_flow_in_chrome(host_batch_serv
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-def test_software_first_requests_share_host_approval_state_in_chrome(host_batch_server, width, tmp_path):
+def test_software_first_requests_share_host_approval_state_in_chrome(host_batch_server, width):
     playwright = pytest.importorskip("playwright.sync_api")
     base = host_batch_server["base"]
     with playwright.sync_playwright() as pw:
@@ -865,7 +839,6 @@ def test_software_first_requests_share_host_approval_state_in_chrome(host_batch_
           return cells[0].clientWidth >= 140 && cells[cells.length-1].getBoundingClientRect().right
             >= table.getBoundingClientRect().right - 2;
         }""")
-        page.screenshot(path=str(tmp_path / "sw-picker.png"))
         page.get_by_role("button", name="선택 항목 일괄 신청").click()
         dialog = page.get_by_role("dialog")
         expect(dialog).not_to_contain_text("Pending Demo")

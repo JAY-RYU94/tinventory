@@ -14,7 +14,7 @@
   --on-accent: #fff;
   --ok: #486a58;
   --warn: #79561f;
-  --err: #b44b52;
+  --err: #b0484f;
   --ok-bg: #edf4ef;
   --warn-bg: #f7f2e8;
   --err-bg: #fbefef;
@@ -33,6 +33,7 @@
   --bs-link-color: var(--accent);
   --bs-link-hover-color: var(--accent-hover);
   --bs-border-color: var(--line);
+  --bs-code-color: var(--text);
   --bs-primary: var(--accent);
   --bs-primary-rgb: 85, 91, 209;
   --selected: #ebedf7;
@@ -46,7 +47,7 @@
   --shadow-menu: 0 12px 38px rgb(30 34 55 / 12%);
 }
 
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) { /* 종이에는 쓰지 않는다 */
   :root {
     color-scheme: dark;
     --bg: #191a21;

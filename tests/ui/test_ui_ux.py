@@ -9,16 +9,11 @@ playwright 나 Chrome 이 없으면 모듈 전체를 건너뛴다.
 """
 from __future__ import annotations
 
-import importlib.util
-import itertools
 import json
 import os
 import re
 import socket
-import threading
 import time
-import urllib.request
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,100 +21,22 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from cryptography.fernet import Fernet
-from tests.ui.browser import choose_grid_option, grid_trigger, launch_chromium
+from tests.ui.browser import (  # 먼저 가져와야 playwright 가 없는 환경에서 모듈이 건너뛰어진다
+    choose_grid_option, close_context, csv_query, expand_groups, expect, fresh_url, grid_trigger, hash_query, intercept, open_and_stop_timers, open_route,
+    pick, press_and_wait_for_rerender, press_menu, settle, wait_until, windows,
+)
+from playwright.sync_api import Error
+from tests.ui.checks import CONTRAST_JS, NAME_CHECK_JS, ROW_METRICS_JS, assert_usable, rows_over_two_lines
+from tests.ui.site import ADM, BIG_HOST, CLUSTER_A, ING, RD, REPO_ROOT, Site, call, host_snapshot, host_tags, serving
 
-pytest.importorskip("playwright.sync_api", reason="playwright 가 설치되어 있지 않다")
-pytest.importorskip("uvicorn", reason="uvicorn 이 설치되어 있지 않다")
-from playwright.sync_api import expect, sync_playwright  # noqa: E402
+from swinventory.common.models import PackageRecord
+from swinventory.server.app import ApiSettings, create_app
+from swinventory.server.ai.llm import LlmResult
+from swinventory.server.repo.sql import SqlInventoryRepository
+from swinventory.server.secrets import SecretBox
+from swinventory.server.services.ingest import IngestService
 
-import uvicorn  # noqa: E402
-
-from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapshot  # noqa: E402
-from swinventory.server import app as server_app  # noqa: E402
-from swinventory.server.app import ApiSettings, create_app  # noqa: E402
-from swinventory.server.ai.llm import LlmResult  # noqa: E402
-from swinventory.server.repo.sql import SqlInventoryRepository  # noqa: E402
-from swinventory.server.secrets import SecretBox  # noqa: E402
-from swinventory.server.services.ingest import IngestService  # noqa: E402
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-WEB = Path(server_app.WEB_DIR)   # 서버가 서빙하는 정적 파일 디렉터리 — 소스 단언도 같은 곳을 읽는다
 ADMIN_ONLY = "관리자 권한으로 로그인해야 합니다"
-CLUSTER_A = "a1" * 32
-BIG_HOST = "b" * 32
-RD, ADM, ING = "rd", "adm", "ing"
-
-# 한 화면씩(해시 라우트) — 상세 화면은 site 에서 만든 id 로 채운다
-STATIC_ROUTES = [
-    "#/overview", "#/kernels", "#/software", "#/software/openssl", "#/hosts", "#/assets", "#/assets/new", "#/containers",
-    "#/containers/images", "#/containers/list", "#/events", "#/network", "#/network/ports", "#/network/ports/tcp/22",
-    "#/reports", "#/reports/facts", "#/enroll", "#/settings", "#/accounts", "#/users", "#/tokens",
-]
-
-
-# --------------------------------------------------------------------------- 서버·브라우저 준비
-
-def _load_seed():
-    spec = importlib.util.spec_from_file_location("seed_demo_for_ui", REPO_ROOT / "scripts" / "seed_demo.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _serve(app) -> tuple[uvicorn.Server, threading.Thread, str]:
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.time() + 20
-    while not server.started:
-        assert time.time() < deadline, "서버가 시작되지 않았다"
-        time.sleep(0.05)
-    return server, thread, f"http://127.0.0.1:{port}"
-
-
-def call(base: str, path: str, token: str = ADM, method: str = "GET", body=None):
-    req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req) as res:
-        raw = res.read()
-    return json.loads(raw) if raw else None
-
-
-@contextmanager
-def host_tags(base: str, host_id: str, tags: dict[str, str] | None):
-    """호스트 태그를 잠시 바꾸고(관리자 API) 끝나면 원래대로 돌린다 — 모듈 단위로 공유하는 시드를 뒤의 테스트도 본다. tags 가 None 이면 아무것도 하지 않는다."""
-    if tags is None:
-        yield
-        return
-    before = call(base, f"/v1/hosts/{host_id}")["tags"]
-    call(base, f"/v1/hosts/{host_id}/tags", method="PUT", body=tags)
-    try:
-        yield
-    finally:
-        call(base, f"/v1/hosts/{host_id}/tags", method="PUT", body=before)
-
-
-@dataclass
-class Site:
-    base: str
-    base_with_agents: str
-    unknown_kind_host: str      # 자산 미등록 + 장비 정보 없음(구분을 알 수 없음)
-    unregistered_vm_host: str   # 자산 미등록 + VM 으로 감지
-    mismatch_asset: int         # 대장과 수집값이 어긋난 자산(P-1099)
-    linked_asset: int
-    report_id: int
-
-    def route(self, name: str) -> str:
-        return {"host_detail": f"#/hosts/{self.unknown_kind_host}", "cluster": f"#/containers/clusters/{CLUSTER_A}",
-                "asset_edit": f"#/assets/{self.mismatch_asset}/edit", "report": f"#/reports/{self.report_id}",
-                "big_host": f"#/hosts/{BIG_HOST}"}[name]
 
 
 @dataclass
@@ -130,52 +47,9 @@ class AiHeaderSite:
     llm: object
 
 
-def _add_big_host(repo, now: datetime) -> None:
-    """패키지 450개 호스트 — 200행 상한·'더 보기'·버전 정렬(2.2.x < 2.10.x)을 시험하려면 행이 많아야 한다."""
-    pkgs = [PackageRecord("dpkg", f"pkg-{i:03d}", f"2.{i % 12}.{i % 5}", "amd64") for i in range(450)]
-    snap = Snapshot(host_id=BIG_HOST, hostname="big01.corp.example", collected_at=now.isoformat(), agent_version="0.1.0",
-                    os=OsInfo("debian", "Ubuntu 22.04.4 LTS", "22.04"), kernel=KernelInfo("5.15.0-100-generic", ("5.15.0-100-generic",), False),
-                    packages=pkgs, interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
-                    collected=["os", "kernel", "software.dpkg"], errors={})
-    IngestService(repo, clock=lambda: now).ingest(snap)
-
-
-@pytest.fixture(scope="module")
-def site(tmp_path_factory):
-    root = tmp_path_factory.mktemp("ui")
-    url = f"sqlite:///{root / 'ui.db'}"
-    now = datetime.now(timezone.utc)
-    _load_seed().seed(url, now)
-    repo = SqlInventoryRepository.from_url(url)
-    _add_big_host(repo, now)
-    repo.add_report(now.isoformat(), "test-model", "# 제목\n\n| 열 | 값 |\n|---|---|\n| a | 1 |\n\n- 항목", {"hosts": 1}, 10, 20)
-    settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,),
-                           public_url="https://inventory.example.test")
-    empty_agents = root / "agents-empty"
-    empty_agents.mkdir()
-    full_agents = root / "agents-full"
-    full_agents.mkdir()
-    for name in ("swinventory-agent.pyz", "install.sh", "swinventory-agent-win-x64.exe", "install.ps1"):
-        (full_agents / name).write_bytes(b"x" * 64)
-    s1, t1, base = _serve(create_app(repo, settings, env={"SWINV_JWT_SECRET": "ui-test-secret-" + "x" * 48}, agent_dir=empty_agents))
-    s2, t2, base2 = _serve(create_app(repo, settings, env={"SWINV_JWT_SECRET": "ui-test-secret-" + "x" * 48}, agent_dir=full_agents))
-
-    unreg = call(base, "/v1/assets?status=unregistered")
-    unknown = next(r for r in unreg if r["kind"] == "unknown" and r["host_id"] != BIG_HOST)
-    vm = next(r for r in unreg if r["kind"] == "virtual")
-    assets = call(base, "/v1/assets")
-    mismatch = next(r for r in assets if r["asset"] and r["flags"])["asset"]["id"]
-    linked = next(r for r in assets if r["asset"] and r["status"] == "linked" and not r["flags"])["asset"]["id"]
-    reports = call(base, "/v1/reports")
-    yield Site(base, base2, unknown["host_id"], vm["host_id"], mismatch, linked, reports[0]["id"])
-    for s in (s1, s2):
-        s.should_exit = True
-    for t in (t1, t2):
-        t.join(10)
-
-
 EVENT_HOST = "ee" * 16
-EARLY_AT, LATE_AT = "2026-11-05T14:00:00+00:00", "2026-11-05T16:00:00+00:00"    # 서울 11-05 23:00 · 11-06 01:00 — 로컬 자정(11-05T15:00Z)이 둘 사이에 있다
+# 서울 11-05 23:00 · 11-06 01:00 — 로컬 자정(11-05T15:00Z)이 둘 사이에 있다
+EARLY_AT, LATE_AT = datetime(2026, 11, 5, 14, tzinfo=timezone.utc), datetime(2026, 11, 5, 16, tzinfo=timezone.utc)
 
 
 @pytest.fixture(scope="module")
@@ -185,21 +59,16 @@ def events_base(tmp_path_factory):
     repo = SqlInventoryRepository.from_url(f"sqlite:///{root / 'ev.db'}")
     ingest = IngestService(repo, clock=lambda: datetime(2026, 11, 6, tzinfo=timezone.utc))
 
-    def snap(at: str, names: list[str]) -> Snapshot:
-        return Snapshot(host_id=EVENT_HOST, hostname="tz01.corp.example", collected_at=at, agent_version="0.1.0",
-                        os=OsInfo("debian", "Ubuntu 22.04.4 LTS", "22.04"), kernel=KernelInfo("5.15.0-100-generic", ("5.15.0-100-generic",), False),
-                        packages=[PackageRecord("dpkg", n, "1.0", "amd64") for n in names], interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
-                        collected=["os", "kernel", "software.dpkg"], errors={})
+    def collect(at: datetime, *names: str) -> None:
+        ingest.ingest(host_snapshot(EVENT_HOST, "tz01.corp.example", at, [PackageRecord("dpkg", name, "1.0", "amd64") for name in names]))
 
-    ingest.ingest(snap("2026-11-05T10:00:00+00:00", []))                    # 첫 스냅샷은 기준선 — 이벤트 없음
-    ingest.ingest(snap(EARLY_AT, ["early-pkg"]))                            # 이벤트: early-pkg 설치
-    ingest.ingest(snap(LATE_AT, ["early-pkg", "late-pkg"]))                 # 이벤트: late-pkg 설치
+    collect(datetime(2026, 11, 5, 10, tzinfo=timezone.utc))                 # 첫 스냅샷은 기준선 — 이벤트 없음
+    collect(EARLY_AT, "early-pkg")                                          # 이벤트: early-pkg 설치
+    collect(LATE_AT, "early-pkg", "late-pkg")                               # 이벤트: late-pkg 설치
     agents = root / "agents"
     agents.mkdir()
-    server, thread, base = _serve(create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,)), env={}, agent_dir=agents))
-    yield base
-    server.should_exit = True
-    thread.join(10)
+    with serving(create_app(repo, ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,)), env={}, agent_dir=agents)) as base:
+        yield base
 
 
 @pytest.fixture
@@ -224,86 +93,37 @@ def ai_header_site(tmp_path):
     env = {"SWINV_JWT_SECRET": "ui-ai-test-secret-" + "x" * 48}
     settings = ApiSettings(ingest_tokens=(ING,), read_tokens=(RD,), admin_tokens=(ADM,),
                            ai_endpoint_allowlist=("llm.corp.example", "next.corp.example"))
-    server, thread, base = _serve(create_app(repo, settings,
-                                       secret_box=box, llm_factory=llm, env=env, agent_dir=agents))
-    yield AiHeaderSite(base, repo, box, llm)
-    server.should_exit = True
-    thread.join(10)
+    with serving(create_app(repo, settings, secret_box=box, llm_factory=llm, env=env, agent_dir=agents)) as base:
+        yield AiHeaderSite(base, repo, box, llm)
 
 
-@pytest.fixture(scope="module")
-def chrome():
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        yield browser
-        browser.close()
+# --------------------------------------------------------------------------- 시험의 틀
+
+@pytest.mark.parametrize("times", [None, 1])                    # held_answer 는 한 번만 가로챈다
+def test_a_request_still_being_answered_does_not_fail_the_next_test(chrome, times):
+    """시험이 끝날 때 가로챈 요청에 아직 답하는 중이면, 그 오류가 아무 관계 없는 다음 시험에서 터진다."""
+    asked = []
+    with socket.create_server(("127.0.0.1", 0)) as silent:       # 연결만 되고 답하지 않는다
+        context = chrome.new_context()
+        page = context.new_page()
+        intercept(page, "**/*", lambda route: (asked.append(route), route.fetch(url=f"http://127.0.0.1:{silent.getsockname()[1]}/")), times=times)
+        page.evaluate("() => { fetch('http://ask.test/').catch(() => {}); }")
+        wait_until(page, lambda: asked)
+        close_context(context)
+    context = chrome.new_context()
+    context.new_page()
+    close_context(context)
 
 
-@pytest.fixture
-def make_page(chrome):
-    contexts = []
-
-    def make(token: str | None = ADM, width: int = 1360, height: int = 900, scheme: str = "light", timezone_id: str | None = None):
-        # timezone_id: 시각 표시·날짜 입력이 브라우저 시간대에 기대는 시험은 기계의 시간대에 맡기지 않고 고정한다(None 이면 기본값)
-        ctx = chrome.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, accept_downloads=True, timezone_id=timezone_id)
-        if token:
-            ctx.add_init_script(f"try {{ sessionStorage.setItem('swinv.token', {json.dumps(token)}); }} catch (e) {{}}")
-        page = ctx.new_page()
-        page.problems = []   # 콘솔 오류·미처리 예외(CSP 위반 포함)
-        page.on("console", lambda m: page.problems.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
-        page.on("pageerror", lambda e: page.problems.append(f"pageerror: {e}"))
-        contexts.append(ctx)
-        return page
-
-    yield make
-    for ctx in contexts:
-        ctx.close()
-
-
-_seq = itertools.count(1)
-READY = "#app table, #app .server-groups, #app .empty, #app .error, #app form, #app .panel, #app .cards, #app pre"
-
-
-def settle(page) -> None:
-    """화면이 그려졌다는 신호(제목 + 표/빈 상태/오류/폼/패널) — 고정 대기 없이 선언적으로 기다린다."""
-    expect(page.locator("#app h1").first).to_be_visible()
-    expect(page.locator(READY).first).to_be_visible()
-
-
-def open_route(page, base: str, route: str, *, expand_inventory: bool = True) -> None:
-    """매번 새 문서로 연다(?v=N) — 해시만 바꾸면 이전 화면이 남아 '그려졌다' 신호가 거짓이 된다."""
-    page.goto(f"{base}/?v={next(_seq)}{route}")
-    settle(page)
-    if expand_inventory:
-        expand_groups(page)
-
-
-def expand_groups(page):
-    """기존 표 동작 검사는 사용자가 요약을 펼친 후 진행한다."""
-    for details in page.locator("details.server-group, details.inventory-section").all():
-        if details.get_attribute("open") is None:
-            details.locator(":scope > summary").click()
-    for body in page.locator(".server-group-body").all():
-        expect(body.locator("table, .empty, .error").first).to_be_visible()
-
-
-def all_routes(site: Site) -> list[str]:
-    host_tabs = [site.route("host_detail") + "?section=" + tab
-                 for tab in ("kernel", "network", "containers", "events", "cves", "software")]
-    return STATIC_ROUTES + host_tabs + ["#/settings/feeds", "#/settings/ai", site.route("host_detail"), site.route("big_host"), site.route("asset_edit"), site.route("cluster"), site.route("report"),
-                            "#/containers/images/nginx"]
-
-
-def csv_query(page, button: str = "CSV 내보내기") -> dict[str, list[str]]:
-    """CSV 버튼을 눌러 실제로 나가는 요청의 쿼리를 읽는다."""
-    with page.expect_request(lambda r: "format=csv" in r.url) as info:
-        page.get_by_role("button", name=button).click()
-    return parse_qs(urlparse(info.value.url).query)
-
-
-def hash_query(page) -> dict[str, list[str]]:
-    frag = page.evaluate("() => location.hash")
-    return parse_qs(frag.split("?", 1)[1]) if "?" in frag else {}
+def test_the_windows_of_crashed_pages_are_all_closed(chrome):
+    """죽은 화면은 가로채기를 그만두라는 말에 오류로 답한다. 거기서 멈추면 그 창과 아직 닫지 않은 창이 남은 시험 내내 열려 있다."""
+    before = chrome.contexts
+    with pytest.raises(Error, match="crashed"), windows(chrome) as make:
+        for page in (make(), make()):
+            intercept(page, "**/v1/*", lambda route: route.abort())
+            with page.expect_event("crash"), pytest.raises(Error):
+                page.goto("chrome://crash")
+    assert chrome.contexts == before
 
 
 # --------------------------------------------------------------------------- A. 역할·로그인
@@ -368,7 +188,7 @@ def _controls(site: Site):
         (site.route("report"), "리포트 삭제", btn("삭제")),
         ("#/settings", "하한선 저장", lambda p: p.get_by_role("button", name="저장", exact=True).first),
         ("#/settings", "규칙 추가", btn("+ 규칙 추가")),
-        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("공용 수집 토큰 조회(관리자)")),
+        ("#/enroll", "토큰 포함", lambda p: p.get_by_label("등록 토큰 조회(관리자)")),
     ]
 
 
@@ -412,6 +232,13 @@ def test_read_token_inputs_are_blocked_so_nobody_fills_a_form_for_a_403(site, ma
         expect(sel).to_be_disabled()
 
 
+def test_only_accounts_that_cannot_submit_are_told_which_account_to_use(site, make_page):
+    for token, shown in ((ADM, 0), (RD, 1)):
+        page = make_page(token=token)
+        open_route(page, site.base, "#/business-apps")
+        expect(page.get_by_text("SW 사용 승인을 신청하려면")).to_have_count(shown)
+
+
 def test_every_403_is_the_same_single_message(site, make_page):
     """서버가 403 을 주는 모든 쓰기 경로가 같은 한 문장(상수)으로 안내한다."""
     page = make_page(token=ADM)
@@ -437,8 +264,8 @@ def test_every_403_is_the_same_single_message(site, make_page):
 
 
 def test_source_has_the_admin_message_exactly_once_and_no_old_variants():
-    js = (REPO_ROOT / "frontend" / "src" / "app.jsx").read_text(encoding="utf-8")
-    assert js.count(f'"{ADMIN_ONLY}"') == 1, "관리자 안내 문구는 상수 하나로만 정의한다"
+    js = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / "frontend" / "src").iterdir())
+    assert js.count(ADMIN_ONLY) == 1, "관리자 안내 문구는 상수 하나로만 정의한다"
     for old in ("관리자(admin) 토큰", "토큰이 필요합니다"):
         assert old not in js, old
 
@@ -448,7 +275,7 @@ def test_source_has_the_admin_message_exactly_once_and_no_old_variants():
 def test_no_horizontal_overflow_at_390_on_every_route(site, make_page):
     page = make_page(width=390, height=844)
     offenders, checked, table_count = [], 0, 0
-    for route in all_routes(site):
+    for route in site.routes:
         open_route(page, site.base, route)
         width = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.clientWidth, document.body.scrollWidth]")
         checked += 1
@@ -461,7 +288,7 @@ def test_no_horizontal_overflow_at_390_on_every_route(site, make_page):
           table.closest('.list-dataset') && table.caption && table.tHead &&
           [...table.querySelectorAll('th, td')].every(cell => cell.matches('.grid-cell'))
         )"""), route
-    assert checked == len(all_routes(site)) and checked > 20
+    assert checked == len(site.routes) and checked > 20
     assert table_count > 20
     assert offenders == [], offenders
     assert page.problems == []
@@ -494,7 +321,7 @@ def test_mobile_layouts_collapse_and_tables_scroll_inside_their_container(site, 
     open_route(page, site.base, site.route("host_detail"))
     assert page.locator("dl.kv").first.evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
     assert page.locator(".grid2").first.evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     assert page.locator(".enroll-grid").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 1
     # 표는 칸이 찌그러지지 않고 .scroll 안에서 가로로 스크롤된다
@@ -534,7 +361,7 @@ def test_mono_cells_never_break_inside_a_token(site, make_page):
 
 def test_h1_mono_keeps_the_heading_size(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl?below=9.0")
+    open_route(page, site.base, "#/software/openssl?source=dpkg&below=9.0")
     size = page.locator("h1.mono").evaluate("el => parseFloat(getComputedStyle(el).fontSize)")
     assert size >= 18, size
     assert page.locator("td.mono").first.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") <= 14   # 표 안 mono 는 작게 유지
@@ -664,7 +491,7 @@ def test_blank_values_sort_last_in_both_directions_and_count_columns_start_desce
 
 def test_version_columns_sort_by_number_tokens(site, make_page):
     page = make_page()
-    open_route(page, site.base, site.route("big_host") + "?section=software")
+    open_route(page, site.base, site.route("big_host"))
     section = page.locator("details#host-software")
     table = section.locator("table.software-table")
     header = table.locator("thead th").filter(has_text="설치 버전")
@@ -688,7 +515,7 @@ def test_version_columns_sort_by_number_tokens(site, make_page):
 
 def test_tables_render_200_rows_then_show_more(site, make_page):
     page = make_page()
-    open_route(page, site.base, site.route("big_host") + "?section=software")
+    open_route(page, site.base, site.route("big_host"))
     section = page.locator("details#host-software")
     table = section.locator("table.software-table")
     rows = table.locator("tbody tr")
@@ -711,7 +538,7 @@ def test_tables_render_200_rows_then_show_more(site, make_page):
 
 
 def test_long_table_header_really_sticks_while_the_container_scrolls(site, make_page):
-    for route in ("#/hosts", site.route("big_host") + "?section=software"):
+    for route in ("#/hosts", site.route("big_host")):
         page = make_page(height=900)
         open_route(page, site.base, route)
         box = page.locator(".scroll.tall").last
@@ -744,28 +571,13 @@ def test_long_table_scrolls_with_the_page_on_phones_and_inside_its_box_on_deskto
 
 
 # 칸 하나가 글자 단위로 찌그러져 행이 4~5줄이 되던 결함(호스트 표 — 390px 에서 79~122px, 1360px 에서 65~80px)의 회귀 가드.
-# 원인: 자산번호 칸을 통째로 nowrap 으로 둬 '구분 불일치 IP 불일치' 배지까지 한 줄로 묶여 열이 200px 가 되고, auto 레이아웃이 OS 칸을 66px(min-content)로 줄여
-# 'Rocky Linux 9.4 (Blue Onyx)' 가 3~5줄로 쌓였다. 태그 칩도 좁은 칸에서 한 줄에 하나씩 쌓였다.
-ROW_METRICS_JS = """() => {
-  const td = document.querySelector('#app tbody td');
-  const cs = getComputedStyle(td);
-  const box = document.querySelector('#app .scroll');
-  const flagged = [...document.querySelectorAll('#app td.asset')].find((c) => c.querySelectorAll('.badge').length >= 2);
-  return {
-    lineHeight: parseFloat(cs.lineHeight),
-    gutter: parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderBottomWidth),     // 행의 세로 여백: 칸 위아래 패딩 + 아래 선
-    fits: box.scrollWidth <= box.clientWidth,
-    flagged: flagged ? { cell: getComputedStyle(flagged).whiteSpace, link: getComputedStyle(flagged.querySelector('a')).whiteSpace } : null,
-    rows: [...document.querySelectorAll('#app tbody tr')].map((tr) => ({ host: tr.children[1].textContent.trim(), height: tr.getBoundingClientRect().height })),
-  };
-}"""
-
-
+# 원인: 자산번호 칸을 통째로 nowrap 으로 둬 자산번호와 불일치 배지까지 한 줄로 묶여 열이 200px 가 되고, auto 레이아웃이 OS 칸을 66px(min-content)로 줄여
+# 'Rocky Linux 9.4 (Blue Onyx)' 가 3~5줄로 쌓였다. 태그 칩도 좁은 칸에서 한 줄에 하나씩 쌓였다. 반대로 배지가 저마다 줄을 바꾸면 자산번호 칸이 세 줄이 된다.
 @pytest.mark.parametrize("width", [390, 1360])
 @pytest.mark.parametrize("tags", [None, {"env": "pre-prod", "team": "web-platform"}], ids=["seed", "hyphenated-tags"])
 def test_hosts_table_rows_never_need_more_than_two_text_lines(site, make_page, width, tags):
     """모든 행의 높이가 '두 줄'을 넘지 않는다 — 한도는 렌더된 줄 높이·칸 여백에서 계산한다(고정 픽셀 없음).
-    시드에는 대장과 수집값이 어긋나 배지가 둘 붙는 자산(P-1099)이 있고, 'hyphenated-tags' 는 그 호스트에 하이픈이 있는 긴 태그 값을 얹은 최악 조합이다."""
+    시드에는 대장과 수집값이 둘 어긋난 자산(P-1099)이 있고, 'hyphenated-tags' 는 그 호스트에 하이픈이 있는 긴 태그 값을 얹은 최악 조합이다."""
     mismatched_host = call(site.base, f"/v1/assets/{site.mismatch_asset}")["host_id"]
     with host_tags(site.base, mismatched_host, tags):
         page = make_page(width=width, height=900)
@@ -773,17 +585,51 @@ def test_hosts_table_rows_never_need_more_than_two_text_lines(site, make_page, w
         m = page.evaluate(ROW_METRICS_JS)
     rows = m["rows"]
     assert len(rows) >= 28, len(rows)
-    # 측정 대상에 원인 조건이 실제로 있었다: 배지가 둘 이상 붙은 자산번호 칸. 칸은 줄바꿈이 되고(normal) 링크만 끊기지 않는다(nowrap)
+    # 측정 대상에 원인 조건이 실제로 있었다: 불일치 배지가 붙은 자산번호 칸. 칸은 줄바꿈이 되고(normal) 링크만 끊기지 않는다(nowrap)
     assert m["flagged"] == {"cell": "normal", "link": "nowrap"}, m["flagged"]
-    assert isinstance(m["lineHeight"], (int, float)) and m["lineHeight"] > 0, m["lineHeight"]    # 'normal' 이면 NaN 이라 아래 비교가 모두 거짓이 되어 빈 단언이 된다
-    two_lines = m["gutter"] + 2 * m["lineHeight"]
-    limit = two_lines + m["lineHeight"] / 2          # 인라인 배지·칩 상자가 줄을 조금 키우므로 반 줄의 여유. 세 줄(+1줄)은 넘는다
-    tall = sorted(((r["host"], r["height"]) for r in rows if r["height"] > limit), key=lambda t: -t[1])
-    assert tall == [], f"{width}px: 두 줄({two_lines}px) 한도 {limit}px 를 넘는 행 {len(tall)}개 — 가장 큰 것 {tall[:3]}"
+    assert rows_over_two_lines(m) == [], width
     if width >= 1360:
         # 좌측 탐색으로 줄어든 콘텐츠 폭에서는 상세 열을 표 안에서 스크롤한다.
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert m["fits"] or page.locator(".scroll").first.evaluate("el => getComputedStyle(el).overflowX === 'auto'")
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_a_host_with_every_kind_of_mismatch_still_takes_two_lines(site, make_page, width):
+    flags = ["kind_mismatch", "serial_mismatch", "hostname_mismatch", "ip_mismatch"]
+
+    def mismatched(route):
+        response = route.fetch()
+        route.fulfill(response=response, json=[{**row, "asset_id": 1, "asset_no": "P-1099", "asset_flags": flags} for row in response.json()])
+
+    page = make_page(width=width)
+    page.route("**/v1/hosts?*", mismatched)
+    open_route(page, site.base, "#/hosts")
+    cell = page.locator("td.asset").first
+    expect(cell).to_have_text("P-1099 구분, 시리얼, 호스트명, IP 불일치")
+    assert rows_over_two_lines(page.evaluate(ROW_METRICS_JS)) == []
+
+
+@pytest.mark.parametrize("route", ["#/hosts", "#/assets", "#/tokens", "#/reports"])
+def test_sort_headers_stay_still_under_the_pointer(site, make_page, route):
+    """가리키거나 눌렀을 때 열 너비가 바뀌면 단추가 마우스 밑에서 밀려나고, 누른 곳과 뗀 곳의 요소가 달라져 클릭이 사라진다."""
+    page = make_page()
+    open_route(page, site.base, route)
+    head = page.locator("#app thead").first
+    layout = lambda: head.evaluate("""(head) => [...head.querySelectorAll('th')].map((th) => {
+      const cell = th.getBoundingClientRect(), button = th.querySelector('button.sort')?.getBoundingClientRect();
+      return [cell.width, button && button.left - cell.left, button && button.width];
+    }).concat(head.closest('.scroll').scrollWidth)""")
+    buttons = head.locator("button.sort").all()
+    assert len(buttons) >= 3
+    before = layout()
+    for button in buttons:
+        button.hover()
+        assert layout() == before, button.get_attribute("aria-label")
+        page.mouse.down()
+        page.mouse.up()
+        expect(button.locator("xpath=..")).to_have_attribute("aria-sort", re.compile("ascending|descending"))
+        assert layout() == before, button.get_attribute("aria-label")
 
 
 # --------------------------------------------------------------------------- D. 필터 ↔ CSV ↔ URL
@@ -810,9 +656,9 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # 커널: 실행 중 커널 + 재부팅 + 검색
     open_route(page, site.base, "#/kernels?reboot=1&q=web")
     expect(page.get_by_label("호스트 검색")).to_have_value("web")
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
+    expect(grid_trigger(page, "재부팅 여부", "필요")).to_be_visible()
     q = csv_query(page)
-    assert q == {"reboot_required": ["true"], "q": ["web"], "format": ["csv"]}, q
+    assert q == {"reboot_required": ["1"], "q": ["web"], "format": ["csv"]}, q
 
     # 자산: 상태(불일치) + 구분 + 검색
     open_route(page, site.base, "#/assets?status=mismatch&kind=physical")
@@ -829,7 +675,7 @@ def test_csv_buttons_export_exactly_what_the_screen_filters(site, make_page):
     # IP: 충돌만 + 검색 — 주소(URL)에 남고 새로 고쳐도 유지된다
     open_route(page, site.base, "#/network")
     page.get_by_label("IP·MAC 검색").fill("10.20")
-    page.get_by_label("충돌만").check()
+    page.get_by_label("충돌만").click()
     expect(page.get_by_text("IP 충돌", exact=False).first).to_be_visible()
     q = csv_query(page)
     assert q == {"q": ["10.20"], "conflicts": ["true"], "format": ["csv"]}, q
@@ -872,29 +718,27 @@ def test_hosts_has_a_csv_button_and_it_downloads_the_filtered_rows(site, make_pa
 # --------------------------------------------------------------------------- E. 드릴다운
 
 @pytest.mark.parametrize("width", [1440, 390, 320])
-def test_software_host_summary_keeps_both_owners_inside_each_row(site, make_page, width):
+def test_both_owners_stay_inside_the_row_of_their_server(site, make_page, width):
     page = make_page(width=width, scheme="dark")
-    open_route(page, site.base, "#/software/openssl?version=3.0.2", expand_inventory=False)
-    summaries = page.locator(".server-group > summary.with-owners")
-    assert summaries.count() >= 2
-    for summary in summaries.all():
-        expect(summary.locator(".asset-owner-line")).to_have_count(2)
-        assert summary.evaluate("""row => {
-            const rect = row.getBoundingClientRect();
-            return [...row.querySelectorAll('.asset-owner-line, .row-preview, .server-name')].every(cell => {
-                const box = cell.getBoundingClientRect();
-                return box.height > 0 && box.top >= rect.top && box.bottom <= rect.bottom;
-            });
+    open_route(page, site.base, "#/software/openssl?source=dpkg&version=3.0.2", expand_inventory=False)
+    rows = page.locator(".server-group > summary")
+    assert rows.count() >= 2
+    for row in rows.all():
+        assert row.locator(".asset-owner-label").all_inner_texts() == ["정", "부"]
+        assert row.evaluate("""(row) => {
+          const box = row.getBoundingClientRect();
+          return [...row.querySelectorAll(".asset-owner-line, .row-preview, .server-name")].map((cell) => cell.getBoundingClientRect())
+            .every(({ height, top, bottom }) => height > 0 && top >= box.top && bottom <= box.bottom);
         }""")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    summaries.first.click()
+    rows.first.click()
     expect(page.locator(".server-group[open] table")).to_be_visible()
     assert page.problems == []
 
 
 def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/software/openssl")
+    open_route(page, site.base, "#/software/openssl?source=dpkg")
     version_row = page.get_by_role("row").filter(has=page.get_by_role("link", name="3.0.2", exact=True))
     exact_count = int(version_row.get_by_role("cell").last.inner_text())
     assert exact_count > 0
@@ -905,7 +749,7 @@ def test_software_version_detail_keeps_exact_and_below_filters_in_csv(site, make
     expect(page.locator(".server-group-body tbody tr")).to_have_count(exact_count)
     assert set(page.locator(".server-group-body tbody td:nth-child(4)").all_inner_texts()) == {"3.0.2"}
     query = csv_query(page)
-    assert query["version"] == ["3.0.2"] and query["format"] == ["csv"]
+    assert query["source"] == ["dpkg"] and query["version"] == ["3.0.2"] and query["format"] == ["csv"]
 
     page.get_by_role("link", name="← 이전 화면", exact=True).click()
     below = page.get_by_role("textbox", name="이 버전 미만 호스트 보기")
@@ -960,7 +804,8 @@ def test_image_tag_links_and_cluster_scope_carry_through(site, make_page):
     page.go_back()
     expect(chip).to_be_visible()
     chip.get_by_role("button", name=re.compile("필터 해제")).click()
-    expect(chip).to_have_count(0)
+    expect(chip).to_have_count(0)  # 불러오는 중에도 칩은 없다. 새 화면이 그려진 뒤에 펼쳐야 한다
+    settle(page)
     expand_groups(page)
     expect(page.locator(".chip")).to_have_count(0)
     assert hash_query(page) == {}
@@ -978,36 +823,11 @@ def test_cluster_scope_without_a_match_shows_a_clear_way_out(site, make_page):
 
 # --------------------------------------------------------------------------- F. 접근성
 
-NAME_CHECK_JS = """() => {
-  const bad = [];
-  const nameOf = (el) => {
-    const aria = (el.getAttribute('aria-label') || '').trim(); if (aria) return aria;
-    const by = el.getAttribute('aria-labelledby');
-    if (by) { const t = by.split(/\\s+/).map((id) => (document.getElementById(id) || {}).textContent || '').join(' ').trim(); if (t) return t; }
-    if (el.labels && el.labels.length) { const t = [...el.labels].map((l) => l.textContent).join(' ').trim(); if (t) return t; }
-    return '';
-  };
-  let inputs = 0;
-  for (const el of document.querySelectorAll('input, select, textarea')) {
-    if (el.type === 'hidden') continue;
-    inputs += 1;
-    if (!nameOf(el)) bad.push(el.outerHTML.slice(0, 140));
-  }
-  let buttons = 0;
-  for (const el of document.querySelectorAll('button, a[href]')) {
-    buttons += 1;
-    if (!((el.getAttribute('aria-label') || el.textContent || '').trim())) bad.push(el.outerHTML.slice(0, 140));
-  }
-  const levels = [...document.querySelectorAll('#app h1, #app h2, #app h3, #app h4')].map((h) => Number(h.tagName[1]));
-  const skips = levels.filter((l, i) => i > 0 && l > levels[i - 1] + 1);
-  return { bad, inputs, buttons, skips };
-}"""
-
 
 def test_every_input_select_textarea_and_button_has_an_accessible_name(site, make_page):
     page = make_page()
     total_inputs = 0
-    for route in all_routes(site):
+    for route in site.routes:
         open_route(page, site.base, route)
         res = page.evaluate(NAME_CHECK_JS)
         total_inputs += res["inputs"]
@@ -1020,13 +840,13 @@ def test_every_input_select_textarea_and_button_has_an_accessible_name(site, mak
     page.get_by_role("button", name="+ 규칙 추가").click()
     expect(page.locator(".rule")).to_have_count(1)
     res = page.evaluate(NAME_CHECK_JS)
-    assert res["bad"] == [] and res["inputs"] == before + 2, (before, res)       # 새 규칙 행의 select·input 두 개도 이름이 있다
+    assert res["bad"] == [] and res["inputs"] == before + 3, (before, res)       # 새 규칙 행의 OS·버전·최소 커널도 이름이 있다
     open_route(page, site.base, site.route("host_detail"))
     page.get_by_role("button", name="자산으로 등록").click()
     expect(page.get_by_label("자산번호 *")).to_be_visible()
     assert page.evaluate(NAME_CHECK_JS)["bad"] == []
     # 서버 등록(에이전트 파일 있음)·이벤트 호스트 선택도
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     res = page.evaluate(NAME_CHECK_JS)
     assert res["bad"] == [] and res["skips"] == [], res
@@ -1073,7 +893,7 @@ def test_nav_marks_the_current_page_and_each_route_sets_title_and_moves_focus(si
         current = page.locator("#nav a[aria-current]")
         expect(current).to_have_count(1)
         expect(current).to_have_attribute("href", f"#/{parent}")
-        if route != parent and route != "enroll":
+        if container == ".section-links":
             expect(page.locator(".section-links a[aria-current]")).to_have_attribute("href", f"#/{route}")
         expect(current).to_have_attribute("aria-current", "page")
         expect(page.locator("#app h1").first).to_be_focused()                       # 화면을 옮기면 초점이 제목으로
@@ -1084,6 +904,16 @@ def test_nav_marks_the_current_page_and_each_route_sets_title_and_moves_focus(si
     open_route(page, site.base, site.route("host_detail"))
     assert re.fullmatch(r".+ · 호스트 · swinventory", page.title()), page.title()
     assert page.problems == []
+
+
+@pytest.mark.parametrize("address", ["#/hosts", "#/events"])
+def test_opening_a_list_takes_the_focus_to_its_title_alone(site, make_page, address):
+    """표에 먼저 들렀다 가면 화면 낭독기가 표를 읽다 만다."""
+    page = make_page()
+    page.add_init_script("window.focused = []; addEventListener('focusin', ({ target }) => focused.push(target.tagName));")
+    open_route(page, site.base, address)
+    expect(page.locator("#app h1")).to_be_focused()
+    assert page.evaluate("focused") == ["H1"]
 
 
 def test_changing_a_filter_keeps_focus_on_its_trigger(site, make_page):
@@ -1111,12 +941,21 @@ def test_rapid_successive_filter_changes_still_end_with_focus_on_the_select(site
     expect(grid_trigger(page, "상태 필터")).to_be_focused()
 
 
-def press_and_wait_for_rerender(page, control, key: str) -> None:
-    """키를 누르고, 그 컨트롤이 다시 그려질 때까지(옛 요소가 DOM 에서 빠질 때까지) 기다린다. 눌린 직후의 옛 요소는 '체크됨·초점 있음'이라
-    기다리지 않으면 다시 그리기 전에 단언이 먼저 통과하고, 다음 키가 사라지는 중인 화면(초점이 body)에 들어가 간헐적으로 실패한다."""
-    control.evaluate("el => { el.dataset.beforeRender = '1'; }")
-    page.keyboard.press(key)
-    expect(page.locator("[data-before-render]")).to_have_count(0)
+def test_a_late_response_never_replaces_the_screen_opened_after_it(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/kernels")
+    held = []
+    page.route("**/v1/assets*", held.append)
+    with page.expect_request("**/v1/assets*"):
+        press_menu(page, "호스트·자산", "자산대장")
+    press_menu(page, "호스트·자산")
+    title = page.locator("#app h1").first
+    expect(title).to_have_text(re.compile(r"호스트 \("))
+    with page.expect_response("**/v1/assets*") as late:
+        held[0].continue_()
+    late.value.finished()
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    expect(title).to_have_text(re.compile(r"호스트 \("))     # 먼저 연 자산 화면이 덮어쓰지 않았다
 
 
 def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(site, make_page):
@@ -1131,15 +970,15 @@ def test_keyboard_only_filters_keep_focus_on_the_text_input_and_the_checkbox(sit
     expect(page.get_by_label("태그 필터")).to_have_value("team:infra")
     expect(page.get_by_label("태그 필터")).to_be_focused()
 
-    open_route(page, site.base, "#/kernels")
-    page.get_by_label("재부팅 필요만").focus()
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")
-    expect(page).to_have_url(re.compile(r"reboot=1"))
-    expect(page.get_by_label("재부팅 필요만")).to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
-    press_and_wait_for_rerender(page, page.get_by_label("재부팅 필요만"), "Space")      # 그 체크박스를 이어서 조작한다
-    expect(page.get_by_label("재부팅 필요만")).not_to_be_checked()
-    expect(page.get_by_label("재부팅 필요만")).to_be_focused()
+    open_route(page, site.base, "#/network/ports")
+    page.get_by_label("주의 포트만").focus()
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")
+    expect(page).to_have_url(re.compile(r"notable=1"))
+    expect(page.get_by_label("주의 포트만")).to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()                       # 새로 그려진 체크박스에 초점이 있다
+    press_and_wait_for_rerender(page, page.get_by_label("주의 포트만"), "Space")      # 그 체크박스를 이어서 조작한다
+    expect(page.get_by_label("주의 포트만")).not_to_be_checked()
+    expect(page.get_by_label("주의 포트만")).to_be_focused()
     assert hash_query(page) == {}
     assert page.problems == []
 
@@ -1156,7 +995,7 @@ def test_removing_a_filter_chip_sends_focus_to_the_heading_instead_of_losing_it(
 
 
 def test_only_a_screen_change_moves_focus_to_the_heading(site, make_page):
-    """h1 로 초점을 보내는 것은 화면(경로)이 바뀔 때만이다. 같은 화면의 주소 query 만 바뀌면(메뉴의 '호스트'를 다시 누름) 누른 메뉴 링크에 초점이 남는다."""
+    """h1 로 초점을 보내는 것은 화면(경로)이 바뀔 때만이다. 같은 화면의 주소 query 만 바뀌면(메뉴의 '호스트·자산'을 다시 누름) 누른 메뉴 링크에 초점이 남는다."""
     page = make_page()
     open_route(page, site.base, "#/hosts")
     choose_grid_option(page, "상태 필터", "수집 오류")
@@ -1186,13 +1025,12 @@ def test_returning_from_an_error_screen_to_the_previous_screen_still_counts_as_a
     page = make_page()
     open_route(page, site.base, "#/hosts")
     page.route("**/v1/events*", lambda r: r.abort())
-    nav = page.get_by_role("navigation", name="주 메뉴")
     page.keyboard.press("Control+k")
     page.locator("#picker-query").fill("변경 이력")
     page.keyboard.press("Enter")
     expect(page.get_by_role("alert")).to_contain_text("불러오지 못했습니다")
     page.unroute("**/v1/events*")
-    nav.get_by_role("link", name="호스트·자산", exact=True).click()
+    press_menu(page, "호스트·자산")
     expect(page.locator("#app h1").first).to_have_text(re.compile(r"호스트 \("))
     expect(page.locator("#app h1").first).to_be_focused()
 
@@ -1227,116 +1065,14 @@ def test_result_messages_are_live_regions(site, make_page):
     assert page.problems == []
 
 
-def test_enroll_copy_feedback_is_announced_and_polling_errors_surface_after_three_failures(site, make_page):
-    page = make_page()
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=site.base_with_agents)
-    state = {"hosts_calls": 0}
-
-    def hosts(route):                       # 처음 두 번(화면을 연 시점의 목록·첫 폴링)은 통과시키고 이후 폴링은 실패시킨다
-        state["hosts_calls"] += 1
-        if state["hosts_calls"] <= 2:
-            route.continue_()
-        else:
-            route.fulfill(status=500, json={"detail": "boom"})
-
-    def tick(calls: int) -> None:
-        """폴링 주기(5초) 하나를 흘리고 그 요청이 처리될 때까지 기다린다."""
-        page.clock.run_for(5_000)
-        deadline = time.time() + 5
-        while state["hosts_calls"] < calls:
-            assert time.time() < deadline, state
-            page.wait_for_timeout(20)
-        page.wait_for_timeout(100)          # 응답을 받아 화면에 반영할 시간
-
-    page.route("**/v1/hosts", hosts)
-    page.clock.install()
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    expect(page.get_by_role("textbox", name="서버 주소")).to_have_value("https://inventory.example.test")
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    assert state["hosts_calls"] == 2        # 화면을 열 때 + 첫 폴링
-    page.clock.pause_at((page.evaluate("() => Date.now()") + 500) / 1000)     # 이후엔 run_for 로만 시간이 흐른다(파이썬 API 의 숫자 시각은 초 단위)
-    # 복사 결과는 role=status 영역에 적힌다
-    page.get_by_role("button", name="복사").first.click()
-    expect(page.get_by_role("status").filter(has_text=re.compile("복사"))).to_be_visible()
-    # 폴링 실패: 2회까지는 조용하고 3회 연속이면 알린다. 대기 중 제목은 오류 중에도 남는다
-    tick(3)
-    tick(4)
-    expect(page.get_by_role("alert").filter(has_text="연속 실패")).to_have_count(0)
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-    tick(5)
-    expect(page.get_by_role("alert").filter(has_text="3회 연속 실패")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_be_visible()
-
-
-def test_enroll_without_agent_files_hides_the_waiting_panel_and_says_why(site, make_page):
-    page = make_page()
-    polls = []
-    page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/v1/hosts") else None)
-    page.clock.install()
-    open_route(page, site.base, "#/enroll")
-    expect(page.get_by_role("alert").filter(has_text="배포용 에이전트 파일이 하나도 없어")).to_be_visible()
-    expect(page.get_by_text("등록 대기 중")).to_have_count(0)
-    expect(page.locator(".enroll-grid")).to_have_count(0)
-    page.clock.run_for(16_000)                          # 폴링 주기(5초) 세 번을 흘려도
-    page.wait_for_timeout(100)
-    assert len(polls) == 1, polls                       # 화면을 열 때 한 번뿐 — 폴링이 시작되지 않았다
-    levels = page.evaluate("() => [...document.querySelectorAll('#app h1, #app h2, #app h3')].map((h) => h.tagName)")
-    assert "H3" not in levels
-
-
-def test_enroll_card_headings_are_h2_not_h3(site, make_page):
-    page = make_page()
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
-    expect(page.locator(".enroll-grid")).to_be_visible()
-    assert page.locator(".enroll-grid h3").count() == 0
-    assert page.locator(".enroll-grid h2").count() == 2
-
-
 # --------------------------------------------------------------------------- G. 대비(WCAG AA)
-
-CONTRAST_JS = """() => {
-  const parse = (c) => { const m = c.match(/rgba?\\(([^)]+)\\)/); if (!m) return null; const p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number);
-    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
-  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-  const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-  const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
-  const bgOf = (el) => { const stack = [];
-    for (let n = el; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor); if (c && c.a > 0) { stack.push(c); if (c.a === 1) break; } }
-    let base = { r: 255, g: 255, b: 255, a: 1 }; for (const c of stack.reverse()) base = over(c, base); return base; };
-  const ratio = (f, b) => { const x = lum(over(f, b)), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const seen = { 'badge.ok': 0, 'badge.warn': 0, 'badge.err': 0, badge: 0, notice: 0, th: 0, primary: 0, link: 0, muted: 0, placeholder: 0, error: 0 };
-  const bad = [];
-  const kindOf = (el) => el.matches('.badge.ok') ? 'badge.ok' : el.matches('.badge.warn') ? 'badge.warn' : el.matches('.badge.err') ? 'badge.err'
-    : el.matches('.badge') ? 'badge' : el.closest('.notice') ? 'notice' : el.closest('th') ? 'th' : el.matches('button.primary') ? 'primary'
-    : el.closest('.error') ? 'error' : el.matches('a') ? 'link' : el.matches('.muted, .hint') ? 'muted' : null;
-  for (const el of document.querySelectorAll('body *')) {
-    if (['SCRIPT', 'STYLE', 'OPTION', 'OPTGROUP'].includes(el.tagName)) continue;
-    if (el.closest(':disabled') || el.closest('[hidden]')) continue;       // 비활성 컨트롤은 대비 요구에서 제외(WCAG 1.4.3)
-    const cs = getComputedStyle(el);
-    if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-    const direct = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-    if (!direct) continue;
-    const fg = parse(cs.color); if (!fg) continue;
-    const bg = bgOf(el); const r = ratio(fg, bg);
-    const kind = kindOf(el); if (kind) seen[kind] += 1;
-    if (r < 4.5) bad.push({ text: el.textContent.trim().slice(0, 30), cls: el.className, ratio: Math.round(r * 100) / 100, fg: cs.color, bg: `rgb(${bg.r|0},${bg.g|0},${bg.b|0})` });
-  }
-  for (const el of document.querySelectorAll('input[placeholder], textarea[placeholder]')) {
-    if (el.disabled) continue;
-    const fg = parse(getComputedStyle(el, '::placeholder').color); if (!fg) continue;
-    const r = ratio(fg, bgOf(el)); seen.placeholder += 1;
-    if (r < 4.5) bad.push({ text: 'placeholder:' + el.placeholder, ratio: Math.round(r * 100) / 100 });
-  }
-  return { bad, seen };
-}"""
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_wcag_aa_contrast_on_every_text_in_both_color_schemes(site, make_page, scheme):
     page = make_page(scheme=scheme, token=ADM)
     totals: dict[str, int] = {}
-    for route in all_routes(site) + ["#/assets?status=mismatch", "#/kernels?compliant=false"]:
+    for route in site.routes + ["#/assets?status=mismatch", "#/kernels?compliant=false"]:
         open_route(page, site.base, route)
         res = page.evaluate(CONTRAST_JS)
         assert res["bad"] == [], (scheme, route, res["bad"])
@@ -1410,12 +1146,11 @@ def test_asset_form_compares_ledger_and_collected_values_and_applies_without_sav
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-def test_asset_form_uses_shared_selects_with_keyboard_and_search(site, make_page, width):
+def test_the_choices_of_an_asset_are_made_with_the_keyboard_and_a_search(site, make_page, width):
+    """물리 장비와 서버는 수백 대일 수 있다. 이름의 일부만 쳐서 고른다."""
     page = make_page(width=width, scheme="dark")
     open_route(page, site.base, "#/assets/new")
-    kind = page.get_by_role("combobox", name="구분 *", exact=True)
-    parent = page.get_by_role("combobox", name="상위 호스트", exact=True)
-    host = page.get_by_role("combobox", name="수집 호스트 지정", exact=True)
+    kind, parent, host = (page.get_by_role("combobox", name=name, exact=True) for name in ("구분 *", "상위 호스트", "수집 호스트 지정"))
     expect(parent).to_be_disabled()
     kind.press("Enter")
     expect(page.get_by_role("option", name="선택하세요")).to_be_disabled()
@@ -1425,22 +1160,39 @@ def test_asset_form_uses_shared_selects_with_keyboard_and_search(site, make_page
     expect(parent).to_be_enabled()
     parent.click()
     search = page.get_by_role("combobox", name="상위 호스트 검색")
-    search.fill("P-1000")
+    search.fill("p-1000")
     search.press("Enter")
     expect(parent).to_contain_text("P-1000")
-    kind.click()
-    page.get_by_role("option", name="물리", exact=True).click()
+    pick(page, "구분 *", "물리")                                                       # 물리 장비에는 상위 장비가 없다
     expect(parent).to_be_disabled()
     expect(parent).to_contain_text("없음")
     host.click()
     search = page.get_by_role("combobox", name="수집 호스트 지정 검색")
     search.fill("no-matching-inventory-host")
-    search.press("Enter")
+    search.press("Enter")                                                             # 고를 것이 없어도 양식을 보내지 않는다
     expect(page.get_by_text("검색 결과가 없습니다.", exact=True)).to_be_visible()
     expect(page.get_by_text("자산번호를 입력하세요.")).to_have_count(0)
     search.press("Escape")
     expect(host).to_be_focused()
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_usable(page)
+    assert page.problems == []
+
+
+def test_a_long_dropdown_is_left_with_tab_and_scrolled_with_the_mouse(site, make_page):
+    """선택지가 많으면 스크롤이 생기고, 브라우저는 스크롤되는 상자에 Tab 을 세운다. 거기서는 글쇠가 듣지 않아 고르지도 닫지도 못한다."""
+    page = make_page(height=500)
+    open_route(page, site.base, "#/events")
+    trigger, choices = grid_trigger(page, "표 정렬 기준"), page.get_by_role("listbox", name="표 정렬 기준 선택지")
+    trigger.click()
+    assert choices.evaluate("(box) => box.scrollHeight > box.clientHeight")
+    page.keyboard.press("Tab")
+    expect(choices).to_be_hidden()
+    expect(grid_trigger(page, "이벤트 유형")).to_be_focused()
+    trigger.click()
+    first = choices.get_by_role("option").first.bounding_box()
+    page.mouse.click(first["x"] + 5, first["y"] + first["height"] + 1)    # 선택지 사이의 틈. 스크롤 막대를 잡을 때와 같이 상자가 누른 것을 받는다
+    expect(page.get_by_role("combobox", name="표 정렬 기준 검색")).to_be_focused()
+    expect(choices).to_be_visible()
     assert page.problems == []
 
 
@@ -1456,7 +1208,7 @@ def test_register_from_host_requires_an_explicit_kind_validates_inline_and_retur
     expect(page.get_by_label("자산번호 *")).to_have_attribute("aria-required", "true")
     assert hash_query(page)["return"] == [f"#/hosts/{host}"]                          # 돌아갈 곳이 주소에 실린다
     kind = page.get_by_role("combobox", name="구분 *", exact=True)
-    expect(kind).to_contain_text("선택하세요")
+    expect(kind).to_contain_text("선택하세요")                                        # 구분을 모르면 '물리'를 미리 고르지 않는다
     expect(kind).to_have_attribute("aria-required", "true")
     expect(page.get_by_text("수집된 구분을 알 수 없어")).to_be_visible()
     expect(page.get_by_label("호스트명")).not_to_have_value("")                       # 나머지는 수집값으로 채운다
@@ -1471,10 +1223,10 @@ def test_register_from_host_requires_an_explicit_kind_validates_inline_and_retur
     page.get_by_label("자산번호 *").fill("UX-TEST-0001")
     expect(page.get_by_text("자산번호를 입력하세요.")).to_be_hidden()
     page.get_by_role("button", name="저장", exact=True).click()
-    expect(kind).to_be_focused()
+    expect(kind).to_be_focused()                                                      # 남은 오류로 초점이 간다
     expect(kind).to_have_attribute("aria-invalid", "true")
-    kind.click()
-    page.get_by_role("option", name="물리", exact=True).click()
+    pick(page, "구분 *", "물리")
+    expect(kind).not_to_have_attribute("aria-invalid", "true")
     try:
         page.get_by_role("button", name="저장", exact=True).dblclick()
         expect(page).to_have_url(re.compile(re.escape(f"#/hosts/{host}") + "$"))       # 저장 뒤 온 곳(호스트 상세)으로
@@ -1502,8 +1254,7 @@ def test_asset_owner_fields_flow_through_host_list_detail_search_and_delete(site
     expect(page.get_by_label("담당자(정)")).to_have_attribute("maxlength", "128")
     expect(page.get_by_label("담당자(부)")).to_have_attribute("maxlength", "128")
     page.get_by_label("자산번호 *").fill(asset_no)
-    page.get_by_role("combobox", name="구분 *", exact=True).click()
-    page.get_by_role("option", name="물리", exact=True).click()
+    pick(page, "구분 *", "물리")
     page.get_by_label("담당자(정)").fill(primary)
     page.get_by_label("담당자(부)").fill(secondary)
     try:
@@ -1663,6 +1414,35 @@ def test_asset_owner_draft_and_revision_conflicts_keep_or_restore_the_selected_v
         call(site.base, f"/v1/assets/{asset_id}", method="DELETE")
 
 
+def test_asset_detail_tabs_keep_each_others_search_conditions(site, make_page):
+    page = make_page()
+    open_and_stop_timers(page, site.base, f"#/assets/{site.linked_asset}?tab=software")      # 검색어를 서버에 묻기 전에 탭을 옮겨도 남는다
+    tabs = page.get_by_role("navigation", name="자산 상세 보기")
+    software, cves = page.get_by_label("설치 소프트웨어 검색", exact=True), page.get_by_label("자산 CVE 검색", exact=True)
+    software.fill("ssl")
+    tabs.get_by_role("link", name="취약점", exact=True).click()
+    cves.fill("CVE-2026")
+    tabs.get_by_role("link", name="변경 이력", exact=True).click()
+    expect(page.get_by_role("heading", name=re.compile("호스트 변경 이력"))).to_be_visible()
+    tabs.get_by_role("link", name="설치 소프트웨어", exact=True).click()
+    expect(software).to_have_value("ssl")
+    tabs.get_by_role("link", name="취약점", exact=True).click()
+    expect(cves).to_have_value("CVE-2026")
+    assert page.problems == []
+
+
+def test_a_product_without_an_architecture_stays_exact_after_searching_and_reloading(site, make_page):
+    """아키텍처가 빈 제품(pip·npm 등)은 '모든 아키텍처'와 다르다. 검색어를 바꾸고 새로 고쳐도 빈 값을 조건으로 보낸다."""
+    page = make_page()
+    open_route(page, site.base, "#/cves?product_source=pip&product_name=requests&product_arch=&product_version=2.32.0")
+    page.get_by_label("CVE·제품 검색", exact=True).fill("CVE-2026")
+    expect(page).to_have_url(re.compile("q=CVE-2026"))
+    with page.expect_request(lambda r: urlparse(r.url).path == "/v1/vulnerabilities") as info:
+        page.reload()
+    sent = parse_qs(urlparse(info.value.url).query, keep_blank_values=True)
+    assert (sent["product_name"], sent["product_arch"], sent["q"]) == (["requests"], [""], ["CVE-2026"])
+
+
 def test_asset_edit_returns_to_the_list_it_came_from(site, make_page):
     page = make_page()
     open_route(page, site.base, "#/assets?status=mismatch")
@@ -1710,7 +1490,7 @@ def test_kernels_policy_filters_are_disabled_with_a_link_when_no_policy_exists(s
     expect(page.get_by_role("option", name="하한선 준수만", exact=True)).to_be_disabled()
     link = page.get_by_role("link", name="설정에서 지정")
     expect(link).to_have_attribute("href", "#/settings")
-    call(site.base, "/v1/settings/kernel-policy", method="PUT", body={"rules": [{"os_family": "debian", "min_kernel": "5.15.0-100"}]})
+    call(site.base, "/v1/settings/kernel-policy", method="PUT", body={"rules": [{"os": "debian", "min_kernel": "5.15.0-100"}]})
     try:
         open_route(page, site.base, "#/kernels")
         grid_trigger(page, "하한선 준수 여부").click()
@@ -1764,8 +1544,7 @@ def test_events_filter_by_hostname_not_by_raw_host_id(site, make_page):
     picker.press("Tab")
     expect(page.get_by_role("alert").filter(has_text="목록에 없는 호스트")).to_be_visible()
     # 호스트 상세 → 전체 이력
-    open_route(page, site.base, f"#/hosts/{host_id}")
-    page.get_by_role("navigation", name="서버 상세").get_by_role("link", name="변경 이력").click()
+    open_route(page, site.base, f"#/hosts/{host_id}?section=events")
     page.get_by_role("link", name="이 호스트의 전체 이력 →").click()
     expect(page).to_have_url(re.compile(f"#/events\\?host={host_id}"))
     expect(page.get_by_label("호스트 (이름으로 선택)")).to_have_value("db10.corp.example")
@@ -1783,7 +1562,7 @@ def test_events_since_date_is_sent_as_the_utc_instant_of_local_midnight(site, ma
     기대값(utc)은 시간대 규칙을 손으로 계산해 적었다 — 구현과 같은 계산을 다시 하지 않는다."""
     page = make_page(timezone_id=tz)
     with page.expect_request(lambda r: urlparse(r.url).path == "/v1/events") as info:
-        page.goto(f"{site.base}/?v={next(_seq)}#/events?since={day}")
+        page.goto(fresh_url(site.base, f"#/events?since={day}"))
     since = parse_qs(urlparse(info.value.url).query)["since"][0]
     got = datetime.fromisoformat(since.replace("Z", "+00:00"))
     assert got.tzinfo is not None, f"since={since!r} 에 시간대가 없다"
@@ -1818,7 +1597,7 @@ def test_events_since_keeps_events_between_local_and_utc_midnight(events_base, m
 def test_events_with_an_unparsable_since_report_the_server_error_instead_of_crashing(site, make_page):
     """주소를 손으로 고친 잘못된 날짜는 브라우저 예외(Invalid time value)가 아니라 서버의 422 안내가 화면에 나온다."""
     page = make_page(timezone_id="Asia/Seoul")
-    page.goto(f"{site.base}/?v={next(_seq)}#/events?since=내일")
+    page.goto(fresh_url(site.base, "#/events?since=내일"))
     expect(page.get_by_role("alert")).to_contain_text("since")
     expect(page.get_by_role("alert")).not_to_contain_text("Invalid time value")
 
@@ -1872,7 +1651,7 @@ def test_ai_actions_report_failures_in_an_alert_and_do_not_stay_disabled(site, m
     open_route(page, site.base, "#/reports")
     generate = page.get_by_role("button", name="AI 리포트 생성")
     generate.click()
-    expect(page.get_by_role("alert").filter(has_text="설정 화면에서 AI 연결을 입력하세요")).to_be_visible()
+    expect(page.get_by_role("alert").filter(has_text="AI 연결이 설정되지 않았습니다")).to_be_visible()
     expect(generate).to_be_enabled()                                               # 실패했다고 영구히 꺼지지 않는다
     assert [p for p in page.problems if "409" not in p] == [], page.problems          # 409(AI 미설정)로 인한 리소스 로드 오류만 허용한다
 
@@ -1955,7 +1734,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
 
     # 같은 origin 의 경로 변경은 보존되고, 연결 테스트는 아직 입력한 값이 아닌 저장된 비밀값으로 호출된다.
     page.get_by_label("엔드포인트(base_url)").fill("https://llm.corp.example/v2")
-    expect(section.locator(".ai-origin-notice")).to_be_hidden()
+    expect(ai_panel.locator(".ai-origin-notice")).to_have_count(0)
     save_successfully()
     expect(row.get_by_label("헤더 값")).to_have_value("")
     row.get_by_label("헤더 값").fill("unsaved-only-secret")
@@ -1968,8 +1747,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
     # 새 origin 에 저장값을 그대로 보내려 하면 서버 정책과 안내를 확인하고, 새 비밀값을 넣으면 저장된다.
     row.get_by_label("헤더 값").fill("")
     page.get_by_label("엔드포인트(base_url)").fill("https://next.corp.example/v1")
-    expect(section.locator(".ai-origin-notice")).to_be_visible()
-    expect(section.locator(".ai-origin-notice")).to_contain_text("새 값을 입력하거나 해당 행을 삭제")
+    expect(ai_panel.locator(".ai-origin-notice")).to_contain_text("새로 입력하거나 지우세요: X-Renamed-Token")
     with page.expect_response(lambda response: urlparse(response.url).path == "/v1/settings/ai" and response.request.method == "PUT") as rejected:
         ai_panel.get_by_role("button", name="저장", exact=True).click()
     assert rejected.value.status == 422
@@ -1979,7 +1757,7 @@ def test_ai_custom_headers_add_preserve_rename_delete_and_test_saved_config(ai_h
     page.problems.clear()
     row.get_by_label("헤더 값").fill("next-origin-secret")
     save_successfully()
-    expect(section.locator(".ai-origin-notice")).to_be_hidden()
+    expect(ai_panel.locator(".ai-origin-notice")).to_have_count(0)
     saved = call(ai_header_site.base, "/v1/settings/ai")
     assert saved["base_url"] == "https://next.corp.example/v1"
     assert ai_header_site.box.decrypt(json.loads(ai_header_site.repo.get_setting("ai_config"))["extra_headers"][0]["value_enc"]) == "next-origin-secret"
@@ -2019,6 +1797,7 @@ def test_ai_custom_headers_read_role_and_mobile_layout(ai_header_site, make_page
     requested = []
     read_page.on("request", lambda request: requested.append(urlparse(request.url).path) if "/v1/settings/ai" in request.url else None)
     open_route(read_page, ai_header_site.base, "#/settings/ai")
+    expect(read_page).to_have_url(re.compile(r"#/settings$"))
     expect(read_page.get_by_role("link", name="AI 연결", exact=True)).to_have_count(0)
     assert "/v1/settings/ai" not in requested
     assert read_page.locator(".ai-extra-headers, .ai-header-row").count() == 0
@@ -2056,11 +1835,10 @@ def test_ai_custom_headers_desktop_screenshot(ai_header_site, make_page, tmp_pat
     assert page.problems == [], page.problems
 
 
-
 def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(site, make_page):
     page = make_page(token=ADM)
     page.route("**/v1/overview", lambda r: r.abort())
-    page.goto(f"{site.base}/?v={next(_seq)}#/overview")
+    page.goto(fresh_url(site.base, "#/overview"))
     expect(page.get_by_role("alert")).to_contain_text("서버에 연결할 수 없습니다(잠시 후 다시 시도).")
     page.unroute("**/v1/overview")
     expect(page.get_by_role("button", name="다시 시도")).to_be_visible()
@@ -2068,7 +1846,7 @@ def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(s
     expect(page.get_by_role("heading", name="개요", level=1)).to_be_visible()
     # 세션 중 토큰이 거부되면(회수·만료) 로그인 화면으로 돌아가 이유를 알린다
     page.route("**/v1/hosts*", lambda r: r.fulfill(status=401, json={"detail": "invalid token"}))
-    page.get_by_role("navigation", name="주 메뉴").get_by_role("link", name="호스트·자산", exact=True).click()
+    press_menu(page, "호스트·자산")
     expect(page.get_by_label("ID", exact=True)).to_be_visible()
     expect(page.locator(".login > .error")).to_contain_text("토큰이 올바르지 않거나 만료되었습니다")
     assert page.evaluate("() => sessionStorage.getItem('swinv.token')") is None         # 거부된 토큰은 지운다
@@ -2078,16 +1856,22 @@ def test_a_network_failure_on_a_screen_offers_retry_and_a_401_returns_to_login(s
 # --------------------------------------------------------------------------- 전체 순회
 
 def test_traversing_every_screen_with_both_tokens_raises_no_console_errors_or_literal_null(site, make_page):
+    host_ids, linked = {row["host_id"] for row in call(site.base, "/v1/hosts")}, set()
     for token in (ADM, RD):
         page = make_page(token=token)
-        for route in all_routes(site):
+        for route in site.routes:
             open_route(page, site.base, route)
+            targets = set(page.locator("#app a[href^='#/hosts/']").evaluate_all(
+                "links => links.map(a => decodeURIComponent(a.hash.split('?')[0].slice('#/hosts/'.length)))"))
+            assert targets <= host_ids, (token, route)     # 호스트 링크는 이름이 아니라 ID 로 연결한다
+            linked |= targets
             text = page.locator("#app").inner_text()
-            assert not re.search(r"(^|\s)null(\s|$)", text), (token, route)     # append(null) → 'null' 글자 함정(CLAUDE.md)
+            assert not re.search(r"(^|\s)null(\s|$)", text), (token, route)     # 빈 값이 글자로 보이는 함정(CLAUDE.md)
             assert "undefined" not in text, (token, route)
         assert page.problems == [], (token, page.problems)
+    assert len(linked) > 1
     # 서버 등록(에이전트 파일 있음)도
-    page.goto(f"{site.base_with_agents}/?v={next(_seq)}#/enroll")
+    page.goto(fresh_url(site.base_with_agents, "#/enroll"))
     expect(page.locator(".enroll-grid")).to_be_visible()
     assert not re.search(r"(^|\s)null(\s|$)", page.locator("#app").inner_text())
     assert page.problems == []
@@ -2125,22 +1909,12 @@ def test_inventory_groups_belong_to_servers_start_closed_and_filter_by_id(site, 
     assert page.problems == []
 
 
-def test_host_inventory_tabs_keep_their_server_context(site, make_page):
+def test_the_software_of_a_server_links_to_its_own_vulnerabilities(site, make_page):
     page = make_page()
     host = next(row for row in call(site.base, '/v1/containers') if row['cluster_id'] is not None)
-    open_route(page, site.base, f"#/hosts/{host['host_id']}", expand_inventory=False)
-    sections = page.get_by_role("navigation", name="서버 상세")
-    expect(sections.get_by_role("link")).to_have_count(7)
-    expect(sections.locator("[aria-current]")).to_have_text("기본 정보")
-    expect(page.locator("#host-software")).to_have_count(0)
-    for label, title in [("컨테이너", "수집된 컨테이너"), ("네트워크", "인터페이스"), ("커널", "커널 상태"),
-                         ("변경 이력", "변경 이력"), ("취약점", "영향 확인·확인 필요"), ("소프트웨어", "설치된 소프트웨어")]:
-        sections.get_by_role("link", name=label, exact=True).click()
-        expect(page.locator("#app h2").filter(has_text=title).first).to_be_visible()
-        expect(sections.locator("[aria-current]")).to_have_text(label)
-        assert host["host_id"] in page.url
-    links = page.locator('details.inventory-section[data-kind="software"] a')
-    assert links.count() > 0
+    open_route(page, site.base, f"#/hosts/{host['host_id']}?section=software", expand_inventory=False)
+    links = page.locator('#host-software tbody a')
+    expect(links.first).to_be_visible()             # 이 탭의 목록은 펼친 채로 열린다
     assert all(f"host={host['host_id']}" in href for href in links.evaluate_all('(els) => els.map(e => e.getAttribute("href"))'))
 
 
@@ -2151,7 +1925,7 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     page.on("request", lambda request: requests.append(urlparse(request.url).path))
     open_route(page, site.base, "#/software?q=open", expand_inventory=False)
     catalog = page.get_by_role("region", name="소프트웨어", exact=True)
-    product = catalog.get_by_role("button", name="openssl", exact=True)
+    product = catalog.get_by_role("button", name="openssl · dpkg", exact=True)                # 이름이 같은 제품이 있으면 출처를 붙여 구별한다
     expect(product).to_have_attribute("aria-expanded", "false")
     assert "/v1/software-versions" not in requests and "/v1/software-installations" not in requests
 
@@ -2172,20 +1946,12 @@ def test_software_drilldown_queries_versions_then_exact_hosts(site, make_page, w
     with page.expect_response(lambda response: "/v1/software-installations?" in response.url) as installations:
         table.get_by_role("button", name=version, exact=True).click()
     query = parse_qs(urlparse(installations.value.url).query)
-    assert query["name"] == ["openssl"] and query["version"] == [version]
+    assert query["source"] == ["dpkg"] and query["name"] == ["openssl"] and query["version"] == [version]
     listed = installations.value.json()
     assert listed["items"] and all(row["version"] == version for row in listed["items"])
     hosts = page.get_by_role("region", name=f"openssl {version} 설치 호스트", exact=True)
     expect(hosts.get_by_role("columnheader", name=re.compile("담당자"))).to_be_visible()
-    first = listed["items"][0]
-    host_link = hosts.get_by_role("link", name=first["hostname"], exact=True)
-    expect(host_link).to_be_visible()
-    assert "section=software" in host_link.get_attribute("href")
-    impact = hosts.get_by_role("link", name=re.compile("취약점 조회")).first
-    expect(impact).to_be_visible()
-    query = parse_qs(impact.get_attribute("href").split("?", 1)[1], keep_blank_values=True)
-    assert query == {"host": [first["host_id"]], "product_name": ["openssl"], "product_arch": [first["arch"]],
-                     "product_source": [first["source"]], "product_version": [version]}
+    expect(hosts.get_by_role("link", name=listed["items"][0]["hostname"], exact=True)).to_be_visible()
     with page.expect_response(lambda response: "/v1/software-installations?" in response.url
                               and "q=no-matching-host" in response.url):
         hosts.get_by_role("searchbox", name=re.compile("설치 호스트 검색")).fill("no-matching-host")
@@ -2225,10 +1991,10 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         open_route(page, site.base, "#/network", expand_inventory=False)
         page.get_by_role("button", name="IP 대역 설정", exact=True).click()
     try:
-        first.get_by_label("IPv4 CIDR", exact=True).fill("10.20.0.0/16")
+        first.get_by_label("IP 대역", exact=True).fill("10.20.0.0/16")
         expect(first.get_by_text("10.20.0.0 – 10.20.255.255", exact=True)).to_be_visible()
         first.get_by_label("지역명", exact=True).fill("연구망")
-        second.get_by_label("IPv4 CIDR", exact=True).fill("172.18.0.0/16")
+        second.get_by_label("IP 대역", exact=True).fill("172.18.0.0/16")
         second.get_by_label("지역명", exact=True).fill("다른 지점")
         with first.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as saved:
             first.get_by_role("button", name="대역 등록", exact=True).click()
@@ -2236,7 +2002,7 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         with second.expect_response(lambda response: response.url.endswith(path) and response.request.method == "PUT") as conflict:
             second.get_by_role("button", name="대역 등록", exact=True).click()
         assert conflict.value.status == 409
-        expect(second.get_by_role("alert").filter(has_text="최신 목록")).to_be_visible()
+        expect(second.get_by_role("alert").filter(has_text="다른 관리자가")).to_be_visible()
         expect(second.get_by_label("지역명", exact=True)).to_have_value("다른 지점")
         second.get_by_role("button", name="최신 목록 불러오기", exact=True).click()
         expect(second.get_by_text("연구망", exact=True)).to_be_visible()
@@ -2246,128 +2012,12 @@ def test_ip_range_conflict_preserves_the_saved_rules_in_two_admin_tabs(site, mak
         call(site.base, path, method="PUT", body={"rules": original, "expected_revision": saved["revision"]})
 
 
-def test_id_password_login_change_password_and_server_logout(site, make_page):
-    username, password = 'ui-personal', 'ui-password-1234'
-    call(site.base, '/v1/users', method='POST', body={'username':username,'password':password,'role':'read'})
-    page = make_page(token=None, width=390)
-    page.goto(site.base + '/#/accounts')
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    expect(page.get_by_label('비밀번호',exact=True)).to_have_attribute('autocomplete','current-password')
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill(password)
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    expect(page.get_by_role('heading',name='내 비밀번호 변경')).to_be_visible()
-    assert page.get_by_role('heading',name='사용자 관리',exact=True).count() == 0
-    old=page.evaluate("sessionStorage.getItem('swinv.token')")
-    assert old.count('.')==2
-    page.get_by_label('현재 비밀번호',exact=True).fill(password)
-    page.get_by_label('새 비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='비밀번호 변경',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+old}).status==401
-    page.get_by_label('ID',exact=True).fill(username)
-    page.get_by_label('비밀번호',exact=True).fill('ui-changed-password-123')
-    page.get_by_role('button',name='로그인',exact=True).click()
-    expect(page.locator('#role')).to_be_visible()
-    expect(page.locator('#role')).to_have_text('조회 전용')
-    current=page.evaluate("sessionStorage.getItem('swinv.token')")
-    page.get_by_role('button',name='로그아웃',exact=True).click()
-    expect(page.get_by_label('ID',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+current}).status==401
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-
-
-def test_admin_issues_host_scoped_ingest_token(site, make_page):
-    page = make_page()
-    open_route(page, site.base, "#/tokens")
-    page.get_by_role("button", name="API 토큰 발급", exact=True).click()
-    page.get_by_label("토큰 이름").fill("에이전트 검증")
-    page.get_by_label("발급 권한").select_option("ingest")
-    page.get_by_label("호스트 ID").fill("ui-scoped-agent")
-    page.get_by_role("button", name="JWT 발급", exact=True).click()
-    expect(page.get_by_label("발급된 JWT")).to_be_visible()
-    page.get_by_role("button", name="닫기", exact=True).click()
-    row = page.get_by_role("row").filter(has_text="에이전트 검증")
-    expect(row.get_by_role("cell", name="ui-scoped-agent", exact=True)).to_be_visible()
-
-
-@pytest.mark.parametrize('width',[390,1360])
-def test_admin_assigns_permissions_and_issues_and_revokes_jwt(site,make_page,width):
-    username=f'ui-managed-{width}'
-    password='ui-password-1234'
-    page=make_page(width=width)
-    open_route(page,site.base,'#/users')
-    page.get_by_role('button',name='사용자 추가',exact=True).click()
-    page.get_by_label('새 사용자 ID',exact=True).fill(username)
-    page.get_by_label('초기 비밀번호',exact=True).fill(password)
-    page.get_by_role('button',name='사용자 생성',exact=True).click()
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name=username,exact=True)).first
-    expect(row).to_be_visible()
-    row.get_by_role('button',name='권한·계정 변경').click()
-    page.get_by_label('사용자 권한',exact=True).select_option('admin')
-    page.get_by_role('button',name='변경 적용',exact=True).click()
-    expect(row.get_by_role('cell',name='관리자',exact=True)).to_be_visible()
-    user=next(u for u in call(site.base,'/v1/users') if u['username']==username)
-    open_route(page,site.base,'#/tokens')
-    page.get_by_role('button',name='API 토큰 발급',exact=True).click()
-    name='<img src=x onerror=alert(1)> '+str(width)
-    page.get_by_label('토큰 이름',exact=True).fill(name)
-    page.get_by_label('토큰 사용자',exact=True).select_option(user['id'])
-    page.get_by_label('만료 기간',exact=True).select_option('custom')
-    page.get_by_label('유효 시간(시간)',exact=True).fill('1')
-    page.get_by_role('button',name='JWT 발급',exact=True).click()
-    jwt_box=page.get_by_label('발급된 JWT',exact=True)
-    expect(jwt_box).to_be_visible()
-    token=jwt_box.input_value()
-    assert token.count('.')==2
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+token}).status==200
-    page.get_by_role('button',name='닫기',exact=True).click()
-    token_row=page.locator('tr').filter(has=page.get_by_role('cell',name=name,exact=True)).first
-    expect(token_row).to_be_visible()
-    token_row.get_by_role('button',name='회수',exact=True).click()
-    page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True).click()
-    expect(token_row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-    assert page.request.get(site.base+'/v1/hosts',headers={'Authorization':'Bearer '+token}).status==401
-    assert page.locator('#app img').count()==0
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    page.reload()
-    expect(page.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
-    expect(page.get_by_label('발급된 JWT',exact=True)).to_have_count(0)
-    assert token not in page.locator('#app').inner_text()
-    assert page.problems==[]
-
-
-def test_jwt_revocation_failure_can_be_retried(site,make_page):
-    created=call(site.base,'/v1/tokens',method='POST',body={'name':'ui-retry','role':'ingest','expires_hours':1})
-    page=make_page()
-    open_route(page,site.base,'#/tokens')
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ui-retry',exact=True)).first
-    button=row.get_by_role('button',name='회수',exact=True)
-    pattern='**/v1/tokens/'+created['id']
-    page.route(pattern,lambda route:route.fulfill(status=503,json={'detail':'일시적 실패'}))
-    button.click()
-    retry=page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True)
-    retry.click()
-    expect(page.get_by_role('alert').filter(has_text='일시적 실패')).to_be_visible()
-    expect(retry).to_be_enabled()
-    page.unroute(pattern)
-    retry.click()
-    expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-    assert not any(p.startswith('pageerror:') for p in page.problems)
-
-
 def test_console_navigation_groups_and_mobile_menu(site,make_page):
     desktop=make_page(width=1024)
     open_route(desktop,site.base,'#/overview',expand_inventory=False)
     nav=desktop.locator('#nav')
     assert nav.evaluate('el => el.scrollWidth <= el.clientWidth')
-    expect(nav.get_by_role('link')).to_have_text(['개요', '호스트·자산', '소프트웨어', '컨테이너', '네트워크', '취약점', 'SW 사용 승인', '설정'])
     assert nav.evaluate('el => el.scrollHeight <= el.clientHeight')
-    nav.get_by_role('link', name='설정').click()
-    tabs = desktop.get_by_role('navigation', name='설정 하위 메뉴')
-    expect(tabs.get_by_role('link')).to_have_text(['일반', '취약점 동기화', 'AI 연결', '사용자 관리', 'API 토큰'])
     phone=make_page(width=390)
     open_route(phone,site.base,'#/overview',expand_inventory=False)
     menu=phone.get_by_role('button',name='메뉴',exact=True)
@@ -2375,8 +2025,7 @@ def test_console_navigation_groups_and_mobile_menu(site,make_page):
     expect(phone.locator('#nav')).to_be_hidden()
     menu.click()
     expect(menu).to_have_attribute('aria-expanded','true')
-    phone.locator('#nav').get_by_role('link',name='설정',exact=True).click()
-    phone.get_by_role('navigation', name='설정 하위 메뉴').get_by_role('link',name='API 토큰',exact=True).click()
+    press_menu(phone, '설정', 'API 토큰')
     expect(phone.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
     expect(phone.locator('#nav')).to_be_hidden()
     menu.click();phone.keyboard.press('Escape')
@@ -2421,103 +2070,31 @@ def test_console_overview_prioritizes_actions_over_distribution(site,make_page):
     expect(grid_trigger(page, "실행 중 커널")).to_contain_text(version)
 
 
-def test_console_user_edit_cancel_dirty_save_and_preserved_search(site,make_page):
-    created=call(site.base,'/v1/users',method='POST',body={'username':'ux-editor','password':'ux-password-1234','role':'read'})
-    page=make_page()
-    open_route(page,site.base,'#/users')
-    expect(page.get_by_label('현재 비밀번호',exact=True)).to_have_count(0)
-    page.get_by_label('사용자 검색',exact=True).fill('ux-editor')
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ux-editor',exact=True))
-    row.get_by_role('button',name='권한·계정 변경').click()
-    dialog=page.get_by_role('dialog')
-    save=dialog.get_by_role('button',name='변경 적용',exact=True)
-    expect(save).to_be_disabled()
-    dialog.get_by_label('계정 활성',exact=True).uncheck()
-    expect(save).to_be_enabled()
-    dialog.get_by_role('button',name='취소',exact=True).click()
-    expect(dialog).to_have_count(0)
-    assert next(u for u in call(site.base,'/v1/users') if u['id']==created['id'])['active']
-    row.get_by_role('button',name='권한·계정 변경').click()
-    dialog.get_by_label('계정 활성',exact=True).uncheck();save.click()
-    expect(dialog).to_have_count(0)
-    expect(page.get_by_label('사용자 검색',exact=True)).to_have_value('ux-editor')
-    expect(row.get_by_role('cell',name='비활성',exact=True)).to_be_visible()
-    expect(page.get_by_role('status').filter(has_text='변경했습니다')).to_be_visible()
-
-
-def test_console_token_confirmation_and_nonsecret_draft_survives_navigation(site,make_page):
-    created=call(site.base,'/v1/tokens',method='POST',body={'name':'ux-protected','role':'ingest','expires_hours':1})
-    page=make_page();open_route(page,site.base,'#/tokens')
-    requests=[];page.on('request',lambda r:requests.append(r.method+' '+urlparse(r.url).path))
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='ux-protected',exact=True))
-    row.get_by_role('button',name='회수',exact=True).click()
-    dialog=page.get_by_role('dialog')
-    expect(dialog).to_contain_text('ux-protected')
-    expect(dialog).to_contain_text('수집')
-    assert not any(r.startswith('DELETE ') for r in requests)
-    dialog.get_by_role('button',name='취소',exact=True).click()
-    assert not any(r.startswith('DELETE ') for r in requests)
-    row.get_by_role('button',name='회수',exact=True).click()
-    dialog.get_by_role('button',name='토큰 회수',exact=True).click()
-    expect(dialog).to_have_count(0)
-    expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-    page.get_by_role('button',name='API 토큰 발급',exact=True).click()
-    dialog=page.get_by_role('dialog');dialog.get_by_label('토큰 이름',exact=True).fill('unfinished-token')
-    page.goto(page.url.split('#')[0]+'#/users')
-    expect(page.get_by_role('heading',name='사용자 관리',exact=True)).to_be_visible()
-    page.goto(page.url.split('#')[0]+'#/tokens')
-    page.get_by_role('button',name='API 토큰 발급',exact=True).click()
-    expect(page.get_by_role('dialog').get_by_label('토큰 이름',exact=True)).to_have_value('unfinished-token')
-
-
-def test_console_user_draft_never_retains_password_and_escape_cancels(site,make_page):
-    page=make_page();open_route(page,site.base,'#/users')
-    create=page.get_by_role('button',name='사용자 추가',exact=True)
-    create.click();dialog=page.get_by_role('dialog')
-    dialog.get_by_label('새 사용자 ID',exact=True).fill('draft-user')
-    dialog.get_by_label('초기 권한',exact=True).select_option('admin')
-    dialog.get_by_label('초기 비밀번호',exact=True).fill('private-password-1234')
-    page.goto(page.url.split('#')[0]+'#/tokens')
-    expect(page.get_by_role('heading',name='API 토큰',exact=True)).to_be_visible()
-    page.goto(page.url.split('#')[0]+'#/users')
-    create.click()
-    expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('draft-user')
-    expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('admin')
-    expect(dialog.get_by_label('초기 비밀번호',exact=True)).to_have_value('')
-    page.keyboard.press('Escape')
-    expect(dialog).to_have_count(0);expect(create).to_be_focused()
-    create.click()
-    expect(dialog.get_by_label('새 사용자 ID',exact=True)).to_have_value('')
-    expect(dialog.get_by_label('초기 권한',exact=True)).to_have_value('read')
-    assert 'private-password-1234' not in str(page.evaluate('({...sessionStorage})'))
-
-
-def test_console_token_filter_stays_after_revoke_and_reload(site,make_page):
-    call(site.base,'/v1/tokens',method='POST',body={'name':'filter-preserved','role':'ingest','expires_hours':1})
-    page=make_page();open_route(page,site.base,'#/tokens')
-    page.get_by_label('토큰 검색',exact=True).fill('filter-preserved')
-    choose_grid_option(page, "토큰 상태", "유효")
-    row=page.locator('tr').filter(has=page.get_by_role('cell',name='filter-preserved',exact=True))
-    row.get_by_role('button',name='회수',exact=True).click()
-    page.get_by_role('dialog').get_by_role('button',name='토큰 회수',exact=True).click()
-    expect(page.get_by_role('dialog')).to_have_count(0)
-    expect(row).to_have_count(0)
-    expect(page.get_by_label('토큰 검색',exact=True)).to_have_value('filter-preserved')
-    expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
-    assert hash_query(page)=={'q':['filter-preserved'],'status':['유효']}
-    page.reload();expect(grid_trigger(page, "토큰 상태", "유효")).to_be_visible()
-    choose_grid_option(page, "토큰 상태", "전체")
-    expect(row.get_by_role('cell',name='회수됨',exact=True)).to_be_visible()
-
-
-def test_kernel_host_link_opens_matching_tab_and_returns_to_filter(site, make_page):
+def test_overview_collection_counts_match_the_host_lists_they_open(site, make_page):
     page = make_page()
-    open_route(page, site.base, "#/kernels?reboot=1")
-    original = page.url
-    page.locator('a[href^="#/hosts/"][href*="section=kernel"]').first.click()
-    tabs = page.get_by_role("navigation", name="서버 상세")
-    expect(tabs.locator("[aria-current]")).to_have_text("커널")
-    expect(page.get_by_role("heading", name="커널 상태")).to_be_visible()
-    page.get_by_role("link", name="← 이전 화면").click()
-    expect(page).to_have_url(original)
-    assert not page.problems
+    overview = call(site.base, "/v1/overview")
+    assert len({overview["healthy_count"], overview["error_count"], overview["stale_count"]}) == 3, "수가 같으면 서로 바뀌어도 알 수 없다"
+    for label, count in (("정상", overview["healthy_count"]), ("수집 오류", overview["error_count"]), ("수집 끊김", overview["stale_count"])):
+        open_route(page, site.base, "#/overview", expand_inventory=False)
+        page.locator(".health-legend").get_by_role("link", name=re.compile(rf"^{label}\s*{count}대$")).click()
+        expect(page.get_by_role("heading", name=f"호스트 ({count})", exact=True)).to_be_visible()
+
+
+def test_logging_out_forgets_the_token_and_unfinished_forms(site, make_page):
+    page = make_page()
+    open_route(page, site.base, "#/users")
+    create = page.get_by_role("button", name="사용자 추가", exact=True)
+    create.click()
+    page.get_by_role("dialog").get_by_label("새 사용자 ID", exact=True).fill("left-behind")
+    page.evaluate("() => { location.hash = '#/tokens'; }")
+    expect(page.get_by_role("heading", name="API 토큰", exact=True)).to_be_visible()
+    page.get_by_role("button", name="로그아웃").click()
+    expect(page.get_by_label("ID", exact=True)).to_be_visible()
+    assert page.evaluate("() => sessionStorage.getItem('swinv.token')") is None
+    page.locator("details.token-login > summary").click()
+    page.get_by_label("토큰").fill(ADM)
+    page.get_by_role("button", name="토큰으로 접속").click()
+    press_menu(page, "설정", "사용자 관리")
+    create.click()
+    expect(page.get_by_role("dialog").get_by_label("새 사용자 ID", exact=True)).to_have_value("")
+

@@ -6,14 +6,17 @@
     "node": ">=26.15.0 <27"
   },
   "scripts": {
-    "build": "node build.mjs",
-    "check": "node build.mjs --check"
+    "lint": "eslint --max-warnings 0 .",
+    "build": "npm run lint && node build.mjs",
+    "check": "npm run lint && node build.mjs --check"
   },
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1"
   }
 }

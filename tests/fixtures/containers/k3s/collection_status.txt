@@ -1,0 +1,1 @@
+.tmp.k3sFix crictl=ok

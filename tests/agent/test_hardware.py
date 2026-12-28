@@ -1,7 +1,5 @@
 import json
 
-import pytest
-
 from swinventory.agent.collectors.hardware import (
     DMI_DIR, HOSTNAME_F_CMD, SERIAL_FALLBACK_PATH, VIRT_CONTAINER_CMD, VIRT_VM_CMD, LinuxHardware,
 )

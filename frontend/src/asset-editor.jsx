@@ -1,22 +1,20 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { EditorDialog, FormField, FormMessage } from "./form-controls";
-import { FormSelect, SortableGrid } from "./ui-table";
+import { missingHostName } from "./cells";
+import { AdminNote, EditorDialog, FormField, FormMessage } from "./form-controls";
+import { ASSET_FIELDS, badge, kindLabel } from "./labels";
+import { FormSelect } from "./select-menu";
+import { adminOnlyReason, errMsg } from "./session";
+import { SortableGrid } from "./ui-table";
 
-const labels = {
-  asset_no: "자산번호", kind: "구분", serial: "시리얼", hostname: "호스트명", domain: "도메인", ip: "IP",
-  parent_asset_id: "상위 자산", host_id: "수집 호스트", primary_owner: "담당자(정)", secondary_owner: "담당자(부)", note: "비고",
-};
+// 상위 자산은 번호가 아니라 ID 로 저장한다.
+const labels = Object.fromEntries(Object.entries(ASSET_FIELDS).map(([key, label]) => [key === "parent_asset_no" ? "parent_asset_id" : key, label]));
 const keys = Object.keys(labels);
 const normalizeSerial = (serial) => String(serial || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const blank = (value) => value === null || value === "";
 const match = {
   kind: (value, collected) => value === collected[0],
   serial: (value, collected) => !!normalizeSerial(value) && normalizeSerial(value) === normalizeSerial(collected[0]),
-  hostname: (value, collected) => {
-    const local = value.toLowerCase();
-    const remote = collected[0].toLowerCase();
-    return !!local && (local === remote || local.split(".")[0] === remote.split(".")[0]);
-  },
+  hostname: (value, collected) => value.toLowerCase() === collected[0].toLowerCase(),
   domain: (value, collected) => value.toLowerCase().replace(/\.$/, "") === collected[0].toLowerCase().replace(/\.$/, ""),
   ip: (value, collected) => collected.includes(value),
 };
@@ -27,10 +25,19 @@ function valuesOf(asset) {
   ]));
 }
 
-function AssetComparison({ data, current, original, change, kindLabel, disabledReason }) {
+function verdict(key, values, current, original, flags) {
+  if (!values.length) return badge("수집값 없음", "neutral");
+  if (!current[key]) return badge("대장 비어 있음", "warn");
+  if (match[key](current[key], values)) return badge("일치", "ok");
+  if (key !== "hostname") return badge("다름", "warn");
+  // 글자가 달라도 도메인을 모르면 같은 이름일 수 있다. 그 규칙은 서버에 있으므로 저장한 값의 판정을 받아 쓴다.
+  if (["hostname", "domain"].some((name) => current[name] !== original[name])) return badge("저장하면 판정", "neutral");
+  return flags.includes("hostname_mismatch") ? badge("다름", "warn") : badge("일치", "ok");
+}
+
+function AssetComparison({ data, row, current, original, change, disabledReason }) {
   const hardware = data.hardware || {};
-  const ips = [...new Set(data.interfaces.flatMap((item) => item.addresses.map((address) => address.split("/")[0])))]
-    .sort((left, right) => Number(left.includes(":")) - Number(right.includes(":")));
+  const ips = [...row.ips].sort((left, right) => Number(left.includes(":")) - Number(right.includes(":")));
   const records = [
     { key: "kind", values: ["physical", "virtual"].includes(hardware.kind) ? [hardware.kind] : [], format: kindLabel },
     { key: "serial", values: [hardware.serial].filter(Boolean) },
@@ -45,11 +52,7 @@ function AssetComparison({ data, current, original, change, kindLabel, disabledR
     </> },
     { title: "수집 값", mono: true, render: ({ values, format = String }) => values.length ? values.map(format).join(", ")
       : <span className="muted">읽지 못함</span> },
-    { title: "판정", render: ({ key, values }) => {
-      if (!values.length) return <span className="badge neutral">수집값 없음</span>;
-      if (match[key](current[key], values)) return <span className="badge ok">일치</span>;
-      return <span className="badge warn">{current[key] ? "다름" : "대장 비어 있음"}</span>;
-    } },
+    { title: "판정", render: ({ key, values }) => verdict(key, values, current, original, row.flags) },
     { title: "작업", render: ({ key, values, format = String }) => values.length ? <span className="row-actions">
       {values.slice(0, 4).map((value) => {
         const equal = current[key] === value;
@@ -65,19 +68,19 @@ function AssetComparison({ data, current, original, change, kindLabel, disabledR
     <p className="hint">‘수집값 적용’은 입력란을 채웁니다. 저장하면 대장에 반영됩니다.</p></>;
 }
 
-function ConflictEditor({ conflict, opener, onClose, keepLatest, merge }) {
+function ConflictEditor({ conflict, describe, opener, onClose, keepLatest, merge }) {
   const [choices, setChoices] = useState({});
   const records = keys.map((key) => {
     const opened = conflict.opened[key], latest = conflict.latest[key], mine = conflict.mine[key];
     const local = mine !== opened, remote = latest !== opened;
     return { key, opened, latest, mine, local, remote, collision: local && remote && mine !== latest };
   });
-  const show = (value) => blank(value) ? "-" : String(value);
+  const show = (key, value) => <span className="lines">{blank(value) ? "-" : describe(key, value)}</span>;
   const columns = [
     { title: "항목", rowHeader: true, render: ({ key }) => labels[key] },
-    { title: "열었을 때", render: ({ opened }) => show(opened) },
-    { title: "최신값", render: ({ latest }) => show(latest) },
-    { title: "내 입력", render: ({ mine }) => show(mine) },
+    { title: "열었을 때", render: ({ key, opened }) => show(key, opened) },
+    { title: "최신값", render: ({ key, latest }) => show(key, latest) },
+    { title: "내 입력", render: ({ key, mine }) => show(key, mine) },
     { title: "저장할 값", render: ({ key, local, remote, collision }) => collision
       ? <select aria-label={`${labels[key]} 충돌 해결`} data-asset-field={key} value={choices[key] || "latest"}
         onChange={(event) => setChoices({ ...choices, [key]: event.target.value })}>
@@ -103,13 +106,12 @@ function ConflictEditor({ conflict, opener, onClose, keepLatest, merge }) {
 }
 
 export function AssetEditor({
-  asset, title, back, backLabel, kindUnclear, hosts, physical, collected, kindLabel, summary, disabledReason,
-  save, getLatest, remove, registerDraft, errorMessage,
+  asset, row, kept, title, back, backLabel, kindUnclear, hosts, physical, collected, summary, save, getLatest, remove, registerDraft,
 }) {
-  const initial = useRef(valuesOf(asset));
-  const opened = useRef(initial.current);
-  const revision = useRef(asset.revision ?? null);
-  const [draft, setDraft] = useState(initial.current);
+  const disabledReason = adminOnlyReason();
+  const opened = useRef(kept?.opened ?? valuesOf(asset)); // 열었을 때의 값
+  const revision = useRef(kept ? kept.revision : asset.revision ?? null);
+  const [draft, setDraft] = useState(kept?.values ?? opened.current);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
   const [errors, setErrors] = useState({});
@@ -119,7 +121,10 @@ export function AssetEditor({
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
 
-  useLayoutEffect(() => registerDraft(() => JSON.stringify(valuesOf(latestDraft.current)) !== JSON.stringify(opened.current)), [registerDraft]);
+  useLayoutEffect(() => registerDraft({
+    isDirty: () => JSON.stringify(valuesOf(latestDraft.current)) !== JSON.stringify(opened.current),
+    draft: () => ({ opened: opened.current, revision: revision.current, values: latestDraft.current }),
+  }), [registerDraft]);
   function change(key, value) {
     setDraft((previous) => ({ ...previous, [key]: value, ...(key === "kind" && value !== "virtual" ? { parent_asset_id: null } : {}) }));
     if (errors[key]) setErrors((previous) => ({ ...previous, [key]: "" }));
@@ -142,7 +147,7 @@ export function AssetEditor({
     try { await save(data, revision.current); }
     catch (failure) {
       setMessage({});
-      if (getLatest && failure.status === 409 && /다른 사용자|revision changed/i.test(failure.message)) {
+      if (getLatest && failure.status === 409 && /다른 사용자/.test(failure.message)) {
         try {
           const newest = await getLatest();
           setConflict({ opened: { ...opened.current }, latest: valuesOf(newest.asset), mine: data, revision: newest.asset.revision });
@@ -155,16 +160,22 @@ export function AssetEditor({
         if (found && keys.includes(found[1])) problems[found[1]] = found[2];
       }
       if (Object.keys(problems).length) focusError(problems);
-      else setMessage({ error: errorMessage(failure) });
+      else setMessage({ error: errMsg(failure) });
     } finally { setBusy(false); }
   }
   async function deleteAsset() {
     if (!confirm(`자산 '${asset.asset_no}' 을(를) 대장에서 삭제합니다. 수집된 호스트와 이력은 그대로 남습니다. 계속할까요?`)) return;
     setBusy(true);
     try { await remove(); }
-    catch (failure) { setMessage({ error: errorMessage(failure) }); }
+    catch (failure) { setMessage({ error: errMsg(failure) }); }
     finally { setBusy(false); }
   }
+  const missing = row?.missing_host;
+  const parentName = (id) => physical.find((item) => item.asset.id === id)?.asset.asset_no ?? `자산 ID ${id}`;
+  const hostName = (id) => hosts.find((host) => host.host_id === id)?.hostname ?? (id === missing?.host_id ? `${missingHostName(missing)} (삭제된 서버)` : id);
+  const describe = (key, value) => ({ kind: kindLabel, parent_asset_id: parentName, host_id: hostName })[key]?.(value) ?? value;
+  // 목록에 없는 값도 고른 것으로 보여야 한다: 지정한 뒤 삭제된 서버, 목록을 받은 뒤에 다른 사용자가 지정한 것
+  const unlisted = (ids, listed, nameOf) => [...new Set(ids)].filter((id) => id && !listed.includes(id)).map((id) => [id, nameOf(id)]);
   function rebase(values) {
     revision.current = conflict.revision;
     opened.current = conflict.latest;
@@ -177,20 +188,22 @@ export function AssetEditor({
   </FormField>;
   return <div data-title={title}>
     <div className="toolbar"><a href={back}>{backLabel}</a></div><h1>{title}</h1>
-    {disabledReason && <p className="hint admin-note">조회 권한으로 접속했습니다. 변경·삭제·생성은 {disabledReason}.</p>}
+    <AdminNote />
+    {kept && opened.current === kept.opened && <p className="notice" role="status">
+      로그인이 끊기기 전에 입력하던 내용을 되살렸습니다. 저장해야 대장에 반영됩니다.</p>}
     {kindUnclear && <div className="notice">이 호스트의 구분을 수집값으로 알 수 없습니다(컨테이너·미확인). 물리/VM 을 직접 선택하세요.</div>}
     {summary}
-    {collected && <AssetComparison data={collected} current={valuesOf(draft)} original={opened.current} change={change}
-      kindLabel={kindLabel} disabledReason={disabledReason} />}
+    {collected && <AssetComparison data={collected} row={row} current={valuesOf(draft)} original={opened.current} change={change}
+      disabledReason={disabledReason} />}
     <h2>대장 정보</h2>
     <div className="panel">
       <form ref={form} className="form ledger-form" noValidate onSubmit={(event) => { event.preventDefault(); persist(); }}>
         <h3 className="form-section full">장비 식별</h3>
         {input("asset_no", "자산번호 *", 64, "대소문자를 구분하지 않고 유일해야 합니다.", { id: "asset-no", required: true, "aria-required": true })}
         <FormField label="구분 *" hint={kindUnclear ? "수집된 구분을 알 수 없어 물리/VM을 직접 선택해야 합니다." : undefined} error={errors.kind}>
-          <FormSelect id="asset-kind" name="kind" label="구분" aria-required="true" value={draft.kind}
-            disabled={!!disabledReason} title={disabledReason} onChange={(kind) => change("kind", kind)}
-            searchable={false} options={[["", "선택하세요", true], ["physical", "물리"], ["virtual", "VM"]]} />
+          <FormSelect id="asset-kind" name="kind" label="구분" aria-required="true" value={draft.kind} disabled={!!disabledReason} title={disabledReason}
+            onChange={(kind) => change("kind", kind)} searchable={false}
+            options={[["", "선택하세요", true], ["physical", "물리"], ["virtual", "VM"]]} />
         </FormField>
         {input("serial", "시리얼", 128, "비워 두면 수집된 시리얼을 씁니다. 자리표시자 값(To Be Filled…)은 연결에 쓰지 않습니다.")}
         <h3 className="form-section full">호스트 연결</h3>
@@ -198,21 +211,24 @@ export function AssetEditor({
         {input("domain", "도메인", 255, undefined, { placeholder: "corp.example.com" })}
         {input("ip", "관리 IP", 45, "수집된 IP와 다르면 ‘불일치’로 표시합니다.", { placeholder: "관리 IP" })}
         <FormField label="상위 호스트" hint="VM이 올라간 물리 장비(구분이 VM일 때만)." error={errors.parent_asset_id}>
-          <FormSelect name="parent_asset_id" label="상위 호스트" value={draft.parent_asset_id ?? ""}
-            disabled={!!disabledReason || draft.kind !== "virtual"} title={disabledReason}
-            onChange={(id) => change("parent_asset_id", id || null)}
-            options={[["", "없음"], ...physical.map((row) => [row.asset.id, `${row.asset.asset_no} · ${row.hostname || "-"}`])]} />
+          <FormSelect name="parent_asset_id" label="상위 호스트" value={draft.parent_asset_id ?? ""} disabled={!!disabledReason || draft.kind !== "virtual"}
+            title={disabledReason} onChange={(id) => change("parent_asset_id", id || null)}
+            options={[["", "없음"], ...physical.map(({ asset: { id, asset_no: number }, hostname }) => [id, `${number} · ${hostname || "-"}`]),
+              ...unlisted([draft.parent_asset_id], physical.map((item) => item.asset.id), parentName)]} />
         </FormField>
         <FormField label="수집 호스트 지정" hint="자동 연결이 안 될 때 직접 지정합니다." error={errors.host_id}>
-          <FormSelect name="host_id" label="수집 호스트 지정" value={draft.host_id || ""}
-            disabled={!!disabledReason} title={disabledReason} onChange={(id) => change("host_id", id || null)}
-            options={[["", "자동 연결(시리얼·호스트명·IP)"],
-              ...hosts.map((host) => [host.host_id, `${host.hostname} (${host.ips[0] || host.host_id.slice(0, 8)})`])]} />
+          <FormSelect name="host_id" label="수집 호스트 지정" value={draft.host_id || ""} disabled={!!disabledReason} title={disabledReason}
+            onChange={(id) => change("host_id", id || null)}
+            options={[["", "자동 연결(시리얼·호스트명·IP)"], ...hosts.map((host) => [host.host_id, `${host.hostname} (${host.ips[0] || host.host_id.slice(0, 8)})`]),
+              ...unlisted([missing?.host_id, draft.host_id], hosts.map((host) => host.host_id), hostName)]} />
         </FormField>
         <h3 className="form-section full">담당자 및 비고</h3>
         {input("primary_owner", "담당자(정)", 128, "이름이나 식별정보를 입력하세요.", { placeholder: "이름 또는 식별정보" })}
         {input("secondary_owner", "담당자(부)", 128, "이름이나 식별정보를 입력하세요.", { placeholder: "이름 또는 식별정보" })}
-        {input("note", "비고", 500)}
+        <FormField label="비고" error={errors.note}>
+          <textarea name="note" rows={3} value={draft.note} maxLength={500} disabled={!!disabledReason} title={disabledReason}
+            onChange={(event) => change("note", event.target.value)} />
+        </FormField>
         <div className="full toolbar">
           <button ref={submitButton} type="submit" className="primary" disabled={!!disabledReason || busy} title={disabledReason}>저장</button>
           {remove && <button className="danger" type="button" disabled={!!disabledReason || busy} title={disabledReason} onClick={deleteAsset}>삭제</button>}
@@ -220,7 +236,7 @@ export function AssetEditor({
         </div>
       </form>
     </div>
-    {conflict && <ConflictEditor conflict={conflict} opener={submitButton.current} onClose={() => setConflict(null)}
+    {conflict && <ConflictEditor conflict={conflict} describe={describe} opener={submitButton.current} onClose={() => setConflict(null)}
       keepLatest={() => { rebase(conflict.latest); setMessage({ pending: "최신값을 불러왔습니다. 필요한 변경을 다시 적용하세요." }); }}
       merge={(merged) => { rebase(merged); persist(merged); }} />}
   </div>;

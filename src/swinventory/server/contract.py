@@ -14,9 +14,13 @@ def render_schema() -> str:
     return json.dumps(IngestSnapshot.model_json_schema(), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
-if __name__ == "__main__":
-    if "--write" in sys.argv:
-        SCHEMA_PATH.write_text(render_schema(), encoding="utf-8")
-        print(f"wrote {SCHEMA_PATH}")
+def main(argv: list[str], path: Path = SCHEMA_PATH) -> None:
+    if "--write" in argv:
+        path.write_text(render_schema(), encoding="utf-8")
+        print(f"wrote {path}")
     else:
         sys.stdout.write(render_schema())
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

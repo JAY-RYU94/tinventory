@@ -27,14 +27,15 @@ def test_ingest_strips_control_characters_instead_of_failing(client, repo):
     assert detail["host"]["last_errors"] == {"software.rpm": "error"}
 
 
-def test_value_that_is_only_control_characters_fails_validation_not_stored_empty(client, repo):
+def test_value_that_is_only_control_characters_is_not_stored_empty(client, repo):
     for field, value in (("hostname", "\x00"), ("host_id", "\x00\x01"), ):
         body = make_snapshot().to_dict()
         body[field] = value
         assert client.post("/v1/ingest", json=body, headers=ING).status_code == 422, field
-    body = make_snapshot(packages=[dpkg("\x00", "1")]).to_dict()
-    assert client.post("/v1/ingest", json=body, headers=ING).status_code == 422
     assert repo.list_hosts() == []
+    body = make_snapshot(packages=[dpkg("\x00", "1"), dpkg("good", "1")]).to_dict()
+    assert client.post("/v1/ingest", json=body, headers=ING).status_code == 200
+    assert [p["name"] for p in repo.host_detail("h1")["packages"]] == ["good"]
 
 
 def test_ingest_rejects_control_character_suffix_on_host_id(client, repo):

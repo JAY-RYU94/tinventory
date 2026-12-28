@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """데모/화면 검증용 가상 인벤토리를 DB 에 적재한다(에이전트 없이 서버 적재 경로를 그대로 탄다).
 
-    python3 scripts/seed_demo.py --db sqlite:///demo.db
-    SWINV_DB_URL=sqlite:///demo.db SWINV_READ_TOKENS=r uvicorn swinventory.server.main:create_app_from_env --factory
+    python3 scripts/seed_demo.py --db sqlite:///demo.db     # DB 만 만든다. 화면까지 띄우려면 make demo
 
 호스트 28대(장비 정보·자산 대장·쿠버네티스 노드 2개 클러스터·도커 서버 포함): 커널 분포, 재부팅 필요, 수집 오류, 수집 끊김, IP·MAC·열린 포트(IP 충돌·노출 포트 포함), 두 회차의 변경 이력, 태그, 그리고
 화면이 에이전트 입력을 안전하게 그리는지 보기 위한 XSS 호스트명 1대를 만든다.
@@ -14,16 +13,20 @@ import argparse
 import random
 import secrets
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Mapping
 
 from sqlalchemy.engine import make_url
 
 from swinventory.common.models import ContainerRecord, HardwareInfo, K8sNodeInfo, KernelInfo, ListeningPort, NetworkInterface, OsInfo, PackageRecord, Snapshot
+from swinventory.server.feeds.osv_question import installed_products
+from swinventory.server.impact import Assessment
 from swinventory.server.repo.schema import vulnerability_cves
 from swinventory.server.repo.sql import SqlInventoryRepository
 from swinventory.server.services.ingest import IngestService
 from swinventory.server.timeutil import normalize_ts
 
+APPROVAL_ACCOUNTS = {"demo-request": "신청자", "demo-policy": "관리자"}
 DEB_PKGS = ["bash", "openssl", "libssl3", "curl", "nginx", "python3", "git", "vim", "sudo", "openssh-server",
             "systemd", "libc6", "zlib1g", "tar", "gzip", "rsyslog", "cron", "postgresql-client-14"]
 RPM_PKGS = ["bash", "openssl", "openssl-libs", "curl", "nginx", "python3", "git", "vim-minimal", "sudo",
@@ -84,7 +87,7 @@ CLUSTER_A, CLUSTER_B = "a1" * 32, "b2" * 32
 def containers_for(idx: int, round_no: int, xss: bool):
     """idx%4==0 → 운영 클러스터(A) 노드, idx%4==1 → 개발 클러스터(B) 노드, idx%6==2 → 일반 도커 서버. 2회차에는 일부 이미지 태그가 바뀐다."""
     def rec(runtime, name, image, state="running", pod="", namespace=""):
-        cid = f"{idx:02x}{abs(hash((name, pod))) % 10**10:010x}"[:12]
+        cid = f"{idx:02x}{abs(hash((name, pod, image))) % 10**10:010x}"[:12]    # 이미지를 바꾸면 컨테이너를 새로 만든다
         return ContainerRecord(runtime, cid, name, image, "sha256:" + "ab" * 32, "", state, "2026-11-05T09:00:00+00:00", pod, namespace)
     if idx % 4 in (0, 1):
         cluster = CLUSTER_A if idx % 4 == 0 else CLUSTER_B
@@ -106,14 +109,15 @@ def containers_for(idx: int, round_no: int, xss: bool):
 def make_snapshot(rng, host_id, hostname, family, at, *, kernel_idx, newest_idx, errors=None, bump=False,
                   idx=0, round_no=0, xss=False):
     kernels = DEB_KERNELS if family == "debian" else RPM_KERNELS
-    source, names = ("dpkg", DEB_PKGS) if family == "debian" else ("rpm", RPM_PKGS)
+    source, arch, names = ("dpkg", "amd64", DEB_PKGS) if family == "debian" else ("rpm", "x86_64", RPM_PKGS)
+    package = partial(PackageRecord, source, arch=arch, package_type="os")  # 에이전트처럼 유형을 함께 보내야 승인 대상에서 빠진다
     pkg_rng = random.Random(host_id)  # 호스트마다 고정된 구성
-    pkgs = [PackageRecord(source, n, pick_version(pkg_rng, n), "amd64" if family == "debian" else "x86_64") for n in names]
+    pkgs = [package(n, pick_version(pkg_rng, n)) for n in names]
     if bump:  # 두 번째 회차: 일부 패키지 버전이 바뀌고 하나가 새로 설치된다
-        pkgs = [PackageRecord(p.source, p.name, "9.9.9" if p.name in ("openssl", "curl") else p.version, p.arch) for p in pkgs]
-        pkgs.append(PackageRecord(source, "htop", "3.2.2", pkgs[0].arch))
+        pkgs = [package(p.name, "9.9.9" if p.name in ("openssl", "curl") else p.version) for p in pkgs]
+        pkgs.append(package("htop", "3.2.2"))
     if family == "rhel":  # 다중 버전 공존: kernel-core 는 항상 설치된 커널 수만큼 있다
-        pkgs += [PackageRecord("rpm", "kernel-core", k.rsplit(".", 1)[0], "x86_64") for k in kernels[: newest_idx + 1]]
+        pkgs += [package("kernel-core", k.rsplit(".", 1)[0]) for k in kernels[: newest_idx + 1]]
     installed = tuple(kernels[: newest_idx + 1])
     running = kernels[kernel_idx]
     collected = ["os", "kernel", f"software.{source}", "network.interfaces", "network.ports"]
@@ -239,6 +243,8 @@ def seed_vulnerability_demo(repo: SqlInventoryRepository, now: datetime, actor_i
                     "evidence": f"[가상 데모] {description}",
                     "conditions": f"{name} {version} 설치" if version else "추가 확인 전까지 영향 미확정",
                 }, actor_id, at, expected_revision=None)
+    # 조회하지 않은 버전은 재판정 대기로 보인다. 시연에서는 배포판 패키지를 모두 조회해 다른 취약점이 없던 것으로 둔다.
+    repo.replace_assessments("osv", [Assessment(list(installed_products(repo.vulnerability_mapping_inputs())), {}, "no_observed_match")], at)
 
 
 def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: Mapping[str, str]) -> int:
@@ -260,7 +266,7 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
         packages = items if index == 0 else items[:2]
         service.ingest(Snapshot(host_id=host_id, hostname=hostname, collected_at=normalize_ts(now), agent_version="0.3.0",
             os=OsInfo("windows", "Windows 11 Enterprise", "24H2"), kernel=KernelInfo(build, (build,), False),
-            packages=[PackageRecord(**item) for item in packages], collected=["os", "kernel", "software.win_registry"]))
+            packages=[PackageRecord(**item, package_type="application") for item in packages], collected=["os", "kernel", "software.win_registry"]))
         repo.set_tags(host_id, {"team": team, "env": "demo"})
         repo.create_asset({"asset_no": asset_no, "kind": "virtual", "host_id": host_id, "hostname": hostname,
                            "serial": "", "domain": "demo", "ip": "", "parent_asset_id": None,
@@ -275,9 +281,11 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
             return client.request(method, f"/v1/{path}", json=payload, headers=headers).raise_for_status().json()
 
         def create_account(username, role):
-            credentials = {"username": username, "password": passwords[username]}
-            account = send("POST", "users", {**credentials, "role": role}, bootstrap)
-            session = send("POST", "auth/login", credentials)
+            """첫 로그인의 비밀번호 변경까지 끝내, 출력한 비밀번호로 바로 쓸 수 있게 한다."""
+            first = {"username": username, "password": secrets.token_urlsafe(18)}
+            account = send("POST", "users", {**first, "role": role}, bootstrap)
+            login = send("POST", "auth/login", first)
+            session = send("POST", "auth/password", {"current_password": first["password"], "new_password": passwords[username]}, login["access_token"])
             return account["id"], session["access_token"]
 
         admin_id, admin = create_account("demo-policy", "admin")
@@ -287,7 +295,7 @@ def seed_approval_demo(repo: SqlInventoryRepository, now: datetime, passwords: M
                 product = {field: item[field] for field in ("source", "name", "arch")}
                 send("PUT", "software-products/classification", {**product, "category": "business_app",
                      "product_name": item["name"], "publisher": publisher, "evidence": "승인 흐름 검증용 가상 설치 목록"}, admin)
-            send("POST", "software-preapprovals", items[0], admin)
+            send("POST", "software-preapprovals", {field: items[0][field] for field in ("source", "name", "arch")}, admin)
             send("PUT", f"software-request-scopes/{requester_id}", {"host_ids": [hosts[0][0]]}, admin)
             send("POST", "software-request-batches", {"host_id": hosts[0][0], "items": [items[-1]],
                  "purpose": "디자인 문서와 로그를 편집하는 데 사용합니다."}, requester)
@@ -303,7 +311,7 @@ def main() -> None:
     parser.add_argument("--db", default="sqlite:///demo.db")
     parser.add_argument("--approval-demo", action="store_true", help="승인 시나리오, 개인 계정, 가상 취약점과 설치 버전 판정 추가")
     args = parser.parse_args()
-    passwords = {name: secrets.token_urlsafe(18) for name in ("demo-request", "demo-policy")} if args.approval_demo else None
+    passwords = {name: secrets.token_urlsafe(18) for name in APPROVAL_ACCOUNTS} if args.approval_demo else None
     try:
         count = seed(args.db, datetime.now(timezone.utc), approval_passwords=passwords)
     except ValueError as error:

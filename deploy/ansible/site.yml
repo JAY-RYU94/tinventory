@@ -1,6 +1,6 @@
 ---
 # 사용:  ansible-playbook -i inventory.ini site.yml -e swinv_server_url=https://inventory.example.com -e @swinv-secrets.yml
-#   swinv-secrets.yml(ansible-vault encrypt 권장):  swinv_ingest_token: <수집 전용 토큰>
+#   swinv-secrets.yml(ansible-vault encrypt 권장):  swinv_ingest_token: <서버 등록 화면의 등록 토큰>
 #   제거:  ansible-playbook -i inventory.ini site.yml -e swinv_state=absent [-e swinv_purge=true]
 #   사전 점검(아무것도 바꾸지 않음):  ansible-playbook … --check
 - name: Swinventory 에이전트 등록

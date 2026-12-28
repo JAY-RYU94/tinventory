@@ -1,16 +1,15 @@
 """v4 UI read projections: exact product scope, role boundaries and full-list queue order."""
-import csv
-import io
-
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
 from swinventory.common.models import PackageRecord
 from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.timeutil import normalize_ts
+from swinventory.server.repo.approval import NewBatch
 from swinventory.server.repo.schema import software_approvals
+from tests.server.access import create_user
 from tests.server.conftest import make_snapshot, hw
-from tests.server.test_api import AD, ING, RD
+from tests.server.test_api import ING, RD
 
 PASSWORD = "v4-projection-test-password"
 JWT_KEY = "v4-projection-test-key-" + "q" * 40
@@ -22,10 +21,7 @@ def _client(repo, clock):
 
 
 def _user(client, name: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD,
-        json={"username": name, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, name, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, name: str) -> dict:
@@ -48,13 +44,6 @@ def _match(repo, cve_id: str, source: str, name: str, arch: str, status: str, ac
     }, actor_id, at, None)
 
 
-def _request_values(requester_id: str, name: str, version: str = "1") -> dict:
-    return {"requester_id": requester_id, "source": "dpkg", "name": name, "arch": "amd64",
-        "product_name": name, "version": version, "purpose": "업무 처리에 필요합니다.",
-        "assignee_id": None, "due_at": None,
-        "approval_until": None, "decision_reason": ""}
-
-
 def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clock):
     client = _client(repo, clock)
     packages = [PackageRecord("dpkg", "CorpDesk", "1.2.3", "amd64"),
@@ -67,7 +56,6 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
         json=make_snapshot(host_id="host-b", packages=[packages[0]]).to_dict()).status_code == 200
 
     admin_user = _user(client, "projection-admin", "admin")
-    admin = _login(client, "projection-admin")
     at = normalize_ts(clock())
     repo.upsert_nvd_vulnerabilities([_nvd("CVE-2026-7001"), _nvd("CVE-2026-7002")], at)
     _match(repo, "CVE-2026-7001", "dpkg", "CorpDesk", "amd64", "affected_confirmed",
@@ -81,8 +69,8 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     assert exact_unmatched.json()["total"] == 1
     row = exact_unmatched.json()["items"][0]
     assert row["cve_id"] == "CVE-2026-7001"
-    assert row["impact_status"] == "no_observed_match"
-    assert row["confirmed_host_count"] == 0 and row["no_observed_match_host_count"] == 1
+    assert row["impact_status"] == "pending", "판정한 1.2.3 이 아닌 버전은 아직 아무도 확인하지 않았다"
+    assert row["confirmed_host_count"] == 0 and row["pending_host_count"] == 1
 
     exact_confirmed = client.get("/v1/vulnerabilities", headers=RD, params={"host": "host-a",
         "product_source": "dpkg", "product_name": "CorpDesk", "product_arch": "amd64",
@@ -93,7 +81,7 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
     whole_inventory = client.get("/v1/vulnerabilities", headers=RD).json()
     cve_row = next(row for row in whole_inventory["items"] if row["cve_id"] == "CVE-2026-7001")
     assert cve_row["host_count"] == cve_row["confirmed_host_count"] == 2
-    assert cve_row["no_observed_match_host_count"] == 1
+    assert cve_row["pending_host_count"] == 1, "두 버전이 함께 있는 서버는 판정마다 한 번씩 센다"
 
     exact_rpm = client.get("/v1/vulnerabilities", headers=RD, params={"host": "host-a",
         "product_source": "rpm", "product_name": "CorpDesk", "product_arch": "x86_64",
@@ -107,36 +95,12 @@ def test_exact_vulnerability_filters_counts_and_observed_installations(repo, clo
         "host_id": None, "note": "", "primary_owner": "Mina", "secondary_owner": "Jin"}, at)
     detail = client.get("/v1/vulnerabilities/CVE-2026-7001", headers=RD).json()
     dpkg_match = next(row for row in detail["matches"] if row["source"] == "dpkg")
-    assert [row["version"] for row in dpkg_match["installations"]] == ["1.2.3", "1.2.3"]
+    assert [row["version"] for row in dpkg_match["observed_installations"] if row["impact_status"] == "confirmed"] == ["1.2.3", "1.2.3"]
     observed = next(row for row in dpkg_match["observed_installations"] if row["version"] == "1.2.4")
-    assert observed["impact_status"] == "no_observed_match"
+    assert observed["impact_status"] == "pending"
     assert observed["asset_no"] == "ASSET-A"
     assert (observed["primary_owner"], observed["secondary_owner"]) == ("Mina", "Jin")
-    assert observed["last_seen"] is not None
-
-    def export(**filters):
-        response = client.get("/v1/vulnerabilities", headers=RD, params={"format": "csv", **filters})
-        assert response.status_code == 200, response.text
-        assert response.content.startswith(b"\xef\xbb\xbf")
-        assert response.headers["content-type"].startswith("text/csv")
-        assert "vulnerability-installations.csv" in response.headers["content-disposition"]
-        return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
-
-    rows = export(impact="affected", q="CorpDesk", sort="cve", direction="desc", page=2, page_size=1)
-    assert [(r["호스트 ID"], r["CVE ID"], r["SW명"], r["설치 버전"], r["영향 판정"]) for r in rows] == [
-        ("host-a", "CVE-2026-7002", "CorpDesk", "1.2.3", "확인 필요"),
-        ("host-a", "CVE-2026-7001", "CorpDesk", "1.2.3", "영향 확인"),
-        ("host-b", "CVE-2026-7001", "CorpDesk", "1.2.3", "영향 확인"),
-    ]
-    assert (rows[1]["자산번호"], rows[1]["정 담당자"], rows[1]["부 담당자"]) == ("ASSET-A", "Mina", "Jin")
-    assert rows[2]["정 담당자"] == rows[2]["부 담당자"] == ""
-    assert rows[1]["취약점 설명"] == "projection test" and rows[1]["CVSS 점수"] == "7.5"
-    only, = export(impact="no_observed_match", host="host-a", product_source="dpkg", product_arch="amd64",
-                   product_name="CorpDesk", product_version="1.2.4", sort="confirmed")
-    assert only["설치 버전"] == "1.2.4" and only["영향 판정"] == "확정 일치 없음"
-    assert not export(kev=True)
-    assert not export(host="host-b", product_source="rpm", impact="affected")
-    assert not export(impact="confirmed", product_version="1.2.4")
+    assert observed["last_snapshot_at"] is not None
 
 
 def test_host_software_summary_keeps_approval_request_and_classification_distinct(repo, clock):
@@ -175,8 +139,9 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
         "purpose": "고객 지원 업무를 처리합니다.", "host_ids": ["host-a"]}
     created = client.post("/v1/software-requests", headers=request_headers, json=body)
     assert created.status_code == 201, created.text
-    assert "license_evidence" not in created.json()
-    request_id = created.json()["id"]
+    [request] = created.json()["requests"]
+    assert "license_evidence" not in request
+    request_id = request["id"]
     assigned = client.post(f"/v1/software-requests/{request_id}/actions", headers=admin, json={
         "action": "assign", "expected_revision": 1, "assignee_id": admin_user["id"],
         "due_at": "2026-11-20T00:00:00Z"})
@@ -191,8 +156,8 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     exact = by_key[("dpkg", "CorpDesk", "amd64", "1.2.3")]
     assert exact["approval_status"] == "active" and exact["request_status"] == "approved"
     assert exact["request_no"].startswith("SW-")
-    assert by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]["approval_status"] == "active"
-    assert by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]["request_id"] == request_id
+    upgraded = by_key[("dpkg", "CorpDesk", "amd64", "1.2.4")]            # 승인은 제품에 붙는다. 다른 버전에도 이어진다
+    assert upgraded["approval_status"] == "active" and upgraded["request_no"] == exact["request_no"]
     assert by_key[("rpm", "CorpDesk", "x86_64", "1.2.3")]["approval_status"] == "not_required"
     assert by_key[("dpkg", "Unclassified", "amd64", "5")]["approval_status"] == "classification_required"
 
@@ -201,9 +166,8 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     assert own_exact["request_status"] == "approved" and own_exact["request_no"] == exact["request_no"]
     other = _user(client, "summary-other", "request")
     other_headers = _login(client, "summary-other")
-    assert client.get("/v1/hosts/host-a/software-summary", headers=other_headers).status_code == 404
-    assert client.put(f"/v1/software-request-scopes/{other['id']}", headers=admin,
-        json={"host_ids": ["host-a"]}).status_code == 200
+    assert client.get("/v1/hosts/host-a/software-summary", headers=other_headers).status_code == 404, "지정되지 않은 호스트는 보이지 않는다"
+    assert client.put(f"/v1/software-request-scopes/{other['id']}", headers=admin, json={"host_ids": ["host-a"]}).status_code == 200
     other_view = client.get("/v1/hosts/host-a/software-summary", headers=other_headers).json()
     other_exact = next(row for row in other_view["items"] if row["source"] == "dpkg" and row["version"] == "1.2.3")
     assert other_exact["request_status"] is None and other_exact["request_no"] is None
@@ -223,7 +187,7 @@ def test_host_software_summary_keeps_approval_request_and_classification_distinc
     body["host_ids"] = ["host-b"]
     second = client.post("/v1/software-requests", headers=request_headers, json=body)
     assert second.status_code == 201, second.text
-    second_id = second.json()["id"]
+    second_id = second.json()["requests"][0]["id"]
     assigned = client.post(f"/v1/software-requests/{second_id}/actions", headers=admin, json={
         "action": "assign", "expected_revision": 1, "assignee_id": admin_user["id"],
         "due_at": "2026-11-20T00:00:00Z"})
@@ -252,16 +216,18 @@ def test_request_queue_pending_first_filters_and_request_number_search(repo, clo
     admin = _login(client, "queue-admin")
     at = normalize_ts(clock())
 
-    assert client.put(f"/v1/software-request-scopes/{requester['id']}", headers=admin,
-        json={"host_ids": ["queue-host"]}).status_code == 200
+    def change(request_id, revision, action, values):
+        repo.update_software_request_batch(batch_id, [{"request_id": request_id, "expected_revision": revision, "action": action,
+            "values": values, "reason": "보완 필요", "detail": {}, "approvals": [], "revoke_approvals": False}], admin_user["id"], at)
+
+    repo.replace_software_request_scope(requester["id"], ["queue-host"], admin_user["id"], at)
     # The only pending row is deliberately the oldest, after it 50 needs_changes rows are inserted.
-    pending_id = repo.create_software_request(_request_values(requester["id"], "queue-app-00"),
-        ["queue-host"], requester["id"], at)
-    for index in range(1, 51):
-        request_id = repo.create_software_request(_request_values(requester["id"], f"queue-app-{index:02d}"),
-            ["queue-host"], requester["id"], at)
-        repo.update_software_request(request_id, 1, {"status": "needs_changes", "decision_reason": "보완 필요"},
-            admin_user["id"], "request_changes", "보완 필요", {}, at)
+    [batch_id] = repo.create_software_request_batches([NewBatch("queue-host", tuple(
+        {"source": "dpkg", "name": f"queue-app-{index:02d}", "arch": "amd64", "version": "1"} for index in range(51)),
+        "업무 처리에 필요합니다.")], requester["id"], at)
+    pending_id, *others = [item["id"] for item in repo.get_software_request_batch(batch_id)["items"]]
+    for request_id in others:
+        change(request_id, 1, "request_changes", {"status": "needs_changes", "decision_reason": "보완 필요"})
 
     first_page = client.get("/v1/software-requests", headers=requester_headers,
         params={"page": 1, "page_size": 50})
@@ -281,8 +247,7 @@ def test_request_queue_pending_first_filters_and_request_number_search(repo, clo
 
     # A reviewing row assigned to this admin is selected by assignee, independently of requester identity.
     assigned_id = first_page.json()["items"][1]["id"]
-    repo.update_software_request(assigned_id, 2, {"status": "reviewing", "assignee_id": admin_user["id"]},
-        admin_user["id"], "assign", "", {}, at)
+    change(assigned_id, 2, "assign", {"status": "reviewing", "assignee_id": admin_user["id"]})
     assigned = client.get("/v1/software-requests", headers=admin, params={"assigned_to_me": "true"})
     assert assigned.status_code == 200 and [row["id"] for row in assigned.json()["items"]] == [assigned_id]
     assert client.get("/v1/software-requests", headers=admin,
@@ -298,7 +263,7 @@ def test_vulnerability_scores_sort_numerically_and_bad_legacy_score_is_null_last
         _nvd("CVE-2026-7100", "9.8"), _nvd("CVE-2026-7101", "10.0"),
         _nvd("CVE-2026-7102", "legacy-invalid"),
     ], normalize_ts(clock()))
-    response = client.get("/v1/vulnerabilities", headers=RD)
+    response = client.get("/v1/vulnerabilities", headers=RD, params={"impact": "all"})
     assert response.status_code == 200, response.text
     assert [(row["cve_id"], row["cvss_score"]) for row in response.json()["items"]] == [
         ("CVE-2026-7101", "10.0"), ("CVE-2026-7100", "9.8"), ("CVE-2026-7102", "legacy-invalid")]

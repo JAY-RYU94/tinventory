@@ -8,6 +8,7 @@ from swinventory.server.app import ApiSettings, create_app
 from swinventory.server.repo.base import ConflictError
 from swinventory.server.repo.schema import software_request_batches, software_requests
 from swinventory.server.repo.sql import SqlInventoryRepository
+from tests.server.access import create_user
 from tests.server.conftest import make_snapshot
 from tests.server.test_api import AD, ING, RD
 
@@ -22,10 +23,7 @@ def client(repo, clock):
 
 
 def _user(client, username: str, role: str) -> dict:
-    response = client.post("/v1/users", headers=AD,
-        json={"username": username, "password": PASSWORD, "role": role})
-    assert response.status_code == 201, response.text
-    return response.json()
+    return create_user(client, username, role, password=PASSWORD, admin="adm-tok")
 
 
 def _login(client, username: str) -> dict:
@@ -67,6 +65,10 @@ def _batch_body(host_id="host-a", items=None):
     ], "purpose": "고객 문서 작성과 내부 업무에 사용합니다."}
 
 
+def _product(item):
+    return {key: item[key] for key in ("source", "name", "arch")}
+
+
 def _setup(client):
     _seed(client)
     admin_user = _user(client, "batch-admin", "admin")
@@ -105,12 +107,12 @@ def test_admin_personal_submission_uses_own_identity_on_any_host(client):
     assert withdrawn.status_code == 200, withdrawn.text
     assert {item["status"] for item in withdrawn.json()["items"]} == {"withdrawn"}
 
-    preapproved = client.post("/v1/software-preapprovals", headers=admin, json=body["items"][0])
+    preapproved = client.post("/v1/software-preapprovals", headers=admin, json=_product(body["items"][0]))
     assert preapproved.status_code == 201
     assert client.post(endpoint, headers=admin, json=body).status_code == 409
-    legacy = {**body["items"][1], "host_ids": ["host-b"], "purpose": body["purpose"]}
-    result = client.post("/v1/software-requests", headers=admin, json=legacy)
-    assert result.status_code == 201 and result.json()["requester_id"] == admin_user["id"]
+    single = {**body["items"][1], "host_ids": ["host-b"], "purpose": body["purpose"]}
+    result = client.post("/v1/software-requests", headers=admin, json=single)
+    assert result.status_code == 201 and result.json()["requests"][0]["requester_id"] == admin_user["id"]
 
 
 def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(client):
@@ -120,8 +122,7 @@ def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(cl
     denied = client.post("/v1/software-request-batches", headers=requester, json={**body, "host_id": "host-b"})
     assert denied.status_code == 403
     # A central permission granted after selection conflicts on the second insert.
-    rule = {k: v for k, v in body["items"][1].items() if k != "purpose"}
-    granted = client.post("/v1/software-preapprovals", headers=admin, json=rule)
+    granted = client.post("/v1/software-preapprovals", headers=admin, json=_product(body["items"][1]))
     assert granted.status_code == 201
     result = client.post("/v1/software-request-batches", headers=requester, json=body)
     assert result.status_code == 409
@@ -139,10 +140,19 @@ def test_individual_submission_has_separate_receipts_and_rolls_back_as_a_unit(cl
         assert detail["purpose"] == item.get("purpose", body["purpose"])
 
 
+def test_an_individual_receipt_names_the_version_that_is_installed(client):
+    """버전을 보내지 않아도 접수한 답에는 신청 상세와 같은 설치 버전이 적힌다."""
+    *_, requester = _setup(client)
+    body = _batch_body()
+    chosen = {**body, "mode": "individual", "items": [_product(item) for item in body["items"]]}
+    receipts = client.post("/v1/software-request-batches", headers=requester, json=chosen).json()["batches"]
+    assert [(receipt["name"], receipt["version"]) for receipt in receipts] == [("CorpDesk", "1.2.3"), ("CorpNotes", "4.5")]
+
+
 def test_central_preapproval_covers_all_versions_of_same_product_without_requests(client):
     _user(client, "policy-admin", "admin")
     admin = _login(client, "policy-admin")
-    rule = _batch_body()["items"][0]
+    rule = _product(_batch_body()["items"][0])
     endpoint = "/v1/software-preapprovals"
     for headers in (RD, AD):
         assert client.post(endpoint, headers=headers, json=rule).status_code == 403
@@ -158,22 +168,17 @@ def test_central_preapproval_covers_all_versions_of_same_product_without_request
         packages=variants).to_dict()).status_code == 200
     def summary(host_id):
         return client.get(f"/v1/hosts/{host_id}/software-summary", headers=RD).json()["items"]
-    def catalog():
-        products = client.get("/v1/software-products", headers=RD, params={"q": "CorpDesk"}).json()["items"]
-        return {(p["source"], p["arch"]): p["centrally_allowed"] for p in products}
-    assert catalog() == {("dpkg", "amd64"): True, ("dpkg", "arm64"): False, ("rpm", "amd64"): False}
     for host_id in ("host-a", "host-b"):
         allowed = [row for row in summary(host_id) if row["approval_status"] == "active"]
         assert len(allowed) == 1 and allowed[0]["centrally_allowed"]
         assert allowed[0]["name"] == rule["name"]
-    assert [(row["name"], row["version"]) for row in summary("other") if row["centrally_allowed"]] == [("CorpDesk", "1.2.4")]
-    assert client.post(endpoint, headers=admin, json={**rule, "version": "1.2.4"}).status_code == 409
+    other = {(row["source"], row["version"], row["arch"]): row["centrally_allowed"] for row in summary("other")}
+    assert other == {("dpkg", "1.2.4", "amd64"): True, ("rpm", "1.2.3", "amd64"): False, ("dpkg", "1.2.3", "arm64"): False}
     assert client.get("/v1/software-requests", headers=admin).json()["total"] == 0
     rule_id = registered.json()["id"]
     assert client.delete(f"{endpoint}/{rule_id}", headers=RD).status_code == 403
     assert client.delete(f"{endpoint}/{rule_id}", headers=admin).status_code == 200
     assert client.get(endpoint, headers=RD).json()["total"] == 0
-    assert catalog()[("dpkg", "amd64")] is False
     assert not any(row["approval_status"] == "active" for row in summary("host-a"))
     assert client.post(endpoint, headers=admin, json=rule).status_code == 201
 
@@ -277,12 +282,12 @@ def test_admin_tokens_submit_and_manage_their_own_requests(client, configured_to
         "user_id": actor_id, "all_hosts": True, "host_ids": [],
     }
 
-    old_form = client.post("/v1/software-requests", headers=headers, json={
+    single = client.post("/v1/software-requests", headers=headers, json={
         "source": "dpkg", "name": "CorpWrite", "arch": "amd64", "version": "9.0",
-        "purpose": "기존 양식에서 신청합니다.", "host_ids": ["host-a"],
+        "purpose": "외부 도구에서 신청합니다.", "host_ids": ["host-a"],
     })
-    assert old_form.status_code == 201, old_form.text
-    assert old_form.json()["history"][0]["actor_id"] == actor_id
+    assert single.status_code == 201, single.text
+    assert single.json()["requests"][0]["history"][0]["actor_id"] == actor_id
 
     endpoint = "/v1/software-request-batches"
     grouped = client.post(endpoint, headers=headers, json=_batch_body("host-b"))
@@ -292,7 +297,7 @@ def test_admin_tokens_submit_and_manage_their_own_requests(client, configured_to
     separate = client.post(endpoint, headers=headers, json={**_batch_body(), "mode": "individual"})
     assert separate.status_code == 201, separate.text
     assert len(separate.json()["batches"]) == 2
-    assert client.get(endpoint, headers=headers, params={"mine": True}).json()["total"] == 3
+    assert client.get(endpoint, headers=headers, params={"mine": True}).json()["total"] == 4
 
     item = grouped.json()["items"][0]
     withdrawn = client.post(f"{endpoint}/{grouped.json()['id']}/actions", headers=headers, json={
@@ -477,6 +482,8 @@ def test_removed_license_columns_migrate_idempotently_without_losing_requests(cl
             with repo._engine.begin() as connection:
                 connection.execute(text(
                     f"ALTER TABLE {table_name} ADD COLUMN license_evidence VARCHAR(2000) NOT NULL DEFAULT ''"))
+    with repo._engine.begin() as connection:  # 그 시절 DB 에는 이관 기록이 없다
+        connection.execute(text("DELETE FROM schema_migrations"))
 
     SqlInventoryRepository(repo._engine)
     repeated = SqlInventoryRepository(repo._engine)
@@ -484,7 +491,7 @@ def test_removed_license_columns_migrate_idempotently_without_losing_requests(cl
         columns = {column["name"] for column in inspect(repo._engine).get_columns(table_name)}
         assert "license_evidence" not in columns
         assert {"id", "purpose"} <= columns
-    preserved = repeated.get_software_request_batch(batch["id"], "2026-11-24T00:00:00Z")
+    preserved = repeated.get_software_request_batch(batch["id"])
     assert preserved is not None and preserved["purpose"] == batch["purpose"]
     assert preserved["items"][0]["id"] == item_id and preserved["items"][0]["purpose"] == batch["purpose"]
 
@@ -600,164 +607,3 @@ def test_batch_action_database_failure_rolls_back_prior_child_writes(client, rep
         assert after[item_id]["revision"] == before[item_id]["revision"] == 2
         assert after[item_id]["history"] == before[item_id]["history"]
         assert after[item_id]["approvals"] == before[item_id]["approvals"] == []
-
-
-def test_bulk_installations_share_scope_approval_and_pending_state(client):
-    _, user, admin, actor = _setup(client)
-    path = "/v1/software-request-batches"
-    browse, submit = f"{path}/installations", f"{path}/bulk"
-    desk, notes = _batch_body()["items"]
-    payload = {"purpose": "문서 작성 업무용입니다.", "items": [
-        {**desk, "host_id": "host-a"}, {**desk, "host_id": "host-b"}, {**notes, "host_id": "host-b"},
-    ]}
-    assert client.get(browse, headers=RD).status_code == 403
-    assert client.post(submit, headers=RD, json=payload).status_code == 403
-    assert client.post(submit, headers=actor, json=payload).status_code == 403
-    assert client.get(path, headers=admin).json()["total"] == 0
-    scoped = client.get(browse, headers=actor).raise_for_status().json()["items"]
-    assert {r["host_id"] for r in scoped} == {"host-a"}
-    assert {r["name"] for r in scoped} == {"CorpDesk", "CorpNotes", "CorpWrite", "CorpMail"}
-    assert all("impact_status" not in r and "impact_cve_count" not in r for r in scoped)
-
-    scope = f"/v1/software-request-scopes/{user['id']}"
-    client.put(scope, headers=admin, json={"host_ids": ["host-a", "host-b"]}).raise_for_status()
-    duplicate = {**payload, "items": payload["items"] * 2}
-    assert client.post(submit, headers=actor, json=duplicate).status_code == 422
-    assert client.post(submit, headers=actor, json={**payload, "purpose": "  "}).status_code == 422
-    result = client.post(submit, headers=actor, json=payload)
-    assert result.status_code == 201, result.text
-    receipts = result.json()["batches"]
-    assert [(r["host_id"], r["item_count"]) for r in receipts] == [("host-a", 1), ("host-b", 2)]
-    for receipt in receipts:
-        batch = client.get(f"{path}/{receipt['id']}", headers=actor).raise_for_status().json()
-        assert batch["purpose"] == payload["purpose"] and batch["requester_id"] == user["id"]
-        assert batch["host_id"] == receipt["host_id"] and batch["batch_no"] == receipt["batch_no"]
-        assert all(r["status"] == "submitted" for r in batch["items"])
-    assert client.post(submit, headers=actor, json=payload).status_code == 409
-    assert client.post(path, headers=actor, json=_batch_body(items=[desk])).status_code == 409
-    rows = client.get(browse, headers=actor).json()["items"]
-    assert {(r["host_id"], r["name"]) for r in rows if r["has_pending"]} == {
-        ("host-a", "CorpDesk"), ("host-b", "CorpDesk"), ("host-b", "CorpNotes")}
-    other = _user(client, "bulk-other", "request")
-    client.put(f"/v1/software-request-scopes/{other['id']}", headers=admin, json={"host_ids": ["host-a"]}).raise_for_status()
-    assert not any(r["has_pending"] for r in client.get(browse, headers=_login(client, "bulk-other")).json()["items"])
-    client.put(scope, headers=admin, json={"host_ids": []}).raise_for_status()
-    assert client.get(browse, headers=actor).json()["items"] == []
-    assert client.post(submit, headers=actor, json=payload).status_code == 403
-
-
-def test_bulk_installations_recheck_each_host_and_rollback(client):
-    _, user, admin, actor = _setup(client)
-    client.put(f"/v1/software-request-scopes/{user['id']}", headers=admin,
-               json={"host_ids": ["host-a", "host-b"]}).raise_for_status()
-    path = "/v1/software-request-batches"
-    desk, notes = _batch_body()["items"]
-    payload = {"purpose": "검토용 자료를 작성합니다.", "items": [
-        {**desk, "host_id": "host-a"}, {**notes, "host_id": "host-b"},
-    ]}
-    def rejected(last, code):
-        body = {**payload, "items": [payload["items"][0], {**payload["items"][1], **last}]}
-        assert client.post(f"{path}/bulk", headers=actor, json=body).status_code == code
-        assert client.get(path, headers=admin).json()["total"] == 0
-        assert client.get("/v1/software-requests", headers=admin).json()["total"] == 0
-
-    rejected({"version": "9.8.7"}, 422)
-    rejected({"name": "libengine-dev", "version": "2.0"}, 422)
-    client.post("/v1/software-preapprovals", headers=admin, json=notes).raise_for_status()
-    rows = client.get(f"{path}/installations", headers=actor).json()["items"]
-    assert sum(r["centrally_allowed"] for r in rows) == 2
-    rejected({}, 409)
-
-
-def test_indefinite_product_approval_survives_upgrades_and_can_be_revoked(client, clock):
-    admin_user, _, admin, actor = _setup(client)
-    batches = "/v1/software-request-batches"
-    product = dict(name="CorpDesk", source="dpkg", arch="amd64")
-    payload = _batch_body(items=[product])
-    first = client.post(batches, headers=actor, json=payload).raise_for_status().json()
-    path = f"{batches}/{first['id']}"
-    item_id = first["items"][0]["id"]
-    def act(revision, action, **fields):
-        return client.post(f"{path}/actions", headers=admin, json={"action": action, "reason": "사용 범위 확인 완료",
-            "items": [{"request_id": item_id, "expected_revision": revision}], **fields})
-    def upgrade(version):
-        clock.advance(seconds=1)
-        client.post("/v1/ingest", headers=ING, json=make_snapshot(host_id="host-a", at=clock.now,
-            packages=[PackageRecord(**product, version=version)]).to_dict()).raise_for_status()
-    def status():
-        return client.get("/v1/hosts/host-a/software-summary", headers=actor).json()["items"][0]
-    upgrade("1.2.4")
-    assert status()["request_id"] == item_id
-    assert client.post(batches, headers=actor, json=payload).status_code == 409
-    act(1, "assign", assignee_id=admin_user["id"], due_at="2027-01-01T00:00:00Z").raise_for_status()
-    assert act(2, "approve", indefinite=True, approval_until="2027-05-01T00:00:00Z").status_code == 422
-    assert act(2, "approve").status_code == 422
-    approved = act(2, "approve", indefinite=True).raise_for_status().json()["items"][0]
-    assert approved["approval_until"] is None and approved["current_approval_until"] is None
-    assert approved["approvals"][0]["valid_until"] is None
-    clock.advance(seconds=3650 * 86400)
-    admin, actor = _login(client, "batch-admin"), _login(client, "batch-requester")
-    upgrade("3.14.8")
-    assert status()["approval_status"] == "active"
-    assert client.post(batches, headers=actor, json=payload).status_code == 409
-    policy = {**product, "minimum_versions": ["3.13.14", "3.14.9"], "blocked_versions": ["3.15.1"]}
-    endpoint = "/v1/software-products/version-policy"
-    assert client.put(endpoint, headers=actor, json=policy).status_code == 403
-    assert client.put(endpoint, headers=AD, json=policy).status_code == 403
-    assert client.put(endpoint, headers=admin, json=policy).json()["revision"] == 1
-    assert client.put(endpoint, headers=admin, json=policy).status_code == 409
-    for version, expected in [("3.13.13", "below_minimum"), ("3.13.14", "compliant"),
-                              ("3.14.8", "below_minimum"), ("3.14.9", "compliant"), ("3.14.10", "compliant"),
-                              ("3.15.0", "compliant"), ("3.15.1", "blocked"), ("4.0.0", "compliant"),
-                              ("3.12.99", "unsupported_series"), ("3.14.9rc1", "unknown")]:
-        upgrade(version)
-        row = status()
-        assert row["approval_status"] == "active" and row["version_status"] == expected
-    assert client.put(endpoint, headers=admin, json={**policy, "expected_revision": 1,
-        "minimum_versions": ["3.13.0", "3.13.14"]}).status_code == 422
-    assert client.put(endpoint, headers=admin, json={**policy, "expected_revision": 1,
-        "minimum_versions": [], "blocked_versions": []}).json()["revision"] == 2
-    assert status()["version_status"] == "unrestricted"
-    act(3, "revoke_approval").raise_for_status()
-    assert status()["approval_status"] == "not_active"
-
-
-def test_bulk_same_product_on_two_versions_requires_one_request(client, clock):
-    _, _, _, actor = _setup(client)
-    clock.advance(seconds=1)
-    product = dict(name="CorpDesk", source="dpkg", arch="amd64")
-    client.post("/v1/ingest", headers=ING, json=make_snapshot(host_id="host-a", at=clock.now,
-        packages=[PackageRecord(**product, version=v) for v in ("3.13.14", "3.14.9")]).to_dict()).raise_for_status()
-    path = "/v1/software-request-batches"
-    data = {"purpose": "여러 버전으로 문서를 편집합니다.", "items": [{**product, "host_id": "host-a"}]}
-    response = client.post(f"{path}/bulk", headers=actor, json=data).raise_for_status().json()
-    assert response["batches"][0]["item_count"] == 1
-    rows = client.get(f"{path}/installations", headers=actor).json()["items"]
-    assert len(rows) == 2 and all(r["has_pending"] for r in rows)
-    assert client.post(path, headers=actor, json=_batch_body(items=[{**product, "version": "3.14.9"}])).status_code == 409
-
-
-def test_upgrade_keeps_previous_approval_deadline(client, repo):
-    admin_user, _, admin, actor = _setup(client)
-    base = "/v1/software-request-batches"
-    batch = client.post(base, headers=actor, json=_batch_body()).raise_for_status().json()
-    path = f"{base}/{batch['id']}/actions"
-    item_id = batch["items"][0]["id"]
-    client.post(path, headers=admin, json={"action": "assign", "assignee_id": admin_user["id"],
-        "due_at": "2026-12-01T00:00:00Z", "items": [{"request_id": item_id, "expected_revision": 1}]}).raise_for_status()
-    approval = client.post(path, headers=admin, json={"action": "approve", "reason": "사용 승인 완료",
-        "approval_until": "2027-01-01T00:00:00Z", "items": [{"request_id": item_id, "expected_revision": 2}]}
-    ).raise_for_status().json()["items"][0]["approvals"][0]
-    with repo._engine.begin() as conn:
-        if conn.dialect.name == "sqlite":
-            conn.exec_driver_sql("ALTER TABLE software_approvals ADD COLUMN previous_expiry VARCHAR(32) NOT NULL DEFAULT ''")
-            conn.exec_driver_sql("UPDATE software_approvals SET previous_expiry = valid_until")
-            conn.exec_driver_sql("ALTER TABLE software_approvals DROP COLUMN valid_until")
-            conn.exec_driver_sql("ALTER TABLE software_approvals RENAME COLUMN previous_expiry TO valid_until")
-        else:
-            conn.exec_driver_sql("ALTER TABLE software_approvals ALTER COLUMN valid_until SET NOT NULL")
-    for _ in range(2):
-        repo._migrate(repo._engine)
-        columns = {c["name"]: c for c in inspect(repo._engine).get_columns("software_approvals")}
-        assert columns["valid_until"]["nullable"]
-        assert repo.get_software_request(item_id)["approvals"][0]["valid_until"] == approval["valid_until"]

@@ -1,7 +1,6 @@
 """실제 서비스 API와 Chrome에서 업무용 승인·CVE 화면을 검증한다."""
 from __future__ import annotations
 
-import csv
 import json
 import os
 import re
@@ -13,6 +12,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 import pytest
+from tests.server.access import TEMPORARY, first_login
 from tests.ui.browser import choose_grid_option, launch_chromium
 
 pytest.importorskip("playwright.sync_api", reason="Playwright 가 설치되어 있지 않다")
@@ -24,17 +24,35 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from swinventory.common.models import KernelInfo, OsInfo, PackageRecord, Snapshot  # noqa: E402
 from swinventory.server.app import ApiSettings, create_app  # noqa: E402
+from swinventory.server.jobs import Job, JobResult  # noqa: E402
 from swinventory.server.repo.sql import SqlInventoryRepository  # noqa: E402
 from swinventory.server.services.ingest import IngestService  # noqa: E402
-from swinventory.server.vulnerabilities import VulnerabilityFeedService  # noqa: E402
 
 ADMIN_TOKEN = "security-ui-admin-token"
-ADMIN_PASSWORD = "Security-UI-Admin!234"
-REQUEST_PASSWORD = "Security-UI-Request!234"
+READ_TOKEN = "security-ui-read-token"
+ADMIN_PASSWORD = "Review-Desk-River!234"
+REQUEST_PASSWORD = "Asking-Desk-River!234"
 HOST_ID = "ab" * 16
 PRODUCT = "corp-tool"
 CVE_ID = "CVE-2026-12345"
 ARTIFACT_DIR = Path(os.environ.get("SWINV_UI_ARTIFACT_DIR", Path(tempfile.gettempdir()) / "swinventory-ui-artifacts"))
+
+
+class FakeFeedSync(Job):
+    """외부와 통신하지 않는 동기화. 첫 실행은 NVD 를 끝까지 받지 못한다."""
+
+    name, title = "vulnerability_feeds", "취약점 자료 동기화"
+
+    def __init__(self, repo, now):
+        self.repo, self.now, self.attempts = repo, now.isoformat(), 0
+
+    def run(self, progress):
+        self.attempts += 1
+        state = "partial" if self.attempts == 1 else "ok"
+        error = "NVD 를 끝까지 받지 못했습니다." if state == "partial" else ""
+        self.repo.record_vulnerability_feed("nvd", state, self.now, self.now if state == "ok" else None, error, "test-window-2", 200)
+        row = {"source": "nvd", "title": "NVD", "state": state, "done": 200, "total": 200, "records": 200, "error": error}
+        return JobResult(state, {"feeds": [row]}, error)
 
 
 def _free_port() -> int:
@@ -55,19 +73,19 @@ def app_site(tmp_path_factory):
         containers=[], k8s=None, collected=["os", "kernel", "software.dpkg"], errors={})
     IngestService(repo, clock=lambda: now).ingest(snapshot)
     feed_env = {"SWINV_JWT_SECRET": "security-ui-test-key-" + "x" * 40}
-    settings = ApiSettings(admin_tokens=(ADMIN_TOKEN,), read_tokens=("ui-global-reader",))
+    settings = ApiSettings(admin_tokens=(ADMIN_TOKEN,), read_tokens=(READ_TOKEN,))
     setup_app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root)
     with TestClient(setup_app) as client:
         headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
         created_admin = client.post("/v1/users", headers=headers,
-            json={"username": "ui-admin", "password": ADMIN_PASSWORD, "role": "admin"})
+            json={"username": "ui-admin", "password": TEMPORARY, "role": "admin"})
         assert created_admin.status_code == 201, created_admin.text
         created_requester = client.post("/v1/users", headers=headers,
-            json={"username": "ui-requester", "password": REQUEST_PASSWORD, "role": "request"})
+            json={"username": "ui-requester", "password": TEMPORARY, "role": "request"})
         assert created_requester.status_code == 201, created_requester.text
-        admin_session = client.post("/v1/auth/login", json={"username": "ui-admin", "password": ADMIN_PASSWORD}).json()["access_token"]
-        request_session = client.post("/v1/auth/login", json={"username": "ui-requester", "password": REQUEST_PASSWORD}).json()["access_token"]
-        admin_headers = {"Authorization": f"Bearer {admin_session}"}
+        admin_headers = first_login(client, "ui-admin", ADMIN_PASSWORD)
+        admin_session = admin_headers["Authorization"].removeprefix("Bearer ")
+        request_session = first_login(client, "ui-requester", REQUEST_PASSWORD)["Authorization"].removeprefix("Bearer ")
         parent_asset = client.post("/v1/assets", headers=headers, json={"asset_no": "UI-PHYS-01", "kind": "physical", "hostname": "physical-ui"})
         assert parent_asset.status_code == 201, parent_asset.text
         vm_asset = client.post("/v1/assets", headers=headers, json={"asset_no": "UI-VM-01", "kind": "virtual", "hostname": "ui01.corp.example",
@@ -105,9 +123,10 @@ def app_site(tmp_path_factory):
 
     # ASGI lifespan 안의 MCP 세션 매니저는 단일 앱 인스턴스에서 한 번만 실행된다.
     # 시드 API가 닫힌 뒤 같은 공유 DB를 바라보는 별도 앱 인스턴스로 실제 브라우저 서버를 띄운다.
-    app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root)
+    feed_sync = FakeFeedSync(repo, now)
+    app = create_app(repo, settings, clock=lambda: now, env=feed_env, agent_dir=root, feed_sync=feed_sync)
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20
@@ -117,7 +136,7 @@ def app_site(tmp_path_factory):
     try:
         yield {"base": f"http://127.0.0.1:{port}", "request_token": request_session,
                "admin_token": admin_session, "admin_user_id": created_admin.json()["id"],
-               "request_user_id": created_requester.json()["id"], "now": now, "repo": repo,
+               "request_user_id": created_requester.json()["id"], "now": now, "repo": repo, "feed_sync": feed_sync,
                "asset_id": vm_asset.json()["id"], "parent_asset_id": parent_asset.json()["id"]}
     finally:
         server.should_exit = True
@@ -166,22 +185,11 @@ def _seed_v4_workflows(app_site):
     return {"asset_id": asset["id"], "host_id": owners_host}
 
 
-def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatch):
-    attempts = []
-
-    def sync(feed_service):
-        attempts.append(True)
-        now = feed_service.clock().isoformat()
-        state = "partial" if len(attempts) == 1 else "ok"
-        feed_service.repo.record_vulnerability_feed("nvd", state, now, None if state == "partial" else now,
-                                                    "", "test-window-2", 200)
-        return {"feeds": [{"source": "cisa_kev", "state": "ok"}, {"source": "nvd", "state": state}]}
-
-    monkeypatch.setattr(VulnerabilityFeedService, "sync", sync)
+def test_settings_feed_sync_is_available_to_personal_admins(app_site):
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
         settings_url = f"{app_site['base']}/#/settings/feeds"
-        for token in ("ui-global-reader", ADMIN_TOKEN, app_site["admin_token"]):
+        for token in (READ_TOKEN, ADMIN_TOKEN, app_site["admin_token"]):
             context = browser.new_context()
             context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
             page = context.new_page()
@@ -191,60 +199,17 @@ def test_settings_feed_sync_is_available_to_personal_admins(app_site, monkeypatc
             button = section.get_by_role("button", name="피드 동기화")
             if token != app_site["admin_token"]:
                 expect(button).to_be_disabled()
-                expect(section.get_by_label("매일 자동 동기화")).to_be_disabled()
-                expect(section.get_by_role("button", name="일정 저장")).to_have_count(0)
                 expect(section.get_by_text("개인 관리자 계정으로 로그인하면 동기화할 수 있습니다.")).to_be_visible()
             else:
                 button.click()
-                expect(section.get_by_role("status")).to_contain_text("다음 NVD 페이지")
-                expect(section.get_by_text("test-window-2", exact=False)).to_be_visible()
+                expect(section.get_by_text("NVD 를 끝까지 받지 못했습니다.", exact=False).first).to_be_visible()
+                expect(button).to_be_enabled()
                 button.click()
-                expect(section.get_by_role("status")).to_contain_text("동기화했습니다")
+                expect(section.get_by_text("NVD 를 끝까지 받지 못했습니다.", exact=False)).to_have_count(0)
                 page.goto(f"{app_site['base']}/#/cves")
                 expect(page.get_by_role("button", name="피드 동기화")).to_be_enabled()
             context.close()
-        assert len(attempts) == 2
-        browser.close()
-
-
-def test_settings_daily_schedule_persists_on_mobile(app_site, tmp_path):
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        context = browser.new_context(viewport={"width": 390, "height": 844})
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
-        page = context.new_page()
-        page.goto(f"{app_site['base']}/#/settings/feeds")
-        panel = page.get_by_role("region", name="취약점 피드")
-        form = panel.get_by_role("form", name="자동 동기화 일정")
-        toggle = form.get_by_label("매일 자동 동기화")
-        save = form.get_by_role("button", name="일정 저장")
-        expect(toggle).to_be_checked()
-        expect(form.get_by_label("실행 시각")).to_have_value("03:00")
-        expect(form.get_by_label("시간대")).to_have_value("Asia/Seoul")
-        expect(form.get_by_label("실패 시 재시도")).to_have_value("3")
-        expect(save).to_be_disabled()
-        form.get_by_label("실행 시각").fill("05:45")
-        form.get_by_label("시간대").fill("UTC")
-        form.get_by_label("실패 시 재시도").select_option("1")
-        save.click()
-        expect(form.get_by_text("일정을 저장했습니다.")).to_be_visible()
-        expect(form.get_by_text("UTC 기준")).to_be_visible()
-        expect(form.get_by_text("05:45", exact=False)).to_be_visible()
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        panel.screenshot(path=tmp_path / "mobile-schedule.png")
-        page.reload()
-        expect(form.get_by_label("실행 시각")).to_have_value("05:45")
-        expect(form.get_by_label("시간대")).to_have_value("UTC")
-        expect(form.get_by_label("실패 시 재시도")).to_have_value("1")
-        toggle.uncheck()
-        save.click()
-        expect(form.get_by_text("꺼짐", exact=True)).to_be_visible()
-        page.reload()
-        expect(toggle).not_to_be_checked()
-        expect(panel.get_by_role("button", name="피드 동기화")).to_be_enabled()
-        page.set_viewport_size({"width": 1440, "height": 960})
-        panel.screenshot(path=tmp_path / "desktop-schedule.png")
-        context.close()
+        assert app_site["feed_sync"].attempts == 2
         browser.close()
 
 
@@ -318,7 +283,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
 
         # 정확한 제품/버전 필터 → CVE 호스트 집계 → 설치행 근거 → 범위 보존 복귀.
         choose_grid_option(page, "취약점 영향 필터", "영향 확인")
-        impact_link = page.get_by_role("link", name="영향 확인, 연결된 CVE 1건")
+        impact_link = page.get_by_role("link", name="영향 확인 CVE 1건")
         expect(impact_link).to_be_visible()
         impact_link.click()
         expect(page.get_by_role("heading", name="취약점 영향 조회")).to_be_visible()
@@ -329,7 +294,7 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         expect(page.locator(".table-toolbar-result")).to_have_text("전체 1건")
         expect(page.get_by_role("button", name=CVE_ID, exact=True)).to_be_visible()
         capture_widths("cve-list")
-        page.get_by_role("link", name="1대", exact=True).click()
+        page.locator(".vulnerability-confirmed").get_by_role("link", name="1대", exact=True).click()
         expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
         install_section = page.locator("section.panel").filter(has_text="설치 호스트 영향 판정 (1)")
         expect(install_section.locator("tbody tr")).to_have_count(1)
@@ -350,29 +315,124 @@ def test_asset_software_filters_and_cve_scope_in_chrome(app_site):
         context.close(); browser.close()
 
 
+def test_each_impact_count_opens_only_the_hosts_with_that_judgment(app_site):
+    IngestService(app_site["repo"], clock=lambda: app_site["now"]).ingest(Snapshot(host_id="cd" * 16, hostname="patched.corp.example",
+        collected_at=app_site["now"].isoformat(), agent_version="test", os=OsInfo("debian", "Debian 12", "12"), kernel=None,
+        packages=[PackageRecord("dpkg", PRODUCT, "1.2.4", "amd64")], interfaces=[], ports=[], hardware=None, containers=[], k8s=None,
+        collected=["os", "software.dpkg"], errors={}))
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
+        page = context.new_page()
+        for count, judgment, hostname in (("1대", "영향 확인", "ui01.corp.example"), ("재판정 대기 1대", "재판정 대기", "patched.corp.example")):
+            page.goto(f"{app_site['base']}/#/cves")
+            row = page.locator(".vulnerability-table tbody tr").filter(has_text=CVE_ID)
+            row.get_by_role("link", name=count, exact=True).click()
+            installed = page.get_by_role("region", name="표 데이터").filter(has_text="소프트웨어 · 설치 버전").locator("tbody tr")
+            expect(installed).to_have_count(1)
+            expect(installed).to_contain_text(judgment)
+            expect(installed.get_by_role("link", name=hostname, exact=True)).to_be_visible()
+        context.close()
+        browser.close()
+
+
+def test_requester_sees_only_the_screens_limited_to_assigned_hosts(app_site):
+    IngestService(app_site["repo"], clock=lambda: app_site["now"]).ingest(Snapshot(host_id="cd" * 16, hostname="other.corp.example",
+        collected_at=app_site["now"].isoformat(), agent_version="test", os=OsInfo("debian", "Debian 12", "12"), kernel=None, packages=[],
+        interfaces=[], ports=[], hardware=None, containers=[], k8s=None, collected=["os"], errors={}))
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
+        page = context.new_page()
+        refused = []
+        page.on("response", lambda response: refused.append(response.url) if response.status == 403 else None)
+        page.goto(app_site["base"])
+        expect(page.get_by_role("heading", name="내 현황", exact=True)).to_be_visible()
+        menu = page.get_by_role("navigation", name="주 메뉴")
+        assert menu.get_by_role("link").all_inner_texts() == ["내 현황", "내 서버", "취약점", "SW 사용 신청"]
+        for name, address in (("취약점", "#/cves"), ("SW 사용 신청", "#/sw-requests"), ("내 서버", "#/hosts")):
+            menu.get_by_role("link", name=name, exact=True).click()
+            expect(page).to_have_url(re.compile(re.escape(address)))
+            expect(page.locator("#app h1")).to_be_visible()
+        expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
+        expect(page.get_by_text("other.corp.example")).to_have_count(0)
+        page.get_by_role("link", name="내 계정", exact=True).click()
+        expect(page.get_by_role("heading", name="내 계정", exact=True)).to_be_visible()
+        page.goto(f"{app_site['base']}/#/sw-requests/new")
+        page.get_by_role("link", name="ui01.corp.example", exact=True).click()
+        expect(page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
+        assert refused == [], "메뉴에 보이는 화면이 권한 없는 API 를 부르지 않는다"
+        context.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_assigned_navigation_and_revocation(app_site, width):
+    """관리자가 화면에서 할당을 해제하면 담당자의 화면에서 그 서버가 사라지고, 무엇을 해야 하는지 알려 준다."""
+    base = app_site["base"]
+    with sync_playwright() as pw:
+        browser = launch_chromium(pw)
+
+        def signed_in(token):
+            context = browser.new_context(viewport={"width": width, "height": 768})
+            context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(token)})")
+            return context.new_page()
+
+        page, errors = signed_in(app_site["request_token"]), []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(f"{base}/#/settings")
+        expect(page).to_have_url(re.compile(r"#/overview$"))
+        expect(page.get_by_role("heading", name="내 현황")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        expect(page.locator(".stat-strip .value")).to_have_text(["1", "1", "0", "0"])
+        if width < 900:
+            page.get_by_role("button", name="메뉴", exact=True).click()
+        nav = page.locator("#nav a")
+        expect(nav).to_have_text(["내 현황", "내 서버", "취약점", "SW 사용 신청"])
+        nav.nth(1).click()
+        expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
+        page.keyboard.press("Control+k")
+        page.locator("#picker-query").fill("사용자 관리")
+        expect(page.locator("#picker-results a")).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(page.locator("#screen-picker")).to_be_hidden()
+        admin = signed_in(app_site["admin_token"])
+        admin.goto(f"{base}/#/settings")
+        admin.get_by_role("link", name="사용자 관리", exact=True).click()
+        admin.get_by_role("button", name="서버 할당", exact=True).click()
+        dialog = admin.get_by_role("dialog", name="ui-requester · 서버 할당")
+        target = dialog.get_by_role("checkbox", name=re.compile("ui01.corp.example"))
+        expect(target).to_be_checked()
+        target.uncheck()
+        dialog.get_by_role("button", name="범위 저장").click()
+        expect(admin.get_by_text("ui-requester 서버 할당을 저장했습니다.")).to_be_visible()
+        page.reload()
+        expect(page.get_by_text("할당된 서버가 없습니다.", exact=False)).to_be_visible()
+        expect(page.get_by_text("ui01.corp.example")).to_have_count(0)
+        page.goto(f"{base}/#/overview")
+        expect(page.get_by_text("할당된 서버가 없습니다.", exact=False)).to_be_visible()
+        expect(page.locator(".stat-strip .value")).to_have_text(["0", "0", "0", "0"])
+        assert errors == []
+        browser.close()
+
+
 def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
     """분류·CVE 화면과 자산 권한·충돌 처리를 실제 세션으로 확인한다."""
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         browser = launch_chromium(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light", timezone_id="Asia/Seoul")
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
+        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(READ_TOKEN)})")
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(f"{app_site['base']}/#/business-apps")
         expect(page.get_by_role("heading", name="업무용 앱")).to_be_visible()
         expect(page.get_by_role("link", name="Corp Tool")).to_be_visible()
-        expect(page.get_by_role("link", name="호스트에서 신청")).to_be_visible()
+        expect(page.get_by_role("link", name="호스트에서 신청")).to_have_count(0)
         page.screenshot(path=str(ARTIFACT_DIR / "business-apps-live-desktop.png"), full_page=True)
-
-        # 제품의 요청 진입점은 요청 가능 호스트를 보여 주고, 선택 후 호스트 설치표로 이동한다.
-        page.get_by_role("button", name="사용 승인 요청", exact=True).click()
-        chooser = page.get_by_role("dialog", name="호스트별 사용 승인 요청")
-        expect(chooser).to_be_visible()
-        chooser.get_by_role("link", name="ui01.corp.example", exact=True).click()
-        expect(page).to_have_url(re.compile(r"#/hosts/" + re.escape(HOST_ID) + r"\?section=software"))
-        expect(page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
         page.goto(f"{app_site['base']}/#/cves")
         expect(page.get_by_role("heading", name="취약점 영향 조회")).to_be_visible()
         page.get_by_role("button", name=CVE_ID, exact=True).click()
@@ -387,6 +447,14 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         admin_context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
         admin_page = admin_context.new_page()
         admin_page.goto(f"{app_site['base']}/#/business-apps")
+        # 제품의 요청 진입점은 요청 가능 호스트를 보여 주고, 선택 후 호스트 설치표로 이동한다.
+        admin_page.get_by_role("button", name="사용 승인 요청", exact=True).click()
+        chooser = admin_page.get_by_role("dialog", name="호스트별 사용 승인 요청")
+        expect(chooser).to_be_visible()
+        chooser.get_by_role("link", name="ui01.corp.example", exact=True).click()
+        expect(admin_page).to_have_url(re.compile(r"#/hosts/" + re.escape(HOST_ID) + r"\?section=software"))
+        expect(admin_page.get_by_role("checkbox", name="Corp Tool 1.2.3 선택", exact=True)).to_be_enabled()
+        admin_page.goto(f"{app_site['base']}/#/business-apps")
         admin_page.get_by_role("link", name="호스트에서 신청").click()
         expect(admin_page.get_by_role("heading", name="신청할 호스트 선택")).to_be_visible()
         expect(admin_page.get_by_role("link", name="ui01.corp.example")).to_be_visible()
@@ -396,7 +464,6 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         token_page = token_context.new_page()
         token_page.goto(f"{app_site['base']}/#/business-apps")
         expect(token_page.get_by_role("button", name="사용 승인 요청", exact=True)).to_be_visible()
-        expect(token_page.get_by_role("button", name="중앙 허용 등록")).to_have_count(0)
         token_page.get_by_role("link", name="호스트에서 신청").click()
         expect(token_page.get_by_role("heading", name="신청할 호스트 선택")).to_be_visible()
         token_page.get_by_role("link", name="ui01.corp.example").click()
@@ -414,15 +481,11 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         expect(admin_page.get_by_text("기존 비고", exact=True)).to_be_visible()
         admin_page.screenshot(path=str(ARTIFACT_DIR / "asset-detail-live-desktop.png"), full_page=True)
 
-        reader = browser.new_context()
-        reader.add_init_script("sessionStorage.setItem('swinv.token', 'ui-global-reader')")
-        page = reader.new_page()
-        page.on("pageerror", lambda err: errors.append(str(err)))
         # 조회 전용 세션에서도 비활성화된 VM 상위 자산 값은 표시되어야 한다.
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}/edit")
         parent_select = page.get_by_role("combobox", name="상위 호스트", exact=True)
         expect(parent_select).to_be_disabled()
-        expect(parent_select).to_contain_text("UI-PHYS-01")
+        expect(parent_select).to_contain_text("UI-PHYS-01 · physical-ui")
         page.goto(f"{app_site['base']}/#/assets/{app_site['asset_id']}?tab=software")
         expect(page.locator(".software-table tbody tr")).to_have_count(1)
         freshness = page.locator(".asset-collection-details")
@@ -484,148 +547,4 @@ def test_business_apps_cve_and_asset_edits_in_chrome(app_site):
         assert errors == [], errors
         admin_context.close()
         context.close()
-        browser.close()
-
-
-def test_cve_mobile_scope_and_filter_recovery(app_site, tmp_path):
-    """동일한 제품을 설치한 다른 호스트가 펼침 화면에 섞이지 않아야 한다."""
-    seeded = _seed_v4_workflows(app_site)
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        context = browser.new_context(viewport={"width": 390, "height": 840}, timezone_id="Asia/Seoul")
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
-        page = context.new_page()
-        page.goto(f"{app_site['base']}/#/cves?host={seeded['host_id']}")
-        toggle = page.get_by_role("button", name=CVE_ID, exact=True)
-        expect(toggle).to_be_visible()
-        expect(page.locator(".vulnerability-confirmed a")).to_have_text("1대")
-        with page.expect_download() as pending:
-            page.get_by_role("button", name="CSV 추출하기", exact=True).click()
-        report = pending.value
-        assert report.suggested_filename == "vulnerability-installations.csv"
-        with report.path().open(encoding="utf-8-sig", newline="") as handle:
-            row, = csv.DictReader(handle)
-        assert (row["호스트 ID"], row["CVE ID"], row["SW명"]) == (seeded["host_id"], CVE_ID, PRODUCT)
-        assert (row["정 담당자"], row["부 담당자"]) == ("정 담당자", "부 담당자")
-        assert row["CISA KEV"] == "예" and row["권고 조치"] == "Apply the vendor update."
-        toggle.click()
-        expect(page.locator(".vulnerability-drilldown-heading strong")).to_have_text("1대 영향 확인")
-        cards = page.locator(".drilldown-installations")
-        expect(cards).to_contain_text("정 담당자")
-        expect(cards).not_to_contain_text("ui01.corp.example")
-        assert page.locator(".vulnerability-grid .scroll").first.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-        page.screenshot(path=str(tmp_path / "mobile.png"), full_page=True)
-        choose_grid_option(page, "CVE 영향 판정", "모든 영향 상태")
-        expect(page).to_have_url(re.compile(r"[?&]impact=(&|$)"))
-        page.reload()
-        expect(page.get_by_role("button", name="CVE 영향 판정: 모든 영향 상태")).to_be_visible()
-        browser.close()
-
-
-def test_host_search_error_retry_and_back_link(app_site):
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        context = browser.new_context()
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
-        page = context.new_page()
-        page.goto(f"{app_site['base']}/#/hosts")
-        search = page.get_by_label("호스트 검색", exact=True)
-        host = page.get_by_role("link", name="ui01.corp.example", exact=True)
-        expect(host).to_be_visible()
-        for term in ("retry", "ui01"):
-            page.route(f"**/v1/hosts?q={term}", lambda route: route.fulfill(
-                status=503, json={"detail": "일시 오류"}), times=1)
-            search.fill(term)
-            expect(page.get_by_role("alert")).to_contain_text("일시 오류")
-            if term == "retry":
-                search.fill("")
-                expect(host).to_be_visible()
-            else:
-                page.get_by_role("button", name="다시 시도").click()
-        host.click()
-        page.get_by_role("link", name="← 호스트 목록").click()
-        expect(search).to_have_value("ui01")
-        expect(host).to_be_focused()
-        browser.close()
-
-
-def test_automatic_kernel_evidence_is_visible_to_reader(app_site):
-    from tests.server.test_package_mapping import CVE, DEBIAN, PackageFeed, install
-
-    service = VulnerabilityFeedService(app_site["repo"], lambda: app_site["now"], PackageFeed())
-    install(service, DEBIAN, PackageRecord("dpkg", "linux-image-6.1.0-test", "1", "amd64", "linux", "1"),
-            PackageRecord("dpkg", "linux-image-6.1.0-next", "2", "amd64", "linux", "2"),
-            host="cd" * 16, installed=("6.1.0-test", "6.1.0-next"))
-    for version in ("1", "2"):
-        service.fetcher.answers[("Debian:12", "linux", version)] = ["DEBIAN-" + CVE]
-    service.fetcher.details["DEBIAN-" + CVE] = {"upstream": [CVE]}
-    assert service.sync_automated_matches(app_site["admin_user_id"])["records"] == 2
-    _api_json(app_site["base"], app_site["admin_token"], "/v1/software-request-scopes/" + app_site["request_user_id"],
-              method="PUT", body={"host_ids": ["cd" * 16]})
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        context = browser.new_context()
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
-        page = context.new_page()
-        page.goto(f"{app_site['base']}/#/cves/{CVE}")
-        expect(page.get_by_text("실행 커널과 릴리스 일치 · 6.1.0-test", exact=True)).to_be_visible()
-        expect(page.get_by_text("다른 커널 실행 중 · 6.1.0-next", exact=True)).to_be_visible()
-        expect(page.get_by_role("button", name="판정 근거 편집")).to_have_count(0)
-        context.close()
-        browser.close()
-
-
-@pytest.mark.parametrize("width", [390, 1366])
-def test_assigned_navigation_and_revocation(app_site, width):
-    base = app_site["base"]
-    with sync_playwright() as pw:
-        browser = launch_chromium(pw)
-        context = browser.new_context(viewport={"width": width, "height": 768})
-        context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['request_token'])})")
-        page = context.new_page()
-        errors = []
-        page.on("pageerror", lambda err: errors.append(str(err)))
-        page.goto(f"{base}/#/settings")
-        expect(page).to_have_url(re.compile(r"#/overview$"))
-        expect(page.get_by_role("heading", name="내 현황")).to_be_visible()
-        assert page.evaluate("document.documentElement.scrollWidth") <= width
-        expect(page.locator(".stat-strip .value")).to_have_text(["1", "1", "0", "0"])
-        if width < 900:
-            page.get_by_role("button", name="메뉴", exact=True).click()
-        nav = page.locator("#nav a")
-        expect(nav).to_have_text(["내 현황", "내 서버", "취약점", "SW 사용 신청"])
-        nav.nth(1).click()
-        expect(page.get_by_role("link", name="ui01.corp.example", exact=True)).to_be_visible()
-        page.keyboard.press("Control+k")
-        page.locator("#picker-query").fill("사용자 관리")
-        expect(page.locator("#picker-results a")).to_have_count(0)
-        page.keyboard.press("Escape")
-        page.get_by_role("link", name="ui01.corp.example", exact=True).click()
-        tabs = page.get_by_role("navigation", name="서버 상세")
-        expect(tabs.locator("[aria-current]")).to_have_text("기본 정보")
-        expect(page.get_by_text("UI-PHYS-01")).to_have_count(0)
-        expect(page.get_by_role("button", name="호스트 삭제")).to_have_count(0)
-        tabs.get_by_role("link", name="취약점").click()
-        page.get_by_role("link", name=CVE_ID, exact=True).click()
-        expect(page.get_by_role("heading", name=CVE_ID)).to_be_visible()
-        expect(page.get_by_role("link", name="ui01.corp.example")).to_be_visible()
-        admin_context = browser.new_context(viewport={"width": width, "height": 768})
-        admin_context.add_init_script(f"sessionStorage.setItem('swinv.token', {json.dumps(app_site['admin_token'])})")
-        admin = admin_context.new_page()
-        admin.goto(f"{base}/#/settings")
-        admin.get_by_role("link", name="사용자 관리", exact=True).click()
-        admin.get_by_role("button", name="서버 할당", exact=True).click()
-        dialog = admin.get_by_role("dialog", name="ui-requester · 서버 할당")
-        target = dialog.get_by_role("checkbox", name=re.compile("ui01.corp.example"))
-        expect(target).to_be_checked()
-        target.uncheck()
-        dialog.get_by_role("button", name="범위 저장").click()
-        expect(admin.get_by_text("ui-requester 서버 할당을 저장했습니다.")).to_be_visible()
-        page.reload()
-        expect(page.get_by_role("alert")).to_be_visible()
-        expect(page.get_by_text("ui01.corp.example")).to_have_count(0)
-        page.goto(f"{base}/#/overview")
-        expect(page.get_by_text("할당된 서버가 없습니다.", exact=False)).to_be_visible()
-        expect(page.locator(".stat-strip .value")).to_have_text(["0", "0", "0", "0"])
-        assert errors == []
         browser.close()

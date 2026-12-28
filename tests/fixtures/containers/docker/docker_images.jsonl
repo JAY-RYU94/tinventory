@@ -1,2 +1,5 @@
-{"repository":"alpine","tag":"3.20","digest":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc","id":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"}
-{"repository":"hello-world","tag":"latest","digest":"sha256:c567b231f65614688711a75f31518a064258a51d442117a3e771a3a8fdba78ef","id":"sha256:c567b231f65614688711a75f31518a064258a51d442117a3e771a3a8fdba78ef"}
+{"repository":"postgres","tag":"16-alpine","digest":"sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93","id":"sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"}
+{"repository":"swinv-f1-own","tag":"1","digest":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc","id":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"}
+{"repository":"alpine","tag":"3.20","digest":"<none>","id":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"}
+{"repository":"rancher/mirrored-library-busybox","tag":"1.36.1","digest":"sha256:8a45424ddf949bbe9bb3231b05f9032a45da5cd036eb4867b511b00734756d6f","id":"sha256:8a45424ddf949bbe9bb3231b05f9032a45da5cd036eb4867b511b00734756d6f"}
+{"repository":"swinv-f1-app","tag":"1.0","digest":"<none>","id":"sha256:8a45424ddf949bbe9bb3231b05f9032a45da5cd036eb4867b511b00734756d6f"}
