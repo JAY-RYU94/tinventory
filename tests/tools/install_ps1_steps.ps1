@@ -30,19 +30,25 @@ foreach ($function in $functions | Sort-Object { $_.Extent.StartOffset } -Descen
 $global:Calls = [Collections.Generic.List[string]]::new()
 $global:Task = $global:OtherTask = $null
 $global:Now = [datetime]'2026-03-04T05:06:07'   # 작업 스케줄러가 보는 시각. 기다린 만큼만 흐른다
-$global:LastRun = @{ LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011; Unsettled = $null; From = [datetime]::MinValue }
-$global:Unsettled = $null   # 실행이 막 끝났을 때 진짜 결과에 앞서 한 번 읽히는 값. 상태는 이미 '준비'다
-$global:StartDelay = 0      # 시작하라고 한 뒤 실제로 시작할 때까지의 초. 그동안은 앞선 실행이 보인다
+# 실행 한 번의 시간표(초). 시작하라고 하면 StartDelay 뒤에 시작해 RunTime 동안 돌고, 그동안 결과 자리에는 Meanwhile 이 보인다.
+# 끝나면 상태가 먼저 바뀌고 결과는 Settle 뒤에 바뀐다. 값은 진짜처럼 읽을 때마다 새로 묻고, 하나를 읽는 데 ReadTime 이 걸린다
+$global:Timing = @{ StartDelay = 0; RunTime = 0; Settle = 0; Meanwhile = 267009; ReadTime = 0 }
+$global:LastRun = @{ From = [datetime]::MinValue; Until = [datetime]::MinValue; Settled = [datetime]::MinValue; LastRunTime = [datetime]'1999-11-30'; LastTaskResult = 267011 }
+function global:Read-LastRun {
+    $global:Now = $global:Now.AddSeconds($global:Timing.ReadTime)
+    $run = $global:LastRun
+    while ($global:Now -lt $run.From) { $run = $run.Before }
+    $run
+}
 function global:Start-Sleep { param([double]$Seconds, [double]$Milliseconds) $global:Now = $global:Now.AddSeconds($Seconds).AddMilliseconds($Milliseconds) }
 function global:New-Object { [CmdletBinding()] param([Parameter(Position = 0)][string]$TypeName, [Parameter(Position = 1)]$ArgumentList, [string]$ComObject)
     if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
     if ($ComObject -ne 'Schedule.Service') { throw "흉내 내지 않는 COM 객체입니다: $ComObject" }
     [pscustomobject]@{} | Add-Member -PassThru ScriptMethod Connect { } | Add-Member -PassThru ScriptMethod GetFolder { param($Path) $this } |
         Add-Member -PassThru ScriptMethod GetTask { param($Name)
-            $run = if ($global:Now -ge $global:LastRun.From) { $global:LastRun } else { $global:LastRun.Before }
-            $result = if ($run.Unsettled) { $run.Unsettled } else { $run.LastTaskResult }
-            $run.Unsettled = $null
-            [pscustomobject]@{ State = @{ Disabled = 1; Ready = 3 }[$global:Task.State]; LastRunTime = $run.LastRunTime; LastTaskResult = $result } }
+            [pscustomobject]@{} | Add-Member -PassThru ScriptProperty LastRunTime { (Read-LastRun).LastRunTime } |
+                Add-Member -PassThru ScriptProperty LastTaskResult { $run = Read-LastRun; if ($global:Now -lt $run.Settled) { $run.Meanwhile } else { $run.LastTaskResult } } |
+                Add-Member -PassThru ScriptProperty State { $run = Read-LastRun; if ($global:Now -lt $run.Until) { 4 } else { @{ Disabled = 1; Ready = 3 }[$global:Task.State] } } }
 }
 # 진짜 ScheduledTasks 모듈처럼 호출한 스크립트의 $ErrorActionPreference 를 보지 못하고, 실패는 계속 진행하는 오류로 알린다.
 # /t/deny-<이름> 이 있으면 그 명령이 실패한다.
@@ -74,9 +80,10 @@ New-Module -Name FakeScheduledTasks {
         $global:Calls.Add('start')
         if ($global:Task.State -ne 'Ready') { Write-Error '사용할 수 없는 작업입니다'; return }
         & /bin/sh -c ('"{0}" {1}' -f $global:Task.Execute, $global:Task.Argument) | Out-Null
-        $from = $global:Now.AddSeconds($global:StartDelay)
-        $global:LastRun = @{ LastRunTime = $from.Date.AddSeconds([Math]::Floor($from.TimeOfDay.TotalSeconds)); LastTaskResult = $LASTEXITCODE
-                             Unsettled = $global:Unsettled; From = $from; Before = $global:LastRun }
+        $from = $global:Now.AddSeconds($global:Timing.StartDelay)
+        $until = $from.AddSeconds($global:Timing.RunTime)
+        $global:LastRun = @{ From = $from; Until = $until; Settled = $until.AddSeconds($global:Timing.Settle); Meanwhile = $global:Timing.Meanwhile; Before = $global:LastRun
+                             LastRunTime = $from.Date.AddSeconds([Math]::Floor($from.TimeOfDay.TotalSeconds)); LastTaskResult = $LASTEXITCODE }
     }
     Export-ModuleMember -Function *-ScheduledTask*
 } | Import-Module -Global

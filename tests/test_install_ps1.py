@@ -502,18 +502,27 @@ def test_an_upgrade_recognizes_its_own_collection_right_after_another_run(instal
     assert upgrade.waited < 60
 
 
-@pytest.mark.parametrize("unsettled", [267009, 267045], ids=["running", "queued"])
-def test_a_result_that_has_not_settled_yet_is_not_the_result(installer, unsettled):
-    """막 끝난 실행은 상태가 '준비'인데 결과는 '실행 중'으로 읽힐 때가 있다(실제 Windows Server 2025). 그것을 결과로 보면 전달하고도 실패했다고 한다."""
-    install, upgrade = installer(f"$global:Unsettled = {unsettled}", FIRST, "echo 'exit 5' > /t/collect.sh", UPGRADE)
-    assert install.code == 0 and "첫 스냅샷을 서버에 전달했습니다" in install.out, install.out
-    assert upgrade.code == 3 and max(install.waited, upgrade.waited) < 60, upgrade.out
+def timetable(**changes) -> str:
+    """흉내 낸 작업 스케줄러의 시간표(tests/tools/install_ps1_steps.ps1 의 Timing). 적지 않은 것은 0 이다."""
+    values = {**dict.fromkeys(("StartDelay", "RunTime", "Settle", "Meanwhile", "ReadTime"), 0), **changes}
+    return "$global:Timing = @{ " + "; ".join(f"{name} = {value}" for name, value in values.items()) + " }"
 
 
-def test_a_collection_that_starts_late_is_not_answered_with_the_one_before(installer):
-    """작업 스케줄러가 바로 시작하지 못하는 동안에는 앞선 수집의 결과가 보인다."""
-    _, upgrade = installer(FIRST, "$global:StartDelay = 5", "echo 'exit 5' > /t/collect.sh", UPGRADE)
-    assert upgrade.code == 3 and 5 < upgrade.waited < 60, upgrade.out
+REFUSED = -2147020576        # 0x800710E0. 도는 중에 겹친 정기 실행을 무시하면 결과 자리에 보인다
+MOMENTS = (2.05, 2.15, 2.25, 2.35)   # 2초 뒤부터 0.1초마다 값을 하나씩 읽는다. 읽기 전, 읽는 사이 둘, 읽은 뒤
+
+
+@pytest.mark.parametrize("meanwhile,settle", [(267009, 0), (267009, 0.2), (267045, 0.2), (REFUSED, 0)], ids=["running", "running-late", "queued-late", "refused"])
+def test_a_collection_that_starts_or_ends_while_it_is_watched_is_told_by_its_own_result(installer, meanwhile, settle):
+    """작업 스케줄러의 시각·상태·결과는 하나씩 따로 읽힌다. 그 사이에 수집이 시작하거나 끝나도 앞선 결과나 도는 중에 보이는 값을 이번 결과로 읽지 않는다.
+    실제 Windows Server 2025 에서 서버에 전달하고도 실패했다고 알린 적이 있다."""
+    def upgrade(start, run):
+        return ["rm -f /t/collect.sh", timetable(), PERIODIC,      # 앞선 수집은 성공했다
+                "echo 'exit 5' > /t/collect.sh", timetable(StartDelay=start, RunTime=run, Settle=settle, Meanwhile=meanwhile, ReadTime=0.1), UPGRADE]
+    plans = [(moment, 3) for moment in MOMENTS] + [(0, moment) for moment in MOMENTS]
+    _, *upgrades = installer(FIRST, *(step for plan in plans for step in upgrade(*plan)))
+    assert {plan: upgraded.code for plan, upgraded in zip(plans, upgrades, strict=True)} == dict.fromkeys(plans, 3), [upgraded.out[-200:] for upgraded in upgrades]
+    assert max(upgraded.waited for upgraded in upgrades) < 60
 
 
 @pytest.mark.parametrize("collected,expected", [(5, 3), (6, 6), (4, 4), (2, 2), (1, 1), (77, 1)])
